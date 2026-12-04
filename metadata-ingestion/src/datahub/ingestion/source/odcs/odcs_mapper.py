@@ -787,16 +787,16 @@ def physical_column_paths(
 ) -> Dict[str, str]:
     """Logical field path -> the column path on the physical table: physical
     names, lowercased for platforms whose connectors lowercase them. Measures
-    are aggregates, not columns, so they have no physical path."""
-    logical = list(_walk_properties(schema_entry.properties))
-    physical = [
-        path.lower() if lowercase else path
-        for path, _ in _walk_properties(schema_entry.properties, physical=True)
-    ]
+    are aggregates, not columns, so neither they nor anything nested under them
+    has a physical path."""
+    columns = _without_measures(schema_entry).properties
     return {
-        logical_path: physical_path
-        for (logical_path, prop), physical_path in zip(logical, physical, strict=True)
-        if (prop.semanticType or "").strip().lower() != SEMANTIC_TYPE_MEASURE
+        logical_path: physical_path.lower() if lowercase else physical_path
+        for (logical_path, _), (physical_path, _) in zip(
+            _walk_properties(columns),
+            _walk_properties(columns, physical=True),
+            strict=True,
+        )
     }
 
 
@@ -1686,6 +1686,9 @@ class _RuleContext:
     # For a rule without an `id` on a physically bound entry: what it checks,
     # so the urn survives a rename or reorder (see `rule_content_key`).
     content_key: Optional[str] = None
+    # The contract's own column path. Rules without an id are keyed on it, so
+    # the urn doesn't move when the table's column casing is read or not.
+    logical_column: Optional[str] = None
 
     @property
     def label(self) -> str:
@@ -1826,14 +1829,18 @@ def _stable_assertion_urn(ctx: _RuleContext, rule_kind: str) -> str:
             "dataset": ctx.entity_urn,
         }
     elif ctx.content_key is not None:
-        guid_dict = {"contract": ctx.contract_id, "rule_content": ctx.content_key}
+        guid_dict = {
+            "contract": ctx.contract_id,
+            "rule_content": ctx.content_key,
+            "dataset": ctx.entity_urn,
+        }
     else:
         guid_dict = {
             "contract": ctx.contract_id,
             "dataset": ctx.entity_urn,
             "rule_name": ctx.rule.name or f"{rule_kind}_{ctx.index}",
             "rule_kind": rule_kind,
-            "field": ctx.column or "",
+            "field": ctx.logical_column or ctx.column or "",
         }
     return make_assertion_urn(datahub_guid(guid_dict))
 
@@ -1860,10 +1867,20 @@ def rule_content_key(
 ) -> str:
     """A stable key for what a rule checks: the schema entry, the column as the
     contract names it, and the rule without its wording. Renaming or
-    reordering the rule keeps the key; changing its check gives a new one."""
+    reordering the rule keeps the key; changing its check gives a new one.
+    Spellings the router treats alike (`rule` for `metric`, an omitted
+    `type: library`, the case of `type` and `unit`) key alike."""
     body = rule.model_dump(
-        mode="json", exclude_none=True, exclude=set(_RULE_TEXT_FIELDS)
+        mode="json",
+        exclude_none=True,
+        exclude=set(_RULE_TEXT_FIELDS | {"metric", "rule", "type", "unit"}),
     )
+    body["metric"] = rule.effective_metric
+    body["type"] = (rule.type or RULE_TYPE_LIBRARY).strip().lower()
+    body["unit"] = (rule.unit or UNIT_ROWS).strip().lower()
+    if not (rule.query or rule.implementation is not None or _library_rule_logic(rule)):
+        # A text rule's wording is its check.
+        body["text"] = _description_to_str(rule.description) or rule.name
     return json.dumps(
         {"schema": schema_name, "column": column or "", "rule": body}, sort_keys=True
     )
@@ -2402,6 +2419,7 @@ def odcs_to_assertion_mcps(
             contract_id=contract.id,
             index=index,
             content_key=content_key,
+            logical_column=column,
         )
         built = _route_and_build(ctx, trace, api_version)
         if built is None:

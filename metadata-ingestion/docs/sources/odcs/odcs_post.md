@@ -65,10 +65,10 @@ replaces only what the contract gave and other sources' entries stay:
   stays with them.
 - A contract with exactly one server gets no logical dataset. When an entry stops having one,
   a `logicalParent` link an earlier run wrote from the table to it is cleared.
-- A rule without an `id` is keyed on what it checks (its schema entry, column and check,
-  without its name, description or annotations), so renaming or reordering it keeps its
-  history, but changing the check starts a new one. These rules are reported; give each an
-  `id` to keep one history through any edit.
+- A rule without an `id` is keyed on the table and what it checks (its schema entry, column
+  and check, without its name, description or annotations), so renaming or reordering it keeps
+  its history, but changing the check starts a new one. A text rule's description is its check.
+  These rules are reported; give each an `id` to keep one history through any edit.
 - `bind_to_physical_dataset` requires `data_contract_urn: id`, so the contract can't replace a
   hand-written one on the table, and `emit_logical_parent`, the switch for writing onto
   physical datasets.
@@ -131,12 +131,16 @@ only reported, never written onto the table. The status itself is kept in `odcs.
 Everything a contract emits carries its location in its system metadata properties, and its
 glossary-term attributions carry the same details:
 
-| Property       | Value                                                                                               |
-| -------------- | --------------------------------------------------------------------------------------------------- |
-| `odcs.file`    | The file, relative to the git repository or to the configured `path` it was found under, or the URL |
-| `odcs.version` | The contract's `version`, when set                                                                  |
-| `odcs.repo`    | The `git_info` repository, when contracts are read from git                                         |
-| `odcs.commit`  | The commit that was checked out, when contracts are read from git                                   |
+| Property       | Value                                                                                                                             |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `odcs.file`    | The file, relative to the git repository or to the configured `path` it was found under, or the URL with any credentials redacted |
+| `odcs.version` | The contract's `version`, when set                                                                                                |
+| `odcs.repo`    | The `git_info` repository with any credentials redacted, for files read from the git checkout                                     |
+| `odcs.commit`  | The checked-out commit, for files read from the git checkout, when it can be read                                                 |
+
+The soft-delete of a retired contract carries that contract's location. Changes made at the end
+of a run on behalf of several contracts, or of contracts no longer read, do not: data product
+output ports, cleared deprecations, and removed glossary terms and descriptions.
 
 #### Physical table resolution
 

@@ -27,7 +27,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -166,7 +170,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -192,7 +200,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -230,7 +242,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -255,7 +271,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -299,7 +319,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -315,7 +339,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -351,7 +379,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -367,7 +399,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -404,7 +440,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -420,7 +460,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -457,7 +501,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -473,7 +521,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -516,7 +568,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -532,7 +588,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -580,7 +640,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -596,7 +660,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -646,7 +714,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -662,7 +734,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -701,7 +777,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -717,7 +797,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -772,7 +856,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -788,7 +876,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -839,7 +931,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -855,7 +951,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -910,7 +1010,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -926,7 +1030,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -982,7 +1090,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -998,7 +1110,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1035,7 +1151,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1051,7 +1171,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1210,7 +1334,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1226,7 +1354,33 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,customers_db.public.customers,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "logicalParent",
+    "aspect": {
+        "json": {
+            "parent": {
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000002.customers,PROD)"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_full_v31_mces.json",
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1288,7 +1442,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1304,7 +1462,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1321,25 +1483,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,customers_db.public.customers,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "logicalParent",
-    "aspect": {
-        "json": {
-            "parent": {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000002.customers,PROD)"
-            }
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
         }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
     }
 },
 {
@@ -1370,7 +1518,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1428,7 +1580,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1451,7 +1607,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1489,7 +1649,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1514,7 +1678,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1558,7 +1726,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1574,7 +1746,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1652,7 +1828,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1668,7 +1848,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1686,23 +1870,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "assertion",
-    "entityUrn": "urn:li:assertion:116f7d99f61dcf9105f375072a577de2",
-    "changeType": "UPSERT",
-    "aspectName": "status",
-    "aspect": {
-        "json": {
-            "removed": false
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
         }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
     }
 },
 {
@@ -1728,7 +1900,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1744,7 +1920,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
     }
 },
 {
@@ -1756,6 +1936,26 @@
         "json": {
             "customProperties": {},
             "state": "ACTIVE"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_full_v31_mces.json",
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_full_v31.odcs.yaml",
+            "odcs.version": "2.1.0"
+        }
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:116f7d99f61dcf9105f375072a577de2",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
         }
     },
     "systemMetadata": {

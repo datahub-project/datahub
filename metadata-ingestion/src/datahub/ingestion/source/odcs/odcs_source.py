@@ -363,6 +363,18 @@ class _PhysicalColumns:
         return candidates[0] if len(candidates) == 1 else None
 
 
+def _with_locator(wu: MetadataWorkUnit, locator: Dict[str, str]) -> MetadataWorkUnit:
+    system_metadata = wu.metadata.systemMetadata or SystemMetadataClass()
+    system_metadata.properties = {**(system_metadata.properties or {}), **locator}
+    wu.metadata.systemMetadata = system_metadata
+    return wu
+
+
+class _RetiredContract(BaseModel):
+    context: str
+    locator: Dict[str, str]
+
+
 class _ContractAssertions(BaseModel):
     """The assertion urns a schema entry's data contract references."""
 
@@ -509,7 +521,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._deprecated_this_run: Set[str] = set()
         # Contract urns of retired contracts -> context, soft-deleted at the end
         # of the run unless a contract in force wrote the urn.
-        self._retired_contracts: Dict[str, str] = {}
+        self._retired_contracts: Dict[str, _RetiredContract] = {}
         self._shared_retired_contracts: Dict[str, str] = {}
         self._emitted_contract_urns: Set[str] = set()
         # Physical URNs already claimed by a logicalParent link this run:
@@ -1185,6 +1197,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             source_uri=str(file_path),
             source_file=file_path.name,
             locator_file=self._locator_file(file_path),
+            from_checkout=self._in_checkout(file_path),
         )
 
     def _process_uri(self, uri: str) -> Iterable[MetadataWorkUnit]:
@@ -1201,6 +1214,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             source_uri=uri,
             source_file=_uri_basename(uri),
             locator_file=redact_url_credentials(uri),
+            from_checkout=False,
         )
 
     def _checkout_commit(self, checkout_dir: pathlib.Path) -> Optional[str]:
@@ -1215,21 +1229,35 @@ class ODCSSource(StatefulIngestionSourceBase):
             )
             return None
 
+    def _in_checkout(self, file_path: pathlib.Path) -> bool:
+        return self._checkout_dir is not None and file_path.is_relative_to(
+            self._checkout_dir
+        )
+
     def _locator_file(self, file_path: pathlib.Path) -> str:
         """The contract file as people know it: relative to the repository for a
-        git checkout, else to the configured path it was found under, never an
-        absolute path on the machine that ran ingestion."""
-        root = self._checkout_dir or self._path_roots.get(str(file_path))
+        file in the git checkout, else to the configured path it was found
+        under, never an absolute path on the machine that ran ingestion."""
+        root = (
+            self._checkout_dir
+            if self._in_checkout(file_path)
+            else self._path_roots.get(str(file_path))
+        )
         if root is None:
             return file_path.name
-        return pathlib.Path(os.path.relpath(file_path, root)).as_posix()
+        relative = pathlib.Path(os.path.relpath(file_path, root))
+        return file_path.name if ".." in relative.parts else relative.as_posix()
 
-    def _contract_locator(self, contract: ODCSContract, file: str) -> Dict[str, str]:
+    def _contract_locator(
+        self, contract: ODCSContract, file: str, from_checkout: bool
+    ) -> Dict[str, str]:
         locator = {"odcs.file": file}
         if contract.version:
             locator["odcs.version"] = contract.version
-        if self.config.git_info is not None:
-            locator["odcs.repo"] = str(self.config.git_info.repo)
+        if from_checkout and self.config.git_info is not None:
+            locator["odcs.repo"] = redact_url_credentials(
+                str(self.config.git_info.repo)
+            )
             if self._git_commit:
                 locator["odcs.commit"] = self._git_commit
         return locator
@@ -1242,6 +1270,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         source_uri: str,
         source_file: str,
         locator_file: str,
+        from_checkout: bool,
     ) -> Iterable[MetadataWorkUnit]:
         if not self._validate(raw_dict, source_uri):
             self.report.contracts_skipped += 1
@@ -1309,18 +1338,12 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
 
         self.report.contracts_parsed += 1
-        self._locator = self._contract_locator(contract, locator_file)
+        self._locator = self._contract_locator(contract, locator_file, from_checkout)
+        # Where the contract came from travels with everything it emits.
         for wu in self._emit_bindings(
             contract, bindings, raw_text, source_uri, source_file
         ):
-            # Where the contract came from travels with everything it emits.
-            system_metadata = wu.metadata.systemMetadata or SystemMetadataClass()
-            system_metadata.properties = {
-                **(system_metadata.properties or {}),
-                **self._locator,
-            }
-            wu.metadata.systemMetadata = system_metadata
-            yield wu
+            yield _with_locator(wu, self._locator)
 
     def _emit_bindings(
         self,
@@ -2518,23 +2541,28 @@ class ODCSSource(StatefulIngestionSourceBase):
                 self._shared_retired_contracts.setdefault(
                     odcs_data_contract_urn(physical_urn), context
                 )
-        self._retired_contracts.setdefault(owned_urn, context)
+        self._retired_contracts.setdefault(
+            owned_urn, _RetiredContract(context=context, locator=self._locator)
+        )
 
     def _finish_retired_contracts(self) -> Iterable[MetadataWorkUnit]:
-        for urn, context in self._retired_contracts.items():
+        for urn, retired in self._retired_contracts.items():
             if urn in self._emitted_contract_urns:
                 self.report.info(
                     title="Retired ODCS contract shares its urn with one in force",
                     message="The contract in force was kept.",
-                    context=f"{context} urn={urn}",
+                    context=f"{retired.context} urn={urn}",
                     log=False,
                 )
             # Only a contract that exists is deleted, so none is created just
             # to be removed; a failed lookup deletes nothing.
             elif self._urn_confirmed(urn):
-                yield MetadataChangeProposalWrapper(
-                    entityUrn=urn, aspect=StatusClass(removed=True)
-                ).as_workunit()
+                yield _with_locator(
+                    MetadataChangeProposalWrapper(
+                        entityUrn=urn, aspect=StatusClass(removed=True)
+                    ).as_workunit(),
+                    retired.locator,
+                )
         for urn, context in self._shared_retired_contracts.items():
             if urn not in self._emitted_contract_urns and self._urn_confirmed(urn):
                 self.report.warning(
