@@ -2,7 +2,7 @@ import contextlib
 import json
 import threading
 from datetime import datetime, timezone
-from typing import Callable, List, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -503,9 +503,10 @@ class TestRestSinkRejectedProposals:
         fail_on_rejected: bool = False,
         max_per_batch: int = 2,
         mode: str = "ASYNC_BATCH",
+        make_record: Optional[Callable[[str], Any]] = None,
     ) -> Tuple[DataHubRestSinkReport, MagicMock]:
-        """Sends one status record per urn; GMS answers each request with
-        response(urns of that request)."""
+        """Sends one record per urn (a status MCP unless make_record is given);
+        GMS answers each request with response(urns of that request)."""
         from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
 
         if fail_on_rejected:
@@ -543,7 +544,9 @@ class TestRestSinkRejectedProposals:
         for urn in urns:
             sink.write_record_async(
                 RecordEnvelope(
-                    MetadataChangeProposalWrapper(
+                    make_record(urn)
+                    if make_record
+                    else MetadataChangeProposalWrapper(
                         entityUrn=urn, aspect=models.StatusClass(removed=False)
                     ),
                     metadata={"workunit_id": f"wu-{urn}"},
@@ -675,53 +678,44 @@ class TestRestSinkRejectedProposals:
         assert callback.on_success.call_args[0][0].record.entityUrn == self.GOOD_URN
         assert callback.on_failure.call_args[0][0].record.entityUrn == self.BAD_URN
 
-    def test_rejected_mce_is_a_warning_by_default_in_async_mode(
-        self, requests_mock, monkeypatch
+    @staticmethod
+    def _mce(urn: str) -> models.MetadataChangeEventClass:
+        return models.MetadataChangeEventClass(
+            proposedSnapshot=models.DatasetSnapshotClass(
+                urn=urn,
+                aspects=[
+                    models.StatusClass(removed=False),
+                    models.DatasetPropertiesClass(description="d"),
+                ],
+            )
+        )
+
+    @pytest.mark.parametrize("mode", ["ASYNC", "SYNC"])
+    @pytest.mark.parametrize("fail_on_rejected", [False, True])
+    def test_rejected_mce_follows_the_policy_in_unbatched_modes(
+        self, requests_mock, monkeypatch, mode, fail_on_rejected
     ):
-        from datahub.ingestion.api.common import PipelineContext
-
-        monkeypatch.delenv(
-            "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", raising=False
-        )
-        requests_mock.get(
-            f"{MOCK_GMS_ENDPOINT}/config",
-            json={
-                "noCode": "true",
-                "versions": {"acryldata/datahub": {"version": "v1.3.0"}},
-            },
-        )
-        requests_mock.post(
-            f"{MOCK_GMS_ENDPOINT}/aspects?action=ingestProposalBatch",
-            json={
-                "value": "success; skipped 1 invalid proposal(s): "
-                f"{self.GOOD_URN} datasetProperties: bad"
-            },
-        )
-        sink = DatahubRestSink.create(
-            {"server": MOCK_GMS_ENDPOINT, "mode": "ASYNC", "max_threads": 1},
-            PipelineContext(run_id="rejected-proposals-test"),
-        )
-        callback = MagicMock()
-        sink.write_record_async(
-            RecordEnvelope(
-                models.MetadataChangeEventClass(
-                    proposedSnapshot=models.DatasetSnapshotClass(
-                        urn=self.GOOD_URN,
-                        aspects=[
-                            models.StatusClass(removed=False),
-                            models.DatasetPropertiesClass(description="d"),
-                        ],
-                    )
-                ),
-                metadata={},
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN],
+            lambda sent: (
+                f"success; skipped 1 invalid proposal(s): {self.GOOD_URN} "
+                "datasetProperties: bad"
             ),
-            callback,
+            fail_on_rejected=fail_on_rejected,
+            mode=mode,
+            make_record=self._mce,
         )
-        sink.close()
 
+        callback.on_success.assert_not_called()
         callback.on_failure.assert_called_once()
-        assert len(sink.report.failures) == 0
-        assert "bad" in str(self._only_entry(sink.report.warnings))
+        entries = report.failures if fail_on_rejected else report.warnings
+        assert len(report.warnings if fail_on_rejected else report.failures) == 0
+        entry = self._only_entry(entries)
+        assert entry["info"]["urn"] == self.GOOD_URN
+        assert entry["info"]["workunit_id"] == f"wu-{self.GOOD_URN}"
+        assert "bad" in str(entry["info"]["rejected"])
 
     def test_all_accepted_batch_is_written(self, requests_mock, monkeypatch):
         report, callback = self._send(

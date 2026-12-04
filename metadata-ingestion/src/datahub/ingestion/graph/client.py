@@ -456,6 +456,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
 
         sink_config = self._make_rest_sink_config(extra_config=extra_sink_config)
         with DatahubRestSink(PipelineContext(run_id=run_id), sink_config) as sink:
+            # Not part of the sink config: keep this client's choice instead of the
+            # environment variable the sink reads.
+            sink._fail_on_rejected_proposals = self._fail_on_rejected_proposals
             yield sink
         if sink.report.failures:
             logger.error(

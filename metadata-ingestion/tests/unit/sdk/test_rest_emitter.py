@@ -3224,7 +3224,17 @@ class TestRestliRejectedProposals:
         with pytest.raises(RejectedProposalsError):
             emitter.emit_mcps(self._mcps(), emit_mode=EmitMode.SYNC_PRIMARY)
         # A graph made from the emitter keeps the constructor's choice.
-        assert emitter.to_graph()._fail_on_rejected_proposals is True
+        graph = emitter.to_graph()
+        assert graph._fail_on_rejected_proposals is True
+        requests_mock.get(
+            f"{MOCK_GMS_ENDPOINT}/config",
+            json={
+                "noCode": "true",
+                "versions": {"acryldata/datahub": {"version": "v1.3.0"}},
+            },
+        )
+        with graph.make_rest_sink() as sink:
+            assert sink._fail_on_rejected_proposals is True
 
     def test_all_rejected_400_raises(self, requests_mock):
         requests_mock.post(
