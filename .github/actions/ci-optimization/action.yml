@@ -82,7 +82,7 @@ runs:
             - "datahub-frontend/**"
             - "datahub-web-react/**"
             - "docker/datahub-frontend/**"
-            - "env/docker/frontend.env"
+            - "env/docker/**/frontend.env"
           ingestion:
             - "metadata-ingestion-modules/**"
             - "metadata-ingestion/**"
@@ -114,7 +114,7 @@ runs:
             - "docker/datahub-ingestion-base/**"
           docker:
             - "docker/**"
-            - "env/**"
+            - "env/**/*.env"
           backend:
             - "metadata-models/**"
             - "datahub-upgrade/**"
@@ -137,7 +137,7 @@ runs:
             # Checked by ListEntityIncidentsQueryTest in datahub-graphql-core.
             - "datahub-agent-context/src/datahub_agent_context/mcp_tools/gql/list_entity_incidents.gql"
             - "docker/**"
-            - "env/**"
+            - "env/**/*.env"
           kafka-setup:
             - "docker/kafka-setup/**"
           smoke-test:
@@ -145,7 +145,7 @@ runs:
           actions:
             - "datahub-actions/**"
             - "docker/datahub-actions/**"
-            - "env/docker/actions.env"
+            - "env/docker/**/actions.env"
           java-client:
             - "metadata-integration/java/datahub-client/**"
             - "metadata-models/**"
