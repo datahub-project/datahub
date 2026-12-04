@@ -17,7 +17,7 @@ services:
       LC_ALL: "C"
       LANG: "C"
     ports:
-      - '55432:5432'
+      - '25432:5432'
     volumes:
       - ./setup:/setup
       - ./setup/setup.sql:/docker-entrypoint-initdb.d/01-setup.sql
