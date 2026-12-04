@@ -12,6 +12,7 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.linkedin.common.AuditStamp;
@@ -34,6 +35,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.testng.annotations.BeforeMethod;
@@ -132,6 +134,57 @@ public class UpdateIndicesUpgradeStrategyTest {
                     .getSearchContext()
                     .getIndexConvention()
                     .getEntityDocumentId(testUrn)));
+  }
+
+  @Test
+  public void testProcessBatchKeepsSemanticOnlyFieldsOutOfTheOldBackingIndex() throws Exception {
+    UpdateIndicesUpgradeStrategy strategy =
+        strategy(targets(Map.of(DATASET_INDEX, DATASET_OLD_BACKING)));
+    ObjectNode searchDoc = semanticDocument();
+    searchDoc.put("name", "SampleHdfsDataset");
+    when(searchDocumentTransformer.transformAspect(any(), any(), any(), any(), eq(false), any()))
+        .thenReturn(Optional.of(searchDoc));
+
+    strategy.processBatch(operationContext, events(testUrn, mockEvent), false);
+
+    ArgumentCaptor<String> document = ArgumentCaptor.forClass(String.class);
+    verify(elasticSearchService)
+        .upsertDocumentByIndexName(
+            eq(operationContext), eq(DATASET_OLD_BACKING), document.capture(), anyString());
+    JsonNode written = operationContext.getObjectMapper().readTree(document.getValue());
+    assertEquals(written.get("name").asText(), "SampleHdfsDataset");
+    assertFalse(written.has("embeddings"));
+    assertFalse(written.has("skipReason"));
+    assertFalse(written.has("skippedAt"));
+  }
+
+  @Test
+  public void testProcessBatchSkipsAnEventThatCarriesOnlySemanticFields() throws Exception {
+    UpdateIndicesUpgradeStrategy strategy =
+        strategy(targets(Map.of(DATASET_INDEX, DATASET_OLD_BACKING)));
+    when(searchDocumentTransformer.transformAspect(any(), any(), any(), any(), eq(false), any()))
+        .thenReturn(Optional.of(semanticDocument()));
+
+    strategy.processBatch(operationContext, events(testUrn, mockEvent), false);
+
+    verify(elasticSearchService, never())
+        .upsertDocumentByIndexName(
+            any(OperationContext.class), anyString(), anyString(), anyString());
+  }
+
+  private ObjectNode semanticDocument() {
+    ObjectNode document = JsonNodeFactory.instance.objectNode();
+    document.put("urn", testUrn.toString());
+    document
+        .putObject("embeddings")
+        .putObject("model_a")
+        .putArray("chunks")
+        .addObject()
+        .putArray("vector")
+        .add(0.5);
+    document.putNull("skipReason");
+    document.putNull("skippedAt");
+    return document;
   }
 
   /**

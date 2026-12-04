@@ -24,6 +24,7 @@ import DocumentationModule from '@app/homeV3/modules/documentation/Documentation
 import TopDomainsModule from '@app/homeV3/modules/domains/TopDomainsModule';
 import HierarchyViewModule from '@app/homeV3/modules/hierarchyViewModule/HierarchyViewModule';
 import LinkModule from '@app/homeV3/modules/link/LinkModule';
+import McpModule from '@app/homeV3/modules/mcp/McpModule';
 import PlatformsModule from '@app/homeV3/modules/platforms/PlatformsModule';
 
 import { DataHubPageModuleType } from '@types';
@@ -52,7 +53,11 @@ const MetricSqlModule = lazyProfileComponent(
     largeModuleChunkOptions,
 );
 
-function Module(props: ModuleProps) {
+type Props = ModuleProps & {
+    onHiddenChange?: (isHidden: boolean) => void;
+};
+
+function Module({ onHiddenChange, ...props }: Props) {
     const { module } = props;
 
     // Memoize component selection to prevent re-evaluation on every render
@@ -72,6 +77,7 @@ function Module(props: ModuleProps) {
         if (module.properties.type === DataHubPageModuleType.Platforms) return PlatformsModule;
         if (module.properties.type === DataHubPageModuleType.Lineage) return LineageModule;
         if (module.properties.type === DataHubPageModuleType.Columns) return ColumnsModule;
+        if (module.properties.type === DataHubPageModuleType.Mcp) return McpModule;
         if (module.properties.type === DataHubPageModuleType.AiContext) return AiContextModule;
         if (module.properties.type === DataHubPageModuleType.SemanticModelDatasets) return SemanticModelDatasetsModule;
         if (module.properties.type === DataHubPageModuleType.SemanticModelMetrics) return SemanticModelMetricsModule;
@@ -89,7 +95,7 @@ function Module(props: ModuleProps) {
 
     return (
         <ModuleErrorBoundary {...props}>
-            <ModuleProvider {...props}>
+            <ModuleProvider {...props} onHiddenChange={onHiddenChange}>
                 <Component {...props} />
             </ModuleProvider>
         </ModuleErrorBoundary>

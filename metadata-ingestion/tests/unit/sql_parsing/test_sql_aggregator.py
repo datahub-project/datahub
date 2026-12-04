@@ -1,5 +1,6 @@
 import contextlib
 import functools
+import json
 import os
 import pathlib
 from datetime import datetime, timedelta, timezone
@@ -2373,6 +2374,95 @@ def test_view_definition_table_level_fallback_on_parse_failure() -> None:
     assert aggregator.report.num_views_self_reference_dropped == 0
 
 
+def _clickhouse_aggregator() -> SqlParsingAggregator:
+    return SqlParsingAggregator(
+        platform="clickhouse",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+
+
+def _ch_urn(name: str) -> str:
+    return DatasetUrn("clickhouse", f"db.{name}").urn()
+
+
+def test_parse_failures_are_kept_per_defining_object() -> None:
+    aggregator = _clickhouse_aggregator()
+    target, mv_a, mv_b = _ch_urn("target"), _ch_urn("mv_a"), _ch_urn("mv_b")
+    for mv in ("mv_a", "mv_b"):
+        sql = f"CREATE MATERIALIZED VIEW db.{mv} TO db.target AS SELECT FROM ((("
+        aggregator.add_view_definition(
+            view_urn=target, view_definition=sql, defining_urn=_ch_urn(mv)
+        )
+    # mv_a is also registered under itself, as the ClickHouse source does.
+    aggregator.add_view_definition(
+        view_urn=mv_a,
+        view_definition="CREATE MATERIALIZED VIEW db.mv_a TO db.target AS SELECT FROM (((",
+    )
+    list(aggregator.gen_metadata())
+
+    assert aggregator.report.num_views_failed == 3
+    assert set(aggregator.report.views_parse_failures) == {
+        mv_a,
+        json.dumps([target, mv_a]),
+        json.dumps([target, mv_b]),
+    }
+
+
+def test_definitions_with_defining_urn_keep_column_lineage_of_each() -> None:
+    aggregator = _clickhouse_aggregator()
+    for n in ("src_a", "src_b", "target"):
+        aggregator._schema_resolver.add_raw_schema_info(_ch_urn(n), {"id": "Int32"})
+    for mv, src in (("mv_a", "src_a"), ("mv_b", "src_b")):
+        aggregator.add_view_definition(
+            _ch_urn("target"),
+            f"CREATE MATERIALIZED VIEW db.{mv} TO db.target AS SELECT id FROM db.{src}",
+            defining_urn=_ch_urn(mv),
+        )
+    mcps = list(aggregator.gen_metadata())
+
+    target = _upstream_lineage_aspect(mcps, _ch_urn("target"))
+    assert target is not None and target.fineGrainedLineages
+    assert {
+        SchemaFieldUrn.from_string(u).parent
+        for f in target.fineGrainedLineages
+        for u in f.upstreams or []
+    } == {_ch_urn("src_a"), _ch_urn("src_b")}
+
+
+def test_definitions_with_defining_urn_keep_table_level_fallback_of_each() -> None:
+    aggregator = _clickhouse_aggregator()
+    for mv, src in (("mv_a", "src_a"), ("mv_b", "src_b")):
+        aggregator.add_view_definition(
+            _ch_urn("target"),
+            "SELECT FROM (((",
+            table_level_fallback_upstreams=[_ch_urn(src)],
+            defining_urn=_ch_urn(mv),
+        )
+    mcps = list(aggregator.gen_metadata())
+
+    target = _upstream_lineage_aspect(mcps, _ch_urn("target"))
+    assert target is not None
+    assert {u.dataset for u in target.upstreams} == {_ch_urn("src_a"), _ch_urn("src_b")}
+
+
+def test_view_defining_itself_keeps_the_plain_view_query_id() -> None:
+    aggregator = _clickhouse_aggregator()
+    aggregator.add_view_definition(
+        _ch_urn("view_a"),
+        "CREATE VIEW db.view_a AS SELECT id FROM db.src_a",
+        defining_urn=_ch_urn("view_a"),
+    )
+    mcps = list(aggregator.gen_metadata())
+
+    view = _upstream_lineage_aspect(mcps, _ch_urn("view_a"))
+    assert view is not None
+    assert {u.query for u in view.upstreams} == {
+        "urn:li:query:view_adeb388ab75fec8a51295558ae63cd25c1c2a8b9a3e0097be8984280be61b8ef"
+    }
+
+
 def test_table_level_fallback_excludes_self() -> None:
     """The table-level fallback path drops the view from its own upstreams, so a caller that includes
     the view in the fallback list can't produce a self-loop."""
@@ -2871,6 +2961,78 @@ _DAG_A_LABELS = {"airflow-dag": "dag_a", "airflow-task": "task_a"}
 _DAG_B_LABELS = {"airflow-dag": "dag_b", "airflow-task": "task_b"}
 
 
+@pytest.mark.parametrize(
+    "max_upstream_tables, max_fine_grained_lineages",
+    [(2, 100), (100, 3)],
+    ids=["table_trim", "fine_grained_trim"],
+)
+def test_lineage_trim_is_reported_with_original_counts(
+    monkeypatch: pytest.MonkeyPatch,
+    max_upstream_tables: int,
+    max_fine_grained_lineages: int,
+) -> None:
+    from datahub.sql_parsing import sql_parsing_aggregator as aggregator_module
+
+    monkeypatch.setattr(
+        aggregator_module, "MAX_UPSTREAM_TABLES_COUNT", max_upstream_tables
+    )
+    monkeypatch.setattr(
+        aggregator_module, "MAX_FINEGRAINEDLINEAGE_COUNT", max_fine_grained_lineages
+    )
+
+    aggregator = SqlParsingAggregator(
+        platform="snowflake",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+    downstream = DatasetUrn("snowflake", "dev.public.target").urn()
+    sources = [DatasetUrn("snowflake", f"dev.public.src_{i}").urn() for i in range(5)]
+    for i, source in enumerate(sources):
+        aggregator.add_preparsed_query(
+            PreparsedQuery(
+                query_id=None,
+                query_text=f"INSERT INTO target SELECT col_{i} FROM src_{i}",
+                upstreams=[source],
+                downstream=downstream,
+                column_lineage=[
+                    ColumnLineageInfo(
+                        downstream=DownstreamColumnRef(
+                            table=downstream, column=f"col_{i}"
+                        ),
+                        upstreams=[ColumnRef(table=source, column=f"col_{i}")],
+                    )
+                ],
+                timestamp=_ts(i),
+            )
+        )
+
+    lineage = [
+        mcp.aspect
+        for mcp in aggregator.gen_metadata()
+        if mcp.entityUrn == downstream and isinstance(mcp.aspect, UpstreamLineageClass)
+    ]
+    report = aggregator.report
+    assert len(lineage[0].upstreams) == min(5, max_upstream_tables)
+    assert len(lineage[0].fineGrainedLineages or []) == min(
+        5, max_fine_grained_lineages
+    )
+    assert report.num_table_lineage_trimmed_due_to_large_size == int(
+        max_upstream_tables < 5
+    )
+    assert report.num_column_lineage_trimmed_due_to_large_size == int(
+        max_fine_grained_lineages < 5
+    )
+    assert report.max_upstream_tables_before_trim_completed_walks == 5
+    assert report.max_fine_grained_lineages_before_trim_completed_walks == 5
+    assert report.table_lineage_trimmed_downstreams == (
+        {downstream: 5} if max_upstream_tables < 5 else {}
+    )
+    assert report.column_lineage_trimmed_downstreams == (
+        {downstream: 5} if max_fine_grained_lineages < 5 else {}
+    )
+
+
 @time_machine.travel(FROZEN_TIME, tick=False)
 @pytest.mark.parametrize(
     "observed_labels,expected",
@@ -3061,6 +3223,12 @@ def test_lineage_walk_stops_once_output_caps_are_full(
     assert len(lineage.fineGrainedLineages) == 2
     assert aggregator.report.num_downstreams_with_lineage_walk_stopped_early == 1
     assert aggregator.report.lineage_walk_stopped_early_downstreams == {downstream: 6}
+    # The last four queries were never read, so the counts are only minimums. They
+    # stay out of the completed-walk maxima and trimmed dicts.
+    assert aggregator.report.max_upstream_tables_before_trim_completed_walks == 0
+    assert aggregator.report.max_fine_grained_lineages_before_trim_completed_walks == 0
+    assert aggregator.report.table_lineage_trimmed_downstreams == {}
+    assert aggregator.report.column_lineage_trimmed_downstreams == {}
 
 
 @pytest.mark.parametrize(
@@ -3143,3 +3311,59 @@ def test_lineage_walk_stop_keeps_highest_precedence_column_lineage(
         aggregator.report.num_downstreams_with_lineage_walk_stopped_early
         == stopped_early
     )
+
+
+def test_parse_failures_do_not_quote_sql() -> None:
+    aggregator = SqlParsingAggregator(
+        platform="redshift",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+    unparseable = "select a from t where email = 'jane.doe@example.com' and ((("
+    view_urn = DatasetUrn("redshift", "dev.public.broken_view")
+
+    aggregator.add_observed_query(
+        ObservedQuery(
+            query=unparseable,
+            default_db="dev",
+            default_schema="public",
+            query_hash="query_123",
+            source_query_id="job_1",
+        )
+    )
+    aggregator.add_view_definition(
+        view_urn=view_urn,
+        view_definition=unparseable,
+        default_db="dev",
+        default_schema="public",
+    )
+    list(aggregator.gen_metadata())
+
+    report = aggregator.report
+    shape = "select <name1> from <name2> where <name3> = ? and ( ( ("
+    assert list(report.observed_query_parse_failures) == [
+        f"ParseError on query query_123, source id job_1: {shape}"
+    ]
+    assert report.views_parse_failures[view_urn.urn()] == f"ParseError: {shape}"
+    assert "jane.doe@example.com" not in str(report.as_obj())
+
+
+def test_parse_failure_without_query_hash_has_no_query_id() -> None:
+    aggregator = SqlParsingAggregator(
+        platform="redshift",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+
+    # A hash of the raw text would raise on this lone surrogate.
+    aggregator.add_observed_query(
+        ObservedQuery(
+            query="select 'a\ud800' from (((", default_db="dev", default_schema="public"
+        )
+    )
+
+    assert list(aggregator.report.observed_query_parse_failures) == [
+        "ParseError: select ? from ( ( ("
+    ]
