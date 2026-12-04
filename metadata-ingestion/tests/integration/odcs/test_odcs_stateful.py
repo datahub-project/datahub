@@ -75,6 +75,14 @@ _SCHEMA_SHIPMENTS = """\
 """
 
 
+_RETENTION_CONFIG = {
+    "retention_glossary_terms": [
+        {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
+    ]
+}
+_RETENTION_SLA = "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n"
+
+
 def _pipeline_config(
     contract_dir: pathlib.Path,
     output_path: pathlib.Path,
@@ -258,13 +266,8 @@ def test_retired_contract_loses_its_retention_term(
     tmp_path: pathlib.Path,
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
-    retention = "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n"
-    config = {
-        "retention_glossary_terms": [
-            {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
-        ]
-    }
-    active = _contract_body(_SCHEMA_ORDERS) + retention
+    config = _RETENTION_CONFIG
+    active = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
     out1, out2 = _two_runs(
         tmp_path,
         mock_datahub_graph,
@@ -312,13 +315,8 @@ def test_terms_are_kept_when_a_run_skips_a_file(
     tmp_path: pathlib.Path,
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
-    retention = "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n"
-    config = {
-        "retention_glossary_terms": [
-            {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
-        ]
-    }
-    active = _contract_body(_SCHEMA_ORDERS) + retention
+    config = _RETENTION_CONFIG
+    active = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
     contract_dir = tmp_path / "contracts"
     contract_dir.mkdir()
     with patch(
@@ -349,14 +347,6 @@ def test_terms_are_kept_when_a_run_skips_a_file(
         logical_urn: ["urn:li:glossaryTerm:Retention.1Year"]
     }
     assert _term_patches(tmp_path / "run2.json") == {}
-
-
-_RETENTION_CONFIG = {
-    "retention_glossary_terms": [
-        {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
-    ]
-}
-_RETENTION_SLA = "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n"
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
@@ -423,3 +413,32 @@ def test_terms_are_kept_when_the_run_keeps_no_new_state(
         run_and_get_pipeline(config2)
 
     assert _term_patches(tmp_path / "run2.json") == {}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_unbinding_a_table_removes_its_terms(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    """A table no longer bound loses the terms the contract gave it, and the
+    logical dataset it falls back to gets them instead."""
+    body = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
+    bound = {
+        **_RETENTION_CONFIG,
+        "data_contract_urn": "id",
+        "bind_to_physical_dataset": True,
+    }
+    unbound = {**_RETENTION_CONFIG, "data_contract_urn": "id"}
+    out1, out2 = _two_runs(
+        tmp_path, mock_datahub_graph, [(body, bound), (body, unbound)]
+    )
+
+    physical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.orders,PROD)"
+    )
+    logical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
+    )
+    term = "urn:li:glossaryTerm:Retention.1Year"
+    assert _term_patches(out1) == {physical_urn: [term]}
+    assert _term_patches(out2) == {logical_urn: [term], physical_urn: []}

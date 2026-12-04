@@ -330,19 +330,19 @@ class _PhysicalColumns:
     """Finds a physical table's column for an ODCS physical column path."""
 
     def __init__(self, field_paths: List[str]) -> None:
-        self._exact: Dict[str, str] = {}
+        self._exact: Dict[str, List[str]] = {}
         self._folded: Dict[str, List[str]] = {}
         for field_path in field_paths:
             simple = get_simple_field_path_from_v2_field_path(field_path)
-            self._exact.setdefault(simple, field_path)
+            self._exact.setdefault(simple, []).append(field_path)
             self._folded.setdefault(simple.casefold(), []).append(field_path)
 
     def match(self, path: str) -> Optional[str]:
-        """The exact column, else the only one matching ignoring case. Two
-        columns that differ only by case are ambiguous, so neither is used."""
-        if path in self._exact:
-            return self._exact[path]
-        candidates = self._folded.get(path.casefold(), [])
+        """The one column with this path, else the one matching it ignoring
+        case. Several fields with one path (such as key and value fields), or
+        columns that differ only by case, are ambiguous, so none is used."""
+        exact = self._exact.get(path, [])
+        candidates = exact or self._folded.get(path.casefold(), [])
         return candidates[0] if len(candidates) == 1 else None
 
 
