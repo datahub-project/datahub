@@ -112,7 +112,7 @@ The `dataContractStatus` aspect tracks the current state of the contract. A cont
 
 - **ACTIVE**: The contract is active and enforced. Violations should trigger alerts or block data pipelines.
 - **PENDING**: The contract is pending implementation. It may be used for visibility or planning purposes but is not yet enforced.
-- **DEPRECATED**: The contract is still in force, but due to be retired, usually because a replacement exists. When a dataset has several contracts, DataHub shows the active one first, then a deprecated one, then a pending one.
+- **DEPRECATED**: The contract is still in force, but due to be retired, usually because a replacement exists. When a dataset has several contracts, DataHub shows and edits one, picked in this order: `ACTIVE`, then `DEPRECATED`, then `PENDING`. Soft-deleted contracts are ignored.
 
 The contract status can also include custom properties for additional metadata about the contract's state.
 

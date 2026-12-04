@@ -89,7 +89,7 @@
     "contractCategory.schema": "結構描述",
     "contractColumn.assertion": "斷言",
     "contractMessage.allPassing": "所有契約斷言均已通過",
-    "contractMessage.deprecated": "在停用之前仍然有效。{{status}}",
+    "contractMessage.deprecated": "在除役之前仍然有效。{{status}}",
     "contractMessage.erroring": "部分契約斷言完成時發生錯誤",
     "contractMessage.failing": "部分契約斷言未通過",
     "contractMessage.noAssertionsDefault": "尚未執行任何契約斷言",

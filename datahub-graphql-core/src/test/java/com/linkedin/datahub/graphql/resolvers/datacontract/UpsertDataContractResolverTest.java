@@ -1,7 +1,7 @@
 package com.linkedin.datahub.graphql.resolvers.datacontract;
 
 import static com.linkedin.datahub.graphql.TestUtils.*;
-import static com.linkedin.datahub.graphql.resolvers.datacontract.EntityDataContractResolver.*;
+import static com.linkedin.datahub.graphql.resolvers.datacontract.DataContractUtils.*;
 import static com.linkedin.metadata.utils.SystemMetadataUtils.createDefaultSystemMetadata;
 import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.*;
@@ -253,6 +253,78 @@ public class UpsertDataContractResolverTest {
   }
 
   @Test
+  public void testUpdateTargetsTheContractTheEntityIsShownWith() throws Exception {
+    final Urn pendingContractUrn = UrnUtils.getUrn("urn:li:dataContract:pending");
+    final DataContractProperties props = new DataContractProperties().setEntity(TEST_DATASET_URN);
+    final EntityClient mockClient = Mockito.mock(EntityClient.class);
+    final GraphClient mockGraphClient = Mockito.mock(GraphClient.class);
+    initMockEntityClient(mockClient, TEST_CONTRACT_URN, props);
+    Mockito.when(
+            mockGraphClient.getRelatedEntities(
+                Mockito.eq(TEST_DATASET_URN.toString()),
+                Mockito.eq(ImmutableSet.of(CONTRACT_FOR_RELATIONSHIP)),
+                Mockito.eq(RelationshipDirection.INCOMING),
+                Mockito.eq(0),
+                Mockito.eq(CONTRACT_PAGE_SIZE),
+                Mockito.anyString()))
+        .thenReturn(
+            new EntityRelationships()
+                .setTotal(2)
+                .setCount(2)
+                .setStart(0)
+                .setRelationships(
+                    new EntityRelationshipArray(
+                        ImmutableList.of(
+                            contractEdge(pendingContractUrn), contractEdge(TEST_CONTRACT_URN)))));
+    Mockito.when(
+            mockClient.batchGetV2(
+                any(OperationContext.class),
+                Mockito.eq(Constants.DATA_CONTRACT_ENTITY_NAME),
+                Mockito.eq(ImmutableSet.of(pendingContractUrn, TEST_CONTRACT_URN)),
+                Mockito.eq(null)))
+        .thenReturn(
+            ImmutableMap.of(
+                pendingContractUrn,
+                contractWithState(
+                    pendingContractUrn, com.linkedin.datacontract.DataContractState.PENDING),
+                TEST_CONTRACT_URN,
+                contractWithState(
+                    TEST_CONTRACT_URN, com.linkedin.datacontract.DataContractState.ACTIVE)));
+    final DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    final QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_VALID_UPDATE_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    new UpsertDataContractResolver(mockClient, mockGraphClient).get(mockEnv).get();
+
+    Mockito.verify(mockClient)
+        .batchIngestProposals(
+            any(OperationContext.class), proposalCaptor.capture(), Mockito.eq(false));
+    Assert.assertTrue(
+        proposalCaptor.getValue().stream()
+            .allMatch(proposal -> TEST_CONTRACT_URN.equals(proposal.getEntityUrn())));
+  }
+
+  private static EntityRelationship contractEdge(final Urn contractUrn) {
+    return new EntityRelationship()
+        .setEntity(contractUrn)
+        .setType(CONTRACT_FOR_RELATIONSHIP)
+        .setCreated(new AuditStamp().setActor(TEST_ACTOR_URN).setTime(0L));
+  }
+
+  private static EntityResponse contractWithState(
+      final Urn contractUrn, final com.linkedin.datacontract.DataContractState state) {
+    return new EntityResponse()
+        .setUrn(contractUrn)
+        .setAspects(
+            new EnvelopedAspectMap(
+                ImmutableMap.of(
+                    Constants.DATA_CONTRACT_STATUS_ASPECT_NAME,
+                    new EnvelopedAspect()
+                        .setValue(new Aspect(new DataContractStatus().setState(state).data())))));
+  }
+
+  @Test
   public void testGetFailureEntityDoesNotExist() throws Exception {
     // Update resolver
     EntityClient mockClient = Mockito.mock(EntityClient.class);
@@ -349,7 +421,7 @@ public class UpsertDataContractResolverTest {
                   Mockito.eq(ImmutableSet.of(CONTRACT_FOR_RELATIONSHIP)),
                   Mockito.eq(RelationshipDirection.INCOMING),
                   Mockito.eq(0),
-                  Mockito.eq(1),
+                  Mockito.eq(CONTRACT_PAGE_SIZE),
                   Mockito.anyString()))
           .thenReturn(
               new EntityRelationships()
@@ -371,7 +443,7 @@ public class UpsertDataContractResolverTest {
                   Mockito.eq(ImmutableSet.of(CONTRACT_FOR_RELATIONSHIP)),
                   Mockito.eq(RelationshipDirection.INCOMING),
                   Mockito.eq(0),
-                  Mockito.eq(1),
+                  Mockito.eq(CONTRACT_PAGE_SIZE),
                   Mockito.anyString()))
           .thenReturn(
               new EntityRelationships()
@@ -388,6 +460,18 @@ public class UpsertDataContractResolverTest {
     if (existingContractUrn != null) {
       Mockito.when(client.exists(any(OperationContext.class), Mockito.eq(existingContractUrn)))
           .thenReturn(true);
+      Mockito.when(
+              client.batchGetV2(
+                  any(OperationContext.class),
+                  Mockito.eq(Constants.DATA_CONTRACT_ENTITY_NAME),
+                  Mockito.anySet(),
+                  Mockito.eq(null)))
+          .thenReturn(
+              ImmutableMap.of(
+                  existingContractUrn,
+                  new EntityResponse()
+                      .setUrn(existingContractUrn)
+                      .setAspects(new EnvelopedAspectMap(Collections.emptyMap()))));
     }
     Mockito.when(client.exists(any(OperationContext.class), Mockito.eq(TEST_DATASET_URN)))
         .thenReturn(true);

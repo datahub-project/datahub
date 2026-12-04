@@ -106,7 +106,7 @@
     "contractStatus.action.viewDataQuality": "vis datakvalitet-assertioner",
     "contractStatus.action.viewFreshness": "vis ferskhet-assertioner",
     "contractStatus.action.viewSchema": "vis schema-assertioner",
-    "contractStatus.deprecated": "Denne contracten er utfaset",
+    "contractStatus.deprecated": "Denne contracten er utdatert",
     "contractStatus.errorText.dataQuality": "Contract-assertioner for datakvalitet fullføres med feil",
     "contractStatus.errorText.freshness": "Contract-assertioner for ferskhet fullføres med feil",
     "contractStatus.errorText.schema": "Contract-assertioner for schema fullføres med feil",

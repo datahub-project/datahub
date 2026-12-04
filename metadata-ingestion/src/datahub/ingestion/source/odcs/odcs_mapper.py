@@ -2670,8 +2670,9 @@ def odcs_to_data_contract_mcps(
     self-consistent home) and the bound physical dataset (where consumers browse)
     use this: the contract just references the schema, data-quality and
     freshness assertion urns, never duplicating assertion entities. State
-    mirrors ODCS `status` (`active` and `deprecated` -> ACTIVE, otherwise
-    PENDING); the caller emits no contract for a `retired` one. Returns
+    mirrors ODCS `status`: `active` -> ACTIVE, `deprecated` -> DEPRECATED with
+    `deprecated_state` (the server supports it) else ACTIVE, otherwise
+    PENDING. The caller emits no contract for a `retired` one. Returns
     (None, []) when the entry produced no assertions worth pinning a contract to.
     `contract_urn` defaults to the urn keyed on `entity_urn`.
     """
