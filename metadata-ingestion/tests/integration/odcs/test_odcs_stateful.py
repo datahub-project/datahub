@@ -499,12 +499,13 @@ def test_contract_that_drops_its_schema_loses_its_terms(
     assert _term_patches(out2) == {logical_urn: []}
 
 
-def _documentation_ops(output_path: pathlib.Path) -> Dict[str, List[str]]:
-    ops: Dict[str, List[str]] = {}
+def _documentation_ops(output_path: pathlib.Path) -> Dict[str, List[Dict[str, Any]]]:
+    ops: Dict[str, List[Dict[str, Any]]] = {}
     for record in json.loads(output_path.read_text()):
         if record.get("aspectName") == "documentation":
-            for op in record["aspect"]["json"]["patch"]:
-                ops.setdefault(record["entityUrn"], []).append(op["op"])
+            ops.setdefault(record["entityUrn"], []).extend(
+                record["aspect"]["json"]["patch"]
+            )
     return ops
 
 
@@ -527,5 +528,13 @@ def test_unbinding_a_table_removes_the_contract_description(
     physical_urn = (
         "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.orders,PROD)"
     )
-    assert _documentation_ops(out1) == {physical_urn: ["add"]}
-    assert _documentation_ops(out2) == {physical_urn: ["remove"]}
+    contract_key = "urn:li:dataContract:stateful-contract~1orders"
+    [added] = _documentation_ops(out1)[physical_urn]
+    assert added["op"] == "add" and contract_key in added["path"]
+    assert added["value"]["documentation"].startswith("One row per order.")
+    assert (
+        added["value"]["attribution"]["source"]
+        == "urn:li:dataContract:stateful-contract/orders"
+    )
+    [removed] = _documentation_ops(out2)[physical_urn]
+    assert removed["op"] == "remove" and contract_key in removed["path"]

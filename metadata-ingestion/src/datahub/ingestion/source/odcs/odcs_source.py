@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Dict, Generator, Iterable, List, Optional, Set, Type, Union
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import git
 import jsonschema
@@ -189,6 +189,16 @@ _MODEL_FIELDS_CACHE: Dict[type, Set[str]] = {}
 
 def _is_remote_uri(raw: str) -> bool:
     return is_s3_uri(raw) or is_gcs_uri(raw) or is_http_uri(raw)
+
+
+def _locator_url(url: str) -> str:
+    """A URL as stored in a locator: without userinfo, query or fragment, where
+    tokens and presigned signatures live. Non-URL values pass through."""
+    parts = urlsplit(url)
+    if not parts.scheme or not parts.netloc:
+        return url
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
 def _uri_basename(uri: str) -> str:
@@ -1213,7 +1223,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             raw_text,
             source_uri=uri,
             source_file=_uri_basename(uri),
-            locator_file=redact_url_credentials(uri),
+            locator_file=_locator_url(uri),
             from_checkout=False,
         )
 
@@ -1255,9 +1265,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         if contract.version:
             locator["odcs.version"] = contract.version
         if from_checkout and self.config.git_info is not None:
-            locator["odcs.repo"] = redact_url_credentials(
-                str(self.config.git_info.repo)
-            )
+            locator["odcs.repo"] = _locator_url(str(self.config.git_info.repo))
             if self._git_commit:
                 locator["odcs.commit"] = self._git_commit
         return locator

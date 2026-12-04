@@ -46,10 +46,12 @@ and tags stay as its own source ingested them, and the declared schema lives in 
 assertion and `rawContract`. Two additions are attributed to the contract, so each run
 replaces only what the contract gave and other sources' entries stay:
 
-- the contract's description (table description, grain and contract description) as an
-  entry in the table's `documentation`, removed when the contract has none, the table is
-  unbound, or the contract is retired or deleted (with stateful ingestion);
+- the contract's description (table description, grain, contract description and context) as
+  an entry in the table's `documentation`. It is removed when the contract has none, and, with
+  stateful ingestion, when the table is unbound or the contract is retired or deleted;
 - glossary terms (see [Glossary terms](#glossary-terms)).
+
+The rest of this mapping:
 
 - Entries that are unbound, or whose table isn't in DataHub, keep the logical mapping. The
   table is only checked with a DataHub connection and `verify_physical_urns_exist` on; without
@@ -131,12 +133,12 @@ only reported, never written onto the table. The status itself is kept in `odcs.
 Everything a contract emits carries its location in its system metadata properties, and its
 glossary-term attributions carry the same details:
 
-| Property       | Value                                                                                                                             |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `odcs.file`    | The file, relative to the git repository or to the configured `path` it was found under, or the URL with any credentials redacted |
-| `odcs.version` | The contract's `version`, when set                                                                                                |
-| `odcs.repo`    | The `git_info` repository with any credentials redacted, for files read from the git checkout                                     |
-| `odcs.commit`  | The checked-out commit, for files read from the git checkout, when it can be read                                                 |
+| Property       | Value                                                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `odcs.file`    | The file, relative to the git repository or to the configured `path` it was found under, or the URL without credentials, query or fragment |
+| `odcs.version` | The contract's `version`, when set                                                                                                         |
+| `odcs.repo`    | The `git_info` repository without credentials, for files read from the git checkout                                                        |
+| `odcs.commit`  | The checked-out commit, for files read from the git checkout, when it can be read                                                          |
 
 The soft-delete of a retired contract carries that contract's location. Changes made at the end
 of a run on behalf of several contracts, or of contracts no longer read, do not: data product

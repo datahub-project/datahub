@@ -25,6 +25,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
 )
 from datahub.ingestion.source.odcs.odcs_models import ODCSSchemaObject
 from datahub.ingestion.source.odcs.odcs_source import ODCSSource
+from datahub.ingestion.source.odcs.odcs_term_state import ODCSTermCheckpointState
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     auto_stale_entity_removal,
 )
@@ -4285,7 +4286,7 @@ def test_git_contracts_record_repo_file_and_commit(tmp_path: pathlib.Path) -> No
     assert _locators(workunits)[0] == {
         "odcs.file": "contracts/c.odcs.yaml",
         "odcs.version": "1.0.0",
-        "odcs.repo": "https://<redacted>@github.com/acme/contracts",
+        "odcs.repo": "https://github.com/acme/contracts",
         "odcs.commit": commit,
     }
 
@@ -4361,10 +4362,22 @@ def test_bound_rule_key_ignores_annotations_and_equivalent_spellings(
     respelled = _bound_assertion_urns(
         tmp_path / "c",
         "          - rule: nullValues\n            type: Library\n"
-        "            unit: Rows\n            mustBe: 0\n",
+        "            unit: Percent\n            method: sql\n            mustBe: 0.0\n",
     )
 
     assert plain and plain == annotated == respelled
+
+
+def test_bound_rule_key_keeps_a_unit_that_changes_the_check(
+    tmp_path: pathlib.Path,
+) -> None:
+    rule = "          - metric: nullValues\n            mustBeLessThan: 5\n"
+    rows = _bound_assertion_urns(tmp_path / "a", rule)
+    percent = _bound_assertion_urns(
+        tmp_path / "b", rule + "            unit: percent\n"
+    )
+
+    assert rows and percent and rows != percent
 
 
 def test_bound_text_rules_without_id_are_keyed_on_their_text(
@@ -4484,3 +4497,33 @@ def test_bound_table_without_a_description_clears_the_contracts_entry(
 
     assert op["op"] == "remove"
     assert "urn:li:dataContract:test-contract-1~1t" in op["path"]
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        (
+            "https://ghp_token@github.com/acme/contracts",
+            "https://github.com/acme/contracts",
+        ),
+        (
+            "https://bucket.s3.amazonaws.com/c.odcs.yaml?X-Amz-Signature=abc#top",
+            "https://bucket.s3.amazonaws.com/c.odcs.yaml",
+        ),
+        ("acme/contracts", "acme/contracts"),
+    ],
+)
+def test_locator_urls_drop_userinfo_query_and_fragment(url: str, expected: str) -> None:
+    assert odcs_source._locator_url(url) == expected
+
+
+def test_checkpoint_from_before_descriptions_reads_as_term_targets() -> None:
+    state = ODCSTermCheckpointState.model_validate(
+        {
+            "targets": [
+                {"entity_urn": _PHYSICAL_URN, "attribution": "urn:li:dataContract:c"}
+            ]
+        }
+    )
+
+    assert [target.aspect for target in state.targets] == ["glossaryTerms"]
