@@ -102,8 +102,8 @@ DataHub has no deprecated contract state, so ODCS `status` maps like this:
 | `retired`                  | Not emitted    | Deprecated      | The contract an earlier run emitted is soft-deleted (with a DataHub connection, or by stale removal). A dataset-keyed contract on a physical table may be hand-written, so it's only reported. |
 | `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                |
 
-When a contract is no longer `deprecated` or `retired`, the deprecation ODCS set is cleared,
-except while it is `draft` or `proposed`, which are not in force yet. Clearing needs a DataHub
+Once a contract is `active` again, the deprecation ODCS set is cleared; a `draft`, unknown or
+missing status keeps it. Clearing needs a DataHub
 connection, and its absence is reported. A deprecation set by hand in DataHub stays. A
 one-server contract bound to its table has no logical dataset to deprecate, so its status is
 only reported, never written onto the table. The status itself is kept in `odcs.status`.
@@ -194,7 +194,8 @@ whether or not a physical table resolves.
   `customProperties`, a `dataPlatformInstance` for `odcs`, and an `externalUrl` from the
   rule's `authoritativeDefinitions`.
 - Assertion urns come from the contract id, the rule's `id` and the target dataset, so
-  renaming or reordering rules keeps them.
+  renaming or reordering rules keeps them. A rule without an `id` is keyed on its name and
+  position instead, so renaming or reordering it gives it a new urn.
 - Uniqueness is only checked through a rule (`metric: duplicateValues` with `mustBe: 0`);
   property `unique: true` isn't mapped.
 
@@ -362,7 +363,8 @@ The value resolves in this order:
    finds a domain created in the UI with a generated id. A name shared by several domains (such
    as same-named sub-domains) is ambiguous and skipped with a warning.
 
-When nothing matches, ODCS creates `urn:li:domain:<value>`, named after the id, with a
+When nothing matches, ODCS creates `urn:li:domain:<value>` (a full Domain urn keeps its own
+id), named after the id, with a
 description saying the ODCS connector created it (`report.domains_created`). That needs a
 DataHub connection that confirmed the domain is absent, and a value that forms a valid id;
 values with commas or parentheses must match by name. Values differing only in case reuse a
@@ -453,9 +455,9 @@ Glossary terms are removed separately, see [Glossary terms](#glossary-terms).
 - **`deprecated` keys.** Deleting a property's `deprecated` key doesn't undo an earlier run;
   set `deprecated: false`. On a schema object, deleting the key clears the deprecation ODCS set,
   with a DataHub connection.
-- **Synonyms.** The contract replaces a field's synonyms. Only `synonyms: []` clears them;
-  deleting the key, or a list with no usable entry, keeps earlier ones. With a DataHub
-  connection the field's other AI context (instructions, examples) is kept, and the field is
+- **Synonyms.** The contract replaces a field's synonyms. Deleting the key keeps earlier ones;
+  any `synonyms` list, including `[]` or one whose entries are all skipped, replaces them when
+  the field's AI context can be read. With a DataHub connection the field's other AI context (instructions, examples) is kept, and the field is
   skipped with a warning if it can't be read. Without one, the AI context aspect is written
   whole (reported once), and an empty list writes nothing, so clearing synonyms needs a
   connection.

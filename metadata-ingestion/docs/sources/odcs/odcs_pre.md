@@ -23,7 +23,8 @@ pip install 'acryl-datahub[odcs]'
 
 #### Supported contracts
 
-- `apiVersion` 3.0.x (validated against the v3.0.2 JSON Schema), 3.1.0 and 3.2.0. Anything
+- `apiVersion` 3.0.0, 3.0.1 and 3.0.2 (validated against the v3.0.2 JSON Schema), 3.1.0 and
+  3.2.0. Anything
   else, including v2.x, is skipped with a warning. `odcs_versions` sets the accepted list.
 - One file can describe several tables: each `schema[]` entry becomes its own dataset.
   Contract-level owners, top-level tags and the contract description apply to each of them.
@@ -49,11 +50,11 @@ reported as a warning. Directories are scanned for `file_extensions` (`.yaml`, `
 
 #### File safety
 
-| Setting                | Default | Effect                                                                                                                                           |
-| ---------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `max_input_file_bytes` | 5 MB    | Larger files are skipped with a warning before parsing.                                                                                          |
-| `follow_symlinks`      | `false` | Symlinks are not followed, since that can expose files outside the root in a shared directory. When on, targets must still stay inside the root. |
-| `strict_validation`    | `false` | Files failing JSON Schema validation are ingested with warnings. Set `true` to skip them; recommended for untrusted input.                       |
+| Setting                | Default | Effect                                                                                                                                                                                                                             |
+| ---------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_input_file_bytes` | 5 MB    | Larger files are skipped with a warning before parsing.                                                                                                                                                                            |
+| `follow_symlinks`      | `false` | Symlinks are not followed, since that can expose files outside the root in a shared directory. When on, symlinks found in a directory or glob must point inside it; a symlink named directly in `path` is read wherever it points. |
+| `strict_validation`    | `false` | Files failing JSON Schema validation are ingested with warnings. Set `true` to skip them; recommended for untrusted input.                                                                                                         |
 
 #### Ingest physical tables first
 
