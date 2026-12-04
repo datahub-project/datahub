@@ -1200,8 +1200,10 @@ def test_failed_table_lookup_keeps_the_logical_dataset(tmp_path: pathlib.Path) -
     )
     workunits = list(src.get_workunits_internal())
 
+    # The assertions stay on the table, so their urns don't change with the
+    # lookup, and the logical dataset is kept as well.
     assert _aspects_of(workunits, DatasetPropertiesClass)
-    assert src.report.physical_first_bindings == 0
+    assert _assertion_entities(workunits) == {_PHYSICAL_URN}
 
 
 def test_link_written_this_run_is_not_cleared(tmp_path: pathlib.Path) -> None:
@@ -1233,6 +1235,26 @@ def test_link_written_this_run_is_not_cleared(tmp_path: pathlib.Path) -> None:
         "urn:li:dataset:(urn:li:dataPlatform:odcs,other-contract.t,PROD)"
     ]
     assert all(link.parent is not None for link in links)
+
+
+def test_physically_bound_assertions_use_physical_column_names(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "      - name: id\n",
+        "      - name: customerId\n        physicalName: CUSTOMER_ID\n",
+    ).replace("type: postgres", "type: snowflake\n    account: acme")
+    src = _physical_first_source(tmp_path, body)
+    workunits = list(src.get_workunits_internal())
+
+    paths = set()
+    for info in _aspects_of(workunits, AssertionInfoClass):
+        if info.fieldAssertion is not None:
+            sub = info.fieldAssertion
+            paths.add((sub.fieldValuesAssertion or sub.fieldMetricAssertion).field.path)
+        if info.schemaAssertion is not None:
+            paths.update(f.fieldPath for f in info.schemaAssertion.schema.fields)
+    assert paths == {"customer_id"}
 
 
 def test_two_contracts_bound_to_one_table_are_reported(tmp_path: pathlib.Path) -> None:
