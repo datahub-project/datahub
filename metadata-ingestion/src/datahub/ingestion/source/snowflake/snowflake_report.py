@@ -4,6 +4,9 @@ from typing import TYPE_CHECKING, Dict, List, MutableSet, Optional
 
 from datahub.ingestion.api.report import Report
 from datahub.ingestion.glossary.classification_mixin import ClassificationReportMixin
+from datahub.ingestion.source.common.semantic_model_gate import (
+    SemanticModelEmissionReport,
+)
 from datahub.ingestion.source.snowflake.constants import SnowflakeEdition
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.state.stateful_ingestion_base import (
@@ -98,6 +101,7 @@ class SnowflakeV2Report(
     SnowflakeUsageReport,
     StatefulIngestionReport,
     ClassificationReportMixin,
+    SemanticModelEmissionReport,
 ):
     account_locator: Optional[str] = None
     region: Optional[str] = None
@@ -185,11 +189,6 @@ class SnowflakeV2Report(
 
     edition: Optional[SnowflakeEdition] = None
 
-    # Server-aware resolution of semantic_views.emit_semantic_model_entities.
-    semantic_model_emission_effective: Optional[bool] = None
-    semantic_model_emission_reason: Optional[str] = None
-    semantic_model_emission_is_saas: Optional[bool] = None
-    semantic_model_emission_metrics_enabled: Optional[bool] = None
     # Whether the server can accept semanticModel/metric in structured-property
     # entityTypes (managed server: version only; OSS: recipe). Gates the tag extractor's
     # entityTypes list independently of the emit decision, so it never flaps.

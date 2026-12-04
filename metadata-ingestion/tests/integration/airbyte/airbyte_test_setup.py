@@ -1,6 +1,7 @@
 """Helpers for spinning up Airbyte locally via abctl, seeding sources/destinations,
 and rewriting auto-generated IDs to static values so golden files stay stable."""
 
+import io
 import json
 import os
 import platform
@@ -96,6 +97,23 @@ ABCTL_INSTALL_BUDGET_SECONDS = 1200
 ABCTL_FIRST_INSTALL_TIMEOUT_SECONDS = 750
 ABCTL_MIN_RETRY_SECONDS = 300
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# abctl installs the ingress-nginx chart after Airbyte, fetching it from a GitHub
+# release download that intermittently fails on CI runners (HTTP 618, "jwt:expired").
+# The Helm library inside abctl (v3.16) loads a chart from a local path when the
+# chart name, "nginx/ingress-nginx", exists relative to abctl's working directory,
+# so the test downloads it there first, with retries, and abctl never fetches it.
+# 4.15.1 is the version abctl resolves today; the ingress-nginx project is retired.
+NGINX_CHART_VERSION = "4.15.1"
+NGINX_CHART_URL = (
+    "https://github.com/kubernetes/ingress-nginx/releases/download/"
+    f"helm-chart-{NGINX_CHART_VERSION}/ingress-nginx-{NGINX_CHART_VERSION}.tgz"
+)
+NGINX_CHART_DOWNLOAD_ATTEMPTS = 3
+
+# abctl's spinner redraws its current step many times a second, e.g.
+# "▄  Installing 'airbyte/airbyte' ... (6m2s)". Reduced to the step text, each
+# step is kept once and the real error lines further down are not pushed out.
+_SPINNER_FRAME = re.compile(r"^[▀▄]\s+(.*?)(?:\s+\(\d+[hms\d]*\))?$")
 
 AIRBYTE_API_URL: str = f"http://{AIRBYTE_API_HOST}:{AIRBYTE_API_PORT}/api/v1"
 
@@ -968,7 +986,7 @@ def install_abctl(test_resources_dir: Path) -> Path:
 
 
 def _output_tail(*outputs: object, max_lines: int = 40) -> str:
-    """Last distinct lines of abctl output, without its spinner redraws."""
+    """Last distinct lines of abctl output, with spinner redraws reduced to one line per step."""
     # On a timeout subprocess hands back raw bytes even with text=True.
     text = "\n".join(
         o.decode(errors="replace") if isinstance(o, bytes) else o
@@ -978,6 +996,9 @@ def _output_tail(*outputs: object, max_lines: int = 40) -> str:
     lines: List[str] = []
     for line in re.split(r"[\r\n]+", _ANSI_ESCAPE.sub("", text)):
         line = line.strip()
+        frame = _SPINNER_FRAME.match(line)
+        if frame:
+            line = frame.group(1)
         if line and (not lines or lines[-1] != line):
             lines.append(line)
     return "\n".join(lines[-max_lines:])
@@ -1008,6 +1029,27 @@ def _print_install_diagnostics(output: str) -> None:
     )
 
 
+def _prefetch_nginx_chart(test_resources_dir: Path) -> None:
+    """Put the ingress-nginx chart where abctl's Helm finds it locally (see
+    NGINX_CHART_URL). If every download fails, abctl fetches it as before."""
+    chart_path = test_resources_dir / "nginx" / "ingress-nginx"
+    if chart_path.exists():
+        return
+    chart_path.parent.mkdir(exist_ok=True)
+    for attempt in range(1, NGINX_CHART_DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(NGINX_CHART_URL, timeout=60) as response:
+                data = response.read()
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz"):
+                pass
+            chart_path.write_bytes(data)
+            return
+        except (OSError, tarfile.TarError) as e:
+            print(f"ingress-nginx chart download attempt {attempt} failed: {e}")
+            time.sleep(5 * attempt)
+    print("Could not download the ingress-nginx chart; abctl will fetch it")
+
+
 def install_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
     install_cmd = [
         str(abctl_path),
@@ -1020,6 +1062,7 @@ def install_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
         "--no-browser",
         "--insecure-cookies",
     ]
+    _prefetch_nginx_chart(test_resources_dir)
     deadline = time.monotonic() + ABCTL_INSTALL_BUDGET_SECONDS
     timeout = ABCTL_FIRST_INSTALL_TIMEOUT_SECONDS
     for attempt in (1, 2):
@@ -1053,6 +1096,52 @@ def install_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
     raise RuntimeError("abctl install did not succeed")
 
 
+def _remove_persisted_data() -> None:
+    """Remove abctl's persisted data, which `abctl local uninstall --persisted`
+    cannot do on CI: the Postgres container owns pgdata, so the runner user gets
+    "permission denied" and the data stays. Every later `abctl local install` then
+    fails reading pgdata/PG_VERSION, so a retry after a failed install can never
+    succeed. Delete it from a root container instead, using the kind node image
+    the failed install already pulled. Without that image no cluster ever ran,
+    so there is no container-owned data to remove."""
+    data_dir = Path.home() / ".airbyte" / "abctl" / "data"
+    if not data_dir.exists():
+        return
+    try:
+        # By ID: kind pulls its node image by digest, which leaves no usable tag.
+        images = subprocess.run(
+            ["docker", "images", "kindest/node", "--format", "{{.ID}}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.split()
+        if images:
+            removal = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--entrypoint",
+                    "find",
+                    "-v",
+                    f"{data_dir}:/data",
+                    images[0],
+                    "/data",
+                    "-mindepth",
+                    "1",
+                    "-delete",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if removal.returncode != 0:
+                print(f"Root container could not clear {data_dir}: {removal.stderr}")
+        shutil.rmtree(data_dir)
+    except (subprocess.SubprocessError, OSError) as e:
+        print(f"Could not remove abctl data at {data_dir}: {e}")
+
+
 def cleanup_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
     try:
         cleanup_result = subprocess.run(
@@ -1077,6 +1166,7 @@ def cleanup_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
 
     except (subprocess.TimeoutExpired, Exception):
         pass
+    _remove_persisted_data()
 
 
 def get_airbyte_credentials(abctl_path: Path, test_resources_dir: Path) -> None:
