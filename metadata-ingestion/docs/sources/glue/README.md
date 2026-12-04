@@ -10,15 +10,19 @@ If you also have files in S3 that you'd like to ingest, we recommend you use Glu
 
 ## Concept Mapping
 
-| Source Concept       | DataHub Concept                                           | Notes              |
-| -------------------- | --------------------------------------------------------- | ------------------ |
-| `"glue"`             | [Data Platform](../../metamodel/entities/dataPlatform.md) |                    |
-| Glue Database        | [Container](../../metamodel/entities/container.md)        | Subtype `Database` |
-| Glue Table           | [Dataset](../../metamodel/entities/dataset.md)            | Subtype `Table`    |
-| Glue Job             | [Data Flow](../../metamodel/entities/dataFlow.md)         |                    |
-| Glue Job Transform   | [Data Job](../../metamodel/entities/dataJob.md)           |                    |
-| Glue Job Data source | [Dataset](../../metamodel/entities/dataset.md)            |                    |
-| Glue Job Data sink   | [Dataset](../../metamodel/entities/dataset.md)            |                    |
+| Source Concept                 | DataHub Concept                                           | Notes                                                                                            |
+| ------------------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `"glue"`                       | [Data Platform](../../metamodel/entities/dataPlatform.md) |                                                                                                  |
+| Glue Database                  | [Container](../../metamodel/entities/container.md)        | Subtype `Database`                                                                               |
+| Glue Table                     | [Dataset](../../metamodel/entities/dataset.md)            | Subtype `Table`                                                                                  |
+| Glue View                      | [Dataset](../../metamodel/entities/dataset.md)            | Subtype `View`. Tables with `TableType` `VIRTUAL_VIEW`; lineage is parsed from the view SQL      |
+| Table storage location         | [Dataset](../../metamodel/entities/dataset.md)            | S3 or Iceberg dataset linked to the Glue table by lineage when `emit_storage_lineage` is enabled |
+| Table `Owner`                  | [Corp User](../../metamodel/entities/corpuser.md)         | Ownership (`DATAOWNER`) when `extract_owners` is enabled (default)                               |
+| Lake Formation / S3 object tag | [Tag](../../metamodel/entities/tag.md)                    | Opt-in via `extract_lakeformation_tags` / `use_s3_object_tags`                                   |
+| Glue Job                       | [Data Flow](../../metamodel/entities/dataFlow.md)         |                                                                                                  |
+| Glue Job Transform             | [Data Job](../../metamodel/entities/dataJob.md)           |                                                                                                  |
+| Glue Job Data source           | [Dataset](../../metamodel/entities/dataset.md)            |                                                                                                  |
+| Glue Job Data sink             | [Dataset](../../metamodel/entities/dataset.md)            |                                                                                                  |
 
 ### Compatibility
 

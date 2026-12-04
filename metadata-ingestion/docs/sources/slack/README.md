@@ -6,8 +6,9 @@ The DataHub integration for Slack covers document/workspace entities and hierarc
 
 ## Concept Mapping
 
-| Source Concept                  | DataHub Concept                                       | Notes                                                         |
-| ------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------- |
-| Workspace scope                 | Platform Instance / Container                         | Organizes Slack metadata context.                             |
-| Channel / conversation metadata | Dataset or Document-style entities (module dependent) | Represented based on connector modeling choices.              |
-| Users and memberships           | CorpUser / CorpGroup style metadata                   | Used for ownership and collaboration context where supported. |
+| Slack Concept                | DataHub Entity (Subtype)        | Notes                                                                                                                                                                                         |
+| ---------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workspace (team)             | Platform Instance               | Name, URL and enterprise details are written to the `slack` platform instance keyed by the team ID. No Container is created.                                                                  |
+| Public channel               | Dataset (Slack Channel)         | Only when `ingest_public_channels: true` (off by default). Channels with fewer than `channel_min_members` members are skipped; archived channels, if ingested, are marked deprecated.         |
+| Workspace user               | Platform Resource (`user-info`) | Raw Slack profile stored as a platform resource when `ingest_users: true` (default). Not a CorpUser.                                                                                          |
+| User matching a DataHub user | CorpUser (enrichment only)      | When `enrich_user_metadata: true` (default), existing CorpUsers matched by email get Slack details (title, photo, phone, display name, Slack handle). No CorpUsers or CorpGroups are created. |

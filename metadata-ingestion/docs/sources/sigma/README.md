@@ -6,11 +6,14 @@ The DataHub integration for Sigma covers BI entities such as dashboards, charts,
 
 ## Concept Mapping
 
-| Sigma       | Datahub                                                       | Notes                       |
-| ----------- | ------------------------------------------------------------- | --------------------------- |
-| `Workspace` | [Container](../../metamodel/entities/container.md)            | SubType `"Sigma Workspace"` |
-| `Workbook`  | [Dashboard](../../metamodel/entities/dashboard.md)            | SubType `"Sigma Workbook"`  |
-| `Page`      | [Dashboard](../../metamodel/entities/dashboard.md)            |                             |
-| `Element`   | [Chart](../../metamodel/entities/chart.md)                    |                             |
-| `Dataset`   | [Dataset](../../metamodel/entities/dataset.md)                | SubType `"Sigma Dataset"`   |
-| `User`      | [User (a.k.a CorpUser)](../../metamodel/entities/corpuser.md) | Optionally Extracted        |
+| Sigma                | Datahub                                                       | Notes                                                                                                                                                                     |
+| -------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Workspace`          | [Container](../../metamodel/entities/container.md)            | SubType `"Sigma Workspace"`                                                                                                                                               |
+| `Workbook`           | [Dashboard](../../metamodel/entities/dashboard.md)            | SubType `"Sigma Workbook"`                                                                                                                                                |
+| `Page`               | [Dashboard](../../metamodel/entities/dashboard.md)            |                                                                                                                                                                           |
+| `Element`            | [Chart](../../metamodel/entities/chart.md)                    |                                                                                                                                                                           |
+| `Dataset`            | [Dataset](../../metamodel/entities/dataset.md)                | SubType `"Sigma Dataset"`                                                                                                                                                 |
+| `Data Model`         | [Container](../../metamodel/entities/container.md)            | SubType `"Sigma Data Model"`; nested under its Workspace                                                                                                                  |
+| `Data Model Element` | [Dataset](../../metamodel/entities/dataset.md)                | SubType `"Sigma Data Model Element"`; nested under its Data Model; upstream lineage to warehouse tables, Sigma Datasets or other elements, including column-level lineage |
+| `Badge`              | [Tag](../../metamodel/entities/tag.md)                        | Badge on a Dataset, Data Model or Workbook                                                                                                                                |
+| `User`               | [User (a.k.a CorpUser)](../../metamodel/entities/corpuser.md) | Optionally Extracted                                                                                                                                                      |

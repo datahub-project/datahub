@@ -21,7 +21,7 @@ The DataHub integration for Fabric Data Factory covers pipeline and orchestratio
 Platform (fabric-data-factory)
 └── Workspace (Container)
     └── Data Pipeline (DataFlow)
+        ├── Pipeline Run (DataProcessInstance)
         └── Activity (DataJob)
-            ├── Pipeline Run (DataProcessInstance)
             └── Activity Run (DataProcessInstance)
 ```
