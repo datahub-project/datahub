@@ -95,30 +95,24 @@ _MSSQL_QUALIFIED_NAME_PARTS = 3
 
 
 def _split_mssql_qualified_name(
-    name_parts: List[str], database: str
+    name: str, platform_instance: Optional[str]
 ) -> Optional[Tuple[str, str, str]]:
-    """``(database, schema, table)`` from an mssql dataset name split on dots.
+    """``(database, schema, table)`` from an mssql dataset name.
 
-    URN names join the parts with dots unescaped, so a bracketed table name
-    containing a dot (``[v1.data]``) adds segments. With exactly three
-    segments, or a platform-instance prefix and no dotted table, the last
-    three are the parts. Otherwise the connected database anchors the split
-    (schema follows it, the rest is the table); None when it does not
-    appear, as the parts cannot be told apart."""
-    key = database.strip().lower()
-    for index, part in enumerate(name_parts):
-        if part.lower() == key and index + 2 < len(name_parts):
-            return (
-                part,
-                name_parts[index + 1],
-                ".".join(name_parts[index + 2 :]),
-            )
-    if len(name_parts) <= _MSSQL_QUALIFIED_NAME_PARTS + 1:
-        database_name, schema_name, table_name = name_parts[
-            -_MSSQL_QUALIFIED_NAME_PARTS:
-        ]
-        return database_name, schema_name, table_name
-    return None
+    The name is ``[instance.]database.schema.table`` with the parts joined by
+    unescaped dots, so the platform instance the URN was built with is
+    stripped first; the first two remaining segments are then the database
+    and schema, and the rest is the table, which keeps a bracketed table
+    name containing a dot (``[v1.data]``) whole. None when fewer than three
+    segments remain."""
+    if platform_instance:
+        prefix = f"{platform_instance.lower()}."
+        if name.lower().startswith(prefix):
+            name = name[len(prefix) :]
+    parts = name.split(".")
+    if len(parts) < _MSSQL_QUALIFIED_NAME_PARTS:
+        return None
+    return parts[0], parts[1], ".".join(parts[2:])
 
 
 # First enum entry wins when multiple PowerBI names share a DataHub platform
@@ -1889,9 +1883,7 @@ class MSSqlLineage(TwoStepDataAccessPattern):
                     schema=MSSqlLineage.DEFAULT_SCHEMA,
                 )
             if is_fabric_sql_endpoint_host(server):
-                self._add_fabric_endpoint_references_from_urns(
-                    lineage, server, database
-                )
+                self._add_fabric_endpoint_references_from_urns(lineage, server)
             return lineage
 
         # It is a regular case of MS-SQL
@@ -1937,24 +1929,24 @@ class MSSqlLineage(TwoStepDataAccessPattern):
         )
 
     def _add_fabric_endpoint_references_from_urns(
-        self, lineage: Lineage, server: str, database: str
+        self, lineage: Lineage, server: str
     ) -> None:
         """A native query (``[Query=...]``) over a Fabric endpoint: one
         reference per table the SQL parser resolved, read back from the
         mssql URN as ``[instance.]database.schema.table``."""
+        platform_instance = self.platform_instance_resolver.get_platform_instance(
+            PowerBIPlatformDetail(
+                data_platform_pair=self.get_platform_pair(),
+                data_platform_server=server,
+            )
+        ).platform_instance
         for upstream in lineage.upstreams:
-            name_parts = DatasetUrn.from_string(upstream.urn).name.split(".")
-            if len(name_parts) < _MSSQL_QUALIFIED_NAME_PARTS:
-                self._report_fabric_endpoint_shape_unsupported(
-                    server, f"the query table {upstream.urn} is not database-qualified"
-                )
-                continue
-            parts = _split_mssql_qualified_name(name_parts, database)
+            parts = _split_mssql_qualified_name(
+                DatasetUrn.from_string(upstream.urn).name, platform_instance
+            )
             if parts is None:
                 self._report_fabric_endpoint_shape_unsupported(
-                    server,
-                    f"the query table {upstream.urn} has a dotted name outside "
-                    "the connected database, so its parts are ambiguous",
+                    server, f"the query table {upstream.urn} is not database-qualified"
                 )
                 continue
             database_name, schema_name, table_name = parts

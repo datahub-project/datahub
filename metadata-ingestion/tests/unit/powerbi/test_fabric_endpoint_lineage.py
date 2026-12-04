@@ -425,6 +425,28 @@ def test_native_query_table_with_a_dot_in_its_name_is_swapped() -> None:
     assert _report(mapper).fabric_endpoint_m_shapes_unsupported == 0
 
 
+def test_native_query_with_platform_instance_named_like_the_database() -> None:
+    """The mssql URN is ``instance.database.schema.table``; an instance that
+    shares the database's name must be stripped, not read as the database."""
+    mapper = _mapper(
+        server_to_platform_instance={
+            ENDPOINT_HOST: {"platform_instance": "claims_warehouse"}
+        }
+    )
+    lineage = _lineage(
+        mapper,
+        _workspace([_warehouse()]),
+        _m_query(
+            ENDPOINT_HOST,
+            "Claims_Warehouse",
+            navigation="Source",
+            record=', [Query="SELECT claim_id FROM dbo.claims"]',
+        ),
+    )
+
+    assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
+
+
 def test_non_fabric_sql_server_is_untouched() -> None:
     mapper = _mapper()
     lineage = _lineage(
