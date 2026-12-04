@@ -686,7 +686,8 @@ def test_contract_urn_keeps_id_and_schema_name_apart(tmp_path: pathlib.Path) -> 
 def test_contract_urn_over_the_length_limit_skips_only_the_contract(
     tmp_path: pathlib.Path,
 ) -> None:
-    body = _VALID_CONTRACT_BODY.replace("id: test-contract-1", f"id: {'x' * 600}")
+    # Under 512 characters, but over 512 once its `:` are URL-encoded.
+    body = _VALID_CONTRACT_BODY.replace("id: test-contract-1", f"id: '{'a:' * 150}'")
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
     src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
     workunits = list(src.get_workunits_internal())
@@ -717,6 +718,24 @@ def test_raw_contract_has_url_credentials_redacted(tmp_path: pathlib.Path) -> No
 def test_contract_id_reused_across_files_is_reported(tmp_path: pathlib.Path) -> None:
     _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
     _write(tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(tmp_path, data_contract_urn="id")
+    list(src.get_workunits_internal())
+
+    assert any(
+        w.title == "ODCS contract id used by more than one file"
+        for w in src.report.warnings
+    )
+
+
+def test_contract_ids_that_share_a_urn_are_reported(tmp_path: pathlib.Path) -> None:
+    _write(
+        tmp_path / "a.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: a/b"),
+    )
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: ' a%2Fb'"),
+    )
     src = _make_source(tmp_path, data_contract_urn="id")
     list(src.get_workunits_internal())
 

@@ -1,5 +1,6 @@
 import json
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import (
     Dict,
@@ -2356,10 +2357,21 @@ def odcs_data_contract_id_urn(
     contract gains or loses another entry. A `/` inside the id or schema name
     is encoded, so `a/b` + `c` and `a` + `b/c` stay distinct.
     """
-    parts = [part.strip().replace("/", "%2F") for part in (contract.id, schema_name)]
+    parts = [contract_urn_part(contract.id), contract_urn_part(schema_name)]
     if prefix:
         parts.insert(0, prefix)
     return DataContractUrn("/".join(parts)).urn()
+
+
+def contract_urn_part(value: str) -> str:
+    """An id or schema name as it appears in an id-keyed contract urn."""
+    return value.strip().replace("/", "%2F")
+
+
+def urn_encoded_length(urn: str) -> int:
+    """The urn's length as GMS checks it: URL-encoded, the way Java's
+    URLEncoder does it (UrnValidationUtil)."""
+    return len(urllib.parse.quote_plus(urn, safe="*"))
 
 
 _URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+@")
