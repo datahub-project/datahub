@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Python SDK: `Chart` writes input datasets as `inputEdges` (PR_LINK)
+### Python SDK: `Chart` writes input datasets as `inputEdges` ([#21896](https://github.com/datahub-project/datahub/pull/21896))
 
 **Affected:** code and ingestion sources that build a chart with the Python SDK v2 `Chart` and set its input datasets (`input_datasets=`, `set_input_datasets`, `add_input_dataset`, `remove_input_dataset`), and anything that reads the emitted `chartInfo` aspect directly.
 
