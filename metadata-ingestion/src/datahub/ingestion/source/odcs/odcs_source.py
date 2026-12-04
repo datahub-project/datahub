@@ -445,6 +445,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         # logicalParent is single-valued, so a second contract binding the same
         # physical dataset silently overwrites the first (last-writer-wins).
         self._seen_physical_urns: Dict[str, str] = {}
+        # Physical URNs a logicalParent link was written to this run.
+        self._linked_physical_urns: Set[str] = set()
         # Id-keyed contract urn -> the file and schema entry that emitted it this
         # run, to warn when two entries collapse onto one contract.
         self._seen_contract_urns: Dict[str, str] = {}
@@ -1747,8 +1749,10 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._seen_physical_urns[physical_urn] = f"{contract.id}/{schema_entry.name}"
 
         if not emit_link:
+            # Another contract may link this table in the same run, and its link wins.
             if (
                 self.config.emit_logical_parent
+                and physical_urn not in self._linked_physical_urns
                 and self._existing_logical_parent(physical_urn) == binding.logical_urn
             ):
                 yield MetadataChangeProposalWrapper(
@@ -1789,6 +1793,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             yield odcs_to_logical_parent_mcp(
                 physical_urn, binding.logical_urn
             ).as_workunit(is_primary_source=False)
+            self._linked_physical_urns.add(physical_urn)
             self.report.logical_parents_emitted += 1
 
         return physical_urn

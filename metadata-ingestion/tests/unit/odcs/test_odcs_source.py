@@ -941,6 +941,37 @@ def test_failed_table_lookup_keeps_the_logical_dataset(tmp_path: pathlib.Path) -
     assert src.report.physical_first_bindings == 0
 
 
+def test_link_written_this_run_is_not_cleared(tmp_path: pathlib.Path) -> None:
+    """A one-server entry does not clear a link another contract wrote to the
+    same table earlier in the run."""
+    two_servers = _VALID_CONTRACT_BODY.replace(
+        "id: test-contract-1", "id: other-contract"
+    ).replace(
+        "schema:\n",
+        "  - server: events\n    type: kafka\n    host: kafka.example.internal\nschema:\n",
+        1,
+    )
+    _write(tmp_path / "a.odcs.yaml", two_servers)
+    _write(tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY)
+    own_logical = "urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)"
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
+        LogicalParentClass(parent=EdgeClass(destinationUrn=own_logical))
+        if aspect_cls is LogicalParentClass
+        else None
+    )
+    src = _make_source(
+        tmp_path, graph=graph, data_contract_urn="id", bind_to_physical_dataset=True
+    )
+
+    links = _aspects_of(list(src.get_workunits_internal()), LogicalParentClass)
+    assert [link.parent.destinationUrn for link in links if link.parent] == [
+        "urn:li:dataset:(urn:li:dataPlatform:odcs,other-contract.t,PROD)"
+    ]
+    assert all(link.parent is not None for link in links)
+
+
 def test_two_contracts_bound_to_one_table_are_reported(tmp_path: pathlib.Path) -> None:
     _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
     _write(
