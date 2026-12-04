@@ -315,6 +315,30 @@ def test_calculated_columns_inherit_upstreams_of_the_sql_columns_they_use() -> N
     }
 
 
+@pytest.mark.parametrize(
+    "columns",
+    [
+        [("A", "[B] + [Custom SQL/AMOUNT]"), ("B", "[A] + [Custom SQL/ORDER_ID]")],
+        [
+            ("A", "[B] + [Custom SQL/AMOUNT]"),
+            ("B", "[C]"),
+            ("C", "[A] + [Custom SQL/ORDER_ID]"),
+        ],
+    ],
+    ids=["two_columns", "three_columns"],
+)
+def test_every_column_in_a_reference_cycle_gets_the_upstreams_of_the_whole_cycle(
+    columns: List[Tuple[str, str]],
+) -> None:
+    source = _make_source()
+    element_urn, lineage = _lineage(
+        source,
+        _data_model("SELECT ORDER_ID, AMOUNT FROM MY_DB.MY_SCHEMA.ORDERS", columns),
+    )
+    both = {_col(_ORDERS, "order_id"), _col(_ORDERS, "amount")}
+    assert _edges(element_urn, lineage) == {name: both for name, _ in columns}
+
+
 def test_quoted_mixed_case_alias_matches_its_formula_reference() -> None:
     source = _make_source()
     element_urn, lineage = _lineage(
