@@ -138,3 +138,10 @@ def test_an_empty_unprefixed_key_does_not_hide_its_alias() -> None:
     mapped = _map("id: ''\nx-datahub-id: prefixed-id\n", report)
     assert _declared_id(mapped) == "prefixed-id"
     assert not report.warnings
+
+
+def test_alias_with_the_same_value_is_not_a_conflict() -> None:
+    report = RepositoryDocumentsSourceReport()
+    mapped = _map("id: same\nx-datahub-id: same\n", report)
+    assert _declared_id(mapped) == "same"
+    assert not report.warnings

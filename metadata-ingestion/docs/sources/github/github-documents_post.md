@@ -61,7 +61,7 @@ title: Analytics knowledge
 - [Monthly active users](guides/mau.md)
 ```
 
-An index may define a bundle at the repository root or in a subdirectory, such as `context/index.md`. If bundles nest, the deepest enclosing root determines each concept's identity and version. Only an index that declares `okf_version` starts a nested bundle: inside a bundle, an `index.md` with frontmatter but no `okf_version` is a folder listing of the enclosing bundle. An unversioned index under a dot-folder, such as `.github/index.md`, does not define a bundle. The source checks ancestor indexes from the existing GitHub tree, even when they sit above `path_prefix`. It fetches each needed index once per run.
+An index may define a bundle at the repository root or in a subdirectory, such as `context/index.md`. If bundles nest, the deepest enclosing root determines each concept's identity and version. Only an index that declares `okf_version` starts a nested bundle: inside a bundle, an `index.md` with frontmatter but no `okf_version` is a folder listing of the enclosing bundle. An `index.md` in a dot-folder inside a bundle, such as `.archive/index.md`, never defines a bundle. Outside bundles, one in a dot-folder (such as `.github/index.md`) defines a bundle only if it declares `okf_version`. The source checks ancestor indexes from the existing GitHub tree, even when they sit above `path_prefix`. It fetches each needed index once per run.
 
 For bundles without an `index.md` with frontmatter, declare roots in your ingestion recipe:
 
