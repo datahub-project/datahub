@@ -18,6 +18,9 @@ from typing import (
     Tuple,
 )
 
+from sqlglot.errors import TokenError
+from sqlglot.tokens import TokenType
+
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigurationError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -139,6 +142,7 @@ from datahub.sql_parsing.sqlglot_lineage import (
     create_lineage_sql_parsed_result,
     sqlglot_lineage,
 )
+from datahub.sql_parsing.sqlglot_utils import get_dialect
 from datahub.utilities.urns.dataset_urn import DatasetUrn
 from datahub.utilities.urns.error import InvalidUrnError
 
@@ -584,6 +588,18 @@ class _CustomSqlTarget:
     platform_instance: Optional[str]
     default_db: Optional[str]
     default_schema: Optional[str]
+
+
+def _reads_sigma_element(sql: str, platform: str) -> bool:
+    """Whether the SQL calls sigma_element(), ignoring comments and string literals."""
+    try:
+        tokens = get_dialect(platform).tokenize(sql)
+    except TokenError:
+        return bool(_SIGMA_ELEMENT_CALL.search(sql))
+    return any(
+        token.text.lower() == "sigma_element" and nxt.token_type == TokenType.L_PAREN
+        for token, nxt in zip(tokens, tokens[1:], strict=False)
+    )
 
 
 def _cross_dm_source_url_ids(element: SigmaDataModelElement) -> Set[str]:
@@ -2266,8 +2282,15 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 context=f"urn={element_dataset_urn!r}, error={parsed.debug_info.table_error}",
             )
             return None
-        reads_sigma_element = bool(_SIGMA_ELEMENT_CALL.search(target.definition))
+        reads_sigma_element = _reads_sigma_element(target.definition, target.platform)
         if reads_sigma_element:
+            # T-SQL parses sigma_element('x') as a table named sigma_element.
+            parsed.in_tables = [
+                urn
+                for urn in parsed.in_tables
+                if DatasetUrn.from_string(urn).name.split(".")[-1].lower()
+                != "sigma_element"
+            ]
             self.reporter.info(
                 title="Sigma DM customSQL reads other Sigma elements",
                 message="Lineage from elements referenced with sigma_element() is not emitted.",

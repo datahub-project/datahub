@@ -45,6 +45,13 @@ _CONN = SigmaConnectionRecord(
     datahub_platform="snowflake",
     is_mappable=True,
 )
+_SYNAPSE_CONN = SigmaConnectionRecord(
+    connection_id="conn-synapse",
+    name="Synapse",
+    sigma_type="synapse",
+    datahub_platform="mssql",
+    is_mappable=True,
+)
 _ORDERS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_db.my_schema.orders,PROD)"
 _CUSTOMERS = (
     "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_db.my_schema.customers,PROD)"
@@ -96,7 +103,7 @@ def _make_source(with_graph: bool = True, **config: object) -> SigmaSource:
         patch.object(SigmaSource, "_build_connection_registry") as mock_reg,
     ):
         mock_reg.return_value = SigmaConnectionRegistry(
-            by_id={_CONN.connection_id: _CONN}
+            by_id={c.connection_id: c for c in (_CONN, _SYNAPSE_CONN)}
         )
         return SigmaSource(
             config=SigmaSourceConfig.model_validate(
@@ -112,6 +119,7 @@ def _data_model(
     element_name: str = "Orders",
     extra_elements: Optional[List[SigmaDataModelElement]] = None,
     extra_source_ids: Optional[List[str]] = None,
+    connection_id: str = _CONN.connection_id,
 ) -> SigmaDataModel:
     """One custom SQL element whose columns are (display name, formula) pairs."""
     element = SigmaDataModelElement(
@@ -144,7 +152,7 @@ def _data_model(
             _CSQL_SOURCE: CustomSqlEntry(
                 name=_CSQL_SOURCE,
                 type="customSQL",
-                connectionId=_CONN.connection_id,
+                connectionId=connection_id,
                 definition=sql,
             )
         },
@@ -542,6 +550,46 @@ def test_sql_reading_another_sigma_element_is_reported(call: str) -> None:
     assert any(
         "reads other Sigma elements" in (i.title or "") for i in source.reporter.infos
     )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "-- was: select * from sigma_element('Orders raw')\n"
+        "SELECT ORDER_ID, AMOUNT FROM MY_DB.MY_SCHEMA.ORDERS",
+        "SELECT ORDER_ID, AMOUNT, 'sigma_element(' AS NOTE FROM MY_DB.MY_SCHEMA.ORDERS",
+    ],
+)
+def test_sigma_element_in_a_comment_or_string_is_not_a_source(sql: str) -> None:
+    source = _make_source()
+    element_urn, lineage = _lineage(
+        source,
+        _data_model(
+            sql,
+            [("Order Id", "[Custom SQL/ORDER_ID]"), ("Amount", "[Custom SQL/AMOUNT]")],
+        ),
+    )
+    assert _edges(element_urn, lineage) == {
+        "Order Id": {_col(_ORDERS, "order_id")},
+        "Amount": {_col(_ORDERS, "amount")},
+    }
+    assert not any(
+        "reads other Sigma elements" in (i.title or "") for i in source.reporter.infos
+    )
+
+
+def test_sql_reading_only_sigma_element_on_synapse_gets_no_lineage() -> None:
+    source = _make_source()
+    _, lineage = _lineage(
+        source,
+        _data_model(
+            "SELECT ORDER_ID, AMOUNT FROM sigma_element('Orders raw')",
+            [("Order Id", "[Custom SQL/ORDER_ID]")],
+            connection_id=_SYNAPSE_CONN.connection_id,
+        ),
+    )
+    assert lineage is None
+    assert source.reporter.dm_customsql_upstream_emitted == 0
 
 
 def test_sql_reading_no_warehouse_table_is_counted_as_skipped() -> None:
