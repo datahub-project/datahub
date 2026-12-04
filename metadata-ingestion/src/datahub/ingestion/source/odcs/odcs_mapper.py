@@ -782,6 +782,19 @@ def _walk_properties(
             yield from _walk_properties(prop.properties, path, physical)
 
 
+def physical_column_paths(
+    schema_entry: ODCSSchemaObject, lowercase: bool
+) -> Dict[str, str]:
+    """Logical field path -> the column path on the physical table: physical
+    names, lowercased for platforms whose connectors lowercase them."""
+    logical = [path for path, _ in _walk_properties(schema_entry.properties)]
+    physical = [
+        path.lower() if lowercase else path
+        for path, _ in _walk_properties(schema_entry.properties, physical=True)
+    ]
+    return dict(zip(logical, physical, strict=True))
+
+
 def _map_field_type(prop: ODCSProperty) -> Tuple[SchemaFieldDataTypeClass, bool]:
     """Map an ODCS property's logical/physical type to a SchemaFieldDataType.
 
@@ -2307,6 +2320,7 @@ def odcs_to_assertion_mcps(
     schema_entry: ODCSSchemaObject,
     entity_urn: str,
     bound_table: Optional[str] = None,
+    column_paths: Optional[Mapping[str, str]] = None,
 ) -> Tuple[List[str], List[MetadataChangeProposalWrapper], AssertionRoutingTrace]:
     """Emit Assertion entities for every rule on one schema entry.
 
@@ -2329,7 +2343,7 @@ def odcs_to_assertion_mcps(
             )
         ctx = _RuleContext(
             rule=rule,
-            column=column,
+            column=(column_paths or {}).get(column, column) if column else column,
             scope=scope,
             entity_urn=entity_urn,
             contract_id=contract.id,
@@ -2371,6 +2385,7 @@ def odcs_to_schema_assertion_mcps(
     entity_urn: str,
     compatibility: SchemaAssertionCompatibility,
     classification_terms: Optional[Mapping[str, str]] = None,
+    column_paths: Optional[Mapping[str, str]] = None,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit one DATA_SCHEMA assertion pinning the contract's schema.
 
@@ -2385,6 +2400,10 @@ def odcs_to_schema_assertion_mcps(
     )
     if schema_result.schema_metadata is None:
         return None, []
+    for schema_field in schema_result.schema_metadata.fields:
+        schema_field.fieldPath = (column_paths or {}).get(
+            schema_field.fieldPath, schema_field.fieldPath
+        )
     assertion_urn = make_assertion_urn(
         datahub_guid(
             {

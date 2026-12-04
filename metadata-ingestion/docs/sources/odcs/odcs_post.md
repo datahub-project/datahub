@@ -48,7 +48,13 @@ are the one addition (see [Glossary terms](#glossary-terms)).
 
 - Entries that are unbound, or whose table isn't in DataHub, keep the logical mapping. The
   table is only checked with a DataHub connection and `verify_physical_urns_exist` on; without
-  them it's assumed to exist. A lookup that fails keeps the logical mapping.
+  them it's assumed to exist. If the lookup fails, the assertions still go on the table so
+  their urns don't change, and the logical dataset is kept for that run.
+- Column assertions use each property's `physicalName` (else `name`), lowercased for
+  Snowflake and Glue while `lowercase_physical_urns` is on.
+- Turning binding on for an existing source moves the assertions from the logical dataset to
+  the table: stale removal soft-deletes the logical-keyed assertions, and their result history
+  stays with them.
 - A contract with exactly one server gets no logical dataset. When an entry stops having one,
   a `logicalParent` link an earlier run wrote from the table to it is cleared.
 - Give every quality rule an `id`. Rules without one are reported, because their assertion
@@ -95,14 +101,15 @@ With `id`:
 
 DataHub has no deprecated contract state, so ODCS `status` maps like this:
 
-| ODCS `status`              | Contract state | Logical dataset | Notes                                                                                                                                                                                                                                                                                                           |
-| -------------------------- | -------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `active`                   | `ACTIVE`       | —               |                                                                                                                                                                                                                                                                                                                 |
-| `deprecated`               | `ACTIVE`       | Deprecated      | Still in force until retired.                                                                                                                                                                                                                                                                                   |
-| `retired`                  | Not emitted    | Deprecated      | No assertions either. The contract an earlier run emitted is soft-deleted at the end of the run (with a DataHub connection, or by stale removal), unless an active contract with the same id and schema name emits it. A dataset-keyed contract on a physical table may be hand-written, so it's only reported. |
-| `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                                                                                                                                 |
+| ODCS `status`              | Contract state | Logical dataset | Notes                                                                                                                                                                                                                                                                                                            |
+| -------------------------- | -------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `active`                   | `ACTIVE`       | —               |                                                                                                                                                                                                                                                                                                                  |
+| `deprecated`               | `ACTIVE`       | Deprecated      | Still in force until retired.                                                                                                                                                                                                                                                                                    |
+| `retired`                  | Not emitted    | Deprecated      | No assertions either. The contract an earlier run emitted is soft-deleted at the end of the run (with a DataHub connection, or by stale removal), unless another contract in this run emits the same data contract urn. A dataset-keyed contract on a physical table may be hand-written, so it's only reported. |
+| `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                                                                                                                                  |
 
-Once a contract is `active` again, the deprecation ODCS set is cleared; a `draft`, unknown or
+Once a contract is `active` again, or an active contract shares the logical dataset in the
+same run, the deprecation ODCS set is cleared; a `draft`, unknown or
 missing status keeps it. Clearing needs a DataHub
 connection, and its absence is reported. A deprecation set by hand in DataHub stays. A
 one-server contract bound to its table has no logical dataset to deprecate, so its status is
@@ -119,25 +126,27 @@ Each `schema[]` entry is resolved to a physical table in this order:
 2. The contract's first server whose `type` maps to a platform. The table name
    (`physicalName`, else `name`) is qualified with the server's own fields:
 
-| Server `type` | DataHub platform    | Physical name                                                     |
-| ------------- | ------------------- | ----------------------------------------------------------------- |
-| `postgres`    | `postgres`          | `database.schema.table`                                           |
-| `redshift`    | `redshift`          | `database.schema.table`                                           |
-| `sqlserver`   | `mssql`             | `database.schema.table`                                           |
-| `snowflake`   | `snowflake`         | `database.schema.table`, lowercased                               |
-| `bigquery`    | `bigquery`          | `project.dataset.table`                                           |
-| `databricks`  | `databricks`        | `catalog.schema.table`                                            |
-| `trino`       | `trino`             | `catalog.schema.table`                                            |
-| `mysql`       | `mysql`             | `database.table`                                                  |
-| `oracle`      | `oracle`            | Not composable: use a dotted `physicalName` or an override        |
-| `glue`        | `glue`              | `database.table`, lowercased                                      |
-| `iceberg`     | `glue` or `iceberg` | `namespace.table`                                                 |
-| anything else | —                   | Unbound; the logical dataset and its assertions are still emitted |
+| Server `type`            | DataHub platform    | Physical name                                                     |
+| ------------------------ | ------------------- | ----------------------------------------------------------------- |
+| `postgres`, `postgresql` | `postgres`          | `database.schema.table`                                           |
+| `redshift`               | `redshift`          | `database.schema.table`                                           |
+| `sqlserver`              | `mssql`             | `database.schema.table`                                           |
+| `snowflake`              | `snowflake`         | `database.schema.table`, lowercased                               |
+| `bigquery`               | `bigquery`          | `project.dataset.table`                                           |
+| `databricks`             | `databricks`        | `catalog.schema.table`                                            |
+| `trino`                  | `trino`             | `catalog.schema.table`                                            |
+| `mysql`                  | `mysql`             | `database.table`                                                  |
+| `oracle`                 | `oracle`            | Not composable: use a dotted `physicalName` or an override        |
+| `glue`                   | `glue`              | `database.table`, lowercased                                      |
+| `iceberg`                | `glue` or `iceberg` | `namespace.table`                                                 |
+| anything else            | —                   | Unbound; the logical dataset and its assertions are still emitted |
 
 - `server_overrides` refines `env`, `platform_instance` or `platform` per `servers[].server`
   (`match_any: true` for a catch-all).
 - Snowflake and Glue names are lowercased to match their connectors;
-  `lowercase_physical_urns: false` turns that off for both.
+  `lowercase_physical_urns: false` turns that off for both. Set it to `false` only if your
+  Snowflake ingestion runs with `convert_urns_to_lowercase: false` and your contracts already
+  use Glue's lowercase names, since one setting covers both.
 - An `iceberg` server binds to `glue` when its `catalogUrl` is an AWS Glue host
   (`glue.<region>.amazonaws.com`, including FIPS and China endpoints, with or without
   `https://`) and `warehouse` is absent or the account id; the namespace is then the Glue
@@ -455,9 +464,9 @@ Glossary terms are removed separately, see [Glossary terms](#glossary-terms).
 - **`deprecated` keys.** Deleting a property's `deprecated` key doesn't undo an earlier run;
   set `deprecated: false`. On a schema object, deleting the key clears the deprecation ODCS set,
   with a DataHub connection.
-- **Synonyms.** The contract replaces a field's synonyms. Deleting the key keeps earlier ones;
-  any `synonyms` list, including `[]` or one whose entries are all skipped, replaces them when
-  the field's AI context can be read. With a DataHub connection the field's other AI context (instructions, examples) is kept, and the field is
+- **Synonyms.** The contract replaces a field's synonyms. Deleting the key, or a list whose
+  entries are all off-spec, keeps earlier ones; `[]`, or a list of only `status: deprecated`
+  entries, clears them when the field's AI context can be read. With a DataHub connection the field's other AI context (instructions, examples) is kept, and the field is
   skipped with a warning if it can't be read. Without one, the AI context aspect is written
   whole (reported once), and an empty list writes nothing, so clearing synonyms needs a
   connection.
