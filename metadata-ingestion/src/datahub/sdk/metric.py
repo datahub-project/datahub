@@ -20,7 +20,6 @@ from datahub.emitter.mce_builder import parse_ts_millis
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.errors import InvalidUpstreamUrnError, SdkUsageError
 from datahub.metadata.schema_classes import (
-    AiContextClass,
     ChangeTypeClass,
     DerivedMetricInputClass,
     DialectClass,
@@ -45,7 +44,6 @@ from datahub.sdk._semantic_shared import (
     DialectExpressionInput,
     MetricExpressionInputType,
     as_input_list,
-    build_ai_context,
     build_metric_expression,
     make_audit_stamp,
     validate_semantic_model_urn,
@@ -53,6 +51,7 @@ from datahub.sdk._semantic_shared import (
 from datahub.sdk._shared import (
     BrowsePathInputType,
     DomainInputType,
+    HasAiContext,
     HasBrowsePath,
     HasDomain,
     HasInstitutionalMemory,
@@ -180,6 +179,7 @@ class Metric(
     HasTerms,
     HasDomain,
     HasStructuredProperties,
+    HasAiContext,
     Entity,
 ):
     """A metric: a business measure calculated over a semantic model.
@@ -725,21 +725,3 @@ class Metric(
             ),
             fields_given=True,
         )
-
-    @property
-    def ai_context(self) -> Optional[AiContextClass]:
-        return self._get_aspect(AiContextClass)
-
-    def set_ai_context(self, ai_context: AiContextInput) -> None:
-        built = build_ai_context(ai_context)
-        if built is not None:
-            self._set_aspect(built)
-            return
-        # Empty input clears it. On a graph-hydrated metric that previously had
-        # an aiContext, emit an empty aspect to overwrite the server value —
-        # as_mcps only emits present aspects, so a plain pop would leave the
-        # server copy intact.
-        if AiContextClass.ASPECT_NAME in (self._prev_aspects or {}):
-            self._set_aspect(AiContextClass())
-        else:
-            self._aspects.pop(AiContextClass.ASPECT_NAME, None)  # type: ignore

@@ -20,9 +20,11 @@ record EmbeddingModelData {
   /**
    * SHA-256 hex digest over the UTF-8 bytes of the exact resolved source text these embeddings
    * were generated from (the semanticText override when set, else the entity's body text).
-   * Written by the embedding pipeline at generation time so consumers (e.g. coverage reporting)
+   * Written by the client that generates the embeddings so consumers (e.g. coverage reporting)
    * can detect genuinely stale embeddings by comparing against a hash of the current resolved
    * text, instead of relying on modification timestamps that move on non-content writes.
+   * Profiles generated for a watched binding may leave it unset: current and refreshMarker track
+   * their freshness.
    */
   sourceTextSha256: optional string
 
@@ -102,4 +104,12 @@ record EmbeddingModelData {
    * Dimension of the stored vectors.
    */
   vectorDimension: optional int
+
+  /**
+   * Version of the text rendering these embeddings were generated from, as major.minor.
+   * Set by a generator that renders its source text from configuration. A major different from
+   * the generator's current one means the text changed enough to re-embed; a minor change does
+   * not. Unset when the writer does not version its text.
+   */
+  textVersion: optional string
 }
