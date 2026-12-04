@@ -52,6 +52,7 @@ import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.ebean.annotation.TxIsolation;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -278,6 +279,46 @@ public class BackfillEntityIndicesStepTest {
         5L * entityNames.size());
     // In place: the alias already points at the filled index, nothing to swap.
     verify(indexBuilder, never()).swapAlias(any(OperationContext.class), anyString(), anyString());
+  }
+
+  @Test
+  public void testCompletedFillRecordsTheHashOfTheIndexItLeavesLive() throws Exception {
+    seedPhase1(
+        IncrementalReindexState.setTargetHash(
+            IncrementalReindexState.setBackfillPending(null, alias, alias, 1000L),
+            alias,
+            "target-hash"));
+    ReindexConfig readBack = mock(ReindexConfig.class);
+    when(readBack.currentStateHash()).thenReturn("live-hash");
+    when(indexBuilder.buildReindexState(any(OperationContext.class), eq(alias), any(), any()))
+        .thenReturn(readBack);
+
+    UpgradeStepResult result = createStep(null).executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    Map<String, String> state = persistedState();
+    assertEquals(IncrementalReindexState.getStatus(state, alias), Optional.of(Status.COMPLETED));
+    assertEquals(
+        IncrementalReindexState.get(state, alias, IncrementalReindexState.TARGET_HASH),
+        Optional.of("target-hash"));
+    assertEquals(
+        IncrementalReindexState.get(state, alias, IncrementalReindexState.LIVE_HASH),
+        Optional.of("live-hash"));
+  }
+
+  @Test
+  public void testCompletedFillWhoseIndexCannotBeReadBackHasNoLiveHash() throws Exception {
+    seedPhase1(IncrementalReindexState.setBackfillPending(null, alias, alias, 1000L));
+    when(indexBuilder.buildReindexState(any(OperationContext.class), eq(alias), any(), any()))
+        .thenThrow(new IOException("read timed out"));
+
+    UpgradeStepResult result = createStep(null).executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    Map<String, String> state = persistedState();
+    assertEquals(IncrementalReindexState.getStatus(state, alias), Optional.of(Status.COMPLETED));
+    assertTrue(
+        IncrementalReindexState.get(state, alias, IncrementalReindexState.LIVE_HASH).isEmpty());
   }
 
   @Test

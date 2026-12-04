@@ -430,14 +430,13 @@ def test_odbc_datasource_without_table_step_warns() -> None:
         ' db = Source{[Name="employees",Kind="Database"]}[Data]\nin\n db'
     )
     assert lineages == []
-    assert any(
-        w.title == "Can not determine qualified table name" for w in reporter.warnings
-    )
+    assert any(w.title == "ODBC navigation has no table" for w in reporter.warnings)
 
 
 def test_odbc_query_applies_dsn_database_and_schema_defaults() -> None:
-    """The platform comes from the ODBC driver string while the database and
-    schema an unqualified table lives in come from the DSN mapping."""
+    """The platform comes from the ODBC driver string while the database an
+    unqualified table lives in comes from the DSN mapping. MySQL names tables
+    database.table, so the schema part is not used, as in navigation."""
     lineages, _ = m_query_lineages(
         f'let\n Source = Odbc.Query("{_MYSQL_ODBC}", '
         '"SELECT transaction_id FROM transaction")\nin\n Source',
@@ -447,7 +446,7 @@ def test_odbc_query_applies_dsn_database_and_schema_defaults() -> None:
         },
     )
     assert upstream_urns(lineages) == [
-        "urn:li:dataset:(urn:li:dataPlatform:mysql,bank_demo.ledger.transaction,PROD)"
+        "urn:li:dataset:(urn:li:dataPlatform:mysql,bank_demo.transaction,PROD)"
     ]
 
 
