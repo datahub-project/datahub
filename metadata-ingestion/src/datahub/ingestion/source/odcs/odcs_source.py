@@ -1840,6 +1840,9 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
             return
         previous = self._term_state.previous_targets()
+        if not previous and not self.report.governance_terms_entities_patched:
+            # Nothing to track, so no checkpoint is written for this job.
+            return
         if self.report.files_skipped:
             # A file this run could not read may still give these terms.
             for target in previous:

@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import time_machine
 
 from datahub.ingestion.source.odcs.odcs_mapper import odcs_data_contract_urn
+from datahub.ingestion.source.odcs.odcs_source import ODCSSource
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from tests.test_helpers.state_helpers import (
     get_current_checkpoint_from_pipeline,
@@ -278,3 +279,29 @@ def test_retired_contract_loses_its_retention_term(
     )
     assert _term_patches(out1) == {logical_urn: ["urn:li:glossaryTerm:Retention.1Year"]}
     assert _term_patches(out2) == {logical_urn: []}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_recipe_without_glossary_terms_writes_no_term_checkpoint(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    contract_dir = tmp_path / "contracts"
+    contract_dir.mkdir()
+    (contract_dir / "c.odcs.yaml").write_text(
+        _contract_body(_SCHEMA_ORDERS), encoding="utf-8"
+    )
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        pipeline = run_and_get_pipeline(
+            _pipeline_config(contract_dir, tmp_path / "run.json")
+        )
+
+    # Only the stale entity removal checkpoint, as before glossary terms existed.
+    validate_all_providers_have_committed_successfully(pipeline, expected_providers=1)
+    source = pipeline.source
+    assert isinstance(source, ODCSSource)
+    assert source.state_provider.cur_checkpoints.get(source._term_state.job_id) is None
