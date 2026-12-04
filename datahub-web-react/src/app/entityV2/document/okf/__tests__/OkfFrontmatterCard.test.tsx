@@ -87,11 +87,11 @@ describe('OkfFrontmatterCard', () => {
         expect(screen.queryByRole('link', { name: /View source/ })).not.toBeInTheDocument();
     });
 
-    it('toggles the raw YAML', () => {
+    it('toggles the raw YAML', async () => {
         renderCard(buildOkf());
         expect(screen.queryByTestId('okf-raw-yaml')).not.toBeInTheDocument();
         fireEvent.click(screen.getByText('View raw YAML'));
-        expect(screen.getByTestId('okf-raw-yaml')).toHaveTextContent('audience: analysts');
+        expect(await screen.findByTestId('okf-raw-yaml')).toHaveTextContent('audience: analysts');
         fireEvent.click(screen.getByText('Hide raw YAML'));
         expect(screen.queryByTestId('okf-raw-yaml')).not.toBeInTheDocument();
     });

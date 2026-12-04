@@ -2,11 +2,10 @@ import { Button, Icon, Pill, Tooltip } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import { SealCheck } from '@phosphor-icons/react/dist/csr/SealCheck';
 import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import { CodeBlock } from '@components/components/CodeBlock';
 import type { ColorOptions } from '@components/theme/config';
 
 import { OkfEntriesTable } from '@app/entityV2/document/okf/OkfFrontmatterCard.components';
@@ -22,6 +21,8 @@ import {
 import { toLocalDateString } from '@app/sharedV2/time/timeUtils';
 
 import { OkfProperties } from '@types';
+
+const OkfRawYaml = lazy(() => import('@app/entityV2/document/okf/OkfRawYaml'));
 
 const STATUS_COLORS: Record<string, ColorOptions> = {
     stable: 'green',
@@ -186,13 +187,9 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
             {entries.length > 0 && expanded && <OkfEntriesTable entries={entries} dataTestId="okf-frontmatter-table" />}
 
             {showRaw && (
-                <CodeBlock
-                    code={okfProperties.raw}
-                    language="yaml"
-                    isReadOnly
-                    showLineNumbers={false}
-                    data-testid="okf-raw-yaml"
-                />
+                <Suspense fallback={null}>
+                    <OkfRawYaml raw={okfProperties.raw} />
+                </Suspense>
             )}
 
             <FooterRow>
