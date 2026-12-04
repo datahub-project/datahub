@@ -66,6 +66,16 @@
                   "value" : "orders"
                 }
               }
+            }, {
+              "match_phrase" : {
+                "description.text" : {
+                  "analyzer" : "v3_text",
+                  "boost" : 1.0,
+                  "query" : "orders",
+                  "slop" : 0,
+                  "zero_terms_query" : "NONE"
+                }
+              }
             } ]
           }
         }, {
