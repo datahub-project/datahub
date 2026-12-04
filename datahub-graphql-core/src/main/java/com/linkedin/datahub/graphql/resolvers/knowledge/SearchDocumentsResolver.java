@@ -83,6 +83,8 @@ public class SearchDocumentsResolver
   static final String OKF_CONCEPT_ID_FIELD = "okfConceptId";
   static final String OKF_DECLARED_ID_FIELD = "okfDeclaredId";
   static final String OKF_STALE_AFTER_FIELD = "okfStaleAfter";
+  // OKF: a concept that declares no status is stable
+  static final String OKF_DEFAULT_STATUS = "stable";
 
   private final DocumentService _documentService;
   private final EntityClient _entityClient;
@@ -367,17 +369,11 @@ public class SearchDocumentsResolver
           CriterionUtils.buildCriterion("platform", Condition.EQUAL, input.getPlatforms()));
     }
 
-    // Producers write type and status as they please ("Guide", "guide"), so these ignore case.
-    // EQUAL on a V2 keyword field is case-sensitive.
+    // Producers write type as they please ("Guide", "guide"), so this ignores case. EQUAL on a V2
+    // keyword field is case-sensitive.
     if (input.getOkfTypes() != null && !input.getOkfTypes().isEmpty()) {
       criteria.add(
           CriterionUtils.buildCriterion(OKF_TYPE_FIELD, Condition.IEQUAL, input.getOkfTypes()));
-    }
-
-    if (input.getOkfStatuses() != null && !input.getOkfStatuses().isEmpty()) {
-      criteria.add(
-          CriterionUtils.buildCriterion(
-              OKF_STATUS_FIELD, Condition.IEQUAL, input.getOkfStatuses()));
     }
 
     if (input.getOkfStaleBefore() != null) {
@@ -400,12 +396,37 @@ public class SearchDocumentsResolver
   }
 
   /**
-   * OKF filters that match any of several field combinations: a bundle is a location plus an
-   * optional root path, and an OKF id is either the concept id or the declared id. Each returned
-   * filter is a disjunction to AND onto the search filter.
+   * OKF filters that match any of several field combinations: a status of "stable" also matches a
+   * concept that declares no status, a bundle is a location plus an optional root path, and an OKF
+   * id is either the concept id or the declared id. Each returned filter is a disjunction to AND
+   * onto the search filter.
    */
   static List<Filter> buildOkfAlternativeFilters(@Nonnull SearchDocumentsInput input) {
     final List<Filter> filters = new ArrayList<>();
+
+    if (input.getOkfStatuses() != null && !input.getOkfStatuses().isEmpty()) {
+      final List<ConjunctiveCriterion> statuses = new ArrayList<>();
+      // Producers write status as they please ("Draft", "draft"); EQUAL on a V2 keyword field is
+      // case-sensitive, so this ignores case.
+      statuses.add(
+          new ConjunctiveCriterion()
+              .setAnd(
+                  new CriterionArray(
+                      CriterionUtils.buildCriterion(
+                          OKF_STATUS_FIELD, Condition.IEQUAL, input.getOkfStatuses()))));
+      if (input.getOkfStatuses().stream()
+          .anyMatch(status -> OKF_DEFAULT_STATUS.equalsIgnoreCase(status.trim()))) {
+        // An OKF concept always has a bundle, so this keeps documents that are not OKF out. Not
+        // the concept id: on Search V3 it shares the id label, which every document has.
+        statuses.add(
+            new ConjunctiveCriterion()
+                .setAnd(
+                    new CriterionArray(
+                        CriterionUtils.buildIsNullCriterion(OKF_STATUS_FIELD),
+                        CriterionUtils.buildExistsCriterion(OKF_BUNDLE_LOCATION_FIELD))));
+      }
+      filters.add(new Filter().setOr(new ConjunctiveCriterionArray(statuses)));
+    }
 
     if (input.getOkfBundles() != null && !input.getOkfBundles().isEmpty()) {
       final List<ConjunctiveCriterion> bundles = new ArrayList<>();

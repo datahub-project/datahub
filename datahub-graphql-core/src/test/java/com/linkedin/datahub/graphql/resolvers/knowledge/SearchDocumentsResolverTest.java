@@ -950,7 +950,7 @@ public class SearchDocumentsResolverTest {
   @Test
   public void testOkfTypeAndStatusFiltersIgnoreCaseOnEveryClause() throws Exception {
     input.setOkfTypes(ImmutableList.of("Guide"));
-    input.setOkfStatuses(ImmutableList.of("stable", "draft"));
+    input.setOkfStatuses(ImmutableList.of("deprecated", "draft"));
 
     Filter filter = searchAndCaptureFilter();
 
@@ -960,8 +960,37 @@ public class SearchDocumentsResolverTest {
       assertEquals(type.getValues(), ImmutableList.of("Guide"));
       Criterion status = criterion(clause, SearchDocumentsResolver.OKF_STATUS_FIELD).orElseThrow();
       assertEquals(status.getCondition(), Condition.IEQUAL);
-      assertEquals(status.getValues(), ImmutableList.of("stable", "draft"));
+      assertEquals(status.getValues(), ImmutableList.of("deprecated", "draft"));
     }
+  }
+
+  /** OKF: a concept without a status is stable, so "stable" also matches an absent status. */
+  @Test
+  public void testOkfStableStatusAlsoMatchesAnAbsentStatusOnOkfDocuments() throws Exception {
+    final int visibilityClauses = searchAndCaptureFilter().getOr().size();
+    clearInvocations(mockService);
+    input.setOkfStatuses(ImmutableList.of("Stable"));
+
+    Filter filter = searchAndCaptureFilter();
+
+    assertEquals(filter.getOr().size(), visibilityClauses * 2);
+    int absentStatusClauses = 0;
+    for (ConjunctiveCriterion clause : filter.getOr()) {
+      Criterion status = criterion(clause, SearchDocumentsResolver.OKF_STATUS_FIELD).orElseThrow();
+      if (status.getCondition() == Condition.IS_NULL) {
+        absentStatusClauses++;
+        assertEquals(
+            criterion(clause, SearchDocumentsResolver.OKF_BUNDLE_LOCATION_FIELD)
+                .orElseThrow()
+                .getCondition(),
+            Condition.EXISTS,
+            "only OKF documents count as stable without a status");
+      } else {
+        assertEquals(status.getCondition(), Condition.IEQUAL);
+        assertEquals(status.getValues(), ImmutableList.of("Stable"));
+      }
+    }
+    assertEquals(absentStatusClauses, visibilityClauses);
   }
 
   @Test

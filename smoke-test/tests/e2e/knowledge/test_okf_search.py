@@ -1,6 +1,6 @@
 import logging
 import time
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import pytest
 
@@ -121,9 +121,14 @@ def test_search_documents_okf_filters(graph_client: DataHubGraph) -> None:
     day_ms = 24 * 60 * 60 * 1000
     guide_urn = str(DocumentUrn(f"okf-filter-guide-{suffix}"))
     runbook_urn = str(DocumentUrn(f"okf-filter-runbook-{suffix}"))
-    concepts = [
+    # Declares neither status nor staleAfter; OKF reads a missing status as stable.
+    table_urn = str(DocumentUrn(f"okf-filter-table-{suffix}"))
+    concepts: List[
+        Tuple[str, str, Optional[str], str, Optional[str], Optional[int]]
+    ] = [
         (guide_urn, "guides/revenue", "revenue-guide", "Guide", "stable", 30),
         (runbook_urn, "runbooks/churn", None, "Runbook", "draft", -2),
+        (table_urn, "tables/orders", None, "Table", None, None),
     ]
     try:
         for urn, concept_id, declared_id, okf_type, status, stale_days in concepts:
@@ -141,7 +146,9 @@ def test_search_documents_okf_filters(graph_client: DataHubGraph) -> None:
                         declaredId=declared_id,
                         type=okf_type,
                         status=status,
-                        staleAfter=now_ms + stale_days * day_ms,
+                        staleAfter=None
+                        if stale_days is None
+                        else now_ms + stale_days * day_ms,
                         raw=f"---\ntype: {okf_type}\n---\n",
                     )
                 ],
@@ -150,7 +157,7 @@ def test_search_documents_okf_filters(graph_client: DataHubGraph) -> None:
                 graph_client.emit_mcp(mcp)
 
         _assert_search_documents(
-            graph_client, {"okfBundles": [bundle]}, {guide_urn, runbook_urn}
+            graph_client, {"okfBundles": [bundle]}, {guide_urn, runbook_urn, table_urn}
         )
         _assert_search_documents(
             graph_client,
@@ -165,6 +172,11 @@ def test_search_documents_okf_filters(graph_client: DataHubGraph) -> None:
             graph_client,
             {"okfBundles": [bundle], "okfStatuses": ["DRAFT"]},
             {runbook_urn},
+        )
+        _assert_search_documents(
+            graph_client,
+            {"okfBundles": [bundle], "okfStatuses": ["stable"]},
+            {guide_urn, table_urn},
         )
         # An OKF id is the concept id or the declared id
         _assert_search_documents(

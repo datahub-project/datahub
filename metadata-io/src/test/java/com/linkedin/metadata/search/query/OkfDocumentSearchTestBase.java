@@ -114,6 +114,9 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
   private static final Urn LEGACY_POLICY = UrnUtils.getUrn("urn:li:document:okf-legacy-policy");
   // Same location as the handbook bundle at its root, under another root path
   private static final Urn ONBOARDING = UrnUtils.getUrn("urn:li:document:okf-onboarding");
+  // Declares no status, which OKF reads as stable
+  private static final Urn UNDECLARED = UrnUtils.getUrn("urn:li:document:okf-undeclared-status");
+  private static final String WAREHOUSE = "https://github.com/example-org/warehouse";
   // Not an OKF concept
   private static final Urn PLAIN = UrnUtils.getUrn("urn:li:document:plain-note");
 
@@ -307,6 +310,8 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
         ONBOARDING,
         events(
             ONBOARDING, okf(HANDBOOK, "docs", "onboarding", "GUIDE", "STABLE", NOW + 400 * DAY)));
+    seeded.put(
+        UNDECLARED, events(UNDECLARED, okf(WAREHOUSE, ".", "tables/orders", "Table", null, null)));
     seeded.put(PLAIN, events(PLAIN));
     writer.processBatch(opContext, seeded, false);
     syncAfterWrite(getBulkProcessor());
@@ -336,6 +341,26 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
             criterion("okfStatus", Condition.IEQUAL, "Stable")),
         REVENUE_GUIDE,
         ONBOARDING);
+  }
+
+  /**
+   * OKF reads a concept without a status as stable. {@code searchDocuments} matches "stable" with
+   * the declared status or, on an OKF document, its absence; a document that is not OKF has
+   * neither.
+   */
+  @Test
+  public void testStableStatusMatchesAnUndeclaredStatus() {
+    assertFound(
+        or(
+            List.of(criterion("okfStatus", Condition.IEQUAL, "stable")),
+            List.of(
+                CriterionUtils.buildIsNullCriterion("okfStatus"),
+                CriterionUtils.buildExistsCriterion("okfBundleLocation"))),
+        REVENUE_GUIDE,
+        ONBOARDING,
+        UNDECLARED);
+    // The declared value alone misses it
+    assertFound(and(criterion("okfStatus", Condition.IEQUAL, "stable")), REVENUE_GUIDE, ONBOARDING);
   }
 
   /**
@@ -465,7 +490,7 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
                 null,
                 0,
                 20));
-    assertEquals(Set.copyOf(found), Set.of(expected), filter.toString());
+    assertEquals(Set.copyOf(found), Set.of(expected), found + " for " + filter);
   }
 
   private static List<Urn> urns(com.linkedin.metadata.search.SearchResult result) {
@@ -495,15 +520,17 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
       String rootPath,
       String conceptId,
       String type,
-      String status,
+      @Nullable String status,
       @Nullable Long staleAfter) {
     OkfProperties properties =
         new OkfProperties()
             .setBundle(new OkfBundle().setLocation(location).setRootPath(rootPath))
             .setConceptId(conceptId)
             .setType(type)
-            .setStatus(status)
             .setRaw("---\ntype: " + type + "\n---\n");
+    if (status != null) {
+      properties.setStatus(status);
+    }
     if (staleAfter != null) {
       properties.setStaleAfter(staleAfter);
     }

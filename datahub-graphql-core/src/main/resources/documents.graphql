@@ -834,7 +834,9 @@ input SearchDocumentsInput {
 
   """
   Optional list of OKF lifecycle statuses (okfProperties.status, e.g. "draft", "stable",
-  "deprecated") to filter by. Matching ignores case. ANDed with other filters.
+  "deprecated") to filter by. Matching ignores case. As OKF defines, a concept that declares no
+  status is stable, so "stable" also matches OKF documents without a status. ANDed with other
+  filters.
   """
   okfStatuses: [String!]
 
@@ -855,7 +857,8 @@ input SearchDocumentsInput {
   """
   Optional time in milliseconds since epoch. Only documents whose okfProperties.staleAfter is
   earlier than this time are returned; pass the current time to find stale documents.
-  Documents without staleAfter never match. ANDed with other filters.
+  Documents without staleAfter never match, including those whose staleAfter could not be read
+  at ingestion. ANDed with other filters.
   """
   okfStaleBefore: Long
 
