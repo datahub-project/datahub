@@ -1,151 +1,69 @@
 ### Overview
 
-The `odcs` module ingests Open Data Contract Standard (ODCS) v3.0, v3.1 and v3.2 YAML files from
-a path, directory, or glob, and models each contract as a **logical dataset** on the `odcs`
-platform: dataset properties, canonical schema metadata, ownership, top-level and
-column-level tags, a link to the source document, and the contract's `quality[]` rules as
-Assertions attached to the logical dataset. When a `schema[]` entry resolves to a physical
-dataset (derived from the contract's typed `servers[]`), the source also emits a
-`logicalParent` link from the physical dataset to the logical one. ODCS is governed by
-the Linux Foundation under the Bitol project; see [bitol.io](https://bitol.io/) and the
-[open-data-contract-standard repository](https://github.com/bitol-io/open-data-contract-standard).
+The `odcs` module reads ODCS v3.0, v3.1 and v3.2 contract files and emits, per `schema[]`
+entry, a dataset with the contract's schema and metadata, its quality rules as assertions,
+and a native data contract. By default these go on a logical `odcs` dataset linked to the
+physical table; [Choosing a mapping](#choosing-a-mapping) covers the alternative of putting
+them on the physical table directly.
 
-:::info Looking for the deprecated `*.dhub.dc.yaml` CLI?
+:::info Looking for the `*.dhub.dc.yaml` CLI?
 
-The `datahub datacontract upsert` flow that consumes `*.dhub.dc.yaml` files is unrelated to
-this source and is being phased out. To ingest ODCS YAML, use `source.type: odcs` via
-`datahub ingest -c <recipe.yml>` instead.
+`datahub datacontract upsert` and its `*.dhub.dc.yaml` files are unrelated to this source and
+are being phased out. Ingest ODCS YAML with `source.type: odcs` and `datahub ingest`.
 
 :::
 
 ### Prerequisites
 
-**A single ODCS file may describe multiple tables.** Each `schema[]` entry becomes its own
-logical `odcs` Dataset. Contract-level owners and top-level tags apply to every logical
-dataset by default, and the contract `description` is added to every table's description. See the Concept Mapping table on the platform
-Overview above for per-row semantics, and the [Limitations](#limitations) section below for
-how to disable replication.
+#### Install
 
-- ODCS v3.0, v3.1 and v3.2 are supported (any `3.0.x` patch level validates against the same
-  v3.0.2 JSON Schema; `3.1.0` and `3.2.0` against their own schemas). Contracts whose
-  `apiVersion` reports v2.x — or any value outside `odcs_versions` — are skipped with a warning.
-- **Filter which datasets are ingested with `dataset_pattern`.** The allow/deny regexes
-  match the composed logical dataset name (`{contract_id}.{schema_name}`, per
-  `logical_dataset_name_template`). A non-matching `schema[]` entry is skipped along with its
-  assertions and `logicalParent` link, and recorded under `report.filtered`. Deny takes
-  precedence over allow. This is orthogonal to `path` globs, which filter by file location
-  rather than contract content.
-- **Assertions attach to the logical dataset by default.** Quality rules and the
-  schema-compliance assertion are emitted whether or not a physical table exists yet, so
-  contract-first workflows keep their expectations. Propagation of those expectations onto
-  bound physical datasets is handled by DataHub via the `PhysicalInstanceOf` relationship —
-  not by this source.
-- **`bind_to_physical_dataset: true` puts them on the physical table.** For each bound
-  `schema[]` entry whose table exists in DataHub, the quality, freshness and schema
-  assertions and the data contract target the physical dataset, so results teams post build
-  one history on the table people use. A contract with exactly one server gets no logical
-  `odcs` dataset at all; with several servers, the logical dataset and its `logicalParent`
-  link are still emitted. Nothing else is written onto the physical table: its schema,
-  description, owners and tags stay as its own source ingested them, and the declared schema
-  lives in the schema assertion and `rawContract`. Entries that are unbound, or whose table
-  is not in DataHub, keep the logical mapping; the table is only checked with a DataHub
-  connection and `verify_physical_urns_exist` on, and is otherwise assumed to exist. Give every quality rule an `id`, since that keeps
-  an assertion's history when rules are renamed or reordered. This requires
-  `data_contract_urn: id`, so the contract cannot replace a
-  hand-written one on the same table, and `emit_logical_parent`, the switch for writing onto
-  physical tables. When a one-server entry stops having a logical dataset, the
-  `logicalParent` link an earlier run wrote from the table to it is cleared.
-- **A native `dataContract` is emitted per `schema[]` entry** (`emit_data_contract`, default
-  on) so contracts surface on the **Contract tab**. By default it is written only on the
-  logical `odcs` dataset — the self-consistent home, since the referenced assertions target
-  it. That contract renders in the UI only under `LOGICAL_MODELS_ENABLED`, so the table
-  consumers browse stays empty on the Contract tab until either that flag is enabled or you
-  opt into `emit_physical_data_contract` (default off), which _also_ writes the contract onto
-  the bound physical table. The physical write is always non-primary because the contract URN
-  matches the hand-authored SDK convention exactly — enabling it makes ODCS the owner of that
-  table's contract — and it requires `emit_logical_parent`.
-- **Contract status follows the ODCS `status`.** `active` and `deprecated` contracts are
-  active in DataHub, since a deprecated contract is still in force until it is retired, and
-  `proposed` and `draft` ones are pending. A `deprecated` or `retired` contract also marks its
-  logical `odcs` dataset deprecated. A `retired` contract emits no data contract, and the one
-  an earlier run emitted is soft-deleted (with a DataHub connection, or by stale removal),
-  except a dataset-keyed contract on a physical table, which may be hand-written and is only
-  reported. When a contract becomes active again, the deprecation ODCS set is cleared (with a
-  DataHub connection); a deprecation set by hand in DataHub is left alone. The ODCS status
-  itself stays in the `odcs.status` property. A one-server contract bound to its physical
-  table has no logical dataset to deprecate, so its status is only reported.
-- **Contract URNs can follow the ODCS `id`.** By default a contract URN is derived from the
-  dataset it governs, so with `emit_physical_data_contract` two contracts bound to one table,
-  or an ODCS contract and a hand-written one, become one entity. Set
-  `data_contract_urn: id` to key each `schema[]` entry's contract as
-  `urn:li:dataContract:<id>/<schema name>`, with `data_contract_urn_prefix: <org>/<repo>` in
-  front if ids are only unique within a repository. Characters DataHub reserves in URNs are
-  percent-encoded, and so is a `/` inside the id or schema name. Each entry with at least one
-  assertion then has a single contract that ODCS owns and stale removal manages, holding the
-  full ODCS YAML in `rawContract`, with any `user:password@` in URLs redacted. It goes on the
-  physical table with `bind_to_physical_dataset`, or when
-  `emit_physical_data_contract` is on and the entry is bound, otherwise on the logical
-  dataset. Switching an existing source to `id` replaces the dataset-keyed contracts on its
-  logical datasets, which stale removal soft-deletes on the next run. A dataset-keyed
-  contract an earlier run wrote on a physical table is left in place.
-- **Physical binding is derived from the contract itself.** The spec requires
-  `servers[].type`; the source maps supported types (postgres, mysql, snowflake, bigquery,
-  redshift, databricks, sqlserver, trino, glue, iceberg) to DataHub platforms and composes fully-qualified
-  dataset names from the server's own fields (e.g. `database.schema.table`). Use
-  `server_overrides` to refine `env` / `platform_instance`, or `physical_urn_overrides`
-  (keyed by contract id, then `schema[]` entry name) for explicit URNs. Binding affects only
-  the `logicalParent` link.
-- **Derived physical URNs are verified by default.** With a DataHub graph available
-  (datahub-rest sink), a derived URN that does not exist in DataHub is left unbound with a
-  warning instead of creating a stub dataset (`verify_physical_urns_exist: false` opts out).
-  With a file sink there is no graph, and links are emitted without verification.
-- **Data product output ports are opt-in.** The contract-level `dataProduct` field is free
-  text, so it is emitted only as the `odcs.dataProduct` custom property by default. Set
-  `emit_data_product_association: true` to add the dataset each contract governs to that
-  Data Product as an output port — matching ODPS, where a product lists its contracts under
-  `outputPorts`. The product must already exist, resolved by id or by display name; the
-  association is an additive patch that never clears assets added by hand or by another
-  source.
-- **Domain assignment is opt-in.** The contract-level `domain` field is emitted only as the
-  `odcs.domain` custom property by default. Set `emit_domain_association: true` to set that
-  DataHub Domain on the contract's logical `odcs` datasets, resolved by id or by name and
-  created when missing (`verify_domain_exists: true` reports it instead). The contract then
-  owns that domain: removing `domain` from a contract clears it, including one set by hand.
-- **Logical Models are in private beta.** The logical `odcs` datasets this source emits —
-  and the assertions attached to them — render in the UI only when `LOGICAL_MODELS_ENABLED`
-  is enabled (off by default). The metadata is ingested either way. The recommended workflow
-  is: ingest the physical platform source (postgres / snowflake / …), ingest ODCS, and
-  enable `LOGICAL_MODELS_ENABLED` to see the logical models, their assertions, and their
-  physical links.
-- Files are loaded leniently by default (`strict_validation: false`) so that contracts with
-  extra or non-conformant fields are accepted with warnings. Spec-valid sections the source
-  does not read (pricing, relationships, …) are summarized once per file as an
-  info (`report.spec_fields_ignored`), together with fields the source reads but does not map;
-  genuinely unknown fields warn individually. See [Limitations](#limitations) for the full
-  list and the other lossy mappings that are reported. Set `strict_validation: true` to fail on
-  JSON Schema violations — recommended for multi-tenant or untrusted directories.
-- **Stale-metadata removal uses standard stateful ingestion.** Enable it via the
-  `stateful_ingestion` block (server-side checkpoints; requires a DataHub graph). When you
-  remove a `schema[]` entry from a contract file, the corresponding logical `odcs` Dataset
-  and Assertion URNs are marked removed on the next run. Physical datasets and their
-  `logicalParent` links are **never** marked removed — those are owned by their
-  platform-of-record source. The `fail_safe_threshold` guard (default 75%) blocks mass
-  deletions caused by config or naming changes.
-- Symlinks are not followed by default (`follow_symlinks: false`). If your directory layout
-  organises contracts using symlinks, set `follow_symlinks: true` deliberately. The default
-  is conservative because following symlinks in a shared directory can disclose files
-  outside the configured root.
-- Files larger than `max_input_file_bytes` (default 5 MB) are skipped with a warning before
-  parsing.
-- **Contracts can live in object stores, over HTTP, or in a Git repository.** In addition to
-  local paths, `path` accepts `s3://` / `gs://` object-store URIs (single file or glob),
-  `http(s)://` URLs to a single file, and any mix of these in a list. S3 URIs require an
-  `aws_connection` block and GCS URIs a `gcs_connection` block (both validated up front).
-  For authenticated `http(s)://` URLs, set an `http_connection` block with either a bearer
-  `token` or basic-auth `username`/`password` (the two are mutually exclusive), plus an
-  optional `verify_ssl: false` toggle for trusted hosts with self-signed certificates
-  (disabling it emits a warning). Public URLs need no `http_connection`.
-  Set `git_info` to shallow-clone a repository (using an SSH deploy key) and
-  scan it; each non-URI `path` entry is then resolved relative to the checkout (e.g.
-  `path: contracts/` or `path: '**/*.odcs.yaml'`). Install the extra dependencies with
-  `pip install 'acryl-datahub[odcs]'`.
+```bash
+pip install 'acryl-datahub[odcs]'
+```
+
+#### Supported contracts
+
+- `apiVersion` 3.0.x (validated against the v3.0.2 JSON Schema), 3.1.0 and 3.2.0. Anything
+  else, including v2.x, is skipped with a warning. `odcs_versions` sets the accepted list.
+- One file can describe several tables: each `schema[]` entry becomes its own dataset.
+  Contract-level owners, top-level tags and the contract description apply to each of them.
+- v3.2 support is partial: v3.2 contracts are accepted and validated, and only the
+  additions in the Concept Mapping table are mapped.
+
+#### Where contracts are read from
+
+`path` takes one location or a list mixing any of these:
+
+| Location                    | Example                                | Needs                                                                            |
+| --------------------------- | -------------------------------------- | -------------------------------------------------------------------------------- |
+| Local file, directory, glob | `./contracts/`, `'**/*.odcs.yaml'`     | —                                                                                |
+| S3                          | `s3://my-bucket/contracts/*.odcs.yaml` | `aws_connection`                                                                 |
+| GCS                         | `gs://my-bucket/contracts/*.odcs.yaml` | `gcs_connection` (HMAC credentials)                                              |
+| HTTP(S), single file        | `https://example.com/orders.odcs.yaml` | `http_connection` for auth: a bearer `token` or `username`/`password`, not both  |
+| Git repository              | `git_info` + `path: contracts/`        | An SSH deploy key. Non-URI `path` entries resolve relative to the shallow clone. |
+
+Missing connection blocks are caught when the recipe is validated. `http_connection` also
+takes `verify_ssl: false` for trusted hosts with self-signed certificates; turning it off is
+reported as a warning. Directories are scanned for `file_extensions` (`.yaml`, `.yml`,
+`.odcs.yaml`, `.odcs.yml`).
+
+#### File safety
+
+| Setting                | Default | Effect                                                                                                                                           |
+| ---------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `max_input_file_bytes` | 5 MB    | Larger files are skipped with a warning before parsing.                                                                                          |
+| `follow_symlinks`      | `false` | Symlinks are not followed, since that can expose files outside the root in a shared directory. When on, targets must still stay inside the root. |
+| `strict_validation`    | `false` | Files failing JSON Schema validation are ingested with warnings. Set `true` to skip them; recommended for untrusted input.                       |
+
+#### Ingest physical tables first
+
+Physical tables are found from the contract's `servers[]`. With a DataHub connection
+(datahub-rest sink) and `verify_physical_urns_exist` on (the default), a table that isn't in
+DataHub yet is left unbound with a warning instead of being created as an empty stub. Run the
+physical platform's source (Snowflake, Postgres, …) before this one.
+
+#### Enable Logical Models to see logical datasets
+
+Logical `odcs` datasets show in the UI only with `LOGICAL_MODELS_ENABLED` on. On DataHub
+Core, set it as an environment variable on the `datahub-gms` container; on DataHub Cloud, ask
+your administrator. The metadata is ingested either way.
