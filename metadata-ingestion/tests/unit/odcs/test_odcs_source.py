@@ -606,7 +606,7 @@ def test_id_keyed_contract_holds_the_odcs_document(tmp_path: pathlib.Path) -> No
     workunits = list(src.get_workunits_internal())
 
     [contract_wu] = _contract_workunits(workunits)
-    assert _mcp(contract_wu).entityUrn == "urn:li:dataContract:test-contract-1"
+    assert _mcp(contract_wu).entityUrn == "urn:li:dataContract:test-contract-1/t"
     assert contract_wu.is_primary_source is True
     props = _mcp(contract_wu).aspect
     assert isinstance(props, DataContractPropertiesClass)
@@ -623,7 +623,7 @@ def test_prefixed_contract_goes_on_the_physical_table_only(
     src = _make_source(
         tmp_path,
         path=str(contract_file),
-        data_contract_urn="prefixed",
+        data_contract_urn="id",
         data_contract_urn_prefix="acme/contracts/",
         emit_physical_data_contract=True,
     )
@@ -631,7 +631,7 @@ def test_prefixed_contract_goes_on_the_physical_table_only(
 
     [contract_wu] = _contract_workunits(workunits)
     assert _mcp(contract_wu).entityUrn == (
-        "urn:li:dataContract:acme/contracts/test-contract-1"
+        "urn:li:dataContract:acme/contracts/test-contract-1/t"
     )
     assert contract_wu.is_primary_source is True
     props = _mcp(contract_wu).aspect
@@ -657,7 +657,7 @@ def test_id_keyed_contract_per_schema_entry(tmp_path: pathlib.Path) -> None:
     }
 
 
-def test_contract_id_unusable_in_urn_skips_only_the_contract(
+def test_contract_id_with_urn_reserved_characters_is_encoded(
     tmp_path: pathlib.Path,
 ) -> None:
     body = _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: orders(v2)")
@@ -665,13 +665,8 @@ def test_contract_id_unusable_in_urn_skips_only_the_contract(
     src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
     workunits = list(src.get_workunits_internal())
 
-    assert not _contract_workunits(workunits)
-    assert _aspects_of(workunits, AssertionInfoClass)
-    assert src.report.data_contracts_skipped_invalid_urn == 1
-    assert any(
-        w.title == "ODCS contract id cannot form a data contract urn"
-        for w in src.report.warnings
-    )
+    [contract_wu] = _contract_workunits(workunits)
+    assert _mcp(contract_wu).entityUrn == "urn:li:dataContract:orders%28v2%29/t"
 
 
 def test_contract_id_reused_across_files_is_reported(tmp_path: pathlib.Path) -> None:
@@ -689,13 +684,11 @@ def test_contract_id_reused_across_files_is_reported(tmp_path: pathlib.Path) -> 
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"data_contract_urn": "prefixed"},
-        {"data_contract_urn": "id", "data_contract_urn_prefix": "acme/contracts"},
-        {"data_contract_urn": "prefixed", "data_contract_urn_prefix": "acme,eu"},
-        {"bind_to_physical_dataset": True},
+        {"data_contract_urn_prefix": "acme/contracts"},
+        {"data_contract_urn": "entity", "data_contract_urn_prefix": "acme/contracts"},
     ],
 )
-def test_data_contract_urn_prefix_config_is_validated(
+def test_data_contract_urn_prefix_needs_id_mode(
     tmp_path: pathlib.Path, overrides: Dict[str, str]
 ) -> None:
     with pytest.raises(ValidationError):
@@ -800,20 +793,69 @@ def test_physical_first_rules_without_id_are_reported(tmp_path: pathlib.Path) ->
     )
 
 
-def test_physical_first_without_contract_needs_no_id_keyed_urn(
-    tmp_path: pathlib.Path,
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"bind_to_physical_dataset": True},
+        {"bind_to_physical_dataset": True, "emit_data_contract": False},
+        {
+            "bind_to_physical_dataset": True,
+            "data_contract_urn": "id",
+            "emit_logical_parent": False,
+        },
+    ],
+)
+def test_physical_binding_needs_id_keyed_urns_and_physical_writes(
+    tmp_path: pathlib.Path, overrides: Dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError):
+        _make_source(tmp_path, **overrides)
+
+
+def test_two_contracts_bound_to_one_table_are_reported(tmp_path: pathlib.Path) -> None:
+    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: test-contract-2"),
+    )
+    src = _make_source(tmp_path, data_contract_urn="id", bind_to_physical_dataset=True)
+    list(src.get_workunits_internal())
+
+    assert any(
+        w.title == "Physical dataset bound by multiple ODCS schema entries"
+        for w in src.report.warnings
+    )
+
+
+@pytest.mark.parametrize(
+    "existing_parent, cleared",
+    [
+        ("urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)", True),
+        ("urn:li:dataset:(urn:li:dataPlatform:odcs,other-contract.t,PROD)", False),
+    ],
+)
+def test_physical_binding_clears_only_its_own_earlier_link(
+    tmp_path: pathlib.Path, existing_parent: str, cleared: bool
 ) -> None:
     contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
+        LogicalParentClass(parent=EdgeClass(destinationUrn=existing_parent))
+        if aspect_cls is LogicalParentClass
+        else None
+    )
     src = _make_source(
         tmp_path,
+        graph=graph,
         path=str(contract_file),
+        data_contract_urn="id",
         bind_to_physical_dataset=True,
-        emit_data_contract=False,
     )
     workunits = list(src.get_workunits_internal())
 
-    assert _assertion_entities(workunits) == {_PHYSICAL_URN}
-    assert not _aspects_of(workunits, DataContractPropertiesClass)
+    links = _aspects_of(workunits, LogicalParentClass)
+    assert links == ([LogicalParentClass(parent=None)] if cleared else [])
 
 
 def test_data_contract_skipped_when_no_assertions(tmp_path: pathlib.Path) -> None:
@@ -2247,10 +2289,10 @@ def test_bad_file_is_skipped_and_run_continues(
 
     original = src._emit_bindings
 
-    def emit_or_raise(contract, bindings, raw_text, file_path, source_file):  # type: ignore[no-untyped-def]
-        if source_file == first.name:
+    def emit_or_raise(contract, bindings, *rest):  # type: ignore[no-untyped-def]
+        if rest[-1] == first.name:
             raise RuntimeError("boom in first file")
-        yield from original(contract, bindings, raw_text, file_path, source_file)
+        yield from original(contract, bindings, *rest)
 
     monkeypatch.setattr(src, "_emit_bindings", emit_or_raise)
     workunits = list(src.get_workunits_internal())

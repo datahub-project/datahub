@@ -50,8 +50,10 @@ how to disable replication.
   lives in the schema assertion and `rawContract`. Entries that are unbound or whose table is
   not in DataHub keep the logical mapping. Give every quality rule an `id`, since that keeps
   an assertion's history when rules are renamed or reordered. This requires
-  `data_contract_urn` set to `id` or `prefixed`, so the contract cannot replace a
-  hand-written one on the same table.
+  `data_contract_urn: id`, so the contract cannot replace a
+  hand-written one on the same table, and `emit_logical_parent`, the switch for writing onto
+  physical tables. When a one-server entry stops having a logical dataset, the
+  `logicalParent` link an earlier run wrote from the table to it is cleared.
 - **A native `dataContract` is emitted per `schema[]` entry** (`emit_data_contract`, default
   on) so contracts surface on the **Contract tab**. By default it is written only on the
   logical `odcs` dataset — the self-consistent home, since the referenced assertions target
@@ -63,15 +65,15 @@ how to disable replication.
   table's contract — and it requires `emit_logical_parent`.
 - **Contract URNs can follow the ODCS `id`.** By default a contract URN is derived from the
   dataset it governs, so two contracts on one table become one entity. Set
-  `data_contract_urn: id` to use `urn:li:dataContract:<id>`, or `data_contract_urn: prefixed`
-  with `data_contract_urn_prefix: <org>/<repo>` for `urn:li:dataContract:<org>/<repo>/<id>`.
-  A contract with several `schema[]` entries gets one URN per entry, ending in
-  `/<schema name>`. Each entry then has a single contract that ODCS owns and stale removal
+  `data_contract_urn: id` to key each `schema[]` entry's contract as
+  `urn:li:dataContract:<id>/<schema name>`, with `data_contract_urn_prefix: <org>/<repo>` in
+  front if ids are only unique within a repository. Characters DataHub reserves in URNs are
+  percent-encoded. Each entry then has a single contract that ODCS owns and stale removal
   manages, holding the full ODCS YAML in `rawContract`. It goes on the physical table when
   `emit_physical_data_contract` is on and the entry is bound, otherwise on the logical
-  dataset. Switching an existing source to `id` or `prefixed` replaces the dataset-keyed
-  contracts on its logical datasets, which stale removal soft-deletes on the next run. A
-  dataset-keyed contract an earlier run wrote on a physical table is left in place.
+  dataset. Switching an existing source to `id` replaces the dataset-keyed contracts on its
+  logical datasets, which stale removal soft-deletes on the next run. A dataset-keyed
+  contract an earlier run wrote on a physical table is left in place.
 - **Physical binding is derived from the contract itself.** The spec requires
   `servers[].type`; the source maps supported types (postgres, mysql, snowflake, bigquery,
   redshift, databricks, sqlserver, trino, glue, iceberg) to DataHub platforms and composes fully-qualified
