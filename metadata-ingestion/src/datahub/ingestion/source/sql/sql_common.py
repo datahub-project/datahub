@@ -69,7 +69,9 @@ from datahub.ingestion.source.sql.sql_config import (
     SQLCommonConfig,
 )
 from datahub.ingestion.source.sql.sql_connection_claims import (
+    FingerprintQuery,
     build_sql_connection_claims,
+    read_fingerprint,
 )
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.sql.sql_utils import (
@@ -650,7 +652,28 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         None, the default, claims the whole server."""
         return None
 
-    def _claim_platform_instance_connections(self) -> None:
+    def get_connection_fingerprint_query(self) -> Optional[FingerprintQuery]:
+        """A query for the server's own identity, recorded on the claim. None, the
+        default, records no fingerprint."""
+        return None
+
+    def _read_connection_fingerprints(self, inspector: Inspector) -> List[str]:
+        query = self.get_connection_fingerprint_query()
+        if query is None:
+            return []
+        try:
+            return [read_fingerprint(inspector.engine, query)]
+        except Exception as e:
+            logger.info(f"Could not read the {query.kind} fingerprint: {e}")
+            self.report.platform_instance_claims.fingerprint_unavailable = (
+                f"Could not read {query.kind}, so the claim has no fingerprint. "
+                f"{query.hint} Error: {e}"
+            )
+            return []
+
+    def _claim_platform_instance_connections(
+        self, inspector: Optional[Inspector] = None
+    ) -> None:
         config = self.config
         if (
             not isinstance(config, BasicSQLAlchemyConfig)
@@ -658,8 +681,18 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         ):
             return
         try:
+            # Without a DataHub connection nothing is claimed, so the server is not
+            # queried for its identity either.
+            fingerprints = (
+                self._read_connection_fingerprints(inspector)
+                if inspector is not None and self.ctx.graph is not None
+                else []
+            )
             claims = build_sql_connection_claims(
-                config, self.platform, self.get_connection_claim_scope()
+                config,
+                self.platform,
+                self.get_connection_claim_scope(),
+                fingerprints,
             )
         except Exception as e:
             # A claim is never worth failing ingestion for.
@@ -675,7 +708,6 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
-        self._claim_platform_instance_connections()
         sql_config = self.config
         if logger.isEnabledFor(logging.DEBUG):
             # If debug logging is enabled, we also want to echo each SQL query issued.
@@ -686,7 +718,12 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
 
         self._add_default_options(sql_config)
 
+        claimed = False
         for inspector in self.get_inspectors():
+            if not claimed:
+                # Once per run: every inspector reaches the same server.
+                claimed = True
+                self._claim_platform_instance_connections(inspector)
             self._sql_object_in_progress = None
             db_name = self.get_db_name(inspector)
             yield from self.get_database_level_workunits(

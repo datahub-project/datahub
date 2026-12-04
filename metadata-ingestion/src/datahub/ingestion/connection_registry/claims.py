@@ -61,6 +61,9 @@ class ConnectionClaimReport(Report):
     claims_rejected: LossyList[str] = field(default_factory=LossyList)
     claims_failed: LossyList[str] = field(default_factory=LossyList)
     claims_skipped: Optional[str] = None
+    # Why the server's own identity could not be read. The claim is still made, without
+    # the fingerprint that would let a renamed server be recognized later.
+    fingerprint_unavailable: Optional[str] = None
     # Claims this pipeline no longer presents: released while another pipeline still
     # presents them, retired once none does.
     claims_released: LossyList[str] = field(default_factory=LossyList)
