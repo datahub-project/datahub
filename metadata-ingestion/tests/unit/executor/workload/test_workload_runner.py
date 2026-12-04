@@ -736,7 +736,7 @@ async def test_a_cancelled_aclose_leaves_at_once_and_the_close_carries_on(
 
     monkeypatch.setattr(runner, "close", signal_then_close)
 
-    await leave(runner.aclose, closing.wait)
+    await leave(lambda: runner.aclose(TIMEOUT), closing.wait)
 
     assert workload.closes == 0
     gate.release.set()
