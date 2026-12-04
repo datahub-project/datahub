@@ -742,6 +742,37 @@ def test_active_contract_wins_a_logical_dataset_shared_with_a_deprecated_one(
     assert [d.deprecated for d in deprecations] == [True, False]
 
 
+@pytest.mark.parametrize(
+    "active_flag, expected",
+    [
+        ("", [True, False]),
+        ("    deprecated: true\n", [True, True]),
+        ("    deprecated: false\n", [False, True, False]),
+    ],
+)
+def test_active_contract_deprecation_flag_decides_a_shared_dataset(
+    tmp_path: pathlib.Path, active_flag: str, expected: List[bool]
+) -> None:
+    """An active contract's own schema flag stands; without one, or with an
+    explicit `false`, it wins over a deprecated contract read later."""
+    active = _VALID_CONTRACT_BODY.replace(
+        "    physicalName: t\n", "    physicalName: t\n" + active_flag
+    )
+    _write(tmp_path / "a.odcs.yaml", active)
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated"),
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.return_value = {}
+    src = _make_source(tmp_path, graph=graph)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert [d.deprecated for d in deprecations] == expected
+
+
 def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
     src, workunits = _status_run(tmp_path, "retired")
 
@@ -1279,6 +1310,69 @@ def test_physically_bound_assertions_use_physical_column_names(
         if info.schemaAssertion is not None:
             paths.update(f.fieldPath for f in info.schemaAssertion.schema.fields)
     assert paths == {"customer_id"}
+
+
+def _field_assertion_paths(workunits: List) -> Set[str]:
+    paths = set()
+    for info in _aspects_of(workunits, AssertionInfoClass):
+        if info.fieldAssertion is not None:
+            sub = info.fieldAssertion
+            paths.add((sub.fieldValuesAssertion or sub.fieldMetricAssertion).field.path)
+    return paths
+
+
+def test_bound_columns_follow_the_tables_own_casing(tmp_path: pathlib.Path) -> None:
+    """With a DataHub connection the table's columns decide the casing, so a
+    Snowflake table ingested with `preserve_column_case` still matches."""
+    body = _VALID_CONTRACT_BODY.replace(
+        "      - name: id\n",
+        "      - name: customerId\n        physicalName: CUSTOMER_ID\n",
+    ).replace("type: postgres", "type: snowflake\n    account: acme")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    schema = SchemaMetadataClass(
+        schemaName="t",
+        platform="urn:li:dataPlatform:snowflake",
+        version=0,
+        hash="",
+        platformSchema=OtherSchemaClass(rawSchema=""),
+        fields=[
+            SchemaFieldClass(
+                fieldPath="CUSTOMER_ID",
+                type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
+                nativeDataType="NUMBER",
+            )
+        ],
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
+        schema if aspect_cls is SchemaMetadataClass else None
+    )
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+    )
+
+    assert _field_assertion_paths(list(src.get_workunits_internal())) == {"CUSTOMER_ID"}
+
+
+def test_measure_rules_are_not_bound_to_the_physical_table(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "        logicalType: number\n",
+        "        logicalType: number\n        semanticType: measure\n",
+    ).replace("apiVersion: v3.1.0", "apiVersion: v3.2.0")
+    src = _physical_first_source(tmp_path, body)
+
+    assert not _field_assertion_paths(list(src.get_workunits_internal()))
+    assert any(
+        i.title == "ODCS quality rules on measures not bound to the physical table"
+        for i in src.report.infos
+    )
 
 
 def test_two_contracts_bound_to_one_table_are_reported(tmp_path: pathlib.Path) -> None:

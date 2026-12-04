@@ -50,8 +50,11 @@ are the one addition (see [Glossary terms](#glossary-terms)).
   table is only checked with a DataHub connection and `verify_physical_urns_exist` on; without
   them it's assumed to exist. If the lookup fails, the assertions still go on the table so
   their urns don't change, and the logical dataset is kept for that run.
-- Column assertions use each property's `physicalName` (else `name`), lowercased for
-  Snowflake and Glue while `lowercase_physical_urns` is on.
+- Column assertions use each property's `physicalName` (else `name`), matched against the
+  table's columns in DataHub: exactly, or ignoring case when only one column fits. Without a
+  DataHub connection, or for a column not found, it's lowercased for Snowflake and Glue while
+  `lowercase_physical_urns` is on. Rules on a `semanticType: measure` property aren't bound,
+  since a measure isn't a column.
 - Turning binding on for an existing source moves the assertions from the logical dataset to
   the table: stale removal soft-deletes the logical-keyed assertions, and their result history
   stays with them.
@@ -101,17 +104,18 @@ With `id`:
 
 DataHub has no deprecated contract state, so ODCS `status` maps like this:
 
-| ODCS `status`              | Contract state | Logical dataset | Notes                                                                                                                                                                                                                                                                                                            |
-| -------------------------- | -------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `active`                   | `ACTIVE`       | —               |                                                                                                                                                                                                                                                                                                                  |
-| `deprecated`               | `ACTIVE`       | Deprecated      | Still in force until retired.                                                                                                                                                                                                                                                                                    |
-| `retired`                  | Not emitted    | Deprecated      | No assertions either. The contract an earlier run emitted is soft-deleted at the end of the run (with a DataHub connection, or by stale removal), unless another contract in this run emits the same data contract urn. A dataset-keyed contract on a physical table may be hand-written, so it's only reported. |
-| `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                                                                                                                                  |
+| ODCS `status`              | Contract state | Logical dataset | Notes                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------- | -------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `active`                   | `ACTIVE`       | —               |                                                                                                                                                                                                                                                                                                                                                |
+| `deprecated`               | `ACTIVE`       | Deprecated      | Still in force until retired.                                                                                                                                                                                                                                                                                                                  |
+| `retired`                  | Not emitted    | Deprecated      | No assertions either. With `emit_data_contract` on, the contract an earlier run emitted is soft-deleted at the end of the run (with a DataHub connection, or by stale removal), unless another contract in this run emits the same data contract urn. A dataset-keyed contract on a physical table may be hand-written, so it's only reported. |
+| `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                                                                                                                                                                |
 
-Once a contract is `active` again, or an active contract shares the logical dataset in the
-same run, the deprecation ODCS set is cleared; a `draft`, unknown or
-missing status keeps it. Clearing needs a DataHub
-connection, and its absence is reported. A deprecation set by hand in DataHub stays. A
+An active contract sharing the logical dataset with a deprecated or retired one in the same
+run wins without reading DataHub, unless its own schema entry sets `deprecated: true`. Once a
+contract is `active` again, the deprecation an earlier run set is cleared; a `draft`, unknown
+or missing status keeps it. That clear needs a DataHub connection, and its absence is
+reported. A deprecation set by hand in DataHub stays. A
 one-server contract bound to its table has no logical dataset to deprecate, so its status is
 only reported, never written onto the table. The status itself is kept in `odcs.status`.
 
