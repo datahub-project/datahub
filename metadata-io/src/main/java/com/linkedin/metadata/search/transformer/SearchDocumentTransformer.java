@@ -830,7 +830,8 @@ public class SearchDocumentTransformer {
           "dirty",
           "partial",
           "contentHash",
-          "vectorDimension");
+          "vectorDimension",
+          "textVersion");
 
   private static void stripProfileControlFields(JsonNode embeddingsNode) {
     if (!(embeddingsNode instanceof ObjectNode embeddings)) {

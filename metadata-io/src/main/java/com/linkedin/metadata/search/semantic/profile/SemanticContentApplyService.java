@@ -188,6 +188,7 @@ public class SemanticContentApplyService {
             kept.removeContentHash();
             kept.removePartial();
             kept.removeVectorDimension();
+            kept.removeTextVersion();
             kept.removeRefreshMarker();
             if (reason != null) {
               kept.setStateReason(reason);

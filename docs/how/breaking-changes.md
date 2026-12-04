@@ -23,6 +23,55 @@ the one you are on and the one you are moving to, not just the target.
 
 **Action:** upgrade Docker Compose to 2.24.0 or later if `docker compose version` reports an older version.
 
+### Python SDK: Domain patches need a server from this release ([#17853](https://github.com/datahub-project/datahub/pull/17853))
+
+**Affected:** Python code that writes `DomainPatchBuilder` name, description or parent changes, or calls `Domain.generate_mcp(upsert=True)` without the stored `domainProperties`.
+
+**Now:** the server applies these patches with a new `domainProperties` patch template. Older servers reject them. The `datahub domain` CLI commands and `Domain.emit()` to a `DataHubGraph` write the full aspect instead, so they also work against older servers.
+
+**Action:** none for the CLI. For SDK patches, upgrade the server first.
+
+### Ingestion sources record their run history ([#20668](https://github.com/datahub-project/datahub/pull/20668))
+
+Ingestion sources can now be sorted and filtered by their last run. A new MAE consumer hook
+records each run's status changes on the source, and a non-blocking system update fills this in
+for existing sources from their latest runs. Nothing needs to change to upgrade.
+
+- To turn the hook off, set `ENABLE_INGESTION_SOURCE_RUN_EVENTS_HOOK=false`. Sources then stop
+  updating their last run.
+- To skip the system update, set `BOOTSTRAP_SYSTEM_UPDATE_INGESTION_SOURCE_RUN_EVENTS_ENABLED=false`.
+  Its page size is `BOOTSTRAP_SYSTEM_UPDATE_INGESTION_SOURCE_RUN_EVENTS_BATCH_SIZE` (default 500).
+- To run the system update again for every source, for example after the hook was turned off for a
+  while, set `REPROCESS_INGESTION_SOURCE_RUN_EVENTS=true` for one system update.
+
+### Python SDK: stricter lineage inputs on charts, dashboards and datasets, and Metric lineage changes ([PR #21764](https://github.com/datahub-project/datahub/pull/21764))
+
+These changes affect scripts that use the Python SDK (`datahub.sdk`):
+
+- `Chart` input datasets and `Dataset` upstreams now only accept dataset URNs. Passing any
+  other URN, such as a metric, raises an error instead of writing an invalid edge. To record
+  that a chart, dashboard or dataset reads a metric, use the new `upstream_metrics` argument.
+- The `set_*` methods that take a list now replace the existing list instead of adding to it,
+  as `Chart.set_input_datasets` already did. This covers `Dashboard.set_input_datasets`,
+  `Dashboard.set_charts` and `Dashboard.set_dashboards`. If your script calls one of them more
+  than once, or calls it on an entity read from DataHub to add to what is there, it now keeps
+  only the last list. To add one item, use `add_input_dataset`, `add_chart` or
+  `add_dashboard`, or pass the full list.
+- `Metric(derived_from=...)`, `set_derived_from` and `add_derived_from` now only accept
+  metric URNs or `Metric` entities, as does the new `remove_derived_from`. Passing any other
+  string, such as a dataset URN, raises an error instead of writing an invalid edge. To
+  record the datasets a metric reads, use `upstream_datasets`.
+- `Metric(...)` no longer clears a metric's lineage when `derived_from` or
+  `upstream_datasets` is left out. Before, writing a `Metric` to update only its description
+  or owners also removed the metrics it derives from and the datasets it reads. Now a left-out
+  argument keeps what DataHub has. If your script relied on the clearing, pass
+  `derived_from=[]` or `upstream_datasets=[]`. One exception: passing `upstream_fields`
+  without `upstream_datasets` replaces the upstream datasets with the datasets of those
+  columns, so pass `upstream_datasets` with the full list when the metric reads others too.
+- `Metric.upstream_datasets` now returns `None` when no upstream datasets are set, instead of
+  an empty list: on a `Metric` created without `upstream_datasets`, or read from DataHub with
+  none stored. If your script loops over it, use `metric.upstream_datasets or []`.
+
 ### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
 
 **Affected config:** MicroStrategy recipes with `extract_visualization_details` on (the default) that ingest dashboards with prompts.
@@ -335,10 +384,18 @@ stays off on DataHub Core and on runs with no server connection. When it is on, 
 view's `Metric View` dataset is replaced by a Semantic Model, one logical dataset per table the
 metric view reads, and a Metric per measure. Stateful ingestion removes the old datasets, and
 anything added to them in DataHub, such as owners, documentation or glossary terms, is not
-moved to the new entities. Usage statistics and profiling are no longer collected for metric
+moved to the new entities. The `Dimension`, `Measure` and `Window Measure` tags this source added to metric view fields are soft-deleted (hidden) along with the old datasets. Other assets that were tagged with them still reference them. Usage statistics and profiling are no longer collected for metric
 views. Lineage from tables, notebooks and Genie agents that read a metric view points at its
 logical datasets, and column-level lineage from a measure is dropped. **Action:** on DataHub Cloud, to keep `Metric View` datasets, set
 `emit_semantic_model_entities: false` in the Databricks recipe.
+
+### dbt semantic model warning title ([#21745](https://github.com/datahub-project/datahub/pull/21745))
+
+The dbt source's warning for an `emit_semantic_model_entities` request the server refuses is now
+titled `emit_semantic_model_entities forced off`, as in the Unity Catalog and Snowflake sources.
+It used to be titled
+"Cannot emit dbt semanticModel/metric entities". **Action:** if you alert on the old title,
+update it.
 
 ### Structured property writes follow the policy ([#21453](https://github.com/datahub-project/datahub/pull/21453))
 
@@ -443,6 +500,35 @@ another parent, before deleting the parent. This applies to the UI, GraphQL, Ope
 Rest.li and the `datahub delete` CLI. A bulk delete that removes parents and children together may
 reject some parents on the first pass; run it again, or delete the children first. Rolling back an
 ingestion run is not affected.
+
+### Writes that fail validation are no longer reported as successful ([#21458](https://github.com/datahub-project/datahub/pull/21458))
+
+Some writes that could not be accepted, for example for a dataset whose environment is not a known
+value, or with a change type the aspect does not support, were dropped while the request still
+reported success. These now fail with an error that names the write and the reason:
+
+- A Rest.li `ingestProposal` call now fails with HTTP 400. Previously it answered `success`. The same
+  applies to an `ingestProposalBatch` call in which every write is rejected, and to a batch sent to
+  the OpenAPI v1 `/entities` endpoint in which every write is rejected.
+- A batch in which only some writes are rejected still saves the others. The Rest.li response lists
+  the rejected ones after `success`. The OpenAPI v1 `/entities` response does not: it returns only
+  the URNs it saved, so a client cannot tell a rejected write from one that changed nothing. Use
+  Rest.li or the OpenAPI v3 endpoint, which rejects the whole batch, when you need to know.
+- UI and GraphQL edits, such as adding an owner, a tag or a description, moving a glossary term, or
+  changing embeds or user settings, now show an error instead of appearing to succeed. The
+  `patchEntity` mutation already reported such a write as failed; its error now gives the reason.
+- When metadata change proposals are read from Kafka one at a time (batch consumption turned off),
+  a rejected write now goes to the failed metadata change proposal topic instead of being logged as
+  processed.
+- A Rest.li write for an entity type the server does not know, and a synchronous Rest.li write with
+  an unsupported change type, now fail with HTTP 400 instead of HTTP 500.
+
+Ingestion recipes and scripts now report a rejected write as a failure when it is sent on its own
+or when every write in its batch is rejected. With the default settings, ingestion sends writes in
+batches, and the Python SDK does not yet read the list of rejected writes in the response. So a
+rejected write that shares a batch with accepted ones is still dropped without a failure in the
+ingestion report; it shows only in the DataHub server log. A follow-up SDK change will report these.
+Upgrade and bootstrap jobs are not affected.
 
 ### Rest.li status codes for rejected writes
 
