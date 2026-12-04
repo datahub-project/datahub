@@ -194,8 +194,7 @@ export interface HostServices {
 }
 
 export type SlotContext =
-    | { slot: 'nav.page'; area: 'app' | 'settings'; basePath: string }
-    | { slot: 'entity.detail.tab'; entity: { urn: string; type: string } };
+    { slot: 'nav.page'; area: 'app' | 'settings'; basePath: string };
 
 export type MountProps = HostServices & { contractVersion: 1 } & SlotContext;
 
@@ -225,7 +224,7 @@ flags: { enabled: true }
 placement: { slot: nav.page, area: settings, path: /settings/example, navIcon: AppWindow, showInNav: true }
 ```
 
-Keep id, label, remoteEntry and module on the entry. Flat YAML remains accepted. A placement without a slot defaults to nav.page. For a component use `placement: { slot: entity.detail.tab, entityTypes: [dataset], tabName: Extra details }`. The entity URN and type come from the host at mount time. Registry parsing discovers these entries separately from routes. The entity detail page does not register tabs yet.
+Keep id, label, remoteEntry and module on the entry. Flat YAML remains accepted. A placement without a slot defaults to nav.page.
 
 Roll out a remote that accepts both flat-slot mount props and named-slot mount props before switching the host.
 

@@ -8,9 +8,7 @@ export interface HostServices {
     navigate: (path: string) => void;
 }
 
-export type SlotContext =
-    | { slot: 'nav.page'; area: 'app' | 'settings'; basePath: string }
-    | { slot: 'entity.detail.tab'; entity: { urn: string; type: string } };
+export type SlotContext = { slot: 'nav.page'; area: 'app' | 'settings'; basePath: string };
 
 export type MountProps = HostServices & { contractVersion: 1 } & SlotContext;
 

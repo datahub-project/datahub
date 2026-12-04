@@ -127,7 +127,7 @@ describe('mfeConfigLoader', () => {
         ]);
     });
 
-    it('normalizes page placement and discovers valid entity tabs independently', async () => {
+    it('normalizes page placement and rejects unsupported slots', async () => {
         const common = {
             id: 'example',
             label: 'Example',
@@ -146,7 +146,6 @@ describe('mfeConfigLoader', () => {
         const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
         const parsed = loadMFEConfigFromYAML('');
         expect(parsed.microFrontends.map((entry) => entry.path)).toEqual(['/one']);
-        expect(parsed.entityTabs?.map((entry) => entry.id)).toEqual(['tab']);
     });
 
     it.each([

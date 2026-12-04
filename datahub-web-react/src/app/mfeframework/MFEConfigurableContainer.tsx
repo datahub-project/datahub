@@ -11,7 +11,7 @@ import {
 import analytics, { EventType, MfeLoadOutcome } from '@app/analytics';
 import { ErrorComponent } from '@app/mfeframework/ErrorComponent';
 import type { MountProps, PresentationTheme, SlotContext } from '@app/mfeframework/contract';
-import { EntityTabConfig, MFEConfig } from '@app/mfeframework/mfeConfigLoader';
+import { MFEConfig } from '@app/mfeframework/mfeConfigLoader';
 import { useShowNavBarRedesign } from '@app/useShowNavBarRedesign';
 import themeV2 from '@conf/theme/themeV2';
 import { useCustomTheme } from '@src/customThemeContext';
@@ -42,7 +42,7 @@ const MFEConfigurableContainer = styled.div<{ $isShowNavBarRedesign?: boolean }>
 `;
 
 interface MountMFEParams {
-    config: MFEConfig | EntityTabConfig;
+    config: MFEConfig;
     getMountProps: () => MountProps;
     containerElement: HTMLDivElement | null;
     onError: () => void;
@@ -209,10 +209,7 @@ interface MFEBaseConfigurablePageProps {
     loadTimeoutMs?: number;
 }
 
-type ContainerProps = { loadTimeoutMs?: number } & (
-    | { config: MFEConfig; context: Extract<SlotContext, { slot: 'nav.page' }> }
-    | { config: EntityTabConfig; context: Extract<SlotContext, { slot: 'entity.detail.tab' }> }
-);
+type ContainerProps = { loadTimeoutMs?: number; config: MFEConfig; context: SlotContext };
 
 const MountedRemote = (props: ContainerProps) => {
     const [{ config, context }] = useState(props);
@@ -257,7 +254,7 @@ const MountedRemote = (props: ContainerProps) => {
             type: EventType.MfePageViewEvent,
             mfeId: config.id,
             mfeLabel: config.label,
-            mfePath: 'path' in config ? config.path : window.location.pathname,
+            mfePath: config.path,
         });
 
         mountMFE({
@@ -322,7 +319,8 @@ export function MFEContainer(props: ContainerProps) {
         config.format,
         config.flags.enabled,
         context.slot,
-        context.slot === 'nav.page' ? [context.area, context.basePath] : [context.entity.type, context.entity.urn],
+        context.area,
+        context.basePath,
         loadTimeoutMs,
     ]);
     return <MountedRemote key={key} {...props} />;

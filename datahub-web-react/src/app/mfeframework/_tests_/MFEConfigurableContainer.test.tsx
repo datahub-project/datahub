@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { ThemeProvider } from 'styled-components';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { MFEBaseConfigurablePage, MFEContainer } from '@app/mfeframework/MFEConfigurableContainer';
+import { MFEBaseConfigurablePage } from '@app/mfeframework/MFEConfigurableContainer';
 import type { MountProps } from '@app/mfeframework/contract';
 import * as navBarHooks from '@app/useShowNavBarRedesign';
 import themeV2 from '@conf/theme/themeV2';
@@ -169,37 +169,6 @@ describe('MFEBaseConfigurablePage', () => {
         expect(fail).toHaveBeenCalledTimes(1);
         view.unmount();
         expect(fail).toHaveBeenCalledTimes(2);
-    });
-
-    it('remounts only when entity identity changes and cleans up on removal', async () => {
-        const cleanup = vi.fn();
-        const mount = vi.fn(() => cleanup);
-        unwrapModuleMock.mockResolvedValue({ mount });
-        const config = {
-            ...validParsedYaml.microFrontends[0],
-            placement: { slot: 'entity.detail.tab' as const, tabName: 'Details', entityTypes: ['dataset'] },
-        };
-        const page = (urn: string) => (
-            <ThemeProvider theme={themeV2}>
-                <MFEContainer
-                    config={{ ...config }}
-                    context={{ slot: 'entity.detail.tab', entity: { urn, type: 'dataset' } }}
-                />
-            </ThemeProvider>
-        );
-        const view = render(page('first'));
-        await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
-        view.rerender(page('first'));
-        expect(cleanup).not.toHaveBeenCalled();
-        view.rerender(page('second'));
-        await waitFor(() => expect(mount).toHaveBeenCalledTimes(2));
-        expect(mount).toHaveBeenLastCalledWith(
-            expect.any(HTMLElement),
-            expect.objectContaining({ slot: 'entity.detail.tab', entity: { urn: 'second', type: 'dataset' } }),
-        );
-        expect(cleanup).toHaveBeenCalledTimes(1);
-        view.unmount();
-        expect(cleanup).toHaveBeenCalledTimes(2);
     });
 
     it('does not mount a late import after the host unmounts', async () => {

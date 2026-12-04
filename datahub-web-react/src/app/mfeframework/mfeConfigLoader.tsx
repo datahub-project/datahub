@@ -26,17 +26,11 @@ export interface MFEConfig {
     navIcon: string;
 }
 
-export type EntityTabConfig = Omit<MFEConfig, 'path' | 'navIcon' | 'slot' | 'flags'> & {
-    flags: { enabled: boolean };
-    placement: { slot: 'entity.detail.tab'; tabName: string; entityTypes: string[] };
-};
-
 // MFESchema: The overall config schema.
 export interface MFESchema {
     topLevelMenuTitle: string;
     subNavigationMode: boolean;
     microFrontends: MFEConfig[];
-    entityTabs?: EntityTabConfig[];
     // Optional remote-module load timeout, applied to every MFE. Falls back to DEFAULT_LOAD_TIMEOUT_MS.
     loadTimeoutMs?: number;
 }
@@ -70,53 +64,36 @@ function parseLoadTimeoutMs(value: unknown, context: string): number | undefined
  * - Collects all validation errors for the entry.
  * - Returns the valid MFEConfig if no errors, otherwise returns null and logs all errors.
  */
-function validateMFEConfig(entry: any): MFEConfig | EntityTabConfig | null {
+function validateMFEConfig(entry: any): MFEConfig | null {
     let config = entry;
     if (!config || typeof config !== 'object') return null;
     const errors: string[] = [];
 
     const { placement } = entry;
-    const entityTab = placement?.slot === 'entity.detail.tab';
     if (placement !== undefined) {
         if (!placement || typeof placement !== 'object' || Array.isArray(placement)) {
             console.error('[MFE Loader] Invalid placement', entry.id);
             return null;
         }
-        if (entityTab) {
-            if (
-                ['path', 'navIcon', 'slot'].some((key) => key in entry) ||
-                entry.flags?.showInNav !== undefined ||
-                !Array.isArray(placement.entityTypes) ||
-                !placement.entityTypes.length ||
-                !placement.entityTypes.every((t: unknown) => typeof t === 'string' && t.trim()) ||
-                typeof placement.tabName !== 'string' ||
-                !placement.tabName.trim() ||
-                ['path', 'navIcon', 'showInNav', 'area'].some((key) => key in placement)
-            )
-                errors.push('Invalid entity tab placement');
-        } else {
-            if ((placement.slot ?? 'nav.page') !== 'nav.page' || 'tabName' in placement || 'entityTypes' in placement)
-                errors.push('Invalid page placement');
-            config = {
-                ...entry,
-                path: placement.path,
-                slot: placement.area ?? 'app',
-                navIcon: placement.navIcon,
-                flags: { ...entry.flags, showInNav: placement.showInNav },
-            };
-        }
+        if ((placement.slot ?? 'nav.page') !== 'nav.page' || 'tabName' in placement || 'entityTypes' in placement)
+            errors.push('Invalid page placement');
+        config = {
+            ...entry,
+            path: placement.path,
+            slot: placement.area ?? 'app',
+            navIcon: placement.navIcon,
+            flags: { ...entry.flags, showInNav: placement.showInNav },
+        };
     }
-    if (!entityTab && config.slot !== undefined && !['app', 'settings'].includes(config.slot))
-        errors.push('Invalid page area');
+    if (config.slot !== undefined && !['app', 'settings'].includes(config.slot)) errors.push('Invalid page area');
     REQUIRED_FIELDS.forEach((field) => {
-        if (entityTab && (field === 'path' || field === 'navIcon')) return;
         if (config[field] === undefined || config[field] === null) {
             errors.push(`[MFE Loader] Missing required field: ${field}`);
         }
     });
     if (typeof config.id !== 'string') errors.push('[MFE Loader] id must be a string');
     if (typeof config.label !== 'string') errors.push('[MFE Loader] label must be a string');
-    if (!entityTab && (typeof config.path !== 'string' || !config.path.startsWith('/')))
+    if (typeof config.path !== 'string' || !config.path.startsWith('/'))
         errors.push('[MFE Loader] path must be a string starting with "/"');
     if (config.slot === 'settings' && (typeof config.path !== 'string' || !/^\/settings\/[^/]/.test(config.path)))
         errors.push('Settings placement requires a path under /settings/');
@@ -126,10 +103,9 @@ function validateMFEConfig(entry: any): MFEConfig | EntityTabConfig | null {
     if (typeof config.flags !== 'object' || config.flags === null) errors.push('[MFE Loader] flags must be an object');
     if (config.flags) {
         if (typeof config.flags.enabled !== 'boolean') errors.push('[MFE Loader] flags.enabled must be boolean');
-        if (!entityTab && typeof config.flags.showInNav !== 'boolean')
-            errors.push('[MFE Loader] flags.showInNav must be boolean');
+        if (typeof config.flags.showInNav !== 'boolean') errors.push('[MFE Loader] flags.showInNav must be boolean');
     }
-    if (!entityTab && (typeof config.navIcon !== 'string' || !config.navIcon.length)) {
+    if (typeof config.navIcon !== 'string' || !config.navIcon.length) {
         errors.push('[MFE Loader] navIcon must be a non-empty string');
     }
 
@@ -183,14 +159,8 @@ export function loadMFEConfigFromYAML(yamlString: string): MFESchema {
         // Validate each entry, filtering out invalid ones
         const routes = new Set<string>();
         const entries = parsed.microFrontends.map(validateMFEConfig);
-        const tabs = entries.filter(
-            (config): config is EntityTabConfig =>
-                config !== null && 'placement' in config && config.placement.slot === 'entity.detail.tab',
-        );
-        delete parsed.entityTabs;
-        if (tabs.length) parsed.entityTabs = tabs;
         parsed.microFrontends = entries
-            .filter((config): config is MFEConfig => config !== null && 'path' in config)
+            .filter((config): config is MFEConfig => config !== null)
             .filter(({ path, slot }) => {
                 const basePath = slot === 'settings' ? path : `/mfe${path}`;
                 const route = basePath.replace(/\/$/, '').toLowerCase();
