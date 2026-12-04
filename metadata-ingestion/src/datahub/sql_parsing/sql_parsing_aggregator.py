@@ -175,12 +175,25 @@ class ObservedQuery:
 
 @dataclasses.dataclass
 class ViewDefinition:
+    view_urn: UrnStr
     view_definition: str
     default_db: Optional[str] = None
     default_schema: Optional[str] = None
     override_dialect: Optional[DialectOrStr] = None
     # Table-level fallback for an unparseable definition; see add_view_definition.
     table_level_fallback_upstreams: Optional[List[UrnStr]] = None
+    # Object that writes into view_urn, never view_urn itself; see add_view_definition.
+    defining_urn: Optional[UrnStr] = None
+
+    @property
+    def lineage_key(self) -> str:
+        """Key for this definition's lineage; it seeds the hash of its Query URNs.
+
+        Changing its format changes the emitted Query URNs and orphans the old ones.
+        """
+        if self.defining_urn is None:
+            return self.view_urn
+        return json.dumps([self.view_urn, self.defining_urn])
 
 
 @dataclasses.dataclass
@@ -418,7 +431,8 @@ class SqlAggregatorReport(Report):
     num_views_self_reference_dropped: int = 0
     num_views_column_timeout: int = 0
     num_views_column_failed: int = 0
-    views_parse_failures: LossyDict[UrnStr, str] = dataclasses.field(
+    # Keyed by ViewDefinition.lineage_key.
+    views_parse_failures: LossyDict[str, str] = dataclasses.field(
         default_factory=LossyDict
     )
 
@@ -692,7 +706,7 @@ class SqlParsingAggregator(Closeable):
         )
         self._exit_stack.push(self._known_query_lineage_ids)
 
-        # Map of view urn -> view definition
+        # Map of view urn, or [view urn, defining urn] as JSON -> view definition
         self._view_definitions = FileBackedDict[ViewDefinition](
             shared_connection=self._shared_connection, tablename="view_definitions"
         )
@@ -991,6 +1005,7 @@ class SqlParsingAggregator(Closeable):
         default_schema: Optional[str] = None,
         override_dialect: Optional[DialectOrStr] = None,
         table_level_fallback_upstreams: Optional[List[UrnStr]] = None,
+        defining_urn: Optional[Union[DatasetUrn, UrnStr]] = None,
     ) -> None:
         """Add a view definition to the aggregator.
 
@@ -1012,17 +1027,31 @@ class SqlParsingAggregator(Closeable):
         is ignored when the definition yields real upstreams. Snowflake CUSTOM_INCREMENTAL
         dynamic tables are the motivating case: their MERGE-INTO-SELF DDL does not parse,
         but the base tables are known from the catalog.
+
+        ``defining_urn`` is the named object whose definition writes into ``view_urn``,
+        when that object is not ``view_urn`` itself. Several definitions can then share
+        one ``view_urn``: each keeps its own lineage and Query instead of replacing the
+        others. Examples: ClickHouse materialized views with a ``TO`` table, Databricks
+        append flows into a streaming table, RisingWave ``CREATE SINK ... INTO``. A
+        ``defining_urn`` equal to ``view_urn`` is treated as unset.
         """
 
         self.report.num_view_definitions += 1
 
-        self._view_definitions[str(view_urn)] = ViewDefinition(
+        definition = ViewDefinition(
+            view_urn=str(view_urn),
             view_definition=view_definition,
             default_db=default_db,
             default_schema=default_schema,
             override_dialect=override_dialect,
             table_level_fallback_upstreams=table_level_fallback_upstreams,
+            defining_urn=(
+                str(defining_urn)
+                if defining_urn is not None and str(defining_urn) != str(view_urn)
+                else None
+            ),
         )
+        self._view_definitions[definition.lineage_key] = definition
 
     def add_observed_query(
         self,
@@ -1389,9 +1418,8 @@ class SqlParsingAggregator(Closeable):
                 result.append(cl.model_copy(update={"upstreams": kept}))
         return result
 
-    def _process_view_definition(
-        self, view_urn: UrnStr, view_definition: ViewDefinition
-    ) -> None:
+    def _process_view_definition(self, view_definition: ViewDefinition) -> None:
+        view_urn = view_definition.view_urn
         # Note that in some cases, the view definition will be a SELECT statement
         # instead of a CREATE VIEW ... AS SELECT statement. In those cases, we can't
         # trust the parsed query type or downstream urn.
@@ -1406,16 +1434,18 @@ class SqlParsingAggregator(Closeable):
         )
         if parsed.debug_info.error:
             logger.debug(f"Failed to parse view {view_urn}: {parsed.debug_info.error}")
-            self.report.views_parse_failures[view_urn] = _parse_failure_sample(
-                parsed.debug_info.error,
-                view_definition.view_definition,
-                view_definition.override_dialect or self.platform.platform_name,
+            self.report.views_parse_failures[view_definition.lineage_key] = (
+                _parse_failure_sample(
+                    parsed.debug_info.error,
+                    view_definition.view_definition,
+                    view_definition.override_dialect or self.platform.platform_name,
+                )
             )
         if parsed.debug_info.table_error:
             self.report.num_views_failed += 1
             if view_definition.table_level_fallback_upstreams:
                 self._add_table_level_fallback_lineage(
-                    view_urn, view_definition.table_level_fallback_upstreams
+                    view_definition, view_definition.table_level_fallback_upstreams
                 )
             return  # table_error: only the table-level fallback (if any) is emitted
         elif isinstance(parsed.debug_info.column_error, CooperativeTimeoutError):
@@ -1423,7 +1453,7 @@ class SqlParsingAggregator(Closeable):
         elif parsed.debug_info.column_error:
             self.report.num_views_column_failed += 1
 
-        query_fingerprint = self._view_query_id(view_urn)
+        query_fingerprint = self._view_query_id(view_definition.lineage_key)
         formatted_view_definition = self._maybe_format_query(
             view_definition.view_definition
         )
@@ -1449,7 +1479,7 @@ class SqlParsingAggregator(Closeable):
         )
         if derived_nothing and view_definition.table_level_fallback_upstreams:
             self._add_table_level_fallback_lineage(
-                view_urn,
+                view_definition,
                 view_definition.table_level_fallback_upstreams,
                 count_self_drop=not self_ref_in_parse,
             )
@@ -1476,14 +1506,18 @@ class SqlParsingAggregator(Closeable):
         self._lineage_map.for_mutation(view_urn, OrderedSet()).add(query_fingerprint)
 
     def _add_table_level_fallback_lineage(
-        self, view_urn: UrnStr, upstreams: List[UrnStr], count_self_drop: bool = True
+        self,
+        view_definition: ViewDefinition,
+        upstreams: List[UrnStr],
+        count_self_drop: bool = True,
     ) -> None:
+        view_urn = view_definition.view_urn
         self.report.num_views_table_level_fallback += 1
         # Skip when the parse path already counted this view's self-loop.
         if count_self_drop and view_urn in upstreams:
             self.report.num_views_self_reference_dropped += 1
         upstreams = self._exclude_self_upstreams(view_urn, upstreams)
-        query_fingerprint = self._view_fallback_query_id(view_urn)
+        query_fingerprint = self._view_fallback_query_id(view_definition.lineage_key)
         self._add_to_query_map(
             QueryMetadata(
                 query_id=query_fingerprint,
@@ -1622,8 +1656,8 @@ class SqlParsingAggregator(Closeable):
         # Process all views and inject them into the lineage map.
         # The parsing of view definitions is deferred until this point
         # to ensure the availability of all schema metadata.
-        for view_urn, view_definition in self._view_definitions.items():
-            self._process_view_definition(view_urn, view_definition)
+        for view_definition in self._view_definitions.values():
+            self._process_view_definition(view_definition)
         self._view_definitions.clear()
 
         # Generate lineage and queries.
@@ -2009,18 +2043,18 @@ class SqlParsingAggregator(Closeable):
         return f"composite_{generate_hash(combined)}"
 
     @classmethod
-    def _view_query_id(cls, view_urn: UrnStr) -> str:
-        return f"view_{generate_hash(view_urn)}"
+    def _view_query_id(cls, lineage_key: str) -> str:
+        return f"view_{generate_hash(lineage_key)}"
 
     @classmethod
     def _known_lineage_query_id(cls) -> str:
         return f"known_{uuid.uuid4()}"
 
     @classmethod
-    def _view_fallback_query_id(cls, view_urn: UrnStr) -> str:
+    def _view_fallback_query_id(cls, lineage_key: str) -> str:
         # "known_" prefix: can_generate_query() skips it, so no placeholder Query entity
-        # is emitted (as add_known_lineage_mapping); hashed on the URN for determinism.
-        return f"known_{generate_hash(view_urn)}"
+        # is emitted (as add_known_lineage_mapping); hashed on the key for determinism.
+        return f"known_{generate_hash(lineage_key)}"
 
     @classmethod
     def _is_known_lineage_query_id(cls, query_id: QueryId) -> bool:
