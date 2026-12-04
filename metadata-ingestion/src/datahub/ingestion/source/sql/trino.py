@@ -3,7 +3,7 @@ import json
 import logging
 import uuid
 from textwrap import dedent
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 import sqlalchemy
 import trino
@@ -11,7 +11,7 @@ from packaging import version
 from pydantic.fields import Field
 from sqlalchemy import exc, sql
 from sqlalchemy.engine import reflection
-from sqlalchemy.engine.base import Engine
+from sqlalchemy.engine.base import Connection, Engine
 from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.sql import sqltypes
 from sqlalchemy.types import TypeEngine
@@ -43,7 +43,6 @@ from datahub.ingestion.source.common.data_reader import DataReader
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
 from datahub.ingestion.source.sql.sql_common import (
     SQLAlchemySource,
-    SqlWorkUnit,
     register_custom_type,
 )
 from datahub.ingestion.source.sql.sql_config import (
@@ -148,7 +147,9 @@ def get_catalog_connector_name(engine: Engine, catalog_name: str) -> Optional[st
 # Read only table names and skip view names, as view names will also be returned
 # from get_view_names
 @reflection.cache  # type: ignore
-def get_table_names(self, connection, schema: str = None, **kw):  # type: ignore
+def get_table_names(
+    self: Any, connection: Connection, schema: Optional[str] = None, **kw: Any
+) -> List[str]:
     schema = schema or self._get_default_schema_name(connection)
     if schema is None:
         raise exc.NoSuchTableError("schema is required")
@@ -165,7 +166,13 @@ def get_table_names(self, connection, schema: str = None, **kw):  # type: ignore
 
 # Include all table properties instead of only "comment" property
 @reflection.cache  # type: ignore
-def get_table_comment(self, connection, table_name: str, schema: str = None, **kw):  # type: ignore
+def get_table_comment(
+    self: Any,
+    connection: Connection,
+    table_name: str,
+    schema: Optional[str] = None,
+    **kw: Any,
+) -> Dict[str, Any]:
     try:
         catalog_name = self._get_default_catalog_name(connection)
         if catalog_name is None:
@@ -226,7 +233,13 @@ def get_table_comment(self, connection, table_name: str, schema: str = None, **k
 
 # Include column comment, original trino datatype as full_type
 @reflection.cache  # type: ignore
-def _get_columns(self, connection, table_name, schema: str = None, **kw):  # type: ignore
+def _get_columns(
+    self: Any,
+    connection: Connection,
+    table_name: str,
+    schema: Optional[str] = None,
+    **kw: Any,
+) -> List[Dict[str, Any]]:
     schema = schema or self._get_default_schema_name(connection)
     query = dedent(
         """
@@ -322,6 +335,10 @@ class TrinoConfig(BasicSQLAlchemyConfig):
         SourceCapabilityModifier.TABLE,
         SourceCapabilityModifier.VIEW,
     ],
+)
+@capability(
+    SourceCapability.PROBE,
+    "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
 class TrinoSource(SQLAlchemySource):
     """
@@ -503,7 +520,7 @@ class TrinoSource(SQLAlchemySource):
         table: str,
         sql_config: SQLCommonConfig,
         data_reader: Optional[DataReader],
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         schema_metadata: Optional[SchemaMetadataClass] = None
         for wu in super()._process_table(
             dataset_name, inspector, schema, table, sql_config, data_reader
@@ -524,7 +541,7 @@ class TrinoSource(SQLAlchemySource):
         schema: str,
         view: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         schema_metadata: Optional[SchemaMetadataClass] = None
         for wu in super()._process_view(
             dataset_name, inspector, schema, view, sql_config

@@ -30,7 +30,9 @@ import org.opensearch.client.indices.GetIndexRequest;
 import org.opensearch.cluster.metadata.AliasMetadata;
 import org.opensearch.core.rest.RestStatus;
 import org.testng.Assert;
+import org.testng.annotations.AfterClass;
 import org.testng.annotations.AfterMethod;
+import org.testng.annotations.BeforeClass;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -46,6 +48,19 @@ public class UsageEventIndexUtilsTest {
   @Mock private ResponseException responseException;
   @Mock private OpenSearchStatusException openSearchStatusException;
   @Mock private OperationContext operationContext;
+
+  // These tests drive UsageEventIndexUtils' real retry paths; the production 2s wait between
+  // attempts would otherwise dominate this class's runtime. Override to ~0 so the retry logic still
+  // runs without the real sleeps. Cleared after the class so it doesn't leak within a JVM fork.
+  @BeforeClass
+  public void disableRetryWaits() {
+    IndexUtils.setRetryWaitOverrideForTesting(Duration.ofMillis(1));
+  }
+
+  @AfterClass
+  public void restoreRetryWaits() {
+    IndexUtils.clearRetryWaitOverrideForTesting();
+  }
 
   @BeforeMethod
   public void setUp() {
@@ -2405,6 +2420,49 @@ public class UsageEventIndexUtilsTest {
         calls.stream().filter("PUT /test_datahub_usage_event/_settings"::equals).count(), 2);
     Assert.assertFalse(calls.contains("DELETE /test_legacy_datahub_usage_event_1"));
     Assert.assertFalse(calls.contains("PUT /test_datahub_usage_event/_block/write"));
+  }
+
+  @Test
+  public void testStartLegacyBackupCopies_LooksUpTheRolloverAliasIndexFirstOnOpenSearch()
+      throws Exception {
+    List<String> calls = new ArrayList<>();
+    String aliasLookup = "GET /test_datahub_usage_event/_alias/test_datahub_usage_event";
+    Mockito.when(
+            searchClient.performLowLevelRequest(
+                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
+        .thenAnswer(
+            invocation -> {
+              Request request = invocation.getArgument(1);
+              String call = request.getMethod() + " " + request.getEndpoint();
+              calls.add(call);
+              switch (call) {
+                case "GET /_resolve/index/test_legacy_datahub_usage_event_*":
+                  return jsonResponse(
+                      "{\"indices\":[{\"name\":\"test_legacy_datahub_usage_event_1\"}]}");
+                case "GET /_resolve/index/test_datahub_usage_event":
+                  return jsonResponse(
+                      "{\"indices\":[],\"aliases\":[{\"name\":\"test_datahub_usage_event\"}]}");
+                case "GET /test_datahub_usage_event/_alias/test_datahub_usage_event":
+                  return jsonResponse(
+                      "{\"test_datahub_usage_event-000001\":{\"aliases\":"
+                          + "{\"test_datahub_usage_event\":{\"is_write_index\":true}}}}");
+                default:
+                  throw new IOException("stop after the write index lookup: " + call);
+              }
+            });
+
+    Assert.assertThrows(
+        IOException.class,
+        () ->
+            UsageEventIndexUtils.startLegacyBackupCopies(
+                operationContext, esComponents, "test_", true, lease()));
+
+    Assert.assertTrue(calls.contains(aliasLookup), calls.toString());
+    Assert.assertTrue(
+        calls.stream().noneMatch(call -> call.startsWith("GET /_alias/")), calls.toString());
+    Assert.assertTrue(
+        calls.indexOf(aliasLookup) < calls.size() - 1,
+        "the copy should start once the write index was read from the index-first response");
   }
 
   /**

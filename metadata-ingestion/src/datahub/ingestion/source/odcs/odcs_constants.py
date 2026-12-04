@@ -4,6 +4,7 @@ from datahub.metadata.schema_classes import (
     ArrayTypeClass,
     BooleanTypeClass,
     BytesTypeClass,
+    CalendarIntervalClass,
     DateTypeClass,
     EnumTypeClass,
     MapTypeClass,
@@ -41,6 +42,36 @@ METRIC_ROW_COUNT = "rowCount"  # v3.0 + v3.1, schema-level
 METRIC_DUPLICATE_COUNT = "duplicateCount"  # v3.0 name for duplicateValues
 METRIC_VALID_VALUES = "validValues"  # v3.0 name for invalidValues
 
+# Actor recorded on aspects this source authors (deprecation, link stamps).
+ODCS_ACTOR = "urn:li:corpuser:datahub"
+
+# ODCS v3.2 vocabulary.
+SERVER_TYPE_ICEBERG = "iceberg"
+PLATFORM_GLUE = "glue"
+SEMANTIC_TYPE_MEASURE = "measure"  # RFC 0034: an aggregate, not a column
+SYNONYM_STATUS_DEPRECATED = "deprecated"  # RFC 0041: a former name
+# RFC 0050 variable reference: `${VAR}` / `${VAR:-default}`.
+VARIABLE_MARKER = "${"
+
+# SLA (`slaProperties[]`) vocabulary. `latency` is the one SLA property with a
+# native DataHub counterpart: a freshness assertion.
+SLA_PROPERTY_LATENCY = "latency"
+# ODCS SLA units -> DataHub calendar interval. Bare `m` (minute or month?) is
+# deliberately absent: an ambiguous unit yields no assertion.
+SLA_UNIT_TO_CALENDAR_INTERVAL: Dict[str, str] = {
+    **dict.fromkeys(("min", "mins", "minute", "minutes"), CalendarIntervalClass.MINUTE),
+    **dict.fromkeys(("h", "hr", "hrs", "hour", "hours"), CalendarIntervalClass.HOUR),
+    **dict.fromkeys(("d", "day", "days"), CalendarIntervalClass.DAY),
+    **dict.fromkeys(("w", "wk", "week", "weeks"), CalendarIntervalClass.WEEK),
+    **dict.fromkeys(("mo", "month", "months"), CalendarIntervalClass.MONTH),
+    **dict.fromkeys(("y", "yr", "yrs", "year", "years"), CalendarIntervalClass.YEAR),
+}
+
+# A property's business definition names a glossary term; its classification
+# names the term `classification:<value>` (see odcs_mapper.business_term_urn).
+AUTHDEF_TYPE_BUSINESS_DEFINITION = "businessDefinition"
+CLASSIFICATION_TERM_PREFIX = "classification:"
+
 UNIT_ROWS = "rows"
 UNIT_PERCENT = "percent"
 
@@ -74,6 +105,8 @@ PROP_RULE_DIMENSION = "odcs.rule.dimension"
 PROP_RULE_SEVERITY = "odcs.rule.severity"
 PROP_RULE_BUSINESS_IMPACT = "odcs.rule.businessImpact"
 PROP_RULE_TYPE = "odcs.rule.type"
+PROP_SLA_ELEMENT = "odcs.sla.element"
+PROP_SLA_DRIVER = "odcs.sla.driver"
 
 # Rule/assertion scope: where in the contract the item originates.
 SCOPE_SCHEMA = "schema"
@@ -81,6 +114,8 @@ SCOPE_PROPERTY = "property"
 
 # Marker value written to PROP_ASSERTION for schema-compliance assertions.
 ASSERTION_SCHEMA_COMPLIANCE = "schema-compliance"
+# Marker value written to PROP_ASSERTION for SLA latency (freshness) assertions.
+ASSERTION_SLA_LATENCY = "sla-latency"
 
 # ODCS `logicalType` (and a few common `physicalType` spellings) -> the DataHub
 # SchemaFieldDataType union member. ODCS logical/physical types are free-form
@@ -118,6 +153,9 @@ LOGICAL_TYPE_MAP: Dict[str, Type] = {
     "variant": RecordTypeClass,
     "array": ArrayTypeClass,
     "list": ArrayTypeClass,
+    # v3.2 (RFC 0042): embeddings. Dimensions/elementType stay in
+    # logicalTypeOptions, which is not mapped.
+    "vector": ArrayTypeClass,
     "map": MapTypeClass,
     "bytes": BytesTypeClass,
     "binary": BytesTypeClass,
@@ -138,4 +176,6 @@ PLATFORM_NAME_PARTS: Dict[str, Tuple[str, ...]] = {
     "databricks": ("catalog", "schema_"),
     "bigquery": ("project", "dataset"),
     "mysql": ("database",),
+    "glue": ("database",),
+    "iceberg": ("namespace",),
 }

@@ -78,6 +78,7 @@ class SourceCapability(Enum):
     CONTAINERS = "Asset Containers"
     TEST_CONNECTION = "Test Connection"
     GLOSSARY_TERMS = "Glossary Terms"
+    PROBE = "Probe"
 
 
 class StructuredLogLevel(Enum):
@@ -155,7 +156,7 @@ class StructuredLogs(Report):
         if title:
             log_content = f"{title}: {log_content}"
         if exc:
-            log_content += f"{log_content}: {exc}"
+            log_content += f": {exc}"
 
             if log:
                 logger.log(level=level.value, msg=log_content, stacklevel=stacklevel)
@@ -167,10 +168,14 @@ class StructuredLogs(Report):
                 )
 
             # Add the simple exception details to the context.
+            # Capped like the context; that limits size, not what the message quotes.
+            exc_str = str(exc)
+            if len(exc_str) > _MAX_CONTEXT_STRING_LENGTH:
+                exc_str = f"{exc_str[:_MAX_CONTEXT_STRING_LENGTH]} ..."
             if context:
-                context = f"{context} {type(exc)}: {exc}"
+                context = f"{context} {type(exc)}: {exc_str}"
             else:
-                context = f"{type(exc)}: {exc}"
+                context = f"{type(exc)}: {exc_str}"
         elif log:
             logger.log(level=level.value, msg=log_content, stacklevel=stacklevel)
 

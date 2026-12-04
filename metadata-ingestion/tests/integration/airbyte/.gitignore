@@ -1,3 +1,5 @@
 # abctl binary and archive downloaded by airbyte_test_setup.py at test time
 abctl
 abctl-*.tar.gz
+# ingress-nginx chart downloaded for abctl at test time
+nginx/
