@@ -61,6 +61,8 @@ _DEFAULT_PORTS: Dict[str, int] = {
     "oceanbase": 2881,
     "hdfs": 8020,
     "fabric-warehouse": 1433,
+    # crate:// is CrateDB's HTTP client scheme; its PostgreSQL wire port comes as postgres.
+    "crate": 4200,
 }
 
 # Platforms that get no key. BigQuery and Pub/Sub put the project in the dataset name and
@@ -75,6 +77,9 @@ _NO_KEY_PLATFORMS = frozenset(
 _HOST_ONLY_PLATFORMS = frozenset({"snowflake", "databricks", "athena", "s3", "gcs"})
 
 _GLUE_ARN = re.compile(r"^(?:arn:)?aws:glue:([^:]+):(\d+)", re.IGNORECASE)
+# A Glue catalog is one per account and region, so a key needs both. A bare account id gets
+# no key: as an alias it would map every region of the account to one instance.
+_GLUE_AUTHORITY = re.compile(r"^[a-z0-9-]+:\d{12}$")
 _REDSHIFT_ENDPOINT = re.compile(
     r"^([^.]+)\.[^.]+\.([^.]+)\.redshift(?:-serverless)?\.amazonaws\.com$"
 )
@@ -206,11 +211,14 @@ def _normalize_snowflake_account(account: str) -> str:
 
     An undotted identifier is a bare us-west-2 locator or ``{org}-{account}``. URLs
     spell underscores in account names as hyphens, so ``ACME_PROD`` matches
-    ``acme-prod``.
+    ``acme-prod``. SQL writes the same account as ``{org}.{account}``: two segments
+    whose second has no hyphen, which no locator form has, since every region id has one.
     """
     locator, *rest = account.split(".")
     if not rest:
         return account.replace("_", "-")
+    if len(rest) == 1 and "-" not in rest[0]:
+        return f"{locator}-{rest[0]}".replace("_", "-")
     while len(rest) >= 4 and rest[-2:] == rest[-4:-2]:
         rest = rest[:-2]
     if rest[-1] not in _SNOWFLAKE_CLOUDS:
@@ -238,6 +246,9 @@ def _normalize_authority(platform: str, authority: str) -> str:
         host = _SNOWFLAKE_DOMAIN.sub("", host)
         host = host.removesuffix(".privatelink")
         return _normalize_snowflake_account(host)
+
+    if platform == "glue":
+        return authority if _GLUE_AUTHORITY.match(authority) else ""
 
     host, port = _split_host_port(authority)
 
