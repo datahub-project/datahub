@@ -261,3 +261,80 @@ def test_double_negation_cancels_out() -> None:
     assert parse_filter_string("NOT NOT okf_type = guide") == F.custom_filter(
         "okfType", "IEQUAL", ["guide"]
     )
+
+
+# ---------------------------------------------------------------------------
+# okf.<key>: OKF extensions, indexed as "key=value" in okfExtensions
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["okf.domain", "okf.x-domain", "OKF.X-domain"])
+def test_okf_extension_matches_both_key_spellings(field: str) -> None:
+    assert parse_filter_string(f"{field} = finance") == F.custom_filter(
+        "okfExtensions", "IEQUAL", ["domain=finance", "x-domain=finance"]
+    )
+
+
+def test_okf_extension_key_case_is_kept() -> None:
+    assert parse_filter_string("okf.Domain = finance") == F.custom_filter(
+        "okfExtensions", "IEQUAL", ["Domain=finance", "x-Domain=finance"]
+    )
+
+
+def test_okf_extension_in_list_and_quoted_joined_value() -> None:
+    assert parse_filter_string(
+        'okf.audience IN (analysts, "analysts, engineers")'
+    ) == F.custom_filter(
+        "okfExtensions",
+        "IEQUAL",
+        [
+            "audience=analysts",
+            "x-audience=analysts",
+            "audience=analysts, engineers",
+            "x-audience=analysts, engineers",
+        ],
+    )
+
+
+def test_okf_extension_nested_key_and_value_with_equals() -> None:
+    assert parse_filter_string("okf.x-team.lead = alice") == F.custom_filter(
+        "okfExtensions", "IEQUAL", ["team.lead=alice", "x-team.lead=alice"]
+    )
+    assert parse_filter_string('okf.formula = "a=b"') == F.custom_filter(
+        "okfExtensions", "IEQUAL", ["formula=a=b", "x-formula=a=b"]
+    )
+
+
+@pytest.mark.parametrize(
+    "filter_string", ["okf.domain != finance", "NOT okf.domain = finance"]
+)
+def test_negated_okf_extension(filter_string: str) -> None:
+    assert parse_filter_string(filter_string) == F.not_(
+        F.custom_filter(
+            "okfExtensions", "IEQUAL", ["domain=finance", "x-domain=finance"]
+        )
+    )
+
+
+def test_okf_extension_null_checks_use_the_key_prefix() -> None:
+    declared = F.custom_filter("okfExtensions", "START_WITH", ["domain=", "x-domain="])
+    assert parse_filter_string("okf.domain IS NOT NULL") == declared
+    assert parse_filter_string("okf.x-domain IS NULL") == F.not_(declared)
+
+
+def test_okf_extension_combines_with_other_okf_fields() -> None:
+    assert parse_filter_string("okf.domain = finance AND okf_type = guide") == F.and_(
+        F.custom_filter(
+            "okfExtensions", "IEQUAL", ["domain=finance", "x-domain=finance"]
+        ),
+        F.custom_filter("okfType", "IEQUAL", ["guide"]),
+    )
+
+
+@pytest.mark.parametrize(
+    "filter_string",
+    ["okf.priority > 2", "okf. = x", "okf.x- = x", "okf.a=b = c"],
+)
+def test_okf_extension_rejects_unsupported_forms(filter_string: str) -> None:
+    with pytest.raises(ValueError):
+        parse_filter_string(filter_string)

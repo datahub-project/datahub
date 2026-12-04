@@ -23,11 +23,14 @@ Grammar::
 Supported filter fields (case-insensitive, with aliases):
     entity_type (or type), entity_subtype (or subtype), platform, domain,
     container, env (or environment), owner, tag, glossary_term, status,
-    okf_type, okf_status, okf_bundle, okf_bundle_root, okf_id, okf_stale_after
+    okf_type, okf_status, okf_bundle, okf_bundle_root, okf_id, okf_stale_after,
+    okf.<key>
 
 ``type`` is an alias for ``entity_type``: ``type = guide`` filters on entity
 type, not on a document's type.  OKF document fields have their own ``okf_*``
-aliases, which match case-insensitively (``IEQUAL``).
+aliases, which match case-insensitively (``IEQUAL``).  ``okf.<key>`` filters on
+any other top-level frontmatter key (an OKF extension), e.g. ``okf.domain =
+finance``, through the ``okfExtensions`` index field.
 
 Known limitations:
     - Field names that collide with SQL keywords (``in``, ``not``, ``and``,
@@ -61,7 +64,7 @@ Known limitations:
 """
 
 from enum import Enum
-from typing import List, Sequence, Tuple, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 from datahub.ingestion.graph.filters import RemovedStatusFilter
 from datahub.sdk.search_filters import (
@@ -140,12 +143,19 @@ FILTER SYNTAX (SQL-like WHERE clause):
     - okf_stale_after: staleness time in epoch milliseconds; use with >, <, IS NULL.
       IS NULL does not mean "never stale": it also matches documents whose
       stale_after value could not be read.
+    - okf.<key>: any other top-level frontmatter key, e.g. okf.domain = finance or
+      okf.audience = analysts. okf.domain and okf.x-domain both match the key
+      written either way (OKF 0.3 prefixes custom keys with x-). Matches the
+      whole value; a list value is joined with ", " (okf.audience = "analysts,
+      engineers"); a nested key uses dots (okf.x-team.lead = alice). Supports =,
+      !=, IN and IS [NOT] NULL (whether the document declares the key).
     `type` / `entity_type` filter on the ENTITY type (dataset, document, ...), not
     on the document's own type: use okf_type (OKF type) or subtype (document
     subtype) for that.
       okf_type = guide AND okf_status = stable
       okf_id = "guide:mau"
       okf_id = guides/mau AND okf_bundle = "https://github.com/org/repo" AND okf_bundle_root = context
+      okf.domain = finance AND okf_status = stable
 
     IMPORTANT: Domain, container, tag, glossary_term, and owner filters require
     full URN format (urn:li:...). Search with entity_type = domain first to find
@@ -514,6 +524,10 @@ class _Parser:
         elif self._peek().type in self._COMPARISON_OPS:
             op_token = self._advance()
             value = self._expect_condition_value().value
+            if _okf_extension_key(field) is not None:
+                raise ValueError(
+                    f"{field} supports =, !=, IN and IS [NOT] NULL, not {op_token.value}"
+                )
             return F.custom_filter(
                 _resolve_range_field(field),
                 self._COMPARISON_OPS[op_token.type],
@@ -612,6 +626,53 @@ _OKF_RANGE_FIELD_MAP = {
 }
 
 
+# okf.<key>: an OKF extension, i.e. a top-level frontmatter key with no field of
+# its own. The index holds each one as "key=value" in okfExtensions.
+_OKF_EXTENSION_PREFIX = "okf."
+_OKF_EXTENSIONS_FIELD = "okfExtensions"
+
+
+# OKF 0.3 spells custom keys with an x- prefix (x-domain); 0.2 files use bare
+# keys (domain). Both spellings are indexed as written.
+_OKF_CUSTOM_KEY_PREFIX = "x-"
+
+
+def _okf_extension_key(field: str) -> Optional[str]:
+    """The frontmatter key named by an ``okf.<key>`` field, or None for any other field."""
+    if not field.lower().startswith(_OKF_EXTENSION_PREFIX):
+        return None
+    key = field[len(_OKF_EXTENSION_PREFIX) :]
+    bare = _bare_okf_key(key)
+    if not bare or "=" in key:
+        raise ValueError(f"Invalid OKF extension field {field!r}: expected okf.<key>")
+    return key
+
+
+def _bare_okf_key(key: str) -> str:
+    if key.lower().startswith(_OKF_CUSTOM_KEY_PREFIX):
+        return key[len(_OKF_CUSTOM_KEY_PREFIX) :]
+    return key
+
+
+def _okf_extension_spellings(key: str) -> List[str]:
+    """Both spellings of a custom key: okf.domain and okf.x-domain match either."""
+    bare = _bare_okf_key(key)
+    return [bare, _OKF_CUSTOM_KEY_PREFIX + bare]
+
+
+def _make_okf_extension_filter(key: str, values: Sequence[str]) -> Filter:
+    # IEQUAL, like the other okf_* aliases: "okf.domain = Finance" finds finance.
+    return F.custom_filter(
+        _OKF_EXTENSIONS_FIELD,
+        "IEQUAL",
+        [
+            f"{spelling}={value}"
+            for value in values
+            for spelling in _okf_extension_spellings(key)
+        ],
+    )
+
+
 def _resolve_range_field(field: str) -> str:
     """Map a numeric alias (okf_stale_after) to its index field; others pass through."""
     return _OKF_RANGE_FIELD_MAP.get(field.lower(), field)
@@ -656,6 +717,15 @@ def _make_exists_filter(field: str, negated: bool) -> Filter:
         field: User-facing field name (e.g. "glossary_term")
         negated: True for IS NOT NULL (field EXISTS), False for IS NULL (field NOT EXISTS)
     """
+    extension_key = _okf_extension_key(field)
+    if extension_key is not None:
+        # A document declares the key when one of its entries starts with "key=".
+        declared = F.custom_filter(
+            _OKF_EXTENSIONS_FIELD,
+            "START_WITH",
+            [f"{spelling}=" for spelling in _okf_extension_spellings(extension_key)],
+        )
+        return declared if negated else F.not_(declared)
     okf_fields = _OKF_FIELD_MAP.get(field.lower())
     if okf_fields:
         exists = [F.custom_filter(f, "EXISTS", []) for f in okf_fields]
@@ -724,6 +794,8 @@ def _make_filter(field: str, values: Union[List[str], Sequence[str]]) -> Filter:
         return F.soft_deleted(RemovedStatusFilter(values[0]))
     elif field.lower() in _OKF_FIELD_MAP:
         return _make_okf_filter(field.lower(), _OKF_FIELD_MAP[field.lower()], values)
+    elif (extension_key := _okf_extension_key(field)) is not None:
+        return _make_okf_extension_filter(extension_key, values)
     else:
         return F.custom_filter(_resolve_range_field(field), "EQUAL", list(values))
 
