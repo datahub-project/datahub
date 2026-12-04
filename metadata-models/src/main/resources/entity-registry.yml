@@ -314,6 +314,7 @@ entities:
       - deprecation
       - status
       - testResults
+      - structuredProperties
   - name: glossaryTerm
     category: core
     keyAspect: glossaryTermKey

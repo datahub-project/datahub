@@ -58,6 +58,8 @@ import org.mockito.Mockito;
 import org.testng.annotations.Test;
 
 public class SearchDocumentTransformerTest {
+  private static final String DATASET_URN =
+      "urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)";
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
   private static final EntityRegistry ENTITY_REGISTRY =
       TestOperationContexts.defaultEntityRegistry();
@@ -794,7 +796,7 @@ public class SearchDocumentTransformerTest {
       throws RemoteInvocationException, URISyntaxException {
     Optional<ObjectNode> transformed =
         transformStructuredPropertyValues(
-            true, 16, List.of("a".repeat(17), "short", "b".repeat(20)));
+            DATASET_URN, true, 16, List.of("a".repeat(17), "short", "b".repeat(20)));
 
     assertTrue(transformed.isPresent());
     JsonNode field = transformed.get().get("structuredProperties.test_property");
@@ -807,7 +809,7 @@ public class SearchDocumentTransformerTest {
   public void testStructuredPropertiesNullsFieldWhenAllValuesOversized()
       throws RemoteInvocationException, URISyntaxException {
     Optional<ObjectNode> transformed =
-        transformStructuredPropertyValues(true, 16, List.of("a".repeat(17)));
+        transformStructuredPropertyValues(DATASET_URN, true, 16, List.of("a".repeat(17)));
 
     assertTrue(transformed.isPresent());
     JsonNode field = transformed.get().get("structuredProperties.test_property");
@@ -819,7 +821,7 @@ public class SearchDocumentTransformerTest {
       throws RemoteInvocationException, URISyntaxException {
     String oversized = "a".repeat(17);
     Optional<ObjectNode> transformed =
-        transformStructuredPropertyValues(false, 16, List.of(oversized));
+        transformStructuredPropertyValues(DATASET_URN, false, 16, List.of(oversized));
 
     assertTrue(transformed.isPresent());
     JsonNode field = transformed.get().get("structuredProperties.test_property");
@@ -828,9 +830,8 @@ public class SearchDocumentTransformerTest {
   }
 
   private Optional<ObjectNode> transformStructuredPropertyValues(
-      boolean dropOversizedFromIndex, int keywordMaxLength, List<String> values)
+      String entityUrn, boolean dropOversizedFromIndex, int keywordMaxLength, List<String> values)
       throws RemoteInvocationException, URISyntaxException {
-    String entityUrn = "urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)";
     String structuredPropertyUrn = "urn:li:structuredProperty:test_property";
     SearchDocumentTransformer test =
         new SearchDocumentTransformer(1000, 1000, 1000, dropOversizedFromIndex, keywordMaxLength);
@@ -877,10 +878,21 @@ public class SearchDocumentTransformerTest {
         UrnUtils.getUrn(entityUrn),
         structuredProperties,
         ENTITY_REGISTRY
-            .getEntitySpec(DATASET_ENTITY_NAME)
+            .getEntitySpec(UrnUtils.getUrn(entityUrn).getEntityType())
             .getAspectSpec(STRUCTURED_PROPERTIES_ASPECT_NAME),
         false,
         AuditStampUtils.createDefaultAuditStamp());
+  }
+
+  @Test
+  public void testTagStructuredPropertiesTransform()
+      throws RemoteInvocationException, URISyntaxException {
+    Optional<ObjectNode> transformed =
+        transformStructuredPropertyValues("urn:li:tag:test-tag", false, 16, List.of("gold"));
+
+    assertTrue(transformed.isPresent());
+    assertEquals(
+        transformed.get().get("structuredProperties.test_property").get(0).asText(), "gold");
   }
 
   @Test

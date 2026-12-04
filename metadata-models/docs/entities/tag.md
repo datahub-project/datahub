@@ -65,6 +65,10 @@ Like other core entities, tags support the `ownership` aspect. This allows organ
 
 Tags can be marked as deprecated through the `deprecation` aspect, signaling that they should no longer be used. The `status` aspect allows tags to be soft-deleted while maintaining historical references.
 
+### Structured Properties
+
+Tags support the `structuredProperties` aspect, which attaches typed, validated custom metadata to a tag, such as a sensitivity level or the team that governs it. The [structured property](/docs/api/tutorials/structured-properties.md) must list `urn:li:entityType:datahub.tag` in its `entityTypes`, which also makes its values filterable when searching tags. Set values with the `upsertStructuredProperties` GraphQL mutation or by writing the `structuredProperties` aspect. The tag page does not show structured properties yet.
+
 ## Code Examples
 
 ### Creating a Tag

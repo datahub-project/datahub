@@ -7,6 +7,7 @@ import static com.linkedin.metadata.Constants.CORP_USER_INFO_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATASET_PROFILE_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DOCUMENT_INFO_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.DOMAINS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.QUERY_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.QUERY_SUBJECTS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
@@ -2734,9 +2735,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
     String body =
         "[{"
             + "\"urn\":\"urn:li:tag:classification.public\","
-            + "\"structuredProperties\":{\"value\":{\"properties\":[{"
-            + "\"propertyUrn\":\"urn:li:structuredProperty:io.acryl.test.domain\","
-            + "\"values\":[{\"string\":\"Finance\"}]}]}}}]";
+            + "\"domains\":{\"value\":{\"domains\":[\"urn:li:domain:finance\"]}}}]";
 
     mockMvc
         .perform(
@@ -2750,7 +2749,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
             result -> {
               assertTrue(result.getResolvedException() instanceof IllegalArgumentException);
               String message = result.getResolvedException().getMessage();
-              assertTrue(message.contains(STRUCTURED_PROPERTIES_ASPECT_NAME));
+              assertTrue(message.contains(DOMAINS_ASPECT_NAME));
               assertTrue(message.contains("tag"));
             });
 
@@ -2792,7 +2791,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
     String body =
         "["
             + "{\"urn\":\"urn:li:tag:valid-tag\",\"tagProperties\":{\"value\":{\"name\":\"valid-tag\"}}},"
-            + "{\"urn\":\"urn:li:tag:invalid-tag\",\"structuredProperties\":{\"value\":{\"properties\":[]}}}"
+            + "{\"urn\":\"urn:li:tag:invalid-tag\",\"domains\":{\"value\":{\"domains\":[]}}}"
             + "]";
 
     try {
@@ -2800,7 +2799,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
           opContext, body, opContext.getSessionActorContext().getAuthentication().getActor());
       fail("Expected IllegalArgumentException for unknown aspect");
     } catch (IllegalArgumentException e) {
-      assertTrue(e.getMessage().contains(STRUCTURED_PROPERTIES_ASPECT_NAME));
+      assertTrue(e.getMessage().contains(DOMAINS_ASPECT_NAME));
       assertTrue(e.getMessage().contains("tag"));
     } catch (Exception e) {
       fail("Expected IllegalArgumentException, got " + e);
@@ -2831,7 +2830,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
     String body =
         "["
             + "{\"urn\":\"urn:li:tag:valid-tag\",\"tagProperties\":{\"value\":{\"name\":\"valid-tag\"}}},"
-            + "{\"urn\":\"urn:li:tag:invalid-tag\",\"structuredProperties\":{\"value\":{\"properties\":[]}}}"
+            + "{\"urn\":\"urn:li:tag:invalid-tag\",\"domains\":{\"value\":{\"domains\":[]}}}"
             + "]";
 
     assertThrows(

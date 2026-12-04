@@ -22,6 +22,7 @@ from datahub.metadata.schema_classes import (
     StructuredPropertiesClass,
     StructuredPropertyDefinitionClass,
     StructuredPropertyValueAssignmentClass,
+    TagPropertiesClass,
 )
 from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.utilities.urns.structured_properties_urn import StructuredPropertyUrn
@@ -29,7 +30,9 @@ from datahub.utilities.urns.urn import Urn
 from tests.e2e.utils import (
     delete_urns,
     delete_urns_from_file,
+    execute_graphql,
     ingest_file_via_rest,
+    unique_suffix,
     with_test_retry,
 )
 from utilities.consistency_utils import wait_for_writes_to_sync
@@ -844,3 +847,74 @@ def test_structured_properties_list(ingest_cleanup_data, graph_client, caplog):
 
     assert property1.dict() == retrieved_property1.dict()
     assert property2.dict() == retrieved_property2.dict()
+
+
+def test_tag_structured_property(
+    ingest_cleanup_data, auth_session, graph_client: DataHubGraph
+):
+    property_name = f"tagSensitivity{unique_suffix()}"
+    property_urn = f"urn:li:structuredProperty:{default_namespace}.{property_name}"
+    tag_name = f"sp-test-{unique_suffix()}"
+    tag_urn = f"urn:li:tag:{tag_name}"
+    create_property_definition(property_name, graph_client, entity_types=["tag"])
+    graph_client.emit(
+        MetadataChangeProposalWrapper(
+            entityUrn=tag_urn, aspect=TagPropertiesClass(name=tag_name)
+        )
+    )
+    try:
+        execute_graphql(
+            auth_session,
+            """mutation upsert($input: UpsertStructuredPropertiesInput!) {
+                upsertStructuredProperties(input: $input) { properties { associatedUrn } }
+            }""",
+            {
+                "input": {
+                    "assetUrn": tag_urn,
+                    "structuredPropertyInputParams": [
+                        {
+                            "structuredPropertyUrn": property_urn,
+                            "values": [{"stringValue": "high"}],
+                        }
+                    ],
+                }
+            },
+        )
+
+        res = execute_graphql(
+            auth_session,
+            """query tag($urn: String!) {
+                tag(urn: $urn) {
+                    structuredProperties { properties {
+                        structuredProperty { urn }
+                        values { ... on StringValue { stringValue } }
+                    } }
+                }
+            }""",
+            {"urn": tag_urn},
+        )
+        properties = res["data"]["tag"]["structuredProperties"]["properties"]
+        assert properties[0]["structuredProperty"]["urn"] == property_urn
+        assert properties[0]["values"] == [{"stringValue": "high"}]
+
+        @with_test_retry(max_attempts=15)
+        def _assert_tag_found_by_property() -> None:
+            urns = list(
+                graph_client.get_urns_by_filter(
+                    entity_types=["tag"],
+                    extraFilters=[
+                        {
+                            "field": to_es_filter_name(property_name),
+                            "negated": False,
+                            "condition": "EQUAL",
+                            "values": ["high"],
+                        }
+                    ],
+                    skip_cache=True,
+                )
+            )
+            assert urns == [tag_urn]
+
+        _assert_tag_found_by_property()
+    finally:
+        delete_urns(graph_client, [tag_urn])

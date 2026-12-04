@@ -17,9 +17,11 @@ import com.linkedin.datahub.graphql.types.common.mappers.OwnershipMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.StatusMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.util.MappingHelper;
 import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
+import com.linkedin.datahub.graphql.types.structuredproperty.StructuredPropertiesMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.metadata.key.TagKey;
+import com.linkedin.structured.StructuredProperties;
 import com.linkedin.tag.TagProperties;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -64,6 +66,12 @@ public class TagMapper implements ModelMapper<EntityResponse, Tag> {
     mappingHelper.mapToResult(
         STATUS_ASPECT_NAME,
         (tag, dataMap) -> tag.setStatus(StatusMapper.map(context, new Status(dataMap))));
+    mappingHelper.mapToResult(
+        STRUCTURED_PROPERTIES_ASPECT_NAME,
+        (tag, dataMap) ->
+            tag.setStructuredProperties(
+                StructuredPropertiesMapper.map(
+                    context, new StructuredProperties(dataMap), entityUrn)));
 
     if (result.getProperties() != null && result.getProperties().getName() == null) {
       result.getProperties().setName(legacyName);
