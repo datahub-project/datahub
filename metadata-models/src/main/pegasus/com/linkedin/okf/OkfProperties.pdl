@@ -83,7 +83,7 @@ record OkfProperties {
   }
   status: optional string
 
-  /** Absolute instant when the content becomes stale, in milliseconds since epoch. */
+  /** Absolute instant when the content becomes stale, in milliseconds since epoch. A date-only value means the start of that day in UTC. Unset when `stale_after` is absent, empty or unreadable; see `staleAfterInvalid`. */
   @Searchable = {
     "fieldName": "okfStaleAfter",
     "fieldType": "DATETIME",
@@ -91,6 +91,15 @@ record OkfProperties {
     "v3": { "queryByDefault": false }
   }
   staleAfter: optional long
+
+  /** True when the producer set `stale_after` to a value that could not be read as a date or a date-time with an offset. `staleAfter` is then unset, and the content must not be treated as fresh: read the concept as stale. The value as written stays in `raw`. Unset when `stale_after` is absent, empty, or valid. */
+  @Searchable = {
+    "fieldName": "okfStaleAfterInvalid",
+    "fieldType": "BOOLEAN",
+    "queryByDefault": false,
+    "v3": { "queryByDefault": false }
+  }
+  staleAfterInvalid: optional boolean
 
   /** Who or what produced the current content and, optionally, when. */
   generated: optional OkfStamp

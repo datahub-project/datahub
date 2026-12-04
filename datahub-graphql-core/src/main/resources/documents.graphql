@@ -451,9 +451,14 @@ type OkfProperties {
   status: String
 
   """
-  Absolute instant when the content becomes stale, in milliseconds since epoch
+  Absolute instant when the content becomes stale, in milliseconds since epoch. A date-only stale_after means the start of that day in UTC. Null when stale_after is absent, empty or unreadable; see staleAfterInvalid.
   """
   staleAfter: Long
+
+  """
+  True when stale_after is set but could not be read as a date or a date-time with an offset. The content must then never be treated as fresh: read the concept as stale and show the value from frontmatter as malformed.
+  """
+  staleAfterInvalid: Boolean!
 
   """
   Who or what produced the current content and, optionally, when

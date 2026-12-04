@@ -1,6 +1,7 @@
 from typing import Dict, List, Optional
 from unittest.mock import MagicMock
 
+import pytest
 from pydantic import SecretStr
 
 from datahub.ingestion.api.common import PipelineContext
@@ -170,8 +171,7 @@ def test_explicit_bundle_without_versioned_index() -> None:
     assert bundle is not None
     assert bundle.rootPath == "context"
     assert bundle.okfVersion is None
-    assert source.report.okf_unversioned_index_files == 1
-    assert source.report.infos
+    assert source.report.okf_unversioned_index_files == 0
 
 
 def test_discovery_uses_ancestor_indexes_outside_prefix_and_fetches_only_once() -> None:
@@ -247,16 +247,85 @@ def test_bundle_metadata_participates_in_content_hash() -> None:
     assert original != compute_source_hash(content, bundle=bundle, enable_okf=True)
 
 
-def test_unversioned_index_is_reported_without_enabling_a_bundle() -> None:
-    content = "---\ntype: Guide\n---\nBody"
+def test_root_index_with_frontmatter_is_a_bundle_without_okf_version() -> None:
     source = _source(
         {
-            "context/index.md": "---\ntitle: Listing\n---\nListing",
-            "context/guide.md": content,
+            "context/index.md": "---\ntitle: Analytics\n---\nListing",
+            "context/guides/index.md": "---\ntitle: Guides\n---\nFolder listing",
+            "context/guides/mau.md": "---\ntype: Guide\n---\nMAU",
+            "plain/index.md": "# No frontmatter",
+            "plain/guide.md": "---\ntype: Guide\n---\nNot in a bundle",
         }
     )
-    workunits = list(source.get_workunits())
-    assert not any(wu.get_aspect_of_type(OkfPropertiesClass) for wu in workunits)
+    concepts = _concepts(source)
+    assert set(concepts) == {"context/guides/mau.md"}
+    bundle = concepts["context/guides/mau.md"].bundle
+    assert bundle is not None
+    # A folder index with frontmatter inside the bundle is not a nested bundle.
+    assert bundle.rootPath == "context"
+    assert bundle.okfVersion is None
+    assert concepts["context/guides/mau.md"].conceptId == "guides/mau"
     assert source.report.okf_unversioned_index_files == 1
-    assert source.report.infos
+    assert [info.title for info in source.report.infos] == [
+        "OKF bundle without okf_version"
+    ]
     assert not source.report.warnings
+
+
+@pytest.mark.parametrize(
+    "version, expected",
+    [("0.3", "0.3"), ("0.10", "0.10"), ("1", "1"), ('"0.3"', "0.3"), ("true", None)],
+)
+def test_okf_version_is_kept_as_written(version: str, expected: Optional[str]) -> None:
+    source = _source(
+        {
+            "index.md": f"---\nokf_version: {version}\n---\nRoot",
+            "mau.md": "---\ntype: Guide\n---\nMAU",
+        }
+    )
+    bundle = _concepts(source)["mau.md"].bundle
+    assert bundle is not None
+    assert bundle.okfVersion == expected
+    assert source.report.okf_invalid_values == int(expected is None)
+
+
+def test_dot_files_and_folders_are_not_part_of_a_bundle() -> None:
+    source = _source(
+        {
+            "index.md": '---\nokf_version: "0.3"\n---\nRoot',
+            "mau.md": "---\ntype: Guide\n---\nMAU",
+            ".github/index.md": "---\ntitle: Workflows\n---\nListing",
+            ".github/pull_request_template.md": "---\ntype: Template\n---\nPR",
+            "guides/.draft.md": "---\ntype: Guide\n---\nDraft",
+            "guides/kept.md": "---\ntype: Guide\n---\nKept",
+        }
+    )
+    paths = set()
+    concepts: List[str] = []
+    for wu in source.get_workunits():
+        info = wu.get_aspect_of_type(DocumentInfoClass)
+        if info and info.customProperties:
+            paths.add(
+                info.customProperties.get("github_file_path")
+                or info.customProperties.get("github_directory_path")
+            )
+        concept = wu.get_aspect_of_type(OkfPropertiesClass)
+        if concept is not None and concept.conceptId is not None:
+            concepts.append(concept.conceptId)
+    assert sorted(concepts) == ["guides/kept", "mau"]
+    assert not any(path and ".github" in path for path in paths)
+    assert "guides/.draft.md" not in paths
+    assert source.report.okf_dot_paths_excluded == 3
+
+
+def test_dot_paths_outside_bundles_and_in_a_configured_root_are_kept() -> None:
+    source = _source(
+        {
+            ".knowledge/mau.md": "---\ntype: Guide\n---\nMAU",
+            ".github/notes.md": "---\ntype: Note\n---\nOutside any bundle",
+        },
+        roots=[".knowledge"],
+    )
+    assert set(_concepts(source)) == {".knowledge/mau.md"}
+    assert source.report.okf_dot_paths_excluded == 0
+    assert source.report.files_processed == 2

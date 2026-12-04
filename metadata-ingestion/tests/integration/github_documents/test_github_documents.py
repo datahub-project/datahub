@@ -1,4 +1,5 @@
 import hashlib
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
@@ -15,11 +16,51 @@ from datahub.ingestion.source.repository_documents.client import RepositoryFileI
 from datahub.testing import mce_helpers
 
 
+@dataclass(frozen=True)
+class BundleCase:
+    fixtures: str
+    golden: str
+    files_processed: int
+    okf_files_processed: int
+    okf_parse_errors: int = 0
+    okf_invalid_values: int = 0
+    okf_incomplete_verified_events: int = 0
+    okf_dot_paths_excluded: int = 0
+
+
+CASES = {
+    # An OKF 0.2 bundle: 0.3 must keep importing it unchanged.
+    "okf-0.2": BundleCase(
+        fixtures="fixtures",
+        golden="github_documents_mces_golden.json",
+        files_processed=6,
+        okf_files_processed=1,
+        # The malformed fixture intentionally produces one non-fatal warning.
+        okf_parse_errors=1,
+    ),
+    # An OKF 0.3 bundle: date-only timestamps, an unquoted okf_version, an
+    # unreadable stale_after, an incomplete verified event, x-datahub- keys,
+    # empty values and a dot-folder.
+    "okf-0.3": BundleCase(
+        fixtures="fixtures_okf_0_3",
+        golden="github_documents_okf_0_3_mces_golden.json",
+        files_processed=5,
+        okf_files_processed=2,
+        okf_invalid_values=1,
+        okf_incomplete_verified_events=1,
+        okf_dot_paths_excluded=1,
+    ),
+}
+
+
 @time_machine.travel(datetime(2026, 1, 1, tzinfo=timezone.utc), tick=False)
 @pytest.mark.integration
-def test_github_documents_ingest(pytestconfig: pytest.Config, tmp_path: Path) -> None:
+@pytest.mark.parametrize("case", CASES.values(), ids=CASES.keys())
+def test_github_documents_ingest(
+    pytestconfig: pytest.Config, tmp_path: Path, case: BundleCase
+) -> None:
     resources = Path(__file__).parent
-    fixtures = resources / "fixtures"
+    fixtures = resources / case.fixtures
     files: List[RepositoryFileInfo] = []
     for path in sorted(fixtures.rglob("*.md")):
         contents = path.read_bytes()
@@ -67,19 +108,22 @@ def test_github_documents_ingest(pytestconfig: pytest.Config, tmp_path: Path) ->
         )
         assert pipeline.ctx.graph is None
         pipeline.run()
-        # The malformed fixture intentionally produces one non-fatal warning.
         pipeline.raise_from_status(raise_warnings=False)
 
     assert isinstance(pipeline.source, GitHubDocumentsSource)
     report = pipeline.source.get_report()
-    assert report.files_processed == 6
-    assert report.okf_files_processed == 1
-    assert report.okf_parse_errors == 1
+    assert report.files_processed == case.files_processed
+    assert report.okf_files_processed == case.okf_files_processed
+    assert report.okf_parse_errors == case.okf_parse_errors
     assert report.okf_unresolved_values == 0
+    assert report.okf_invalid_values == case.okf_invalid_values
+    assert report.okf_incomplete_verified_events == case.okf_incomplete_verified_events
+    assert report.okf_dot_paths_excluded == case.okf_dot_paths_excluded
+    assert report.okf_conflicting_alias_keys == 0
     assert report.warnings
     mce_helpers.check_golden_file(
         pytestconfig,
         output_path=output,
-        golden_path=resources / "github_documents_mces_golden.json",
+        golden_path=resources / case.golden,
         fail_on_output_mces=True,
     )
