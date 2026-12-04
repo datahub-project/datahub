@@ -1,4 +1,5 @@
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import (
@@ -6,6 +7,7 @@ from typing import (
     FrozenSet,
     Iterable,
     List,
+    Mapping,
     Optional,
     Set,
     Tuple,
@@ -30,12 +32,11 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.odcs.odcs_config import (
-    ILLEGAL_URN_ID_CHARACTERS,
     LOWERCASE_BY_DEFAULT_PLATFORMS,
     ODCS_PLATFORM,
     SERVER_TYPE_TO_PLATFORM,
     ODCSSourceConfig,
-    RetentionTerm,
+    RetentionGlossaryTerm,
     SchemaAssertionCompatibility,
     ServerMapping,
 )
@@ -44,9 +45,9 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     ASSERTION_SLA_LATENCY,
     AUTHDEF_TYPE_BUSINESS_DEFINITION,
     CLASSIFICATION_TERM_PREFIX,
-    CONTRACT_STATUS_ACTIVE,
     CONTRACT_STATUS_DEPRECATED,
     CONTRACT_STATUS_RETIRED,
+    CONTRACT_STATUSES_IN_FORCE,
     LOGICAL_TYPE_MAP,
     METRIC_DUPLICATE_COUNT,
     METRIC_DUPLICATE_VALUES,
@@ -173,6 +174,7 @@ from datahub.metadata.schema_classes import (
     VolumeAssertionTypeClass,
 )
 from datahub.metadata.urns import (
+    DataContractUrn,
     DataProductUrn,
     DatasetUrn,
     DomainUrn,
@@ -762,16 +764,20 @@ def unmapped_owner_roles(contract: ODCSContract) -> List[str]:
 
 
 def _walk_properties(
-    properties: Optional[List[ODCSProperty]], parent_path: str = ""
+    properties: Optional[List[ODCSProperty]],
+    parent_path: str = "",
+    physical: bool = False,
 ) -> Iterable[Tuple[str, ODCSProperty]]:
-    """Yield (field_path, property) pairs, recursing into nested properties."""
+    """Yield (field_path, property) pairs, recursing into nested properties.
+    With `physical`, each path segment is the column's physical name."""
     if not properties:
         return
     for prop in properties:
-        path = f"{parent_path}.{prop.name}" if parent_path else prop.name
+        name = (prop.physicalName or prop.name) if physical else prop.name
+        path = f"{parent_path}.{name}" if parent_path else name
         yield path, prop
         if prop.properties:
-            yield from _walk_properties(prop.properties, path)
+            yield from _walk_properties(prop.properties, path, physical)
 
 
 def _map_field_type(prop: ODCSProperty) -> Tuple[SchemaFieldDataTypeClass, bool]:
@@ -914,7 +920,7 @@ def _definition_term_reference(
 
 
 def _field_term_references(
-    prop: ODCSProperty, classification_terms: Optional[Dict[str, str]] = None
+    prop: ODCSProperty, classification_terms: Optional[Mapping[str, str]] = None
 ) -> List[str]:
     references = [
         ref
@@ -931,7 +937,7 @@ def _field_term_references(
 
 
 def _field_term_urns(
-    prop: ODCSProperty, classification_terms: Optional[Dict[str, str]] = None
+    prop: ODCSProperty, classification_terms: Optional[Mapping[str, str]] = None
 ) -> List[str]:
     urns = (
         business_term_urn(ref)
@@ -941,7 +947,7 @@ def _field_term_urns(
 
 
 def unresolved_term_references(
-    contract: ODCSContract, classification_terms: Optional[Dict[str, str]] = None
+    contract: ODCSContract, classification_terms: Optional[Mapping[str, str]] = None
 ) -> List[str]:
     """Distinct property term references (business definitions and
     `classification:<value>`) that name no glossary term, so the source can
@@ -958,9 +964,9 @@ def unresolved_term_references(
 
 
 def unmapped_classifications(
-    contract: ODCSContract, classification_terms: Dict[str, str]
+    contract: ODCSContract, classification_terms: Mapping[str, str]
 ) -> List[str]:
-    """Distinct `classification` values `classification_terms` has no entry for."""
+    """Distinct `classification` values the mapping has no entry for."""
     return sorted(
         {
             value
@@ -972,24 +978,13 @@ def unmapped_classifications(
     )
 
 
-def _walk_physical_paths(
-    properties: Optional[List[ODCSProperty]], parent_path: str = ""
-) -> Iterable[Tuple[str, ODCSProperty]]:
-    """Like `_walk_properties`, but each segment is the column's physical name."""
-    for prop in properties or []:
-        name = prop.physicalName or prop.name
-        path = f"{parent_path}.{name}" if parent_path else name
-        yield path, prop
-        yield from _walk_physical_paths(prop.properties, path)
-
-
 def physical_field_term_urns(
-    schema_entry: ODCSSchemaObject, classification_terms: Dict[str, str]
+    schema_entry: ODCSSchemaObject, classification_terms: Mapping[str, str]
 ) -> Dict[str, List[str]]:
     """Physical column path -> the glossary terms the contract gives it."""
     return {
         path: terms
-        for path, prop in _walk_physical_paths(schema_entry.properties)
+        for path, prop in _walk_properties(schema_entry.properties, physical=True)
         if (terms := _field_term_urns(prop, classification_terms))
     }
 
@@ -997,7 +992,7 @@ def physical_field_term_urns(
 def build_schema_metadata(
     schema_entry: ODCSSchemaObject,
     tag_prefix: Optional[str] = None,
-    classification_terms: Optional[Dict[str, str]] = None,
+    classification_terms: Optional[Mapping[str, str]] = None,
 ) -> SchemaBuildResult:
     """Build canonical `schemaMetadata` from an ODCS `schema[].properties[]` tree.
 
@@ -1173,45 +1168,54 @@ def _institutional_memory_mcp(
     )
 
 
+def _entry_deprecation_note(contract: ODCSContract) -> str:
+    return f"Marked deprecated in ODCS contract {contract.id}"
+
+
+def _status_deprecation_note(contract: ODCSContract, status: str) -> str:
+    return f"ODCS contract {contract.id} is {status}"
+
+
 def _deprecation(contract: ODCSContract, deprecated: bool) -> DeprecationClass:
     return DeprecationClass(
         deprecated=deprecated,
-        note=f"Marked deprecated in ODCS contract {contract.id}" if deprecated else "",
+        note=_entry_deprecation_note(contract) if deprecated else "",
         actor=ODCS_ACTOR,
     )
 
 
-def contract_status(contract: ODCSContract) -> str:
+def _contract_status(contract: ODCSContract) -> str:
     return (contract.status or "").strip().lower()
 
 
 def is_contract_retired(contract: ODCSContract) -> bool:
-    return contract_status(contract) == CONTRACT_STATUS_RETIRED
+    return _contract_status(contract) == CONTRACT_STATUS_RETIRED
 
 
-def is_contract_superseded(contract: ODCSContract) -> bool:
-    """Whether the contract is deprecated or retired."""
-    return contract_status(contract) in (
+def is_contract_deprecated_or_retired(contract: ODCSContract) -> bool:
+    return _contract_status(contract) in (
         CONTRACT_STATUS_DEPRECATED,
         CONTRACT_STATUS_RETIRED,
     )
 
 
 def is_odcs_deprecation(contract: ODCSContract, deprecation: DeprecationClass) -> bool:
-    """Whether this contract's own mapping set the deprecation, as opposed to
-    someone deprecating the dataset in DataHub."""
-    return deprecation.deprecated and f"ODCS contract {contract.id}" in (
-        deprecation.note or ""
+    """Whether this contract's mapping set the deprecation, not someone in DataHub."""
+    return deprecation.deprecated and (deprecation.note or "") in (
+        _entry_deprecation_note(contract),
+        _status_deprecation_note(contract, CONTRACT_STATUS_DEPRECATED),
+        _status_deprecation_note(contract, CONTRACT_STATUS_RETIRED),
     )
 
 
-def _dataset_deprecation(
+def dataset_deprecation(
     contract: ODCSContract, schema_entry: ODCSSchemaObject
 ) -> Optional[DeprecationClass]:
-    if is_contract_superseded(contract):
+    """The logical dataset's deprecation, or None when the contract says nothing."""
+    if is_contract_deprecated_or_retired(contract):
         return DeprecationClass(
             deprecated=True,
-            note=f"ODCS contract {contract.id} is {contract_status(contract)}",
+            note=_status_deprecation_note(contract, _contract_status(contract)),
             actor=ODCS_ACTOR,
         )
     if schema_entry.deprecated is not None:
@@ -1431,7 +1435,7 @@ def unmapped_sla_properties(
     contract: ODCSContract, retention_mapped: bool = False
 ) -> List[str]:
     """Distinct SLA properties that are not mapped: all but `latency`, and
-    `retention` too unless `retention_terms` is set."""
+    `retention` too unless `retention_glossary_terms` is set."""
     mapped = {SLA_PROPERTY_LATENCY}
     if retention_mapped:
         mapped.add(SLA_PROPERTY_RETENTION)
@@ -1444,71 +1448,79 @@ def unmapped_sla_properties(
     )
 
 
-def _retention_slas(
-    contract: ODCSContract, schema_entry: ODCSSchemaObject
-) -> Iterable[ODCSSlaProperty]:
-    """The `retention` SLAs on the entry's table as a whole: contract-wide, or
-    with an element naming the table rather than one of its columns."""
-    names = {n.lower() for n in (schema_entry.name, schema_entry.physicalName) if n}
-    for sla in contract.slaProperties or []:
-        if sla.property.strip().lower() != SLA_PROPERTY_RETENTION:
-            continue
-        element = sla.element or contract.slaDefaultElement
-        if not element or any(
-            part.strip().lower() in names for part in element.split(",")
-        ):
-            yield sla
-
-
-def _retention_days(sla: ODCSSlaProperty) -> Optional[int]:
-    days_per_unit = RETENTION_UNIT_DAYS.get((sla.unit or "").strip().lower())
+def _sla_number(sla: ODCSSlaProperty) -> Optional[float]:
+    """The SLA's value as a finite number, or None."""
     value = sla.value
     if isinstance(value, str) and value.strip().isdecimal():
         try:
             value = int(value)
         except ValueError:  # beyond Python's digit limit for int()
             return None
-    if (
-        days_per_unit is None
-        or isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or value < 0
-    ):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return int(value * days_per_unit)
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
-def _retention_term(days: int, retention_terms: List[RetentionTerm]) -> Optional[str]:
+def _retention_slas(
+    contract: ODCSContract,
+) -> Iterable[Tuple[ODCSSlaProperty, Optional[str]]]:
+    """The `retention` SLA entries, each with its effective element."""
+    for sla in contract.slaProperties or []:
+        if sla.property.strip().lower() == SLA_PROPERTY_RETENTION:
+            yield sla, sla.element or contract.slaDefaultElement
+
+
+def _retention_days(sla: ODCSSlaProperty) -> Optional[float]:
+    days_per_unit = RETENTION_UNIT_DAYS.get((sla.unit or "").strip().lower())
+    value = _sla_number(sla)
+    if days_per_unit is None or value is None or value < 0:
+        return None
+    return value * days_per_unit
+
+
+def _retention_term(
+    days: float, retention_terms: List[RetentionGlossaryTerm]
+) -> Optional[str]:
     eligible = [t for t in retention_terms if t.min_days <= days]
     return max(eligible, key=lambda t: t.min_days).term if eligible else None
 
 
-def retention_term_urns(
+def retention_term_urn(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
-    retention_terms: List[RetentionTerm],
-) -> List[str]:
-    """The `retention_terms` term for each retention SLA on the entry's table."""
-    terms = (
-        _retention_term(days, retention_terms)
-        for sla in _retention_slas(contract, schema_entry)
-        if (days := _retention_days(sla)) is not None
-    )
-    return list(dict.fromkeys(t for t in terms if t))
+    retention_terms: List[RetentionGlossaryTerm],
+) -> Optional[str]:
+    """The term for the longest retention SLA on the entry's table or its
+    columns: a table keeps its data as long as its longest retention."""
+    tables = _table_names(contract)
+    days = [
+        d
+        for sla, element in _retention_slas(contract)
+        if _sla_applies(element, schema_entry, tables)
+        and (d := _retention_days(sla)) is not None
+    ]
+    return _retention_term(max(days), retention_terms) if days else None
 
 
 def unmapped_retention_slas(
-    contract: ODCSContract, retention_terms: List[RetentionTerm]
+    contract: ODCSContract, retention_terms: List[RetentionGlossaryTerm]
 ) -> List[str]:
-    """Retention SLAs that give no term: a value or unit that is not a number of
-    days, or fewer days than every `retention_terms` entry."""
-    unmapped = []
-    for entry in contract.schema_ or []:
-        for sla in _retention_slas(contract, entry):
-            days = _retention_days(sla)
-            if days is None or _retention_term(days, retention_terms) is None:
-                unmapped.append(_sla_label(sla, sla.element or entry.name))
-    return list(dict.fromkeys(unmapped))
+    """Retention SLAs that give no term: on no table of the contract, with a
+    value or unit that is not a number of days, or fewer days than every
+    `retention_glossary_terms` entry."""
+    entries = contract.schema_ or []
+    tables = _table_names(contract)
+    return [
+        _sla_label(sla, element)
+        for sla, element in _retention_slas(contract)
+        if not any(_sla_applies(element, e, tables) for e in entries)
+        or (days := _retention_days(sla)) is None
+        or _retention_term(days, retention_terms) is None
+    ]
 
 
 def odcs_to_logical_dataset_mcps(
@@ -1520,7 +1532,7 @@ def odcs_to_logical_dataset_mcps(
     replicate_contract_metadata: bool = True,
     strip_owner_email_domain: bool = False,
     owner_email_domain: Optional[str] = None,
-    classification_terms: Optional[Dict[str, str]] = None,
+    classification_terms: Optional[Mapping[str, str]] = None,
 ) -> Tuple[List[MetadataChangeProposalWrapper], List[str]]:
     """Emit the aspects ODCS owns on the logical `odcs` dataset.
 
@@ -1608,7 +1620,7 @@ def odcs_to_logical_dataset_mcps(
     if inst_mem is not None:
         mcps.append(inst_mem)
 
-    deprecation = _dataset_deprecation(contract, schema_entry)
+    deprecation = dataset_deprecation(contract, schema_entry)
     if deprecation is not None:
         mcps.append(
             MetadataChangeProposalWrapper(entityUrn=logical_urn, aspect=deprecation)
@@ -1644,7 +1656,7 @@ class _RuleContext:
     rule: ODCSQualityRule
     column: Optional[str]
     scope: str
-    entity_urn: str  # the dataset the assertion targets
+    entity_urn: str
     contract_id: str
     index: int
 
@@ -2293,8 +2305,8 @@ def odcs_to_assertion_mcps(
     """Emit Assertion entities for every rule on one schema entry.
 
     Assertions target `entity_urn`: the logical dataset, or the bound physical
-    table under `bind_to_physical_dataset`. Each assertion also gets a dataPlatformInstance
-    aspect attributing it to the `odcs` platform. Returns the assertion URNs,
+    table under `bind_to_physical_dataset`. Each assertion also gets a
+    dataPlatformInstance aspect attributing it to the `odcs` platform. Returns the assertion URNs,
     the MCPs, and a routing trace.
     """
     assertion_urns: List[str] = []
@@ -2352,13 +2364,14 @@ def odcs_to_schema_assertion_mcps(
     schema_entry: ODCSSchemaObject,
     entity_urn: str,
     compatibility: SchemaAssertionCompatibility,
-    classification_terms: Optional[Dict[str, str]] = None,
+    classification_terms: Optional[Mapping[str, str]] = None,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit one DATA_SCHEMA assertion pinning the contract's schema.
 
     The assertion carries the ODCS-derived SchemaMetadata and targets
-    `entity_urn`: "this dataset must present (at least) this schema". This is what makes schema drift an evaluable contract violation
-    rather than an implied one. Returns (None, []) when the entry declares no
+    `entity_urn`: "this dataset must present (at least) this schema". This is
+    what makes schema drift an evaluable contract violation rather than an
+    implied one. Returns (None, []) when the entry declares no
     properties — there is no schema to assert.
     """
     schema_result = build_schema_metadata(
@@ -2406,18 +2419,12 @@ _MAX_INTERVAL_MULTIPLE = 2**31 - 1
 
 def _sla_interval(sla: ODCSSlaProperty) -> Optional[FixedIntervalScheduleClass]:
     unit = SLA_UNIT_TO_CALENDAR_INTERVAL.get((sla.unit or "").strip().lower())
-    value = sla.value
-    if isinstance(value, str) and value.strip().isdecimal():
-        try:
-            value = int(value)
-        except ValueError:  # beyond Python's digit limit for int()
-            return None
+    value = _sla_number(sla)
     if (
         unit is None
-        or isinstance(value, bool)
-        or not isinstance(value, (int, float))
+        or value is None
         or not 0 < value <= _MAX_INTERVAL_MULTIPLE
-        or not float(value).is_integer()
+        or not value.is_integer()
     ):
         return None
     return FixedIntervalScheduleClass(unit=unit, multiple=int(value))
@@ -2515,21 +2522,14 @@ def odcs_data_contract_urn(entity_urn: str) -> str:
 
 def odcs_data_contract_id_urn(
     contract: ODCSContract, schema_name: str, prefix: Optional[str]
-) -> Optional[str]:
-    """The contract urn keyed on the ODCS `id`, or None when the id or schema
-    name holds a character DataHub does not allow in urns.
+) -> str:
+    """The contract urn keyed on the ODCS `id` and schema entry.
 
-    A contract with several schema entries governs several tables, so each gets
-    its own urn with the schema name appended.
+    The schema name is always part of it, so an entry keeps its urn when the
+    contract gains or loses another entry.
     """
-    parts = [contract.id]
-    if len(contract.schema_ or []) > 1:
-        parts.append(schema_name)
-    if any(c in part for part in parts for c in ILLEGAL_URN_ID_CHARACTERS):
-        return None
-    if prefix:
-        parts.insert(0, prefix)
-    return f"urn:li:dataContract:{'/'.join(parts)}"
+    parts = [prefix, contract.id, schema_name] if prefix else [contract.id, schema_name]
+    return DataContractUrn("/".join(parts)).urn()
 
 
 def odcs_to_data_contract_mcps(
@@ -2571,8 +2571,7 @@ def odcs_to_data_contract_mcps(
     # active; DataHub has no deprecated contract state.
     state = (
         DataContractStateClass.ACTIVE
-        if contract_status(contract)
-        in (CONTRACT_STATUS_ACTIVE, CONTRACT_STATUS_DEPRECATED)
+        if _contract_status(contract) in CONTRACT_STATUSES_IN_FORCE
         else DataContractStateClass.PENDING
     )
     mcps = list(

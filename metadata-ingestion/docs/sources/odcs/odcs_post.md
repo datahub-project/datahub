@@ -265,21 +265,23 @@ references are mapped; a business definition at contract or schema level that is
 link is reported as a skipped link.
 
 To use your own classification terms, map each value to a term urn with
-`classification_terms`. Values are matched case-insensitively; a value missing from the map
-keeps the `classification-<value>` term and is reported:
+`classification_glossary_term_mapping`. Values are matched case-insensitively; a value
+missing from the map keeps the `classification-<value>` term and is reported:
 
 ```yaml
-classification_terms:
+classification_glossary_term_mapping:
   confidential: urn:li:glossaryTerm:Tier.Confidential
   public: urn:li:glossaryTerm:Tier.Public
 ```
 
-A `retention` SLA on a table (contract-wide, or with an element naming the table) can add a
-term to the dataset with `retention_terms`. The entry with the largest `min_days` that is not
-above the retention is used; months count as 30 days and years as 365:
+A `retention` SLA can add a term to the dataset with `retention_glossary_terms`. An SLA
+applies to a table when it is contract-wide or its element names the table or one of its
+columns (`orders.created_at`); with several, the longest retention counts. The entry with the
+largest `min_days` that is not above that retention is used. A week is 7 days, a year 365 and
+a month a twelfth of a year, so 13 months is 395 days:
 
 ```yaml
-retention_terms:
+retention_glossary_terms:
   - min_days: 365
     term: urn:li:glossaryTerm:Retention.1Year
   - min_days: 395
@@ -288,12 +290,12 @@ retention_terms:
 
 Retention terms, and column terms on a table bound with `bind_to_physical_dataset`, are
 added by patch and attributed to the data contract. Each run replaces only the terms that
-contract gave the dataset or column, so terms added by people or by other sources stay, and
-a term the contract stops implying is removed. On a physical table, column terms need a
-DataHub connection: the source reads the table's columns and matches them by physical name,
-ignoring case, and a column the table does not have is reported instead of written. With
-`data_contract_urn` set to `id` or `prefixed`, a column the previous version of the contract
-gave terms to also loses them when the new version drops it.
+contract gave the dataset or column, so terms added by people or by other sources stay. On a
+physical table, column terms need a DataHub connection: the source reads the table's columns
+and matches each by physical name, exactly or else ignoring case when only one column fits;
+other columns are reported instead of written. With stateful ingestion, terms on a column,
+table or contract a run no longer writes to (a dropped column, a retired or deleted contract,
+a table no longer bound) are removed at the end of the run, unless a file could not be read.
 
 #### What changes for existing users
 
@@ -354,7 +356,7 @@ without a link, are now reported.
   `m`, values too large for an interval), or repeats an earlier one is reported as a warning,
   once per contract. The assertion's urn follows the
   SLA's `id` when it has one. `retention` SLAs become glossary terms with
-  `retention_terms` (see Glossary terms); other SLA properties (frequency, availability, …)
+  `retention_glossary_terms` (see Glossary terms); other SLA properties (frequency, availability, …)
   are not recorded yet.
 - **Lossy mappings are reported.** Besides the info above: off-spec values that were
   dropped, `${VAR}` references in quality `query` text, `{object}` placeholders on a table
@@ -364,14 +366,15 @@ without a link, are now reported.
   mappings below are implemented. `logicalType: vector` maps to an array type (dimensions and
   element type are not recorded); `deprecated: true` on a schema object or property emits a
   `deprecation` aspect on the logical dataset or field, and an explicit `deprecated: false`
-  clears it (an absent key emits nothing); property
+  clears it; property
   `synonyms` map to the field's AI context synonyms (`status: deprecated` entries are skipped;
   `locale` and `source` are dropped). Properties with `semanticType: measure` are aggregates,
   not physical columns, so they stay in the logical schema but are left out of the
   schema-compliance assertion. Column-level `quality[]` rules on a measure still become field
   assertions on the logical dataset; they cannot be evaluated against a physical table.
-  Deleting the `deprecated` key does not undo an earlier run; set `deprecated: false`
-  instead. The contract owns a field's synonyms: they **replace** synonyms set on that field
+  Deleting a property's `deprecated` key does not undo an earlier run; set
+  `deprecated: false` instead. On a schema object, deleting the key clears the deprecation
+  ODCS set when there is a DataHub connection to read it. The contract owns a field's synonyms: they **replace** synonyms set on that field
   in DataHub. Only an explicit `synonyms: []` clears them; deleting the key, or a list with no
   usable entry, leaves earlier synonyms in place. With a DataHub connection the field's other
   AI context (instructions, examples) is kept, and the field is skipped with a warning if that

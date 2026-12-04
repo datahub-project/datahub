@@ -118,7 +118,7 @@ def _glossary_term_urn(value: str) -> str:
     return value
 
 
-class RetentionTerm(ConfigModel):
+class RetentionGlossaryTerm(ConfigModel):
     min_days: int = Field(
         ge=0,
         description="Smallest retention, in days, that maps to `term`.",
@@ -130,16 +130,11 @@ class RetentionTerm(ConfigModel):
     _valid_term = field_validator("term")(_glossary_term_urn)
 
 
-class DataContractUrn(ConfigEnum):
+class DataContractUrnMode(ConfigEnum):
     """How the native `dataContract` urn is keyed."""
 
     ENTITY = auto()
     ID = auto()
-    PREFIXED = auto()
-
-
-# GMS rejects urns containing these characters.
-ILLEGAL_URN_ID_CHARACTERS = frozenset(("(", ")", ",", "␟"))
 
 
 class ODCSSourceConfig(
@@ -277,12 +272,30 @@ class ODCSSourceConfig(
         "`SUBSET`.",
     )
 
-    @field_validator("classification_terms")
+    @field_validator("classification_glossary_term_mapping")
     @classmethod
-    def classification_terms_are_term_urns(cls, v: Dict[str, str]) -> Dict[str, str]:
-        return {
-            key.strip().casefold(): _glossary_term_urn(term) for key, term in v.items()
-        }
+    def classification_mapping_is_unambiguous(cls, v: Dict[str, str]) -> Dict[str, str]:
+        mapping: Dict[str, str] = {}
+        for value, term in v.items():
+            key = value.strip().casefold()
+            if not key:
+                raise ValueError("classification values cannot be empty")
+            if key in mapping:
+                raise ValueError(
+                    f"classification {value!r} is listed twice, ignoring case"
+                )
+            mapping[key] = _glossary_term_urn(term)
+        return mapping
+
+    @field_validator("retention_glossary_terms")
+    @classmethod
+    def retention_thresholds_are_unique(
+        cls, v: List[RetentionGlossaryTerm]
+    ) -> List[RetentionGlossaryTerm]:
+        thresholds = [t.min_days for t in v]
+        if len(thresholds) != len(set(thresholds)):
+            raise ValueError("each retention_glossary_terms min_days must be unique")
+        return v
 
     @field_validator("owner_email_domain")
     @classmethod
@@ -331,46 +344,37 @@ class ODCSSourceConfig(
         return self
 
     @model_validator(mode="after")
-    def data_contract_urn_prefix_matches_mode(self) -> "ODCSSourceConfig":
-        prefixed = self.data_contract_urn is DataContractUrn.PREFIXED
-        if prefixed and not self.data_contract_urn_prefix:
+    def data_contract_urn_prefix_needs_id_mode(self) -> "ODCSSourceConfig":
+        if (
+            self.data_contract_urn_prefix
+            and self.data_contract_urn is not DataContractUrnMode.ID
+        ):
             raise ValueError(
-                "data_contract_urn_prefix is required when data_contract_urn is PREFIXED."
-            )
-        if not prefixed and self.data_contract_urn_prefix:
-            raise ValueError(
-                "data_contract_urn_prefix is only used when data_contract_urn is PREFIXED."
+                "data_contract_urn_prefix is only used when data_contract_urn is ID."
             )
         return self
 
     @model_validator(mode="after")
     def physical_binding_needs_id_keyed_contract(self) -> "ODCSSourceConfig":
         # An entity-keyed contract on a physical table shares its urn with a
-        # hand-written one and would overwrite it.
-        if (
-            self.bind_to_physical_dataset
-            and self.emit_data_contract
-            and self.data_contract_urn is DataContractUrn.ENTITY
+        # hand-written one, and its term attribution with any other contract
+        # bound to that table.
+        if self.bind_to_physical_dataset and (
+            self.data_contract_urn is not DataContractUrnMode.ID
+            or not self.emit_logical_parent
         ):
             raise ValueError(
-                "bind_to_physical_dataset puts the data contract on the physical "
-                "table, so it needs data_contract_urn set to ID or PREFIXED (or "
-                "emit_data_contract disabled)."
+                "bind_to_physical_dataset needs data_contract_urn set to ID and "
+                "emit_logical_parent, the switch for writing onto physical datasets."
             )
         return self
 
     @field_validator("data_contract_urn_prefix")
     @classmethod
-    def data_contract_urn_prefix_is_urn_safe(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return v
-        v = v.strip().strip("/")
-        if any(c in v for c in ILLEGAL_URN_ID_CHARACTERS):
-            raise ValueError(
-                "data_contract_urn_prefix cannot contain '(', ')', ',' or '␟', "
-                "which DataHub does not allow in urns."
-            )
-        return v or None
+    def data_contract_urn_prefix_without_slashes(
+        cls, v: Optional[str]
+    ) -> Optional[str]:
+        return (v or "").strip().strip("/") or None
 
     emit_logical_parent: bool = Field(
         default=True,
@@ -381,9 +385,9 @@ class ODCSSourceConfig(
     emit_data_contract: bool = Field(
         default=True,
         description="Whether to emit a native DataHub `dataContract` entity for each schema entry, "
-        "on the logical `odcs` dataset. This is the self-consistent home: the assertions target "
-        "the logical dataset, so `contract.entity == assertion.entity` and results resolve "
-        "directly; it renders under the LOGICAL_MODELS_ENABLED flag. The contract references the "
+        "on the dataset its assertions target: the logical `odcs` dataset (rendered under the "
+        "LOGICAL_MODELS_ENABLED flag), or the physical table with `bind_to_physical_dataset`. "
+        "The contract references the "
         "schema and data-quality Assertion URNs (no assertions are duplicated). State mirrors the "
         "ODCS `status`: `active` and `deprecated` -> ACTIVE, `proposed` and `draft` -> PENDING, "
         "and a `retired` contract is not emitted. Requires at least one of "
@@ -400,50 +404,36 @@ class ODCSSourceConfig(
         "requires `emit_logical_parent` (the master switch for writing onto physical datasets). "
         "Note: the referenced assertions target the logical dataset, so the contract may render "
         "with limited detail on the physical table until assertions can target it directly. "
-        "With `data_contract_urn` set to `ID` or `PREFIXED`, the one contract per schema entry "
-        "goes on the physical table instead of the logical one.",
+        "With `data_contract_urn: ID`, the one contract per schema entry goes on the physical "
+        "table instead of the logical one.",
     )
     bind_to_physical_dataset: bool = Field(
         default=False,
-        description="Put the assertions and the data contract of each bound schema entry on "
-        "its physical table instead of the logical `odcs` dataset, so results land where "
-        "people and agents look. A contract with exactly one server gets no logical dataset "
-        "at all; with several servers or none, the logical dataset and its `logicalParent` "
-        "link are still emitted. Nothing else is written onto the physical table. Entries "
-        "that are not bound, or whose table is not in DataHub, keep today's mapping. "
-        "Requires `data_contract_urn` set to `ID` or `PREFIXED`.",
+        description="Put each bound schema entry's assertions and data contract on its "
+        "physical table instead of the logical `odcs` dataset; a one-server contract then "
+        "gets no logical dataset. Requires `data_contract_urn: ID` and `emit_logical_parent`.",
     )
-    classification_terms: Dict[str, str] = Field(
+    classification_glossary_term_mapping: Dict[str, str] = Field(
         default_factory=dict,
-        description="Map of ODCS property `classification` value (case-insensitive) to the "
-        "glossary term urn it means, e.g. `{confidential: "
-        "urn:li:glossaryTerm:Tier.Confidential}`. Mapped values use that term instead of "
-        "`classification-<value>`; when the map is set, unmapped values are reported.",
+        description="Map of ODCS property `classification` value (case-insensitive) to a "
+        "glossary term urn, used instead of the `classification-<value>` term.",
     )
-    retention_terms: List[RetentionTerm] = Field(
+    retention_glossary_terms: List[RetentionGlossaryTerm] = Field(
         default_factory=list,
-        description="Glossary terms for a `retention` SLA (`slaProperties[]`) on a table: the "
-        "entry with the largest `min_days` not above the retention is added to the dataset, "
-        "e.g. `[{min_days: 395, term: urn:li:glossaryTerm:Retention.13Months}]`. Units of "
-        "days, weeks, months (30 days) and years (365 days) are read. The term is added by "
-        "patch, attributed to the contract, so terms added by people or other sources stay, "
-        "and it is removed when the contract stops implying it.",
+        description="Glossary terms for a table's `retention` SLA: the entry with the "
+        "largest `min_days` not above the retention is added to the dataset.",
     )
-    data_contract_urn: DataContractUrn = Field(
-        default=DataContractUrn.ENTITY,
-        description="How native data contract urns are keyed. `ENTITY` (default) keys each "
-        "contract on the dataset it governs, as the DataHub SDK does. `ID` uses the ODCS "
-        "contract `id` (`urn:li:dataContract:<id>`) and `PREFIXED` puts "
-        "`data_contract_urn_prefix` in front of it (`urn:li:dataContract:<prefix>/<id>`). "
-        "A contract with several `schema[]` entries gets one urn per entry, with `/<schema "
-        "name>` appended. With `ID` or `PREFIXED` each schema entry gets one contract, which "
-        "ODCS owns, holding the full ODCS document, so contracts on one table no longer "
-        "replace each other or a hand-written contract.",
+    data_contract_urn: DataContractUrnMode = Field(
+        default=DataContractUrnMode.ENTITY,
+        description="How data contract urns are keyed. `ENTITY` (default) keys each contract "
+        "on the dataset it governs, as the DataHub SDK does. `ID` gives each schema entry "
+        "`urn:li:dataContract:[<prefix>/]<odcs id>/<schema name>`: one contract that ODCS "
+        "owns, holding the full ODCS document.",
     )
     data_contract_urn_prefix: Optional[str] = Field(
         default=None,
-        description="Prefix for contract urns when `data_contract_urn` is `PREFIXED`, for "
-        "example `<github org>/<repo>`, so ids only need to be unique within one repository.",
+        description="Prefix for `ID` contract urns, e.g. `<github org>/<repo>`, so ODCS ids "
+        "only need to be unique within one repository.",
     )
     emit_data_product_association: bool = Field(
         default=False,
