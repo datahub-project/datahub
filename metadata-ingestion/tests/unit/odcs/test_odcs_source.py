@@ -718,6 +718,26 @@ def test_retired_version_does_not_delete_the_active_contract_sharing_its_urn(
     assert _contract_workunits(workunits)
 
 
+def test_active_contract_wins_a_logical_dataset_shared_with_a_deprecated_one(
+    tmp_path: pathlib.Path,
+) -> None:
+    """On a first run DataHub holds no deprecation yet, so the active contract
+    must undo the one the deprecated contract wrote earlier in the run."""
+    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated"),
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.return_value = {}
+    src = _make_source(tmp_path, graph=graph)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert [d.deprecated for d in deprecations] == [True, False]
+
+
 def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
     src, workunits = _status_run(tmp_path, "retired")
 

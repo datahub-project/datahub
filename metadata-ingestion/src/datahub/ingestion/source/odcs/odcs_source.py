@@ -44,7 +44,7 @@ from datahub.ingestion.source.odcs.odcs_config import (
     DataContractUrnMode,
     ODCSSourceConfig,
 )
-from datahub.ingestion.source.odcs.odcs_constants import VARIABLE_MARKER
+from datahub.ingestion.source.odcs.odcs_constants import ODCS_ACTOR, VARIABLE_MARKER
 from datahub.ingestion.source.odcs.odcs_mapper import (
     PhysicalBinding,
     RefusalKind,
@@ -461,7 +461,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._ai_context_unmerged_reported = False
         # Logical dataset -> the active contract that may lift an ODCS-set
         # deprecation on it, checked in batches at the end of the run.
-        self._deprecations_to_check: Dict[str, ODCSContract] = {}
+        self._deprecations_to_check: Dict[str, List[ODCSContract]] = {}
+        # Logical datasets a deprecated or retired contract deprecated this run.
+        self._deprecated_this_run: Set[str] = set()
         # Contract urns of retired contracts -> context, soft-deleted at the end
         # of the run unless a contract in force wrote the urn.
         self._retired_contracts: Dict[str, str] = {}
@@ -1386,10 +1388,11 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._check_term_resolution(logical_mcps, source_uri)
         # Only an active contract lifts the deprecation an earlier deprecated or
         # retired version set; a draft, a typo or no status at all does not.
-        if dataset_deprecation(contract, schema_entry) is None and is_contract_active(
-            contract
-        ):
-            self._deprecations_to_check[logical_urn] = contract
+        deprecation = dataset_deprecation(contract, schema_entry)
+        if deprecation is not None and deprecation.deprecated:
+            self._deprecated_this_run.add(logical_urn)
+        if deprecation is None and is_contract_active(contract):
+            self._deprecations_to_check.setdefault(logical_urn, []).append(contract)
         for mcp in logical_mcps:
             is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"
             if is_field and isinstance(mcp.aspect, AiContextClass):
@@ -1644,6 +1647,19 @@ class ODCSSource(StatefulIngestionSourceBase):
         deprecation someone set in DataHub is left alone."""
         if not self._deprecations_to_check:
             return
+        # An active contract sharing a logical dataset with a deprecated or
+        # retired one wins, including over a deprecation written earlier this
+        # run, which DataHub may not hold yet.
+        for urn in [
+            u for u in self._deprecations_to_check if u in self._deprecated_this_run
+        ]:
+            del self._deprecations_to_check[urn]
+            yield MetadataChangeProposalWrapper(
+                entityUrn=urn,
+                aspect=DeprecationClass(deprecated=False, note="", actor=ODCS_ACTOR),
+            ).as_workunit()
+        if not self._deprecations_to_check:
+            return
         graph = self.ctx.graph
         if graph is None:
             self.report.info(
@@ -1671,8 +1687,9 @@ class ODCSSource(StatefulIngestionSourceBase):
             for urn in batch:
                 found = entities.get(urn, {}).get(DeprecationClass.ASPECT_NAME)
                 existing = found[0] if found else None
-                if isinstance(existing, DeprecationClass) and is_odcs_deprecation(
-                    self._deprecations_to_check[urn], existing
+                if isinstance(existing, DeprecationClass) and any(
+                    is_odcs_deprecation(contract, existing)
+                    for contract in self._deprecations_to_check[urn]
                 ):
                     yield MetadataChangeProposalWrapper(
                         entityUrn=urn,
