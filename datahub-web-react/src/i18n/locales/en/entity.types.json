@@ -163,6 +163,7 @@
     "document.noChangeHistoryEmpty": "No change history yet!",
     "document.noContentPlaceholder": "No content",
     "document.okf.hideRawYaml": "Hide raw YAML",
+    "document.okf.referenceNotFound": "Nothing in DataHub matches {{value}}. It may not have been ingested yet.",
     "document.okf.stale": "Stale",
     "document.okf.staleSince": "Past its review date of {{date}}. The content may be out of date until someone reviews it again.",
     "document.okf.staleUnreadable": "Treated as stale because its review date \"{{value}}\" could not be read. The content may be out of date.",

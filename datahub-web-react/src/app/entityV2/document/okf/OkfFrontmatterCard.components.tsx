@@ -1,22 +1,30 @@
-import { Text, Tooltip, spacing } from '@components';
+import { Link, Text, Tooltip, spacing } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { useHistory } from 'react-router';
 import styled from 'styled-components';
 
-import { useOkfActor } from '@app/entityV2/document/okf/OkfFrontmatterCard.hooks';
+import { OkfReferenceResolver, useOkfActor } from '@app/entityV2/document/okf/OkfFrontmatterCard.hooks';
 import {
     OkfFrontmatterEntry,
     OkfValue,
     flattenOkfEntries,
     formatOkfScalar,
     getOkfActorName,
+    getOkfReferenceKind,
+    isOkfActorKey,
+    isOkfPerson,
     isPlainObject,
     parseOkfTimestamp,
     toOkfTitleCase,
 } from '@app/entityV2/document/okf/OkfFrontmatterCard.utils';
+import RelatedEntityPill from '@app/entityV2/document/summary/RelatedEntityPill';
 import { HoverCardOwnershipRole } from '@app/sharedV2/hoverCard/EntityHoverCard';
 import ActorPill from '@app/sharedV2/owners/ActorPill';
 import { toLocalDateString } from '@app/sharedV2/time/timeUtils';
+import { useEntityRegistry } from '@app/useEntityRegistry';
+
+import { Entity } from '@types';
 
 // Items flow side by side and wrap onto new rows, like the metadata row in the document header.
 const List = styled.dl`
@@ -40,9 +48,9 @@ const Value = styled.dd`
     overflow-wrap: anywhere;
 `;
 
-const ValueList = styled.ul`
-    margin: 0;
-    padding-left: ${spacing.md};
+const StackedValues = styled.div`
+    display: flex;
+    flex-direction: column;
 `;
 
 // ActorPill's border and padding put its name 4px below where plain text values sit. Pull it up 3px: the name
@@ -52,46 +60,165 @@ const PillAlign = styled.span`
     margin-top: -3px;
 `;
 
+const MutedText = styled.span`
+    color: ${(props) => props.theme.colors.textTertiary};
+`;
+
+const PillRow = styled.span`
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: ${spacing.xxsm};
+`;
+
 const TooltipLines = styled.div`
     display: flex;
     flex-direction: column;
     gap: ${spacing.xxsm};
 `;
 
-function formatOkfDisplayValue(value: OkfValue): string {
-    if (typeof value === 'string') {
-        const time = parseOkfTimestamp(value);
-        if (time !== undefined) return toLocalDateString(time);
-        return getOkfActorName(value);
-    }
-    if (Array.isArray(value)) return value.length ? value.map(formatOkfDisplayValue).join(', ') : '—';
-    if (isPlainObject(value)) {
-        const parts = Object.entries(value).map(
-            ([key, nested]) => `${toOkfTitleCase(key)}: ${formatOkfDisplayValue(nested)}`,
-        );
-        return parts.length ? parts.join(', ') : '—';
-    }
-    return formatOkfScalar(value);
+function formatOkfString(value: string): string {
+    const time = parseOkfTimestamp(value);
+    if (time !== undefined) return toLocalDateString(time);
+    return getOkfActorName(value);
 }
 
-function OkfValueView({ value }: { value: OkfValue }) {
-    if (Array.isArray(value) && value.some((item) => isPlainObject(item) || Array.isArray(item))) {
+function joinWithCommas(nodes: React.ReactNode[]): React.ReactNode[] {
+    return nodes.flatMap((node, index) => (index === 0 ? [node] : [', ', node]));
+}
+
+// Routes inside the app without a full reload; modifier clicks still open a new tab.
+function InAppLink({ to, children }: { to: string; children: React.ReactNode }) {
+    const history = useHistory();
+    const onClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+        event.preventDefault();
+        history.push(to);
+    };
+    return (
+        <Link href={to} target="_self" rel={undefined} onClick={onClick}>
+            {children}
+        </Link>
+    );
+}
+
+// A reference DataHub has nothing for: kept visible, but muted and explained, so it doesn't read as a plain value.
+function MissingReference({ value }: { value: string }) {
+    const { t } = useTranslation('entity.types');
+    return (
+        <Tooltip title={t('document.okf.referenceNotFound', { value })}>
+            <MutedText data-testid="okf-missing-reference">{value}</MutedText>
+        </Tooltip>
+    );
+}
+
+function OkfStringValue({ value, references }: { value: string; references: OkfReferenceResolver }) {
+    const text = value.trim();
+    if (getOkfReferenceKind(text) === 'url') return <Link href={text}>{text}</Link>;
+    const entity = references.resolve(text);
+    if (entity) return <RelatedEntityPill entity={entity} size="sm" />;
+    if (references.isMissing(text)) return <MissingReference value={text} />;
+    return <>{formatOkfString(text)}</>;
+}
+
+const NAME_KEYS = ['name', 'title', 'label'];
+
+type NamedLinkTarget = { name: string; url: string } | { name: string; entity: Entity };
+
+/**
+ * An object that is just a name and one link (`{ name: Finance policy, url: https://… }`, or a reference to
+ * another concept DataHub has) shows as the name, linked. Returns undefined for any other object.
+ */
+function getNamedLink(value: Record<string, OkfValue>, references: OkfReferenceResolver): NamedLinkTarget | undefined {
+    const entries = Object.entries(value);
+    const nameKey = NAME_KEYS.find((key) => typeof value[key] === 'string');
+    if (!nameKey || entries.length !== 2) return undefined;
+    const target = entries.find(([key]) => key !== nameKey)?.[1];
+    if (typeof target !== 'string') return undefined;
+    const name = value[nameKey] as string;
+    if (getOkfReferenceKind(target) === 'url') return { name, url: target.trim() };
+    const entity = references.resolve(target);
+    return entity ? { name, entity } : undefined;
+}
+
+function OkfNamedLink({ link }: { link: NamedLinkTarget }) {
+    const entityRegistry = useEntityRegistry();
+    if ('url' in link) return <Link href={link.url}>{link.name}</Link>;
+    return <InAppLink to={entityRegistry.getEntityUrl(link.entity.type, link.entity.urn)}>{link.name}</InAppLink>;
+}
+
+// Who generated or verified something: a person or a system, shown by name and never looked up as a reference.
+function formatOkfActor(value: OkfValue): string {
+    return typeof value === 'string' ? getOkfActorName(value) : formatOkfScalar(value);
+}
+
+function OkfActorText({ value }: { value: OkfValue }) {
+    return (
+        <Text type="span" size="sm" color="text">
+            {formatOkfActor(value)}
+        </Text>
+    );
+}
+
+/** A value on one line: list items and object entries are comma-separated, and each string may be a link. */
+function OkfInlineValue({ value, references }: { value: OkfValue; references: OkfReferenceResolver }) {
+    if (typeof value === 'string') return <OkfStringValue value={value} references={references} />;
+    if (Array.isArray(value)) {
+        if (!value.length) return <>—</>;
+        const items = value.map((item, index) => (
+            // eslint-disable-next-line react/no-array-index-key -- frontmatter list items have no identity
+            <OkfInlineValue key={index} value={item} references={references} />
+        ));
+        // Entity pills already read as separate items, so a list with any pills wraps as a row with no commas.
+        const hasPill = value.some((item) => typeof item === 'string' && !!references.resolve(item));
+        return hasPill ? <PillRow>{items}</PillRow> : <>{joinWithCommas(items)}</>;
+    }
+    if (isPlainObject(value)) {
+        const parts = Object.entries(value);
+        if (!parts.length) return <>—</>;
+        const namedLink = getNamedLink(value, references);
+        if (namedLink) return <OkfNamedLink link={namedLink} />;
         return (
-            <ValueList>
+            <>
+                {joinWithCommas(
+                    parts.map(([key, nested]) => (
+                        <React.Fragment key={key}>
+                            {toOkfTitleCase(key)}:{' '}
+                            {isOkfActorKey(key) ? (
+                                formatOkfActor(nested)
+                            ) : (
+                                <OkfInlineValue value={nested} references={references} />
+                            )}
+                        </React.Fragment>
+                    )),
+                )}
+            </>
+        );
+    }
+    return <>{formatOkfScalar(value)}</>;
+}
+
+function OkfValueView({ value, references }: { value: OkfValue; references: OkfReferenceResolver }) {
+    // Lists read the same everywhere: comma-separated on one line. Only a list of objects that don't reduce to a
+    // single link (several keys each) goes one per line, since commas inside an item would blur where it ends.
+    const stacked =
+        Array.isArray(value) &&
+        value.some((item) => Array.isArray(item) || (isPlainObject(item) && !getNamedLink(item, references)));
+    if (stacked) {
+        return (
+            <StackedValues>
                 {value.map((item, index) => (
                     // eslint-disable-next-line react/no-array-index-key -- frontmatter list items have no identity
-                    <li key={index}>
-                        <Text type="span" size="sm" color="text">
-                            {formatOkfDisplayValue(item)}
-                        </Text>
-                    </li>
+                    <Text key={index} type="span" size="sm" color="text">
+                        <OkfInlineValue value={item} references={references} />
+                    </Text>
                 ))}
-            </ValueList>
+            </StackedValues>
         );
     }
     return (
         <Text type="span" size="sm" color="text">
-            {formatOkfDisplayValue(value)}
+            <OkfInlineValue value={value} references={references} />
         </Text>
     );
 }
@@ -106,6 +233,7 @@ export type OkfLeadingItem = {
 
 type Props = {
     entries: OkfFrontmatterEntry[];
+    references: OkfReferenceResolver;
     leadingItems?: OkfLeadingItem[];
     dataTestId?: string;
 };
@@ -123,7 +251,7 @@ function OkfItem({ label, children, dataTestId }: { label: string; children: Rea
     );
 }
 
-export function OkfEntriesTable({ entries, leadingItems = [], dataTestId }: Props) {
+export function OkfEntriesTable({ entries, references, leadingItems = [], dataTestId }: Props) {
     return (
         <List data-testid={dataTestId}>
             {leadingItems.map((item) => (
@@ -133,7 +261,11 @@ export function OkfEntriesTable({ entries, leadingItems = [], dataTestId }: Prop
             ))}
             {flattenOkfEntries(entries).map(({ key, value }) => (
                 <OkfItem key={key} label={toOkfTitleCase(key)}>
-                    <OkfValueView value={value} />
+                    {isOkfActorKey(key) ? (
+                        <OkfActorText value={value} />
+                    ) : (
+                        <OkfValueView value={value} references={references} />
+                    )}
                 </OkfItem>
             ))}
         </List>
@@ -148,10 +280,26 @@ type ActorPillProps = {
 };
 
 /**
- * An OKF actor as the app's user pill. A DataHub user links to their profile and gets the usual hover card, with
+ * An OKF actor as the app's user pill. A system actor is plain text instead. A DataHub user links to their profile and gets the usual hover card, with
  * `role` as one of its sections. Anyone else gets a tooltip saying they aren't in DataHub, plus the role.
  */
 export function OkfActorPill({ actor, role, dataTestId }: ActorPillProps) {
+    if (!isOkfPerson(actor)) return <OkfSystemActor actor={actor} role={role} dataTestId={dataTestId} />;
+    return <OkfPersonPill actor={actor} role={role} dataTestId={dataTestId} />;
+}
+
+/** A system (`process:nightly`) did it: no user pill, just its name, with the role on hover. */
+function OkfSystemActor({ actor, role, dataTestId }: ActorPillProps) {
+    const text = (
+        <Text type="span" size="sm" color="text" data-testid={dataTestId} data-in-datahub={false}>
+            {getOkfActorName(actor)}
+        </Text>
+    );
+    if (!role) return text;
+    return <Tooltip title={[role.name, role.description].filter(Boolean).join(' ')}>{text}</Tooltip>;
+}
+
+function OkfPersonPill({ actor, role, dataTestId }: ActorPillProps) {
     const { t } = useTranslation('entity.types');
     const { user, inDataHub } = useOkfActor(actor);
     const pill = (

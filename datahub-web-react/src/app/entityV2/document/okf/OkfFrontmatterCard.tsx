@@ -10,6 +10,7 @@ import {
     OkfEntriesTable,
     OkfLeadingItem,
 } from '@app/entityV2/document/okf/OkfFrontmatterCard.components';
+import { useOkfReferences } from '@app/entityV2/document/okf/OkfFrontmatterCard.hooks';
 import {
     OKF_DEFAULT_STATUS,
     buildOkfSourceUrl,
@@ -115,6 +116,12 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
     const frontmatter = useMemo(() => parseOkfFrontmatter(okfProperties?.frontmatter), [okfProperties?.frontmatter]);
     const entries = useMemo(() => getOkfTableEntries(frontmatter), [frontmatter]);
     const [showRaw, setShowRaw] = useState(false);
+    // The document's own id and concept path name this page, so they aren't links.
+    const ownIds = useMemo(
+        () => [frontmatter.id, okfProperties?.conceptId].filter((id): id is string => typeof id === 'string'),
+        [frontmatter.id, okfProperties?.conceptId],
+    );
+    const references = useOkfReferences(entries, ownIds);
 
     // An okfProperties aspect without `raw` means the document is not (or no longer) an OKF concept.
     if (!okfProperties?.raw) return null;
@@ -235,7 +242,12 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
                 )}
 
                 {(entries.length > 0 || leadingItems.length > 0) && (
-                    <OkfEntriesTable entries={entries} leadingItems={leadingItems} dataTestId="okf-frontmatter-table" />
+                    <OkfEntriesTable
+                        entries={entries}
+                        references={references}
+                        leadingItems={leadingItems}
+                        dataTestId="okf-frontmatter-table"
+                    />
                 )}
 
                 {showRaw && (

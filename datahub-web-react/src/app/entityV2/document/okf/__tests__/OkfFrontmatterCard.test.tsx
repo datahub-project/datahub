@@ -6,10 +6,20 @@ import { describe, expect, it, vi } from 'vitest';
 import OkfFrontmatterCard from '@app/entityV2/document/okf/OkfFrontmatterCard';
 import TestPageContainer from '@utils/test-utils/TestPageContainer';
 
+import { GetOkfReferencedDocumentsDocument } from '@graphql/document.generated';
 import { GetUsersDocument } from '@graphql/user.generated';
-import { OkfProperties } from '@types';
+import { Entity, EntityType, OkfProperties } from '@types';
 
 const codeBlockState = vi.hoisted(() => ({ fail: false }));
+const entitiesState = vi.hoisted(() => ({ entities: [] as Entity[] }));
+
+// The entity fetch's fragment is large; the card only needs the entities that come back.
+vi.mock('@app/sharedV2/useGetEntities', () => ({
+    useGetEntities: (urns: string[]) => ({
+        entities: entitiesState.entities.filter((entity) => urns.includes(entity.urn)),
+        loading: false,
+    }),
+}));
 
 vi.mock('@components/components/CodeBlock', () => ({
     CodeBlock: ({ code }: { code: string }) => {
@@ -134,10 +144,10 @@ describe('OkfFrontmatterCard', () => {
         );
 
         const table = screen.getByTestId('okf-frontmatter-table');
-        expect(table.querySelectorAll('li')).toHaveLength(2);
-        ['Table: events', 'Role: primary', 'Table: users', 'Role: lookup'].forEach((text) =>
-            expect(table).toHaveTextContent(text),
-        );
+        // Objects with several keys go one per line, without bullets.
+        expect(table.querySelector('li')).toBeNull();
+        expect(screen.getByText(/^Table: events, Role: primary$/)).toBeInTheDocument();
+        expect(screen.getByText(/^Table: users, Role: lookup$/)).toBeInTheDocument();
         expect(screen.getByText(/Line one\s+Line two/)).toHaveStyle({ whiteSpace: 'pre-wrap' });
     });
 
@@ -206,6 +216,98 @@ describe('OkfFrontmatterCard', () => {
         fireEvent.mouseEnter(verifier);
         expect(await screen.findByText(/isn't a DataHub user/)).toBeInTheDocument();
         expect(screen.getByText(/^Verified on /)).toBeInTheDocument();
+    });
+
+    it('shows references as entity pills or named links, links URLs, and flags references DataHub lacks', async () => {
+        const datasetUrn = 'urn:li:dataset:(urn:li:dataPlatform:snowflake,db.public.orders,PROD)';
+        entitiesState.entities = [
+            { urn: 'urn:li:document:net-revenue', type: EntityType.Document, info: { title: 'Net revenue' } },
+            { urn: datasetUrn, type: EntityType.Dataset, name: 'orders', properties: { name: 'orders' } },
+        ] as unknown as Entity[];
+        const mocks = [
+            {
+                request: {
+                    query: GetOkfReferencedDocumentsDocument,
+                    variables: { ids: ['metric:net-revenue', 'guide:missing', 'table:refunds'], count: 6 },
+                },
+                result: {
+                    data: {
+                        searchAcrossEntities: {
+                            __typename: 'SearchResults',
+                            searchResults: [
+                                {
+                                    __typename: 'SearchResult',
+                                    entity: {
+                                        __typename: 'Document',
+                                        urn: 'urn:li:document:net-revenue',
+                                        type: 'DOCUMENT',
+                                        okfProperties: {
+                                            __typename: 'OkfProperties',
+                                            conceptId: 'metrics/net-revenue',
+                                            declaredId: 'metric:net-revenue',
+                                        },
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                },
+            },
+        ];
+        renderCard(
+            buildOkf({
+                frontmatter: JSON.stringify({
+                    id: 'guide:mau',
+                    related: ['metric:net-revenue', 'guide:missing'],
+                    depends_on: [datasetUrn, 'table:refunds'],
+                    links: ['https://example.com/policy'],
+                    examples: [
+                        { name: 'Monthly close', doc: 'metric:net-revenue' },
+                        { name: 'Finance policy', url: 'https://example.com/finance' },
+                    ],
+                }),
+            }),
+            mocks,
+        );
+
+        const table = screen.getByTestId('okf-frontmatter-table');
+        expect(await screen.findByText('Net revenue')).toBeInTheDocument();
+        expect(screen.getByText('orders')).toBeInTheDocument();
+        expect(table).not.toHaveTextContent('metric:net-revenue');
+        expect(table).not.toHaveTextContent(datasetUrn);
+        // References DataHub has nothing for stay visible but are flagged as missing.
+        const missing = screen.getAllByTestId('okf-missing-reference').map((element) => element.textContent);
+        expect(missing).toEqual(['guide:missing', 'table:refunds']);
+        // A name plus one link shows as the name, linked.
+        expect(screen.getByRole('link', { name: 'Monthly close' }).getAttribute('href')).toContain(
+            'urn:li:document:net-revenue',
+        );
+        expect(screen.getByRole('link', { name: 'Finance policy' })).toHaveAttribute(
+            'href',
+            'https://example.com/finance',
+        );
+        expect(table).not.toHaveTextContent('Name:');
+        // A list of named links reads like any other list: comma-separated, no bullets.
+        expect(table).toHaveTextContent('Monthly close, Finance policy');
+        expect(screen.getByRole('link', { name: 'https://example.com/policy' })).toHaveAttribute('target', '_blank');
+        // The document's own id names this page, so it stays text.
+        expect(table).toHaveTextContent('guide:mau');
+    });
+
+    it('shows a system verifier and generator as plain text, not as a user or a missing reference', () => {
+        renderCard(
+            buildOkf({
+                generated: { by: 'process:nightly', at: Date.UTC(2026, 4, 1) },
+                verified: [{ by: 'process:nightly', at: Date.UTC(2026, 5, 25) }],
+                frontmatter: JSON.stringify({ generated: { by: 'process:nightly', at: '2026-05-01' } }),
+            }),
+        );
+        const verifier = screen.getByTestId('okf-verifier');
+        expect(verifier).toHaveTextContent('process:nightly');
+        expect(verifier).toHaveAttribute('data-in-datahub', 'false');
+        expect(screen.queryByTestId(/^owner-/)).not.toBeInTheDocument();
+        expect(screen.getByTestId('okf-frontmatter-table')).toHaveTextContent('Generated By');
+        expect(screen.queryByTestId('okf-missing-reference')).not.toBeInTheDocument();
     });
 
     it('shows an unknown status as written', () => {
