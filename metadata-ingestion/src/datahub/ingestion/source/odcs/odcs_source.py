@@ -48,6 +48,7 @@ from datahub.ingestion.source.odcs.odcs_constants import ODCS_ACTOR, VARIABLE_MA
 from datahub.ingestion.source.odcs.odcs_mapper import (
     PhysicalBinding,
     RefusalKind,
+    contract_urn_part,
     dataset_deprecation,
     duplicate_latency_slas,
     has_object_placeholder,
@@ -329,19 +330,19 @@ class _PhysicalColumns:
     """Finds a physical table's column for an ODCS physical column path."""
 
     def __init__(self, field_paths: List[str]) -> None:
-        self._exact: Dict[str, str] = {}
+        self._exact: Dict[str, List[str]] = {}
         self._folded: Dict[str, List[str]] = {}
         for field_path in field_paths:
             simple = get_simple_field_path_from_v2_field_path(field_path)
-            self._exact.setdefault(simple, field_path)
+            self._exact.setdefault(simple, []).append(field_path)
             self._folded.setdefault(simple.casefold(), []).append(field_path)
 
     def match(self, path: str) -> Optional[str]:
-        """The exact column, else the only one matching ignoring case. Two
-        columns that differ only by case are ambiguous, so neither is used."""
-        if path in self._exact:
-            return self._exact[path]
-        candidates = self._folded.get(path.casefold(), [])
+        """The one column with this path, else the one matching it ignoring
+        case. Several fields with one path (such as key and value fields), or
+        columns that differ only by case, are ambiguous, so none is used."""
+        exact = self._exact.get(path, [])
+        candidates = exact or self._folded.get(path.casefold(), [])
         return candidates[0] if len(candidates) == 1 else None
 
 
@@ -492,6 +493,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Id-keyed contract urn -> the file and schema entry that emitted it this
         # run, to warn when two entries collapse onto one contract.
         self._seen_contract_urns: Dict[str, str] = {}
+        # Normalised ODCS id -> the first file that used it this run.
+        self._seen_contract_ids: Dict[str, str] = {}
         # Per-run cache for graph existence checks (one lookup per unique URN).
         self._urn_exists_cache: Dict[str, bool] = {}
         # Per-run cache of the persisted `logicalParent` target already on each
@@ -2267,16 +2270,28 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract_urn = odcs_data_contract_id_urn(
             contract, binding.schema_entry.name, self.config.data_contract_urn_prefix
         )
-        prior = self._seen_contract_urns.setdefault(
-            contract_urn, f"{source_uri}#{binding.schema_entry.name}"
-        )
-        if prior != f"{source_uri}#{binding.schema_entry.name}":
+        if assertions.is_empty:
+            self.report.data_contracts_skipped_no_assertions += 1
+            return
+        entry = f"{source_uri}#{binding.index}:{binding.schema_entry.name}"
+        prior = self._seen_contract_urns.setdefault(contract_urn, entry)
+        if prior != entry:
             self.report.warning(
                 title="ODCS schema entries share a data contract urn",
                 message="The last one read replaces the other's data contract. Give "
                 "each contract a unique id and each schema entry a unique name.",
-                context=f"urn={contract_urn} entries={prior}, "
-                f"{source_uri}#{binding.schema_entry.name}",
+                context=f"urn={contract_urn} entries={prior}, {entry}",
+            )
+        id_file = self._seen_contract_ids.setdefault(
+            contract_urn_part(contract.id), source_uri
+        )
+        if id_file != source_uri:
+            self.report.info(
+                title="ODCS contract id used by more than one file",
+                message="Their schema entries keep separate data contracts while "
+                "their names differ.",
+                context=f"id={contract.id} files={id_file}, {source_uri}",
+                log=False,
             )
         if urn_encoded_length(contract_urn) > MAX_URN_BYTES:
             self.report.warning(
@@ -2288,14 +2303,15 @@ class ODCSSource(StatefulIngestionSourceBase):
             )
             return
         raw_contract: Optional[str] = redact_url_credentials(raw_text)
-        if raw_contract is not None and len(raw_contract.encode("utf-8")) > (
+        # Measured as the JSON string it is sent as, where quotes and newlines grow.
+        if raw_contract is not None and len(json.dumps(raw_contract).encode()) > (
             MAX_RAW_CONTRACT_BYTES
         ):
             self.report.warning(
                 title="ODCS contract too large to store in full",
                 message="The data contract was emitted without its `rawContract` "
                 "text, which would exceed the size DataHub accepts for one aspect.",
-                context=f"file={source_uri} bytes={len(raw_contract.encode('utf-8'))}",
+                context=f"file={source_uri} bytes={len(raw_contract.encode())}",
             )
             raw_contract = None
         entity_urn = binding.logical_urn
