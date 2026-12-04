@@ -156,7 +156,7 @@ public class V3SearchFieldsTest {
     assertEquals(
         documentFields.get(DESCRIPTION), List.of("description"), documentFields.toString());
     assertFalse(documentFields.get(OTHER).contains("text"), documentFields.toString());
-    List<String> freeText = List.of("semanticText", "customProperties");
+    List<String> freeText = List.of("semanticText", "customProperties", "okfExtensions");
     assertTrue(documentFields.get(OTHER).containsAll(freeText), documentFields.toString());
     List<String> documentSources = V3SearchFields.matchedFieldSources(documentFields);
     assertTrue(documentSources.contains("_aspects.documentInfo.title"), documentSources.toString());

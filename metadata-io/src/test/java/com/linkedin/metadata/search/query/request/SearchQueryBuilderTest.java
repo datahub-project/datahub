@@ -420,6 +420,21 @@ public class SearchQueryBuilderTest extends AbstractTestNGSpringContextTests {
   }
 
   @Test
+  public void testDocumentStandardFieldsIncludeOkfExtensions() {
+    Set<String> fieldNames =
+        TEST_CUSTOM_BUILDER
+            .getStandardFields(
+                opContext,
+                ImmutableList.of(opContext.getEntityRegistry().getEntitySpec("document")))
+            .stream()
+            .map(SearchFieldConfig::fieldName)
+            .collect(Collectors.toSet());
+    assertTrue(
+        fieldNames.containsAll(Set.of("okfExtensions", "okfExtensions.delimited")),
+        fieldNames.toString());
+  }
+
+  @Test
   public void testGetStandardFields() {
     Set<SearchFieldConfig> fieldConfigs =
         TEST_CUSTOM_BUILDER.getStandardFields(
