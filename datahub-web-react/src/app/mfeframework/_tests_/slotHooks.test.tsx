@@ -1,5 +1,4 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
-import { renderHook } from '@testing-library/react-hooks';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { ThemeProvider } from 'styled-components';
@@ -27,6 +26,7 @@ import { insertSlotTabs, useMFEEntityTabs } from '@app/mfeframework/slots/useMFE
 import { useMFESidebarSections } from '@app/mfeframework/slots/useMFESidebarSections';
 import { useResolveSlot } from '@app/mfeframework/slots/useResolveSlot';
 import * as navBarHooks from '@app/useShowNavBarRedesign';
+import { renderHook } from '@utils/test-utils/renderHook';
 
 import { EntityType } from '@types';
 
@@ -127,17 +127,15 @@ describe('MFEConfigProvider / useMFEConfig', () => {
 
     it('falls back to fetching itself when no provider is mounted', async () => {
         mockFetch(YAML);
-        const { result, waitForNextUpdate } = renderHook(() => useMFEConfig());
+        const { result } = renderHook(() => useMFEConfig());
         expect(result.current.loading).toBe(true);
-        await waitForNextUpdate();
-        expect(result.current.config?.microFrontends).toHaveLength(1);
+        await waitFor(() => expect(result.current.config?.microFrontends).toHaveLength(1));
     });
 
     it('reports loading=false and config=null when the fetch fails', async () => {
         mockFetch('nope', false);
-        const { result, waitForNextUpdate } = renderHook(() => useMFEConfigFetch());
-        await waitForNextUpdate();
-        expect(result.current).toEqual({ config: null, loading: false });
+        const { result } = renderHook(() => useMFEConfigFetch());
+        await waitFor(() => expect(result.current).toEqual({ config: null, loading: false }));
     });
 
     it('does nothing when asked to skip', () => {

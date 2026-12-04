@@ -6,7 +6,9 @@ import { describe, expect, it, vi } from 'vitest';
 import SummaryTab from '@app/entityV2/summary/SummaryTab';
 
 vi.mock('@app/entityV2/shared/EntityContext', () => ({ useEntityData: () => ({ urn: 'urn:li:dataset:x' }) }));
-vi.mock('@app/entityV2/summary/properties/PropertiesHeader', () => ({ default: () => <div data-testid="properties" /> }));
+vi.mock('@app/entityV2/summary/properties/PropertiesHeader', () => ({
+    default: () => <div data-testid="properties" />,
+}));
 vi.mock('@app/entityV2/summary/documentation/AboutSection', () => ({ default: () => <div data-testid="about" /> }));
 vi.mock('@app/homeV3/template/Template', () => ({ default: () => <div data-testid="template" /> }));
 vi.mock('@app/homeV3/context/PageTemplateContext', () => ({
