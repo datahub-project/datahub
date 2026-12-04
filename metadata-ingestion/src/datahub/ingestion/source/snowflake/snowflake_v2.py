@@ -26,6 +26,9 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.common.semantic_model_gate import (
+    resolve_and_report_emission,
+)
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
 from datahub.ingestion.source.snowflake.constants import (
     GENERIC_PERMISSION_ERROR_KEY,
@@ -65,9 +68,6 @@ from datahub.ingestion.source.snowflake.snowflake_schema import (
 )
 from datahub.ingestion.source.snowflake.snowflake_schema_gen import (
     SnowflakeSchemaGenerator,
-)
-from datahub.ingestion.source.snowflake.snowflake_semantic_model_gate import (
-    resolve_emit_semantic_model_entities,
 )
 from datahub.ingestion.source.snowflake.snowflake_semantic_view_usage import (
     SemanticViewUsageExtractor,
@@ -579,74 +579,21 @@ class SnowflakeV2Source(
         # Resolve the tri-state flag against server signals before any
         # semantic-view processing reads it. A None graph (file sink / no
         # connection) is handled by the resolver as the OSS path.
-        recipe_value = self.config.semantic_views.emit_semantic_model_entities
-        decision = resolve_emit_semantic_model_entities(self.ctx.graph, recipe_value)
+        decision = resolve_and_report_emission(
+            self.ctx.graph,
+            self.config.semantic_views.emit_semantic_model_entities,
+            self.report,
+            setting_name="semantic_views.emit_semantic_model_entities",
+            fallback_description="semantic model emission resolved to off and "
+            "semantic views use dataset mode",
+        )
 
         # Single-pass: overwrite the tri-state with the resolved bool so every
         # downstream call site reads it. Safe to clobber — ConfigModel has no
-        # validate_assignment (no revalidation), the original request is captured
-        # in report.semantic_model_emission_*, and recipe_value must not be read
-        # past this point.
+        # validate_assignment (no revalidation), and the original request is
+        # captured in report.semantic_model_emission_*.
         self.config.semantic_views.emit_semantic_model_entities = decision.enabled
-
-        self.report.semantic_model_emission_effective = decision.enabled
-        self.report.semantic_model_emission_reason = decision.reason
-        self.report.semantic_model_emission_is_saas = decision.is_saas
-        self.report.semantic_model_emission_metrics_enabled = decision.metrics_enabled
         self.report.semantic_model_entity_types_capable = decision.entity_types_capable
-
-        logger.info(
-            "Resolved semantic_views.emit_semantic_model_entities: effective=%s "
-            "(recipe=%s, managed_server=%s, version=%s, metricsEnabled=%s, reason=%s)",
-            decision.enabled,
-            recipe_value,
-            decision.is_saas,
-            decision.version,
-            decision.metrics_enabled,
-            decision.reason,
-        )
-
-        # An unparseable server version fails the capability check closed rather than
-        # crashing the source. Surface it regardless of recipe_value, since the
-        # default managed-server path (recipe_value=None) would otherwise silently
-        # drop to legacy mode without the recipe-request warning below firing.
-        if decision.version_unparseable:
-            self.report.warning(
-                title="Could not parse DataHub server version",
-                message=(
-                    "The DataHub server version string could not be parsed, so "
-                    "semanticModel/metric emission stayed off and ingestion "
-                    "proceeded in legacy dataset mode."
-                ),
-                context=decision.reason,
-            )
-
-        # The metricsEnabled kill-switch probe failed operationally, so emission
-        # failed closed to legacy. Surface it regardless of recipe_value, since the
-        # default managed-server path (recipe_value=None) would otherwise silently
-        # drop to legacy mode without the recipe-request warning below firing.
-        if decision.metrics_probe_failed:
-            self.report.warning(
-                title="Could not verify Metrics kill-switch",
-                message=(
-                    "The metricsEnabled feature-flag probe failed, so "
-                    "semanticModel/metric emission stayed off and ingestion "
-                    "proceeded in legacy dataset mode."
-                ),
-                context=decision.reason,
-            )
-
-        # Warn instead of failing when the recipe requested emission but a server
-        # veto forces it off, so ingestion still proceeds in legacy dataset mode.
-        if recipe_value is True and not decision.enabled:
-            self.report.warning(
-                title="semantic_views.emit_semantic_model_entities forced off",
-                message=(
-                    "semantic_views.emit_semantic_model_entities was requested but "
-                    "could not be enabled; falling back to legacy dataset emission."
-                ),
-                context=decision.reason,
-            )
 
         if decision.enabled and self.config.semantic_views.include_usage:
             self.report.warning(
