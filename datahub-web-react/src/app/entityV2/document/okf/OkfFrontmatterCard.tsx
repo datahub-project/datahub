@@ -1,23 +1,25 @@
-import { Button, Icon, Link, Pill, Text, Tooltip, radius, spacing } from '@components';
-import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
-import { SealCheck } from '@phosphor-icons/react/dist/csr/SealCheck';
-import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
+import { Button, Card, Divider, Pill, Text, Tooltip, spacing } from '@components';
 import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import type { ColorOptions } from '@components/theme/config';
 
-import { OkfEntriesTable } from '@app/entityV2/document/okf/OkfFrontmatterCard.components';
 import {
-    OKF_COLLAPSE_THRESHOLD,
+    OkfActorPill,
+    OkfEntriesTable,
+    OkfLeadingItem,
+} from '@app/entityV2/document/okf/OkfFrontmatterCard.components';
+import {
     OKF_DEFAULT_STATUS,
     buildOkfSourceUrl,
+    getOkfActorName,
     getOkfStaleness,
     getOkfTableEntries,
     getOkfVerification,
     parseOkfFrontmatter,
     shortenCommit,
+    toOkfTitleCase,
 } from '@app/entityV2/document/okf/OkfFrontmatterCard.utils';
 import { ErrorBoundary } from '@app/sharedV2/ErrorHandling/ErrorBoundary';
 import { toLocalDateString } from '@app/sharedV2/time/timeUtils';
@@ -26,26 +28,19 @@ import { OkfProperties } from '@types';
 
 const OkfRawYaml = lazy(() => import('@app/entityV2/document/okf/OkfRawYaml'));
 
+// Statuses the OKF spec defines; any other value gets a generic explanation.
+const KNOWN_STATUSES = new Set(['stable', 'draft', 'deprecated']);
+
 const STATUS_COLORS = new Map<string, ColorOptions>([
     ['stable', 'green'],
     ['draft', 'yellow'],
     ['deprecated', 'red'],
 ]);
 
-const Card = styled.section`
+const Body = styled.div`
     display: flex;
     flex-direction: column;
     gap: ${spacing.sm};
-    padding: ${spacing.md};
-    border: 1px solid ${(props) => props.theme.colors.border};
-    border-radius: ${radius.md};
-    background: ${(props) => props.theme.colors.bg};
-`;
-
-const Stack = styled.div`
-    display: flex;
-    flex-direction: column;
-    gap: ${spacing.xsm};
 `;
 
 const Pills = styled.div`
@@ -55,18 +50,24 @@ const Pills = styled.div`
     gap: ${spacing.xxsm};
 `;
 
-const Footer = styled(Stack)`
-    gap: ${spacing.xxsm};
-    padding-top: ${spacing.sm};
-    border-top: 1px solid ${(props) => props.theme.colors.border};
+// Divider ships with antd's 24px vertical margin; the card's gap already spaces it.
+const SectionDivider = styled(Divider)`
+    margin: 0;
 `;
 
+const Footer = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: ${spacing.xsm};
+`;
+
+// Text buttons carry 12px of horizontal padding at size sm; pull the row back so the labels line up
+// with the content above.
 const FooterActions = styled.div`
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    column-gap: ${spacing.md};
-    row-gap: ${spacing.xxsm};
+    margin-left: -12px;
 `;
 
 // Frontmatter descriptions often come from YAML block scalars, so keep their line breaks.
@@ -80,16 +81,14 @@ const FooterMeta = styled(Text)`
     overflow-wrap: anywhere;
 `;
 
-const SourceLink = styled(Link)`
-    display: inline-flex;
-    align-items: center;
-    gap: ${spacing.xxsm};
-`;
+function openInNewTab(url: string) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+}
 
 // If the highlighter chunk fails to load, show the YAML as plain text instead of losing the page.
 function RawYamlFallback({ raw }: { raw: string }) {
     return (
-        <PreservedLines type="pre" size="md" color="text" data-testid="okf-raw-yaml">
+        <PreservedLines type="pre" size="sm" color="text" data-testid="okf-raw-yaml">
             {raw}
         </PreservedLines>
     );
@@ -115,9 +114,6 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
     const { t } = useTranslation('entity.types');
     const frontmatter = useMemo(() => parseOkfFrontmatter(okfProperties?.frontmatter), [okfProperties?.frontmatter]);
     const entries = useMemo(() => getOkfTableEntries(frontmatter), [frontmatter]);
-    // Only the user's choice is state: the default follows the data, which may arrive after the first render.
-    const [userExpanded, setUserExpanded] = useState<boolean>();
-    const expanded = userExpanded ?? entries.length <= OKF_COLLAPSE_THRESHOLD;
     const [showRaw, setShowRaw] = useState(false);
 
     // An okfProperties aspect without `raw` means the document is not (or no longer) an OKF concept.
@@ -127,6 +123,10 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
     // OKF defines `stable` as the default when a concept declares no status.
     const status = okfProperties.status || OKF_DEFAULT_STATUS;
     const staleness = getOkfStaleness(okfProperties.staleAfter, frontmatter);
+    const statusKey = status.toLowerCase();
+    const statusTooltip = KNOWN_STATUSES.has(statusKey)
+        ? t(`document.okf.statusTooltip.${statusKey}`)
+        : t('document.okf.statusTooltip.other', { status });
     let staleTooltip: string | undefined;
     if (staleness.state === 'stale') {
         staleTooltip = t('document.okf.staleSince', { date: toLocalDateString(staleness.staleAfter) });
@@ -147,109 +147,130 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
         .filter(Boolean)
         .join(' · ');
 
-    return (
-        <Card data-testid="okf-frontmatter-card" aria-label={t('document.okf.title')}>
-            <Stack>
-                <Text size="sm" weight="semiBold" color="textSecondary">
-                    {t('document.okf.title')}
-                </Text>
-                <Pills>
+    const leadingItems: OkfLeadingItem[] = verification?.current
+        ? [
+              {
+                  key: 'verified-by',
+                  label: t('document.okf.verifiedBy'),
+                  dataTestId: 'okf-verified',
+                  content: (
+                      <OkfActorPill
+                          actor={verification.stamp.by}
+                          role={{
+                              name: t('document.okf.verifiedOnLabel'),
+                              description: toLocalDateString(verification.stamp.at),
+                          }}
+                          dataTestId="okf-verifier"
+                      />
+                  ),
+              },
+          ]
+        : [];
+
+    const pills = (
+        <Pills>
+            <Tooltip title={statusTooltip}>
+                <span>
                     <Pill
-                        label={status}
+                        label={toOkfTitleCase(status)}
                         size="sm"
                         variant="filled"
-                        color={STATUS_COLORS.get(status.toLowerCase()) ?? 'gray'}
+                        color={STATUS_COLORS.get(statusKey) ?? 'gray'}
+                        clickable={false}
                         dataTestId="okf-status-pill"
                     />
-                    {staleTooltip && (
-                        <Tooltip title={staleTooltip}>
-                            <Pill
-                                label={t('document.okf.stale')}
-                                size="sm"
-                                variant="filled"
-                                color="yellow"
-                                leftIcon={Warning}
-                                dataTestId="okf-stale-pill"
-                            />
-                        </Tooltip>
-                    )}
-                    {verification?.current && (
+                </span>
+            </Tooltip>
+            {staleTooltip && (
+                <Tooltip title={staleTooltip}>
+                    <span>
                         <Pill
-                            label={t('document.okf.verifiedByOn', {
-                                actor: verification.stamp.by,
-                                date: toLocalDateString(verification.stamp.at),
-                            })}
+                            label={t('document.okf.stale')}
                             size="sm"
-                            variant="outline"
-                            color="blue"
-                            leftIcon={SealCheck}
-                            dataTestId="okf-verified-pill"
+                            variant="filled"
+                            color="yellow"
+                            clickable={false}
+                            dataTestId="okf-stale-pill"
                         />
-                    )}
-                    {verification && !verification.current && generatedAt && (
-                        <Tooltip
-                            title={t('document.okf.verifiedStaleTooltip', {
-                                actor: verification.stamp.by,
-                                verifiedDate: toLocalDateString(verification.stamp.at),
-                                generatedDate: toLocalDateString(generatedAt),
-                            })}
-                        >
-                            <Pill
-                                label={t('document.okf.verifiedStale')}
-                                size="sm"
-                                variant="outline"
-                                color="yellow"
-                                leftIcon={SealCheck}
-                                dataTestId="okf-verified-stale-pill"
-                            />
-                        </Tooltip>
-                    )}
-                </Pills>
-            </Stack>
-
-            {description && (
-                <PreservedLines size="md" color="text">
-                    {description}
-                </PreservedLines>
+                    </span>
+                </Tooltip>
             )}
-
-            {entries.length > 0 && expanded && <OkfEntriesTable entries={entries} dataTestId="okf-frontmatter-table" />}
-
-            {showRaw && (
-                <ErrorBoundary fallback={() => <RawYamlFallback raw={okfProperties.raw ?? ''} />}>
-                    <Suspense fallback={null}>
-                        <OkfRawYaml raw={okfProperties.raw} />
-                    </Suspense>
-                </ErrorBoundary>
+            {verification && !verification.current && (
+                <Tooltip
+                    title={t('document.okf.verifiedStaleTooltip', {
+                        actor: getOkfActorName(verification.stamp.by),
+                        verifiedDate: toLocalDateString(verification.stamp.at),
+                        generatedDate: generatedAt ? toLocalDateString(generatedAt) : '',
+                    })}
+                >
+                    <span>
+                        <Pill
+                            label={t('document.okf.verifiedStale')}
+                            size="sm"
+                            variant="filled"
+                            color="yellow"
+                            clickable={false}
+                            dataTestId="okf-verified-stale-pill"
+                        />
+                    </span>
+                </Tooltip>
             )}
+        </Pills>
+    );
 
-            <Footer>
-                {footerMeta && (
-                    <FooterMeta size="sm" color="textTertiary" data-testid="okf-footer-meta">
-                        {footerMeta}
-                    </FooterMeta>
+    return (
+        <Card
+            title={t('document.okf.title')}
+            pill={pills}
+            isCardClickable={false}
+            size="sm"
+            width="100%"
+            dataTestId="okf-frontmatter-card"
+        >
+            <Body>
+                {description && (
+                    <PreservedLines size="sm" color="text">
+                        {description}
+                    </PreservedLines>
                 )}
-                <FooterActions>
-                    {entries.length > OKF_COLLAPSE_THRESHOLD && (
-                        <Button variant="link" size="md" onClick={() => setUserExpanded(!expanded)}>
-                            {expanded
-                                ? t('document.okf.hideFields')
-                                : t('document.okf.showFields', { count: entries.length })}
+
+                {(entries.length > 0 || leadingItems.length > 0) && (
+                    <OkfEntriesTable entries={entries} leadingItems={leadingItems} dataTestId="okf-frontmatter-table" />
+                )}
+
+                {showRaw && (
+                    <ErrorBoundary fallback={() => <RawYamlFallback raw={okfProperties.raw ?? ''} />}>
+                        <Suspense fallback={null}>
+                            <OkfRawYaml raw={okfProperties.raw} />
+                        </Suspense>
+                    </ErrorBoundary>
+                )}
+
+                <SectionDivider />
+
+                <Footer>
+                    {footerMeta && (
+                        <FooterMeta size="sm" color="textTertiary" data-testid="okf-footer-meta">
+                            {footerMeta}
+                        </FooterMeta>
+                    )}
+                    <FooterActions>
+                        <Button variant="text" size="sm" onClick={() => setShowRaw((value) => !value)}>
+                            {showRaw ? t('document.okf.hideRawYaml') : t('document.okf.viewRawYaml')}
                         </Button>
-                    )}
-                    <Button variant="link" size="md" onClick={() => setShowRaw((value) => !value)}>
-                        {showRaw ? t('document.okf.hideRawYaml') : t('document.okf.viewRawYaml')}
-                    </Button>
-                    {sourceUrl && (
-                        <SourceLink href={sourceUrl}>
-                            <Text type="span" size="md">
+                        {sourceUrl && (
+                            <Button
+                                variant="text"
+                                size="sm"
+                                onClick={() => openInNewTab(sourceUrl)}
+                                data-testid="okf-view-source"
+                            >
                                 {t('document.okf.viewSource')}
-                            </Text>
-                            <Icon icon={ArrowSquareOut} size="md" />
-                        </SourceLink>
-                    )}
-                </FooterActions>
-            </Footer>
+                            </Button>
+                        )}
+                    </FooterActions>
+                </Footer>
+            </Body>
         </Card>
     );
 }

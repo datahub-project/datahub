@@ -26,9 +26,6 @@ export const OKF_KEYS_SHOWN_ELSEWHERE = new Set([
 /** The status OKF assumes when a concept declares none. */
 export const OKF_DEFAULT_STATUS = 'stable';
 
-/** Above this many table rows the card starts collapsed. */
-export const OKF_COLLAPSE_THRESHOLD = 6;
-
 const SHORT_COMMIT_LENGTH = 7;
 
 export function isPlainObject(value: unknown): value is Record<string, OkfValue> {
@@ -51,12 +48,6 @@ export function getOkfTableEntries(frontmatter: Record<string, OkfValue>): OkfFr
     return Object.entries(frontmatter)
         .filter(([key]) => !OKF_KEYS_SHOWN_ELSEWHERE.has(key))
         .map(([key, value]) => ({ key, value }));
-}
-
-/** Whether a value can be shown on a single line (a scalar, or a list of scalars). */
-export function isInlineOkfValue(value: OkfValue): boolean {
-    if (Array.isArray(value)) return value.every((item) => !Array.isArray(item) && !isPlainObject(item));
-    return !isPlainObject(value) || Object.keys(value).length === 0;
 }
 
 export function formatOkfScalar(value: OkfValue): string {
@@ -139,6 +130,52 @@ export function getOkfVerification(
     const latest = valid.reduce((best, stamp) => (stamp.at >= best.at ? stamp : best));
     const current = generatedAt === null || generatedAt === undefined || latest.at >= generatedAt;
     return { stamp: latest, current };
+}
+
+const ACTOR_PREFIX = /^(human|agent|user|bot):/i;
+
+/** OKF actors look like `human:alice`; show just the name. */
+export function getOkfActorName(actor: string): string {
+    return actor.trim().replace(ACTOR_PREFIX, '').trim() || actor;
+}
+
+const NON_PERSON_PREFIX = /^(agent|bot):/i;
+
+/**
+ * The DataHub user urn an OKF actor would have: `human:alice` → `urn:li:corpuser:alice`. Agents and bots are
+ * never DataHub users, so they get none.
+ */
+export function getOkfActorUserUrn(actor: string): string | undefined {
+    if (NON_PERSON_PREFIX.test(actor.trim())) return undefined;
+    const name = getOkfActorName(actor);
+    return name ? `urn:li:corpuser:${name}` : undefined;
+}
+
+/** Title-cases a frontmatter key or enum value: `depends_on` → `Depends On`, `stable` → `Stable`. */
+export function toOkfTitleCase(value: string): string {
+    return value
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/[_-]+/g, ' ')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+/**
+ * Flattens nested objects into one level of rows labelled with their path (`generated.at` → `Generated At`),
+ * so the table keeps a single key column instead of indenting each level.
+ */
+export function flattenOkfEntries(entries: OkfFrontmatterEntry[], prefix?: string): OkfFrontmatterEntry[] {
+    return entries.flatMap(({ key, value }) => {
+        const path = prefix ? `${prefix} ${key}` : key;
+        if (isPlainObject(value) && Object.keys(value).length > 0) {
+            return flattenOkfEntries(
+                Object.entries(value).map(([nestedKey, nested]) => ({ key: nestedKey, value: nested })),
+                path,
+            );
+        }
+        return [{ key: path, value }];
+    });
 }
 
 export function shortenCommit(commit?: string | null): string | undefined {
