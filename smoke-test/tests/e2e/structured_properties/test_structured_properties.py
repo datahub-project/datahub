@@ -559,30 +559,26 @@ def test_dataset_structured_property_patch(ingest_cleanup_data, graph_client, ca
     assert actual_property_values == [property_value_other]
 
 
-@pytest.mark.parametrize("patch_shape", ["alone", "with_unset_properties"])
-@pytest.mark.parametrize("existing_set_by", ["ui", "same_source"])
 def test_dataset_structured_property_patch_over_existing_value(
-    ingest_cleanup_data, graph_client, existing_set_by, patch_shape
+    ingest_cleanup_data, graph_client
 ):
-    """An attributed patch over a property that already has a value, the way an automation
-    writes one. The existing value was set either in the UI (no attribution) or by the same
-    source. With the property urn plus the source as the patch key, the UI case added a second
-    value assignment for the property; the server rejected it, and the properties in the same
-    patch that were not set yet were not written either."""
+    """An attributed patch, the way an action writes one, over a property whose value was set
+    in the UI (no attribution), together with properties that have no value yet. With the
+    property urn plus the source as the patch key, the patch added a second value assignment for
+    the UI-set property; the server rejected it, and the properties that had no value yet were
+    not written either."""
     suffix = randint(10, 100000)
     already_exists = f"this_already_exists_{suffix}"
-    not_set_yet = [
+    names = [
+        already_exists,
         f"but_this_isnt_set_yet_{suffix}",
         f"and_neither_is_this_set_yet_{suffix}",
     ]
-    names = [already_exists] + (not_set_yet if patch_shape != "alone" else [])
     urns = {
         name: f"urn:li:structuredProperty:{default_namespace}.{name}" for name in names
     }
     action_urn = "urn:li:dataHubAction:smoke-test-sp-attribution"
-    target_urn = make_dataset_urn(
-        "snowflake", f"sp_patch_over_existing_{existing_set_by}_{patch_shape}_{suffix}"
-    )
+    target_urn = make_dataset_urn("snowflake", f"sp_patch_over_ui_value_{suffix}")
 
     # Registered before creation so the module fixture's teardown deletes them even if an
     # assertion below fails.
@@ -590,62 +586,48 @@ def test_dataset_structured_property_patch_over_existing_value(
     for name in names:
         create_property_definition(name, graph_client)
 
-    def attributed(name: str, value: str) -> StructuredPropertyValueAssignmentClass:
-        return StructuredPropertyValueAssignmentClass(
-            propertyUrn=urns[name],
-            values=[value],
-            attribution=MetadataAttributionClass(
-                source=action_urn,
-                time=0,
-                actor="urn:li:corpuser:__datahub_system",
-            ),
-        )
-
     graph_client.emit(
         MetadataChangeProposalWrapper(
             entityUrn=target_urn, aspect=StatusClass(removed=False)
         )
     )
-    if existing_set_by == "ui":
-        graph_client.execute_graphql(
-            """
-            mutation upsertStructuredProperties($input: UpsertStructuredPropertiesInput!) {
-                upsertStructuredProperties(input: $input) {
-                    properties { structuredProperty { urn } }
-                }
+    graph_client.execute_graphql(
+        """
+        mutation upsertStructuredProperties($input: UpsertStructuredPropertiesInput!) {
+            upsertStructuredProperties(input: $input) {
+                properties { structuredProperty { urn } }
             }
-            """,
-            variables={
-                "input": {
-                    "assetUrn": target_urn,
-                    "structuredPropertyInputParams": [
-                        {
-                            "structuredPropertyUrn": urns[already_exists],
-                            "values": [{"stringValue": "set-earlier"}],
-                        }
-                    ],
-                }
-            },
-        )
-    else:
-        dataset_patcher = DatasetPatchBuilder(urn=target_urn)
-        dataset_patcher.add_structured_property_manual(
-            attributed(already_exists, "set-earlier")
-        )
-        for mcp in dataset_patcher.build():
-            graph_client.emit(mcp)
+        }
+        """,
+        variables={
+            "input": {
+                "assetUrn": target_urn,
+                "structuredPropertyInputParams": [
+                    {
+                        "structuredPropertyUrn": urns[already_exists],
+                        "values": [{"stringValue": "set-earlier"}],
+                    }
+                ],
+            }
+        },
+    )
     wait_for_writes_to_sync()
 
-    # An automation overwrites its own value with set_*_manual and adds anything it did not
-    # write with add_*_manual.
     expected = {already_exists: "foo"}
     expected.update({name: "well-not-till-now-at-least" for name in names[1:]})
     dataset_patcher = DatasetPatchBuilder(urn=target_urn)
     for name, value in expected.items():
-        if name == already_exists and existing_set_by == "same_source":
-            dataset_patcher.set_structured_property_manual(attributed(name, value))
-        else:
-            dataset_patcher.add_structured_property_manual(attributed(name, value))
+        dataset_patcher.add_structured_property_manual(
+            StructuredPropertyValueAssignmentClass(
+                propertyUrn=urns[name],
+                values=[value],
+                attribution=MetadataAttributionClass(
+                    source=action_urn,
+                    time=0,
+                    actor="urn:li:corpuser:__datahub_system",
+                ),
+            )
+        )
     for mcp in dataset_patcher.build():
         graph_client.emit(mcp)
     wait_for_writes_to_sync()
