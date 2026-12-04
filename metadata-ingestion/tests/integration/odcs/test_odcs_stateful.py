@@ -305,3 +305,41 @@ def test_recipe_without_glossary_terms_writes_no_term_checkpoint(
     source = pipeline.source
     assert isinstance(source, ODCSSource)
     assert source.state_provider.cur_checkpoints.get(source._term_state.job_id) is None
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_terms_are_kept_when_a_run_skips_a_file(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    retention = "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n"
+    config = {
+        "retention_glossary_terms": [
+            {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
+        ]
+    }
+    active = _contract_body(_SCHEMA_ORDERS) + retention
+    contract_dir = tmp_path / "contracts"
+    contract_dir.mkdir()
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        (contract_dir / "c.odcs.yaml").write_text(active, encoding="utf-8")
+        run_and_get_pipeline(
+            _pipeline_config(contract_dir, tmp_path / "run1.json", config)
+        )
+        # The retired contract would lose its term, but another file fails to
+        # load, so this run removes nothing.
+        (contract_dir / "c.odcs.yaml").write_text(
+            active.replace("status: active", "status: retired"), encoding="utf-8"
+        )
+        (contract_dir / "broken.odcs.yaml").write_text(
+            "id: [unclosed", encoding="utf-8"
+        )
+        run_and_get_pipeline(
+            _pipeline_config(contract_dir, tmp_path / "run2.json", config)
+        )
+
+    assert _term_patches(tmp_path / "run2.json") == {}
