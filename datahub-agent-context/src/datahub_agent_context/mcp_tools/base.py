@@ -9,9 +9,11 @@ from datahub.ingestion.graph.client import DataHubGraph
 
 logger = logging.getLogger(__name__)
 
-# Cache to track whether newer GMS fields are supported for each graph instance
-# Key: id(graph), Value: bool indicating if newer GMS fields are supported
-_newer_gms_fields_support_cache: dict[int, bool] = {}
+# Cache successful compatibility fallbacks per graph and query. A schema error in
+# one operation does not imply that every newer field is unavailable: an OSS server
+# that has Document but lacks some other tagged field must still get Document fields.
+# Key: (id(graph), query), Value: False once the query only worked without newer fields.
+_newer_gms_fields_support_cache: dict[tuple[int, str], bool] = {}
 
 # Default view configuration
 DISABLE_DEFAULT_VIEW = get_boolean_env_variable(
@@ -27,8 +29,8 @@ def execute_graphql(
     operation_name: Optional[str] = None,
     variables: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    graph_id = id(graph)
     original_query = query  # Keep original for fallback
+    cache_key = (id(graph), original_query)
 
     # Detect if this is a DataHub Cloud instance
     is_cloud = _is_datahub_cloud(graph)
@@ -36,26 +38,25 @@ def execute_graphql(
     # Process CLOUD tags
     query = _enable_cloud_fields(query) if is_cloud else _disable_cloud_fields(query)
 
-    # Process NEWER_GMS tags
-    # Check if we've already determined newer GMS fields support for this graph
-    newer_gms_enabled_for_this_query = False
-    if graph_id in _newer_gms_fields_support_cache:
-        supports_newer_fields = _newer_gms_fields_support_cache[graph_id]
-        if supports_newer_fields:
-            query = _enable_newer_gms_fields(query)
-            newer_gms_enabled_for_this_query = True
-        else:
-            query = _disable_newer_gms_fields(query)
+    # Process NEWER_GMS tags. Probe them on both OSS and Cloud: OSS servers have
+    # many of them (e.g. Document, from v1.4.0). Only lines still active after
+    # CLOUD filtering count, so a field tagged both CLOUD and NEWER_GMS never
+    # makes an OSS query fail and fall back.
+    has_newer_fields = any(
+        "#[NEWER_GMS]" in line and not line.lstrip().startswith("#")
+        for line in query.splitlines()
+    )
+    newer_gms_enabled_for_this_query = (
+        has_newer_fields
+        and not get_boolean_env_variable(
+            "DISABLE_NEWER_GMS_FIELD_DETECTION", default=False
+        )
+        and _newer_gms_fields_support_cache.get(cache_key, True)
+    )
+    if newer_gms_enabled_for_this_query:
+        query = _enable_newer_gms_fields(query)
     else:
-        # First attempt: try with newer GMS fields if it's detected as cloud
-        # (Cloud instances typically run newer GMS versions)
-        if is_cloud:
-            query = _enable_newer_gms_fields(query)
-            newer_gms_enabled_for_this_query = True
-        else:
-            query = _disable_newer_gms_fields(query)
-        # Cache the initial detection result
-        _newer_gms_fields_support_cache[graph_id] = is_cloud
+        query = _disable_newer_gms_fields(query)
 
     logger.debug(
         f"Executing GraphQL {operation_name or 'query'}: "
@@ -87,9 +88,6 @@ def execute_graphql(
             )
             logger.exception(e)
 
-            # Update cache to indicate newer GMS fields are NOT supported
-            _newer_gms_fields_support_cache[graph_id] = False
-
             # Retry with newer GMS fields disabled - process both tags again
             try:
                 fallback_query = original_query
@@ -112,6 +110,9 @@ def execute_graphql(
                     operation_name=operation_name,
                     strip_unsupported_fields=True,
                 )
+                # Only a successful fallback establishes that removing tagged
+                # fields fixed the query. Do not cache unrelated failures.
+                _newer_gms_fields_support_cache[cache_key] = False
                 logger.info(
                     f"Fallback query succeeded without newer GMS fields for operation: {operation_name}"
                 )
@@ -138,7 +139,7 @@ def execute_graphql(
         logger.exception(
             f"GraphQL {operation_name or 'query'} failed: {e}\n"
             f"Cloud instance: {is_cloud}\n"
-            f"Newer GMS fields enabled: {_newer_gms_fields_support_cache.get(graph_id, 'unknown')}\n"
+            f"Newer GMS fields enabled: {_newer_gms_fields_support_cache.get(cache_key, 'unknown')}\n"
             f"Variables: {variables}"
         )
         raise
