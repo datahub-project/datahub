@@ -1198,9 +1198,13 @@ class ODCSSource(StatefulIngestionSourceBase):
                 not self.config.verify_physical_urns_exist
                 or self._physical_urn_exists(binding.physical_urn)
             )
+            # A lookup that failed is not proof the table exists, so the entry
+            # keeps its logical dataset rather than risk losing it.
             bound_urn = (
                 binding.physical_urn
-                if self.config.bind_to_physical_dataset and physical_usable
+                if self.config.bind_to_physical_dataset
+                and physical_usable
+                and binding.physical_urn not in self._urn_verify_failed
                 else None
             )
             target_urn = bound_urn or binding.logical_urn
@@ -1246,6 +1250,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                         message="Domains are only set on logical datasets, and a "
                         "one-server contract bound to its physical table has none.",
                         context=f"file={source_uri} contract={contract.id}",
+                        log=False,
                     )
                 continue
             # Best-effort, opt-in feature: a failure here must not drop the rest

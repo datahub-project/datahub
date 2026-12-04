@@ -900,6 +900,24 @@ def test_physically_bound_one_server_contract_sets_no_domain(
     )
 
 
+def test_failed_table_lookup_keeps_the_logical_dataset(tmp_path: pathlib.Path) -> None:
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph = MagicMock()
+    graph.exists.side_effect = RuntimeError("gms hiccup")
+    graph.get_aspect.return_value = None
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert _aspects_of(workunits, DatasetPropertiesClass)
+    assert src.report.physical_first_bindings == 0
+
+
 def test_two_contracts_bound_to_one_table_are_reported(tmp_path: pathlib.Path) -> None:
     _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
     _write(

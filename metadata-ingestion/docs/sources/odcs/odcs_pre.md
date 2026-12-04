@@ -83,8 +83,8 @@ how to disable replication.
   redshift, databricks, sqlserver, trino, glue, iceberg) to DataHub platforms and composes fully-qualified
   dataset names from the server's own fields (e.g. `database.schema.table`). Use
   `server_overrides` to refine `env` / `platform_instance`, or `physical_urn_overrides`
-  (keyed by contract id, then `schema[]` entry name) for explicit URNs. Binding affects only
-  the `logicalParent` link.
+  (keyed by contract id, then `schema[]` entry name) for explicit URNs. Binding sets the `logicalParent` link and, with `bind_to_physical_dataset`, where the
+  assertions and contract go.
 - **Derived physical URNs are verified by default.** With a DataHub graph available
   (datahub-rest sink), a derived URN that does not exist in DataHub is left unbound with a
   warning instead of creating a stub dataset (`verify_physical_urns_exist: false` opts out).
