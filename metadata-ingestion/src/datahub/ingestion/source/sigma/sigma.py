@@ -531,16 +531,6 @@ class _ResolvedRef:
 
 
 @dataclass
-class _CustomSqlRegistration:
-    """Carries the parameters for _register_customsql_with_aggregator (workbook charts)."""
-
-    urn: str
-    registered_set: Set[str]
-    counter_prefix: str
-    label: str
-
-
-@dataclass
 class _ColumnLookup:
     """An element's columns by display name, column id and folded name.
 
@@ -2163,24 +2153,24 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             or record.default_schema,
         )
 
-    def _register_customsql_with_aggregator(
+    def _process_workbook_customsql_element(
         self,
-        reg: _CustomSqlRegistration,
+        chart_urn: str,
         customsql_entry: CustomSqlEntry,
     ) -> None:
-        """Register one workbook customSQL view with the SQL aggregator."""
-        if reg.urn in reg.registered_set:
-            self._inc_counter(reg.counter_prefix, "skipped")
+        """Register one workbook customSQL chart with the per-platform aggregator."""
+        if chart_urn in self._workbook_customsql_registered_urns:
+            self.reporter.workbook_customsql_skipped += 1
             self.reporter.warning(
-                title=f"Sigma {reg.label} has multiple customSQL source_ids",
+                title="Sigma workbook chart has multiple customSQL source_ids",
                 message="Only the first customSQL source is used for warehouse lineage; subsequent sources are skipped.",
-                context=f"urn={reg.urn!r}, customsql_name={customsql_entry.name!r}",
+                context=f"urn={chart_urn!r}, customsql_name={customsql_entry.name!r}",
             )
             return
         target = self._resolve_customsql_target(
             customsql_entry,
-            urn=reg.urn,
-            label=reg.label,
+            urn=chart_urn,
+            label="workbook chart",
             counter_prefix="workbook_customsql",
         )
         if target is None:
@@ -2192,37 +2182,21 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         )
         try:
             aggregator.add_view_definition(
-                view_urn=reg.urn,
+                view_urn=chart_urn,
                 view_definition=target.definition,
                 default_db=target.default_db,
                 default_schema=target.default_schema,
             )
-            self._inc_counter(reg.counter_prefix, "aggregator_invocations")
-            reg.registered_set.add(reg.urn)
+            self.reporter.workbook_customsql_aggregator_invocations += 1
+            self._workbook_customsql_registered_urns.add(chart_urn)
         except Exception as e:
-            self._inc_counter(reg.counter_prefix, "aggregator_invocation_errors")
+            self.reporter.workbook_customsql_aggregator_invocation_errors += 1
             self.reporter.warning(
-                title=f"Sigma {reg.label} customSQL registration failed",
+                title="Sigma workbook chart customSQL registration failed",
                 message="SqlParsingAggregator.add_view_definition raised; this entity will be emitted without warehouse lineage.",
-                context=f"urn={reg.urn!r}, customsql_name={customsql_entry.name!r}, connection_id={customsql_entry.connectionId!r}, platform={target.platform}",
+                context=f"urn={chart_urn!r}, customsql_name={customsql_entry.name!r}, connection_id={customsql_entry.connectionId!r}, platform={target.platform}",
                 exc=e,
             )
-
-    def _process_workbook_customsql_element(
-        self,
-        chart_urn: str,
-        customsql_entry: CustomSqlEntry,
-    ) -> None:
-        """Register one workbook customSQL chart with the per-platform aggregator."""
-        self._register_customsql_with_aggregator(
-            _CustomSqlRegistration(
-                urn=chart_urn,
-                registered_set=self._workbook_customsql_registered_urns,
-                counter_prefix="workbook_customsql",
-                label="workbook chart",
-            ),
-            customsql_entry,
-        )
 
     def _get_customsql_schema_resolver(
         self, target: _CustomSqlTarget
@@ -6309,13 +6283,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         logger.info("Sigma plugin execution is started")
         # Reset per-run customSQL state so re-invoking this method on the same
         # instance (e.g. in test harnesses) does not leak state from a prior run.
-        # Close existing aggregators before clearing so SQLite tempfiles are released.
-        for _agg in self._sql_aggregators.values():
-            _agg.close()
-        self._sql_aggregators.clear()
-        for _resolver in self._customsql_schema_resolvers.values():
-            _resolver.close()
-        self._customsql_schema_resolvers.clear()
+        self._close_customsql_state()
         self._customsql_passthrough_mappings.clear()
         self._workbook_customsql_registered_urns.clear()
         self._upstream_schema_unavailable_warned.clear()
@@ -6577,19 +6545,19 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 )
         yield from self._gen_sigma_dataset_upstream_lineage_workunit()
         yield from self._drain_sql_aggregators()
-        for resolver in self._customsql_schema_resolvers.values():
-            resolver.close()
-        self._customsql_schema_resolvers.clear()
 
-    def close(self) -> None:
-        # A run that fails before the end of get_workunits_internal leaves
-        # aggregators and resolvers open.
+    def _close_customsql_state(self) -> None:
+        """Close the SQL aggregators and schema resolvers so their SQLite temp files are released."""
         for aggregator in self._sql_aggregators.values():
             aggregator.close()
         self._sql_aggregators.clear()
         for resolver in self._customsql_schema_resolvers.values():
             resolver.close()
         self._customsql_schema_resolvers.clear()
+
+    def close(self) -> None:
+        # Also covers a run that fails before get_workunits_internal ends.
+        self._close_customsql_state()
         super().close()
 
     def get_report(self) -> SourceReport:
