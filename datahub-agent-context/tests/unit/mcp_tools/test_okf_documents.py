@@ -2,12 +2,13 @@
 
 import json
 import pathlib
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
 from datahub_agent_context.context import DataHubContext
 from datahub_agent_context.mcp_tools import helpers
+from datahub_agent_context.mcp_tools.documents import search_documents
 from datahub_agent_context.mcp_tools.entities import get_entities
 
 GQL_DIR = pathlib.Path(helpers.__file__).parent / "gql"
@@ -122,3 +123,60 @@ def test_get_entities_skips_okf_lookup_for_other_entities(mock_client):
         for call in mock_client._graph.execute_graphql.call_args_list
     ]
     assert "GetDocumentOkfProperties" not in operations
+
+
+# Nulls, empty lists and empty objects are real frontmatter values; the
+# response cleanup must not strip them from the parsed frontmatter.
+FRONTMATTER: dict = {
+    "id": "guide:mau",
+    "owner": None,
+    "tags": [],
+    "extra": {"reviewed": {}, "notes": None},
+}
+
+
+def _search_response(key):
+    return {
+        key: {
+            "start": 0,
+            "count": 1,
+            "total": 1,
+            "searchResults": [
+                {
+                    "entity": {
+                        "urn": "urn:li:document:mau",
+                        "okfProperties": {
+                            "type": "Guide",
+                            "frontmatter": json.dumps(FRONTMATTER),
+                        },
+                    }
+                }
+            ],
+            "facets": [],
+        }
+    }
+
+
+def test_keyword_and_hybrid_search_return_the_same_frontmatter(mock_client):
+    def frontmatter_of(result):
+        return result["searchResults"][0]["entity"]["okfProperties"]["frontmatter"]
+
+    graph = mock_client._graph
+    with (
+        DataHubContext(mock_client),
+        patch(
+            "datahub_agent_context.mcp_tools.documents.resolve_default_view",
+            return_value=None,
+        ),
+    ):
+        graph.execute_graphql.return_value = _search_response("searchAcrossEntities")
+        keyword = search_documents(query="mau")
+
+        graph.execute_graphql.side_effect = [
+            _search_response("searchAcrossEntities"),
+            _search_response("semanticSearchAcrossEntities"),
+        ]
+        hybrid = search_documents(query="mau", semantic_query="monthly active users")
+
+    assert frontmatter_of(keyword) == FRONTMATTER
+    assert frontmatter_of(hybrid) == FRONTMATTER

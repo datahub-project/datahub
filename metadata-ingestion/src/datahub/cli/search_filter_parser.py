@@ -23,7 +23,7 @@ Grammar::
 Supported filter fields (case-insensitive, with aliases):
     entity_type (or type), entity_subtype (or subtype), platform, domain,
     container, env (or environment), owner, tag, glossary_term, status,
-    okf_type, okf_status, okf_bundle, okf_id, okf_stale_after
+    okf_type, okf_status, okf_bundle, okf_bundle_root, okf_id, okf_stale_after
 
 ``type`` is an alias for ``entity_type``: ``type = guide`` filters on entity
 type, not on a document's type.  OKF document fields have their own ``okf_*``
@@ -67,6 +67,7 @@ from datahub.ingestion.graph.filters import RemovedStatusFilter
 from datahub.sdk.search_filters import (
     Filter,
     FilterDsl as F,
+    _And,
     _EnvFilter,
     _Not,
     _Or,
@@ -131,6 +132,9 @@ FILTER SYNTAX (SQL-like WHERE clause):
       treats a missing status as stable, so okf_status = stable also matches OKF
       documents that declare no status.
     - okf_bundle: the bundle location (repository URL) the document came from
+    - okf_bundle_root: the bundle's root path inside that repository (`.` for the
+      repository root). One repository can hold several bundles, so pin a bundle
+      with both: okf_bundle = <url> AND okf_bundle_root = <path>
     - okf_id: the concept id (bundle-relative path, e.g. guides/mau) or the
       frontmatter `id` (e.g. guide:mau)
     - okf_stale_after: staleness time in epoch milliseconds; use with >, <, IS NULL.
@@ -141,6 +145,7 @@ FILTER SYNTAX (SQL-like WHERE clause):
     subtype) for that.
       okf_type = guide AND okf_status = stable
       okf_id = "guide:mau"
+      okf_id = guides/mau AND okf_bundle = "https://github.com/org/repo" AND okf_bundle_root = context
 
     IMPORTANT: Domain, container, tag, glossary_term, and owner filters require
     full URN format (urn:li:...). Search with entity_type = domain first to find
@@ -596,6 +601,7 @@ _OKF_FIELD_MAP = {
     "okf_type": ("okfType",),
     "okf_status": ("okfStatus",),
     "okf_bundle": ("okfBundleLocation",),
+    "okf_bundle_root": ("okfBundleRootPath",),
     "okf_id": ("okfConceptId", "okfDeclaredId"),
 }
 
@@ -615,6 +621,19 @@ def _resolve_range_field(field: str) -> str:
 _OKF_DEFAULT_STATUS = "stable"
 
 
+def _is_okf_document() -> Filter:
+    # Every OKF document has a conceptId; documents that are not (or no longer)
+    # OKF have none.
+    return F.custom_filter("okfConceptId", "EXISTS", [])
+
+
+def _okf_without_status() -> Filter:
+    """An OKF document that declares no status, which OKF reads as stable."""
+    return F.and_(
+        F.not_(F.custom_filter("okfStatus", "EXISTS", [])), _is_okf_document()
+    )
+
+
 def _make_okf_filter(
     alias: str, index_fields: Sequence[str], values: Sequence[str]
 ) -> Filter:
@@ -624,14 +643,7 @@ def _make_okf_filter(
     if alias == "okf_status" and any(
         v.strip().lower() == _OKF_DEFAULT_STATUS for v in values
     ):
-        # Every OKF document has a conceptId, so requiring it keeps non-OKF
-        # documents (which have no status either) out of the match.
-        conditions.append(
-            F.and_(
-                F.not_(F.custom_filter("okfStatus", "EXISTS", [])),
-                F.custom_filter("okfConceptId", "EXISTS", []),
-            )
-        )
+        conditions.append(_okf_without_status())
     if len(conditions) == 1:
         return conditions[0]
     return F.or_(*conditions)
@@ -725,17 +737,27 @@ def _negate_filter(inner: Filter) -> Filter:
     """
     if isinstance(inner, _EnvFilter):
         return _negate_env_filter(inner.env)
-    if (
-        isinstance(inner, _Or)
-        and len(inner.or_) > 1
-        and all(len(c.compile()) == 1 for c in inner.or_)
-    ):
-        # e.g. okf_id, which matches either of two fields, or okf_status = stable:
-        # NOT (A OR B) = NOT A AND NOT B. Each branch is a single clause, which
-        # _Not can negate.
-        return F.and_(
-            *(c.not_ if isinstance(c, _Not) else F.not_(c) for c in inner.or_)
-        )
+    if isinstance(inner, _Not):
+        return inner.not_
+    if isinstance(inner, _Or):
+        branches = list(inner.or_)
+        if _okf_without_status() in branches:
+            # okf_status = stable also matches OKF documents without a status.
+            # Its negation means "an OKF document with a status other than
+            # stable", so it must not pick up documents without a status, or
+            # documents that are not OKF at all.
+            branches.remove(_okf_without_status())
+            return F.and_(
+                *(_negate_filter(b) for b in branches),
+                F.custom_filter("okfStatus", "EXISTS", []),
+                _is_okf_document(),
+            )
+        # NOT (A OR B) = NOT A AND NOT B, applied recursively so groups that
+        # contain multi-field aliases such as okf_id can be negated.
+        return F.and_(*(_negate_filter(b) for b in branches))
+    if isinstance(inner, _And) and len(inner.compile()) > 1:
+        # NOT (A AND B) = NOT A OR NOT B, for groups _Not cannot negate.
+        return F.or_(*(_negate_filter(b) for b in inner.and_))
     return F.not_(inner)
 
 

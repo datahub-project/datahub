@@ -142,6 +142,7 @@ def test_unterminated_plain_string_still_raises():
         ("okf_type", "okfType"),
         ("OKF_Status", "okfStatus"),
         ("okf_bundle", "okfBundleLocation"),
+        ("okf_bundle_root", "okfBundleRootPath"),
     ],
 )
 def test_okf_alias_maps_to_index_field(alias: str, index_field: str) -> None:
@@ -231,8 +232,32 @@ def test_negated_okf_status_stable_excludes_documents_without_status(
         ]
         for clause in or_filters
     ]
-    # Not stable AND (a status is declared OR it is not an OKF document).
+    # An OKF document that declares a status other than stable: documents
+    # without a status (stable by default) and non-OKF documents stay out.
     assert clauses == [
-        [("okfStatus", "IEQUAL", True), ("okfStatus", "EXISTS", False)],
-        [("okfStatus", "IEQUAL", True), ("okfConceptId", "EXISTS", True)],
+        [
+            ("okfStatus", "IEQUAL", True),
+            ("okfStatus", "EXISTS", False),
+            ("okfConceptId", "EXISTS", False),
+        ]
     ]
+
+
+def test_negated_group_with_multi_field_alias() -> None:
+    not_id = [
+        F.not_(F.custom_filter("okfConceptId", "IEQUAL", ["x"])),
+        F.not_(F.custom_filter("okfDeclaredId", "IEQUAL", ["x"])),
+    ]
+    not_guide = F.not_(F.custom_filter("okfType", "IEQUAL", ["guide"]))
+    assert parse_filter_string("NOT (okf_id = x OR okf_type = guide)") == F.and_(
+        F.and_(*not_id), not_guide
+    )
+    assert parse_filter_string("NOT (okf_id = x AND okf_type = guide)") == F.or_(
+        F.and_(*not_id), not_guide
+    )
+
+
+def test_double_negation_cancels_out() -> None:
+    assert parse_filter_string("NOT NOT okf_type = guide") == F.custom_filter(
+        "okfType", "IEQUAL", ["guide"]
+    )

@@ -261,6 +261,7 @@ def _hybrid_search_documents(
             filter=filter,
             num_results=fetch_count,
             offset=0,  # Always fetch from beginning for consistent merge
+            shape_okf=False,
         )
 
     def run_semantic_search() -> Optional[Dict[str, Any]]:
@@ -272,6 +273,7 @@ def _hybrid_search_documents(
                 filter=filter,
                 num_results=fetch_count,
                 offset=0,
+                shape_okf=False,
             )
         except Exception as e:
             # Semantic search may not be available on older DataHub deployments
@@ -315,7 +317,9 @@ def _hybrid_search_documents(
         )
 
     # Clean the merged response
-    return clean_gql_response(merged)
+    # Shape frontmatter after the final cleanup: parsing it any earlier would
+    # let this cleanup strip nulls and empty values inside it.
+    return cap_okf_frontmatter(clean_gql_response(merged))
 
 
 def search_documents(
@@ -339,11 +343,15 @@ def search_documents(
     staleAfter (epoch ms), bundle {{location, rootPath, okfVersion}} and the parsed
     frontmatter (left out, with frontmatterOmitted saying so, when it is large).
     Other documents have no okfProperties.
-    - Filter on them with okf_type, okf_status, okf_bundle and okf_id (all
-      case-insensitive), e.g. filter="okf_type = guide AND okf_status = stable".
+    - Filter on them with okf_type, okf_status, okf_bundle, okf_bundle_root and
+      okf_id (all case-insensitive), e.g.
+      filter="okf_type = guide AND okf_status = stable".
     - okf_id matches the concept id (bundle-relative path without .md, e.g.
       guides/mau) or the frontmatter id (e.g. guide:mau). Ids are scoped to a
-      bundle; add okf_bundle to pin one.
+      bundle, and one repository can hold several bundles: pin one with both
+      okf_bundle (repository URL) and okf_bundle_root (root path in it, `.` for
+      the repository root), e.g. filter="okf_id = guides/mau AND
+      okf_bundle = 'https://github.com/org/repo' AND okf_bundle_root = context".
     - A document with no status is stable (the OKF default), so
       okf_status = stable also matches OKF documents that declare no status;
       their okfProperties have no status field.
@@ -486,8 +494,13 @@ def _search_documents_impl(
     filter: Optional[str] = None,
     num_results: int = 10,
     offset: int = 0,
+    shape_okf: bool = True,
 ) -> dict:
-    """Internal implementation for document search with keyword or semantic strategy."""
+    """Internal implementation for document search with keyword or semantic strategy.
+
+    ``shape_okf=False`` leaves OKF frontmatter as the raw JSON string, for callers
+    that clean the response again (see :func:`cap_okf_frontmatter`).
+    """
     # Cap num_results at 50
     num_results = min(num_results, 50)
 
@@ -535,7 +548,8 @@ def _search_documents_impl(
         response.pop("searchResults", None)
         response.pop("count", None)
 
-    return cap_okf_frontmatter(clean_gql_response(response))
+    cleaned = clean_gql_response(response)
+    return cap_okf_frontmatter(cleaned) if shape_okf else cleaned
 
 
 def grep_documents(
