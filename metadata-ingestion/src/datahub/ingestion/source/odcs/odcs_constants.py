@@ -56,6 +56,10 @@ SYNONYM_STATUS_DEPRECATED = "deprecated"  # RFC 0041: a former name
 CONTRACT_STATUS_ACTIVE = "active"
 CONTRACT_STATUS_DEPRECATED = "deprecated"
 CONTRACT_STATUS_RETIRED = "retired"
+# A deprecated contract is still in force until it is retired.
+CONTRACT_STATUSES_IN_FORCE = frozenset(
+    (CONTRACT_STATUS_ACTIVE, CONTRACT_STATUS_DEPRECATED)
+)
 # RFC 0050 variable reference: `${VAR}` / `${VAR:-default}`.
 VARIABLE_MARKER = "${"
 
