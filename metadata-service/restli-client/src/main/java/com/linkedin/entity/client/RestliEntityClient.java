@@ -597,8 +597,11 @@ public class RestliEntityClient extends BaseClient implements EntityClient {
             .inputParam(input)
             .filterParam(newFilter(requestFilters))
             .startParam(start)
-            .fulltextParam(searchFlags != null ? searchFlags.isFulltext() : null)
             .countParam(count);
+    // The request builder rejects a null parameter, and an unset flag is null.
+    if (searchFlags != null && searchFlags.isFulltext() != null) {
+      requestBuilder.fulltextParam(searchFlags.isFulltext());
+    }
     requestBuilder.searchFlagsParam(opContext.getSearchContext().getSearchFlags());
 
     return sendClientRequest(requestBuilder, opContext).getEntity();
