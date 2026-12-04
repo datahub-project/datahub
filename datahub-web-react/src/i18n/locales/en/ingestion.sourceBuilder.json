@@ -256,7 +256,7 @@
     "odcs.gcsHmacKeySecret.helper": "Required for gs:// paths",
     "odcs.gcsHmacKeySecret.label": "GCS HMAC Key Secret",
     "odcs.gcsHmacKeySecret.tooltip": "GCS HMAC key secret paired with the HMAC key ID for reading gs:// URIs in Path.",
-    "odcs.gitBranch.helper": "Branch to check out (defaults to main)",
+    "odcs.gitBranch.helper": "Branch to check out (defaults to the repository's default branch)",
     "odcs.gitBranch.label": "Git Branch",
     "odcs.gitBranch.tooltip": "Branch, tag, or commit to check out from the Git repository. Defaults to the repository default branch.",
     "odcs.gitDeployKey.helper": "SSH private key for repo access",

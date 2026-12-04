@@ -256,7 +256,7 @@
     "odcs.gcsHmacKeySecret.helper": "Krävs för gs://-sökvägar",
     "odcs.gcsHmacKeySecret.label": "GCS HMAC-nyckelhemlighet",
     "odcs.gcsHmacKeySecret.tooltip": "GCS HMAC-nyckelhemlighet som hör till HMAC-nyckel-ID:t, för att läsa gs://-URI:er i sökvägen.",
-    "odcs.gitBranch.helper": "Gren att checka ut (standard: main)",
+    "odcs.gitBranch.helper": "Gren att checka ut (standard: repositoryts standardgren)",
     "odcs.gitBranch.label": "Git-gren",
     "odcs.gitBranch.tooltip": "Gren, tagg eller commit att checka ut från Git-repositoryt. Standard är repositoryts standardgren.",
     "odcs.gitDeployKey.helper": "Privat SSH-nyckel för åtkomst till repositoryt",

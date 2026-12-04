@@ -256,7 +256,7 @@
     "odcs.gcsHmacKeySecret.helper": "gs://パスでは必須",
     "odcs.gcsHmacKeySecret.label": "GCS HMACキーシークレット",
     "odcs.gcsHmacKeySecret.tooltip": "パス内のgs:// URIを読み込むための、HMACキーIDと対になるGCS HMACキーシークレット。",
-    "odcs.gitBranch.helper": "チェックアウトするブランチ（デフォルトはmain）",
+    "odcs.gitBranch.helper": "チェックアウトするブランチ（デフォルトはリポジトリのデフォルトブランチ）",
     "odcs.gitBranch.label": "Gitブランチ",
     "odcs.gitBranch.tooltip": "Gitリポジトリからチェックアウトするブランチ、タグ、またはコミット。デフォルトはリポジトリのデフォルトブランチです。",
     "odcs.gitDeployKey.helper": "リポジトリにアクセスするためのSSH秘密鍵",
