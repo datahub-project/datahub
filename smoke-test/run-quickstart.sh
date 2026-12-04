@@ -4,6 +4,21 @@ set -euxo pipefail
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 cd "$DIR"
 
+# Smoke settings come from the smoke job layer (smoke-test/env, see env/README.md), which compose
+# reads through the job slot of each service's env_file list. Compose resolves a relative job dir
+# from docker/profiles/, so the path is absolute. Mode follows the Docker-free launcher: ci when CI
+# is set.
+export DATAHUB_ENV_JOB_DIR="$DIR/env"
+# Compose skips a missing job or extension folder silently (required: false), so check them here.
+[[ -d "$DATAHUB_ENV_JOB_DIR" ]] || { echo "ERROR: DATAHUB_ENV_JOB_DIR $DATAHUB_ENV_JOB_DIR does not exist" >&2; exit 1; }
+if [[ -n "${DATAHUB_ENV_EXTENSION_DIR:-}" ]]; then
+  ext_dir="$DATAHUB_ENV_EXTENSION_DIR"; [[ "$ext_dir" == /* ]] || ext_dir="$DIR/../docker/profiles/$ext_dir"
+  [[ -d "$ext_dir" ]] || { echo "ERROR: DATAHUB_ENV_EXTENSION_DIR does not exist: $ext_dir" >&2; exit 1; }
+fi
+DATAHUB_ENV_MODE=local
+[[ -z "${CI+x}" ]] || DATAHUB_ENV_MODE=ci
+export DATAHUB_ENV_MODE
+
 # installDev (Gradle start-up plus the venv) takes 1-2 min and the containers do
 # not need it, so it runs in the background while compose starts. The venv is
 # activated at the end of this script, which smoke.sh sources.
@@ -28,21 +43,6 @@ DATAHUB_SEARCH_TAG="${DATAHUB_SEARCH_TAG:=3.7.0}"
 XPACK_SECURITY_ENABLED="${XPACK_SECURITY_ENABLED:=plugins.security.disabled=true}"
 ELASTICSEARCH_USE_SSL="${ELASTICSEARCH_USE_SSL:=false}"
 USE_AWS_ELASTICSEARCH="${USE_AWS_ELASTICSEARCH:=true}"
-
-# Smoke settings come from the smoke job layer (smoke-test/env, see env/README.md), which compose
-# reads through the job slot of each service's env_file list. Compose resolves a relative job dir
-# from docker/profiles/, so the path is absolute. Mode follows the Docker-free launcher: ci when CI
-# is set.
-export DATAHUB_ENV_JOB_DIR="$DIR/env"
-# Compose skips a missing job or extension folder silently (required: false), so check them here.
-[[ -d "$DATAHUB_ENV_JOB_DIR" ]] || { echo "ERROR: DATAHUB_ENV_JOB_DIR $DATAHUB_ENV_JOB_DIR does not exist" >&2; exit 1; }
-if [[ -n "${DATAHUB_ENV_EXTENSION_DIR:-}" ]]; then
-  ext_dir="$DATAHUB_ENV_EXTENSION_DIR"; [[ "$ext_dir" == /* ]] || ext_dir="$DIR/../docker/profiles/$ext_dir"
-  [[ -d "$ext_dir/docker" ]] || { echo "ERROR: DATAHUB_ENV_EXTENSION_DIR has no docker/ folder: $ext_dir/docker" >&2; exit 1; }
-fi
-DATAHUB_ENV_MODE=local
-[[ -z "${CI+x}" ]] || DATAHUB_ENV_MODE=ci
-export DATAHUB_ENV_MODE
 
 # Usage-aggregation metrics tests wait for the next flush, so each one waited up to a
 # full interval (compose default 30s). smoke-test/env/gms.env sets the same default, but compose
