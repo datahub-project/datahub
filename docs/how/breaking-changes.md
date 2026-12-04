@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Python SDK: Domain patches need a server from this release ([#17853](https://github.com/datahub-project/datahub/pull/17853))
+
+**Affected:** Python code that writes `DomainPatchBuilder` name, description or parent changes, or calls `Domain.generate_mcp(upsert=True)` without the stored `domainProperties`.
+
+**Now:** the server applies these patches with a new `domainProperties` patch template. Older servers reject them. The `datahub domain` CLI commands and `Domain.emit()` to a `DataHubGraph` write the full aspect instead, so they also work against older servers.
+
+**Action:** none for the CLI. For SDK patches, upgrade the server first.
+
 ### Ingestion sources record their run history ([#20668](https://github.com/datahub-project/datahub/pull/20668))
 
 Ingestion sources can now be sorted and filtered by their last run. A new MAE consumer hook
