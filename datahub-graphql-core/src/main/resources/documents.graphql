@@ -504,6 +504,21 @@ type OkfBundle {
   Format version declared by okf_version in the bundle-root index.md frontmatter
   """
   okfVersion: String
+
+  """
+  Display name of the bundle, from title in the bundle-root index.md frontmatter
+  """
+  title: String
+
+  """
+  One sentence about the bundle's scope and when to use it, from description in the bundle-root index.md frontmatter
+  """
+  description: String
+
+  """
+  License of the bundle content as written (an SPDX expression or a bundle path to a license file), from license in the bundle-root index.md frontmatter
+  """
+  license: String
 }
 
 """
