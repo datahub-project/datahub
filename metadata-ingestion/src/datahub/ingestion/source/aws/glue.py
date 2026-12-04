@@ -72,6 +72,15 @@ from datahub.ingestion.api.incremental_properties_helper import (
 )
 from datahub.ingestion.api.report import EntityFilterReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    ConnectionClaimReport,
+    claim_connections_and_report,
+)
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
+from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.source.aws import s3_util
 from datahub.ingestion.source.aws.aws_common import (
     ROLE_ARN_PATTERN,
@@ -332,6 +341,7 @@ class GlueSourceConfig(
     DatasetSourceConfigMixin,
     AwsSourceConfig,
     IncrementalPropertiesConfigMixin,
+    PlatformInstanceRegistryProducerConfigMixin,
 ):
     platform: str = Field(
         default=DEFAULT_PLATFORM,
@@ -713,6 +723,9 @@ def simplify_glue_field_path(field_path: str) -> str:
 @dataclass
 class GlueSourceReport(StaleEntityRemovalSourceReport):
     catalog_id: Optional[str] = None
+    platform_instance_claims: ConnectionClaimReport = dataclass_field(
+        default_factory=ConnectionClaimReport
+    )
     tables_scanned = 0
     views_scanned = 0
     filtered: LossyList[str] = dataclass_field(default_factory=LossyList)
@@ -2589,7 +2602,55 @@ class GlueSource(StatefulIngestionSourceBase):
                 domain_urn=domain_urn,
             )
 
+    def _claim_platform_instance_connections(self) -> None:
+        claims: List[ConnectionClaim] = []
+        if self.ctx.graph is not None:
+            claims = self._build_catalog_claims()
+        claim_connections_and_report(
+            source_report=self.report,
+            claims_report=self.report.platform_instance_claims,
+            graph=self.ctx.graph,
+            claims=claims,
+            pipeline_name=self.ctx.pipeline_name,
+            platform_name="Glue catalog",
+        )
+
+    def _build_catalog_claims(self) -> List[ConnectionClaim]:
+        """The catalog is one per account and region: glue://{region}:{account}, the key
+        a consumer derives from a Glue ARN in an OpenLineage event."""
+        region = self.glue_client.meta.region_name
+        account = self.source_config.catalog_id
+        if not account:
+            try:
+                account = (
+                    self.source_config.get_sts_client()
+                    .get_caller_identity()
+                    .get("Account")
+                )
+            except Exception as e:
+                logger.info(f"Could not read the AWS account id from STS: {e}")
+        if not region or not account:
+            self.report.platform_instance_claims.claims_skipped = (
+                "Could not determine the Glue catalog's region and account (set "
+                "catalog_id, or allow sts:GetCallerIdentity): it was not claimed."
+            )
+            return []
+        key = make_connection_key(f"glue://{region}:{account}")
+        if key is None:
+            return []
+        arn = f"arn:{_aws_partition_for_region(region)}:glue:{region}:{account}:catalog"
+        return [
+            ConnectionClaim(
+                key=key,
+                instance=self.source_config.platform_instance,
+                env=self.source_config.env,
+                fingerprints=(f"glue:catalog:{arn}".lower(),),
+            )
+        ]
+
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+        if self.source_config.claim_platform_instance_connections:
+            self._claim_platform_instance_connections()
         databases, tables = self.get_all_databases_and_tables()
 
         for database in databases:

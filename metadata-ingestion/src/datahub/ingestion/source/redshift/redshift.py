@@ -329,6 +329,39 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
         config = RedshiftConfig.model_validate(config_dict)
         return cls(config, ctx)
 
+    def _claim_platform_instance_connections(
+        self, connection: redshift_connector.Connection
+    ) -> None:
+        fingerprints: List[str] = []
+        if self.ctx.graph is not None:
+            try:
+                # The namespace id is the same for a provisioned cluster and a
+                # serverless workgroup, survives endpoint changes and needs no grant.
+                namespace = RedshiftDataDictionary.get_query_result(
+                    connection, "select current_namespace"
+                ).fetchone()
+                if namespace and namespace[0]:
+                    fingerprints.append(f"redshift:namespace:{namespace[0]}".lower())
+            except Exception as e:
+                self.report.platform_instance_claims.fingerprint_unavailable = (
+                    f"Could not read current_namespace, so the claim has no "
+                    f"fingerprint. Error: {e}"
+                )
+        claim_connections_and_report(
+            source_report=self.report,
+            claims_report=self.report.platform_instance_claims,
+            graph=self.ctx.graph,
+            # One database per recipe, and dataset names start with it.
+            claims=build_sql_connection_claims(
+                self.config,
+                "redshift",
+                scope=self.config.database,
+                fingerprints=fingerprints,
+            ),
+            pipeline_name=self.ctx.pipeline_name,
+            platform_name="Redshift",
+        )
+
     @staticmethod
     def get_redshift_connection(
         config: RedshiftConfig,
@@ -422,23 +455,14 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         self._warn_deprecated_configs()
-        if self.config.claim_platform_instance_connections:
-            # One database per recipe, and dataset names start with it.
-            claim_connections_and_report(
-                source_report=self.report,
-                claims_report=self.report.platform_instance_claims,
-                graph=self.ctx.graph,
-                claims=build_sql_connection_claims(
-                    self.config, "redshift", scope=self.config.database
-                ),
-                pipeline_name=self.ctx.pipeline_name,
-                platform_name="Redshift",
-            )
         connection = self._try_get_redshift_connection(self.config)
 
         if connection is None:
             # If we failed to establish a connection, short circuit the connector.
             return
+
+        if self.config.claim_platform_instance_connections:
+            self._claim_platform_instance_connections(connection)
 
         database = self.config.database
         logger.info(f"Processing db {database}")

@@ -25,6 +25,10 @@ from typing import (
 
 from typing_extensions import LiteralString
 
+from datahub.ingestion.connection_registry.claims import claim_connections_and_report
+from datahub.ingestion.source.kafka.kafka_connection_claims import (
+    build_kafka_connection_claims,
+)
 from datahub.ingestion.source.kafka.kafka_constants import (
     CONFLUENT_MAGIC_BYTE,
     CONFLUENT_WIRE_HEADER_LENGTH,
@@ -483,9 +487,21 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
         return cls(config, ctx)
 
     def get_workunits_internal(self) -> Iterable[Union[MetadataWorkUnit, Entity]]:
-        topics = self.consumer.list_topics(
+        cluster_metadata = self.consumer.list_topics(
             timeout=self.source_config.connection.client_timeout_seconds
-        ).topics
+        )
+        if self.source_config.claim_platform_instance_connections:
+            claim_connections_and_report(
+                source_report=self.report,
+                claims_report=self.report.platform_instance_claims,
+                graph=self.ctx.graph,
+                claims=build_kafka_connection_claims(
+                    self.source_config, cluster_metadata
+                ),
+                pipeline_name=self.ctx.pipeline_name,
+                platform_name="Kafka cluster",
+            )
+        topics = cluster_metadata.topics
         extra_topic_details = self.fetch_extra_topic_details(topics.keys())
 
         # Filter allowed topics upfront
