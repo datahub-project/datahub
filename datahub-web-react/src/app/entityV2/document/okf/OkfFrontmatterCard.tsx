@@ -1,4 +1,4 @@
-import { Button, Icon, Link, Pill, Text, Tooltip, typography } from '@components';
+import { Button, Icon, Link, Pill, Text, Tooltip, radius, spacing } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import { SealCheck } from '@phosphor-icons/react/dist/csr/SealCheck';
 import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
@@ -33,75 +33,44 @@ const STATUS_COLORS: Record<string, ColorOptions> = {
 const Card = styled.section`
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 16px;
+    gap: ${spacing.sm};
+    padding: ${spacing.md};
     border: 1px solid ${(props) => props.theme.colors.border};
-    border-radius: 8px;
+    border-radius: ${radius.md};
     background: ${(props) => props.theme.colors.bg};
 `;
 
-const Header = styled.div`
+const Stack = styled.div`
     display: flex;
     flex-direction: column;
-    gap: 8px;
-`;
-
-const Title = styled(Text)`
-    color: ${(props) => props.theme.colors.textSecondary};
+    gap: ${spacing.xsm};
 `;
 
 const Pills = styled.div`
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: ${spacing.xxsm};
 `;
 
-const Description = styled(Text)`
-    color: ${(props) => props.theme.colors.text};
-    white-space: pre-wrap;
-`;
-
-const Footer = styled.div`
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding-top: 12px;
+const Footer = styled(Stack)`
+    gap: ${spacing.xxsm};
+    padding-top: ${spacing.sm};
     border-top: 1px solid ${(props) => props.theme.colors.border};
-`;
-
-const FooterMeta = styled(Text)`
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    column-gap: 6px;
-    row-gap: 2px;
-    color: ${(props) => props.theme.colors.textTertiary};
-`;
-
-const MetaCode = styled.code`
-    font-family: ${typography.fonts.mono};
-    font-size: ${typography.fontSizes.sm};
-    color: ${(props) => props.theme.colors.textSecondary};
-    overflow-wrap: anywhere;
 `;
 
 const FooterActions = styled.div`
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    column-gap: 16px;
-    row-gap: 4px;
-    margin-left: -8px;
+    column-gap: ${spacing.md};
+    row-gap: ${spacing.xxsm};
 `;
 
 const SourceLink = styled(Link)`
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    padding: 0 8px;
-    font-size: ${typography.fontSizes.md};
-    line-height: ${typography.lineHeights.md};
+    gap: ${spacing.xxsm};
 `;
 
 type Props = {
@@ -146,23 +115,21 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
     const sourceUrl = buildOkfSourceUrl(bundle, conceptId, revision);
     const bundleName = getBundleName(okfProperties);
     const commit = shortenCommit(revision?.commit) || revision?.ref;
-    const metaItems: { key: string; node: React.ReactNode }[] = [];
-    if (bundleName) metaItems.push({ key: 'bundle', node: <span>{bundleName}</span> });
-    if (conceptId) metaItems.push({ key: 'concept', node: <MetaCode>{conceptId}</MetaCode> });
-    if (bundle?.okfVersion) {
-        metaItems.push({
-            key: 'version',
-            node: <span>{t('document.okf.version', { version: bundle.okfVersion })}</span>,
-        });
-    }
-    if (commit) metaItems.push({ key: 'commit', node: <MetaCode>{commit}</MetaCode> });
+    const footerMeta = [
+        bundleName,
+        conceptId,
+        bundle?.okfVersion && t('document.okf.version', { version: bundle.okfVersion }),
+        commit,
+    ]
+        .filter(Boolean)
+        .join(' · ');
 
     return (
         <Card data-testid="okf-frontmatter-card" aria-label={t('document.okf.title')}>
-            <Header>
-                <Title size="sm" weight="semiBold">
+            <Stack>
+                <Text size="sm" weight="semiBold" color="textSecondary">
                     {t('document.okf.title')}
-                </Title>
+                </Text>
                 <Pills>
                     {status && (
                         <Pill
@@ -196,9 +163,13 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
                         />
                     )}
                 </Pills>
-            </Header>
+            </Stack>
 
-            {description && <Description size="md">{description}</Description>}
+            {description && (
+                <Text size="md" color="text">
+                    {description}
+                </Text>
+            )}
 
             {entries.length > 0 && expanded && <OkfEntriesTable entries={entries} dataTestId="okf-frontmatter-table" />}
 
@@ -209,31 +180,27 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
             )}
 
             <Footer>
-                {metaItems.length > 0 && (
-                    <FooterMeta type="div" size="sm" data-testid="okf-footer-meta">
-                        {metaItems.map((item, index) => (
-                            <React.Fragment key={item.key}>
-                                {/* eslint-disable-next-line i18next/no-literal-string -- decorative separator */}
-                                {index > 0 && <span aria-hidden>·</span>}
-                                {item.node}
-                            </React.Fragment>
-                        ))}
-                    </FooterMeta>
+                {footerMeta && (
+                    <Text size="sm" color="textTertiary" data-testid="okf-footer-meta">
+                        {footerMeta}
+                    </Text>
                 )}
                 <FooterActions>
                     {entries.length > OKF_COLLAPSE_THRESHOLD && (
-                        <Button variant="text" size="md" onClick={() => setUserExpanded(!expanded)}>
+                        <Button variant="link" size="md" onClick={() => setUserExpanded(!expanded)}>
                             {expanded
                                 ? t('document.okf.hideFields')
                                 : t('document.okf.showFields', { count: entries.length })}
                         </Button>
                     )}
-                    <Button variant="text" size="md" onClick={() => setShowRaw((value) => !value)}>
+                    <Button variant="link" size="md" onClick={() => setShowRaw((value) => !value)}>
                         {showRaw ? t('document.okf.hideRawYaml') : t('document.okf.viewRawYaml')}
                     </Button>
                     {sourceUrl && (
                         <SourceLink href={sourceUrl}>
-                            {t('document.okf.viewSource')}
+                            <Text type="span" size="md">
+                                {t('document.okf.viewSource')}
+                            </Text>
                             <Icon icon={ArrowSquareOut} size="md" />
                         </SourceLink>
                     )}

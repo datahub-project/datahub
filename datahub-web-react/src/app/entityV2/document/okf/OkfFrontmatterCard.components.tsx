@@ -1,4 +1,4 @@
-import { typography } from '@components';
+import { Text, spacing } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -13,12 +13,9 @@ import {
 const Table = styled.dl<{ $nested?: boolean }>`
     display: flex;
     flex-direction: column;
-    gap: ${(props) => (props.$nested ? '0' : '8px')};
+    gap: ${(props) => (props.$nested ? spacing.none : spacing.xsm)};
     margin: 0;
-    ${(props) => props.$nested && `padding-left: 12px; border-left: 1px solid ${props.theme.colors.border};`}
-    font-family: ${typography.fonts.body};
-    font-size: ${typography.fontSizes.md};
-    line-height: ${typography.lineHeights.md};
+    ${(props) => props.$nested && `padding-left: ${spacing.sm}; border-left: 1px solid ${props.theme.colors.border};`}
 `;
 
 // Each row wraps on its own: when the card is too narrow for key and value side by side, the value
@@ -27,13 +24,12 @@ const Row = styled.div<{ $nested?: boolean }>`
     display: flex;
     flex-wrap: wrap;
     align-items: flex-start;
-    column-gap: ${(props) => (props.$nested ? '16px' : '24px')};
+    column-gap: ${(props) => (props.$nested ? spacing.md : spacing.lg)};
 `;
 
 const Key = styled.dt<{ $nested?: boolean }>`
     flex: ${(props) => (props.$nested ? '0 0 auto' : '0 0 112px')};
     min-width: ${(props) => (props.$nested ? '64px' : '0')};
-    color: ${(props) => (props.$nested ? props.theme.colors.textTertiary : props.theme.colors.textSecondary)};
     overflow-wrap: break-word;
 `;
 
@@ -41,19 +37,22 @@ const Value = styled.dd<{ $nested?: boolean }>`
     flex: ${(props) => (props.$nested ? '1 1 120px' : '1 1 180px')};
     min-width: 0;
     margin: 0;
-    color: ${(props) => props.theme.colors.text};
     overflow-wrap: break-word;
     white-space: pre-wrap;
 `;
 
 const List = styled.ul`
     margin: 0;
-    padding-left: 18px;
+    padding-left: ${spacing.md};
 `;
 
 function OkfValueView({ value }: { value: OkfValue }) {
     if (isInlineOkfValue(value)) {
-        return <>{formatOkfScalar(value)}</>;
+        return (
+            <Text type="span" size="md" color="text">
+                {formatOkfScalar(value)}
+            </Text>
+        );
     }
     if (Array.isArray(value)) {
         return (
@@ -72,7 +71,11 @@ function OkfValueView({ value }: { value: OkfValue }) {
             <OkfEntriesTable entries={Object.entries(value).map(([key, nested]) => ({ key, value: nested }))} nested />
         );
     }
-    return <>{formatOkfScalar(value)}</>;
+    return (
+        <Text type="span" size="md" color="text">
+            {formatOkfScalar(value)}
+        </Text>
+    );
 }
 
 type Props = {
@@ -86,7 +89,11 @@ export function OkfEntriesTable({ entries, nested, dataTestId }: Props) {
         <Table $nested={nested} data-testid={dataTestId}>
             {entries.map(({ key, value }) => (
                 <Row key={key} $nested={nested}>
-                    <Key $nested={nested}>{key}</Key>
+                    <Key $nested={nested}>
+                        <Text type="span" size="md" color={nested ? 'textTertiary' : 'textSecondary'}>
+                            {key}
+                        </Text>
+                    </Key>
                     <Value $nested={nested}>
                         <OkfValueView value={value} />
                     </Value>
