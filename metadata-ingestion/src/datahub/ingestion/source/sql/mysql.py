@@ -57,6 +57,7 @@ from datahub.ingestion.source.sql.sql_common import (
     register_custom_type,
 )
 from datahub.ingestion.source.sql.sql_config import ProbeEngineSettings
+from datahub.ingestion.source.sql.sql_connection_claims import FingerprintQuery
 from datahub.ingestion.source.sql.stored_procedures.models import (
     BaseProcedure,
 )
@@ -436,6 +437,16 @@ class MySQLSource(TwoTierSQLAlchemySource):
 
     def get_platform(self):
         return "mysql"
+
+    def get_connection_fingerprint_query(self) -> Optional[FingerprintQuery]:
+        # MySQL-protocol servers (MariaDB, TiDB, Doris) have no @@server_uuid.
+        if self.get_platform() != "mysql":
+            return None
+        return FingerprintQuery(
+            kind="mysql:server_uuid",
+            sql="SELECT @@server_uuid",
+            hint="It needs no grant; check the server version.",
+        )
 
     @classmethod
     def create(cls, config_dict, ctx):
