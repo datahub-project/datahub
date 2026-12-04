@@ -1870,7 +1870,11 @@ def _unit_ignored(rule: ODCSQualityRule, column: Optional[str]) -> bool:
     return (
         column is not None
         and (rule.type or RULE_TYPE_LIBRARY).strip().lower() == RULE_TYPE_LIBRARY
-        and not (rule.arguments is not None and rule.arguments.properties)
+        and not (
+            rule.effective_metric in (METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT)
+            and rule.arguments is not None
+            and rule.arguments.properties
+        )
         and _must_be_zero(rule)
         and rule.effective_metric
         in (METRIC_NULL_VALUES, METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT)
@@ -1899,6 +1903,8 @@ def rule_content_key(
     )
     body["metric"] = rule.effective_metric
     body["type"] = (rule.type or RULE_TYPE_LIBRARY).strip().lower()
+    if not _has_implementation(rule):
+        body.pop("implementation", None)
     if not _unit_ignored(rule, column):
         body["unit"] = (rule.unit or UNIT_ROWS).strip().lower()
     for name in _THRESHOLD_FIELD_NAMES:

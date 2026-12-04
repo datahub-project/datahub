@@ -4368,31 +4368,43 @@ def test_bound_rule_key_ignores_annotations_and_equivalent_spellings(
     assert plain and plain == annotated == respelled
 
 
-def test_bound_rule_key_keeps_a_unit_that_changes_the_check(
-    tmp_path: pathlib.Path,
+@pytest.mark.parametrize(
+    "rule, unit_matters",
+    [
+        ("          - metric: nullValues\n            mustBeLessThan: 5\n", True),
+        (
+            "          - metric: duplicateValues\n            mustBe: 0\n"
+            "            arguments:\n              properties: [id, other]\n",
+            True,
+        ),
+        (
+            "          - metric: nullValues\n            mustBe: 0\n"
+            "            arguments:\n              properties: [id]\n",
+            False,
+        ),
+        ("          - metric: duplicateValues\n            mustBe: 0\n", False),
+    ],
+)
+def test_bound_rule_key_has_the_unit_only_where_the_check_uses_it(
+    tmp_path: pathlib.Path, rule: str, unit_matters: bool
 ) -> None:
-    rule = "          - metric: nullValues\n            mustBeLessThan: 5\n"
     rows = _bound_assertion_urns(tmp_path / "a", rule)
     percent = _bound_assertion_urns(
         tmp_path / "b", rule + "            unit: percent\n"
     )
 
-    assert rows and percent and rows != percent
+    assert rows and percent
+    assert (rows != percent) is unit_matters
 
 
-def test_bound_rule_key_keeps_the_unit_of_a_multi_column_duplicate_rule(
-    tmp_path: pathlib.Path,
-) -> None:
-    rule = (
-        "          - metric: duplicateValues\n            mustBe: 0\n"
-        "            arguments:\n              properties: [id, other]\n"
-    )
-    rows = _bound_assertion_urns(tmp_path / "a", rule)
-    percent = _bound_assertion_urns(
-        tmp_path / "b", rule + "            unit: percent\n"
+def test_bound_rule_key_ignores_a_blank_implementation(tmp_path: pathlib.Path) -> None:
+    rule = "          - " + _NO_NULLS.lstrip()
+    plain = _bound_assertion_urns(tmp_path / "a", rule)
+    blank = _bound_assertion_urns(
+        tmp_path / "b", rule + "            implementation: ' '\n"
     )
 
-    assert rows and percent and rows != percent
+    assert plain and plain == blank
 
 
 def test_bound_text_rules_without_id_are_keyed_on_their_text(
