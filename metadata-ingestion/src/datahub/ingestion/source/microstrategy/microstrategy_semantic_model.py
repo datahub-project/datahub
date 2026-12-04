@@ -1065,12 +1065,22 @@ class MicroStrategySemanticModelMapper:
                 for referenced_metric_id in metric_metric_ids_from_model(model)
             ],
         )
+        upstream_ids = {*fact_ids, *attribute_ids}
+        # A fact or attribute that no logical table exposes has no field to
+        # point at, and no dataset upstream either.
+        self.report.report_semantic_model_metric_upstream_fields_unresolved(
+            sum(
+                1
+                for upstream_id in upstream_ids
+                if upstream_id not in object_field_urns
+            )
+        )
         # Written even when empty so a re-ingest clears stale column edges.
         metric.set_upstream_fields(
             sorted(
                 {
                     field_urn
-                    for upstream_id in [*fact_ids, *attribute_ids]
+                    for upstream_id in upstream_ids
                     for field_urn in object_field_urns.get(upstream_id, [])
                 }
             )
