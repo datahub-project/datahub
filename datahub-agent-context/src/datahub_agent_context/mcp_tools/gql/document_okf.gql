@@ -1,0 +1,24 @@
+# OKF metadata of a Document, for get_entities. Kept out of GetEntity, whose
+# Document arm is a #[NEWER_GMS] block, so OKF reaches every server that has it.
+# Servers without okfProperties get it stripped by schema projection.
+query GetDocumentOkfProperties($urn: String!) {
+  entity(urn: $urn) {
+    urn
+    ... on Document {
+      okfProperties {
+        type
+        status
+        conceptId
+        declaredId
+        description
+        staleAfter
+        bundle {
+          location
+          rootPath
+          okfVersion
+        }
+        frontmatter
+      }
+    }
+  }
+}

@@ -16,6 +16,7 @@ from datahub_agent_context.mcp_tools.base import (
     execute_graphql,
     resolve_default_view,
 )
+from datahub_agent_context.mcp_tools.helpers import cap_okf_frontmatter
 from datahub_agent_context.mcp_tools.search_filter_parser import (
     FILTER_DOCS,
     parse_filter_string,
@@ -332,6 +333,23 @@ def search_documents(
     Returns document metadata WITHOUT content to keep responses concise.
     Use get_entities() with a document URN to retrieve full content when needed.
 
+    OKF DOCUMENTS:
+    Documents ingested with OKF (Open Knowledge Format) frontmatter carry an
+    okfProperties object: type, status, conceptId, declaredId, description,
+    staleAfter (epoch ms), bundle {{location, rootPath, okfVersion}} and the parsed
+    frontmatter (left out, with frontmatterOmitted saying so, when it is large).
+    Other documents have no okfProperties.
+    - Filter on them with okf_type, okf_status, okf_bundle and okf_id (all
+      case-insensitive), e.g. filter="okf_type = guide AND okf_status = stable".
+    - okf_id matches the concept id (bundle-relative path without .md, e.g.
+      guides/mau) or the frontmatter id (e.g. guide:mau). Ids are scoped to a
+      bundle; add okf_bundle to pin one.
+    - okf_stale_after takes epoch-ms comparisons: okf_stale_after < 1767225600000.
+    - The query also finds documents by OKF id: query="guide:mau" (on servers
+      with Search V3, which indexes OKF ids).
+    - `type` filters on the ENTITY type, which is always document here, so
+      `type = guide` matches nothing: use subtype or okf_type.
+
     HYBRID SEARCH (recommended for natural language queries):
     When both query and semantic_query are provided, runs keyword and semantic
     searches in parallel and merges results intelligently:
@@ -390,6 +408,9 @@ def search_documents(
 
     5. Find all runbooks from Notion or Confluence:
        search_documents(filter="subtype = Runbook AND platform IN (notion, confluence)")
+
+    6. Find stable OKF guides:
+       search_documents(filter="okf_type = guide AND okf_status = stable")
 
     Args:
         query: Search query string
@@ -509,7 +530,7 @@ def _search_documents_impl(
         response.pop("searchResults", None)
         response.pop("count", None)
 
-    return clean_gql_response(response)
+    return cap_okf_frontmatter(clean_gql_response(response))
 
 
 def grep_documents(

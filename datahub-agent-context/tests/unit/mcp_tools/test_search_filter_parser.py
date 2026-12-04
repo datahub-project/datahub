@@ -804,3 +804,57 @@ def test_boolean_filter_combined_with_and():
     assert "_entityType" in fields
     assert "deprecated" in fields
     assert "hasActiveIncidents" in fields
+
+
+# ---------------------------------------------------------------------------
+# OKF document field aliases (matched case-insensitively with IEQUAL)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "alias, index_field",
+    [
+        ("okf_type", "okfType"),
+        ("OKF_Status", "okfStatus"),
+        ("okf_bundle", "okfBundleLocation"),
+    ],
+)
+def test_okf_alias_maps_to_index_field(alias, index_field):
+    assert parse_filter_string(f"{alias} IN (Guide, draft)") == F.custom_filter(
+        index_field, "IEQUAL", ["Guide", "draft"]
+    )
+
+
+def test_okf_id_matches_concept_id_or_declared_id():
+    assert parse_filter_string("okf_id = guide:mau") == F.or_(
+        F.custom_filter("okfConceptId", "IEQUAL", ["guide:mau"]),
+        F.custom_filter("okfDeclaredId", "IEQUAL", ["guide:mau"]),
+    )
+
+
+@pytest.mark.parametrize("filter_string", ["okf_id != x", "NOT okf_id = x"])
+def test_negated_okf_id_excludes_both_fields(filter_string):
+    assert parse_filter_string(filter_string) == F.and_(
+        F.not_(F.custom_filter("okfConceptId", "IEQUAL", ["x"])),
+        F.not_(F.custom_filter("okfDeclaredId", "IEQUAL", ["x"])),
+    )
+
+
+def test_okf_id_is_null_requires_both_fields_missing():
+    assert parse_filter_string("okf_id IS NULL") == F.and_(
+        F.not_(F.custom_filter("okfConceptId", "EXISTS", [])),
+        F.not_(F.custom_filter("okfDeclaredId", "EXISTS", [])),
+    )
+
+
+def test_okf_stale_after_supports_comparisons_and_null_checks():
+    assert parse_filter_string("okf_stale_after < 1767225600000") == F.custom_filter(
+        "okfStaleAfter", "LESS_THAN", ["1767225600000"]
+    )
+    assert parse_filter_string("okf_stale_after IS NOT NULL") == F.custom_filter(
+        "okfStaleAfter", "EXISTS", []
+    )
+
+
+def test_type_still_means_entity_type():
+    assert parse_filter_string("type = document") == F.entity_type("document")

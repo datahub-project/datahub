@@ -22,7 +22,12 @@ Grammar::
 
 Supported filter fields (case-insensitive, with aliases):
     entity_type (or type), entity_subtype (or subtype), platform, domain,
-    container, env (or environment), owner, tag, glossary_term, status
+    container, env (or environment), owner, tag, glossary_term, status,
+    okf_type, okf_status, okf_bundle, okf_id, okf_stale_after
+
+``type`` is an alias for ``entity_type``: ``type = guide`` filters on entity
+type, not on a document's type.  OKF document fields have their own ``okf_*``
+aliases, which match case-insensitively (``IEQUAL``).
 
 Known limitations:
     - Field names that collide with SQL keywords (``in``, ``not``, ``and``,
@@ -59,7 +64,13 @@ from enum import Enum
 from typing import List, Sequence, Tuple, Union
 
 from datahub.ingestion.graph.filters import RemovedStatusFilter
-from datahub.sdk.search_filters import Filter, FilterDsl as F, _EnvFilter
+from datahub.sdk.search_filters import (
+    Filter,
+    FilterDsl as F,
+    _CustomCondition,
+    _EnvFilter,
+    _Or,
+)
 
 FILTER_DOCS = """\
 FILTER SYNTAX (SQL-like WHERE clause):
@@ -113,6 +124,19 @@ FILTER SYNTAX (SQL-like WHERE clause):
     - deprecated: true or false (whether the entity is marked as deprecated)
     - hasActiveIncidents: true or false (whether the entity has active incidents)
     - columnCount: number of columns (from dataset profiling)
+
+    OKF DOCUMENT FIELDS (documents with OKF frontmatter; case-insensitive match):
+    - okf_type: the frontmatter `type`, e.g. Guide, Runbook, Policy
+    - okf_status: the frontmatter `status`, e.g. draft, stable, deprecated
+    - okf_bundle: the bundle location (repository URL) the document came from
+    - okf_id: the concept id (bundle-relative path, e.g. guides/mau) or the
+      frontmatter `id` (e.g. guide:mau)
+    - okf_stale_after: staleness time in epoch milliseconds; use with >, <, IS NULL
+    `type` / `entity_type` filter on the ENTITY type (dataset, document, ...), not
+    on the document's own type: use okf_type (OKF type) or subtype (document
+    subtype) for that.
+      okf_type = guide AND okf_status = stable
+      okf_id = "guide:mau"
 
     IMPORTANT: Domain, container, tag, glossary_term, and owner filters require
     full URN format (urn:li:...). Search with entity_type = domain first to find
@@ -481,7 +505,11 @@ class _Parser:
         elif self._peek().type in self._COMPARISON_OPS:
             op_token = self._advance()
             value = self._expect_condition_value().value
-            return F.custom_filter(field, self._COMPARISON_OPS[op_token.type], [value])
+            return F.custom_filter(
+                _resolve_range_field(field),
+                self._COMPARISON_OPS[op_token.type],
+                [value],
+            )
         elif self._peek().type == _TokenType.IN:
             self._advance()  # consume IN
             self._expect(_TokenType.LPAREN)
@@ -557,6 +585,35 @@ _BACKEND_FIELD_MAP = {
 }
 
 
+# OKF document fields: user-facing alias -> index fields. A value matches when
+# any of the fields equals it, ignoring case (IEQUAL): frontmatter values are
+# free-form, so "Guide" and "guide" should find the same documents.
+_OKF_FIELD_MAP = {
+    "okf_type": ("okfType",),
+    "okf_status": ("okfStatus",),
+    "okf_bundle": ("okfBundleLocation",),
+    "okf_id": ("okfConceptId", "okfDeclaredId"),
+}
+
+# OKF fields that hold numbers (epoch milliseconds), matched exactly and usable
+# with comparison operators.
+_OKF_RANGE_FIELD_MAP = {
+    "okf_stale_after": "okfStaleAfter",
+}
+
+
+def _resolve_range_field(field: str) -> str:
+    """Map a numeric alias (okf_stale_after) to its index field; others pass through."""
+    return _OKF_RANGE_FIELD_MAP.get(field.lower(), field)
+
+
+def _make_okf_filter(index_fields: Sequence[str], values: Sequence[str]) -> Filter:
+    conditions = [F.custom_filter(f, "IEQUAL", list(values)) for f in index_fields]
+    if len(conditions) == 1:
+        return conditions[0]
+    return F.or_(*conditions)
+
+
 def _make_exists_filter(field: str, negated: bool) -> Filter:
     """Create an EXISTS or NOT EXISTS filter for IS NOT NULL / IS NULL.
 
@@ -564,6 +621,17 @@ def _make_exists_filter(field: str, negated: bool) -> Filter:
         field: User-facing field name (e.g. "glossary_term")
         negated: True for IS NOT NULL (field EXISTS), False for IS NULL (field NOT EXISTS)
     """
+    okf_fields = _OKF_FIELD_MAP.get(field.lower())
+    if okf_fields:
+        exists = [F.custom_filter(f, "EXISTS", []) for f in okf_fields]
+        if negated:
+            # IS NOT NULL: any of the fields exists
+            return exists[0] if len(exists) == 1 else F.or_(*exists)
+        # IS NULL: none of the fields exists
+        missing = [F.not_(e) for e in exists]
+        return missing[0] if len(missing) == 1 else F.and_(*missing)
+    field = _resolve_range_field(field)
+
     normalized = _FIELD_MAP.get(field.lower())
 
     if normalized == "env":
@@ -619,8 +687,10 @@ def _make_filter(field: str, values: Union[List[str], Sequence[str]]) -> Filter:
         if len(values) != 1:
             raise ValueError("Status filter must have exactly one value")
         return F.soft_deleted(RemovedStatusFilter(values[0]))
+    elif field.lower() in _OKF_FIELD_MAP:
+        return _make_okf_filter(_OKF_FIELD_MAP[field.lower()], values)
     else:
-        return F.custom_filter(field, "EQUAL", list(values))
+        return F.custom_filter(_resolve_range_field(field), "EQUAL", list(values))
 
 
 def _negate_filter(inner: Filter) -> Filter:
@@ -632,6 +702,14 @@ def _negate_filter(inner: Filter) -> Filter:
     """
     if isinstance(inner, _EnvFilter):
         return _negate_env_filter(inner.env)
+    if (
+        isinstance(inner, _Or)
+        and len(inner.or_) > 1
+        and all(isinstance(c, _CustomCondition) for c in inner.or_)
+    ):
+        # e.g. okf_id, which matches either of two fields:
+        # NOT (A OR B) = NOT A AND NOT B
+        return F.and_(*(F.not_(c) for c in inner.or_))
     return F.not_(inner)
 
 
@@ -640,7 +718,7 @@ def _make_negated_filter(field: str, values: Union[List[str], Sequence[str]]) ->
     normalized = _FIELD_MAP.get(field.lower())
     if normalized == "env":
         return _negate_env_filter(list(values))
-    return F.not_(_make_filter(field, values))
+    return _negate_filter(_make_filter(field, values))
 
 
 def _negate_env_filter(values: List[str]) -> Filter:
