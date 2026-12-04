@@ -11,6 +11,7 @@
 import { test, expect } from '../../fixtures/base-test';
 import { MFEFrameworkPage } from '../../pages/mfe-framework.page';
 import { TIMEOUTS } from '../../utils/constants';
+import { DomainTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'mfeframework' });
 
@@ -83,7 +84,7 @@ window.slotStubMFE = {
   }
 };`;
 
-test.describe('MFE Framework — entity.detail.tab slot', () => {
+test.describe('MFE Framework — entity.detail.tab slot', { tag: [DomainTag.Catalog] }, () => {
   let mfePage: MFEFrameworkPage;
 
   test.beforeEach(async ({ page }) => {

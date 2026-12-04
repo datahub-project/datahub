@@ -14,6 +14,7 @@ import type { Locator, Page, TestInfo } from '@playwright/test';
 import { test, expect } from '../../fixtures/base-test';
 import { MFEFrameworkPage } from '../../pages/mfe-framework.page';
 import { TIMEOUTS } from '../../utils/constants';
+import { DomainTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'mfeframework', viewport: { width: 1600, height: 1000 } });
 
@@ -73,18 +74,20 @@ window.placeholderMFE = {
 /** Attach a screenshot once `target` has stopped moving (drawers slide in), so the report shows the slot in place. */
 async function attachSlotScreenshot(page: Page, testInfo: TestInfo, name: string, target: Locator): Promise<void> {
   await target.scrollIntoViewIfNeeded();
+  // expect.poll waits between attempts, so an unchanged box from one attempt to the next means it has settled.
+  let previous: { x: number; y: number } | null = null;
   await expect
     .poll(async () => {
-      const a = await target.boundingBox();
-      await page.waitForTimeout(150);
-      const b = await target.boundingBox();
-      return !!a && !!b && a.x === b.x && a.y === b.y;
+      const box = await target.boundingBox();
+      const settled = !!box && !!previous && box.x === previous.x && box.y === previous.y;
+      previous = box;
+      return settled;
     })
     .toBe(true);
   await testInfo.attach(name, { body: await page.screenshot(), contentType: 'image/png' });
 }
 
-test.describe('MFE Framework — a placeholder in every slot', () => {
+test.describe('MFE Framework — a placeholder in every slot', { tag: [DomainTag.Catalog] }, () => {
   let mfePage: MFEFrameworkPage;
 
   test.beforeEach(async ({ page }) => {

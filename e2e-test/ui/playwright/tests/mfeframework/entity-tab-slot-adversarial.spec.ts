@@ -8,6 +8,7 @@
 import { test, expect } from '../../fixtures/base-test';
 import { MFEFrameworkPage } from '../../pages/mfe-framework.page';
 import { TIMEOUTS } from '../../utils/constants';
+import { DomainTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'mfeframework' });
 
@@ -59,7 +60,7 @@ const TALL_REMOTE = remoteWithMount(`
 
 const NAVIGATE_REMOTE = remoteWithMount(`window.location.assign('/glossary');`);
 
-test.describe('MFE Framework — misbehaving entity.detail.tab remotes', () => {
+test.describe('MFE Framework — misbehaving entity.detail.tab remotes', { tag: [DomainTag.Catalog] }, () => {
   let mfePage: MFEFrameworkPage;
 
   test.beforeEach(async ({ page }) => {
