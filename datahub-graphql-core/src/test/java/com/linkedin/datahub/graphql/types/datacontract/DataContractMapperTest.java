@@ -177,4 +177,34 @@ public class DataContractMapperTest {
     assertNull(dataContract.getProperties().getSchema());
     assertNull(dataContract.getProperties().getFreshness());
   }
+
+  @Test
+  public void testMapDeprecatedState() throws Exception {
+    final Urn urn = Urn.createFromString("urn:li:dataContract:deprecated");
+    final DataContractProperties properties =
+        new DataContractProperties()
+            .setEntity(
+                Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:snowflake,test,PROD)"));
+    final EntityResponse entityResponse =
+        new EntityResponse()
+            .setUrn(urn)
+            .setAspects(
+                new EnvelopedAspectMap(
+                    ImmutableMap.of(
+                        Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME,
+                        new EnvelopedAspect().setValue(new Aspect(properties.data())),
+                        Constants.DATA_CONTRACT_STATUS_ASPECT_NAME,
+                        new EnvelopedAspect()
+                            .setValue(
+                                new Aspect(
+                                    new DataContractStatus()
+                                        .setState(DataContractState.DEPRECATED)
+                                        .data())))));
+
+    final DataContract dataContract = DataContractMapper.mapContract(null, entityResponse);
+
+    assertEquals(
+        dataContract.getStatus().getState(),
+        com.linkedin.datahub.graphql.generated.DataContractState.DEPRECATED);
+  }
 }

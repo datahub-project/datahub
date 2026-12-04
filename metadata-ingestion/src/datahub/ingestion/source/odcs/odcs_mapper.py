@@ -2698,6 +2698,7 @@ def odcs_to_data_contract_mcps(
     freshness_assertion_urns: List[str],
     contract_urn: Optional[str] = None,
     raw_contract: Optional[str] = None,
+    deprecated_state: bool = False,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit a native DataHub `dataContract` on `entity_urn`.
 
@@ -2705,8 +2706,9 @@ def odcs_to_data_contract_mcps(
     self-consistent home) and the bound physical dataset (where consumers browse)
     use this: the contract just references the schema, data-quality and
     freshness assertion urns, never duplicating assertion entities. State
-    mirrors ODCS `status` (`active` and `deprecated` -> ACTIVE, otherwise
-    PENDING); the caller emits no contract for a `retired` one. Returns
+    mirrors ODCS `status`: `active` -> ACTIVE, `deprecated` -> DEPRECATED with
+    `deprecated_state` (the server supports it) else ACTIVE, otherwise
+    PENDING. The caller emits no contract for a `retired` one. Returns
     (None, []) when the entry produced no assertions worth pinning a contract to.
     `contract_urn` defaults to the urn keyed on `entity_urn`.
     """
@@ -2725,13 +2727,15 @@ def odcs_to_data_contract_mcps(
         return None, []
 
     contract_urn = contract_urn or odcs_data_contract_urn(entity_urn)
-    # A deprecated contract is still in force until it is retired, so it is
-    # active; DataHub has no deprecated contract state.
-    state = (
-        DataContractStateClass.ACTIVE
-        if _contract_status(contract) in CONTRACT_STATUSES_IN_FORCE
-        else DataContractStateClass.PENDING
-    )
+    # A deprecated contract is still in force until it is retired, so a server
+    # without the DEPRECATED state shows it as active.
+    status = _contract_status(contract)
+    if status == CONTRACT_STATUS_DEPRECATED and deprecated_state:
+        state = DataContractStateClass.DEPRECATED
+    elif status in CONTRACT_STATUSES_IN_FORCE:
+        state = DataContractStateClass.ACTIVE
+    else:
+        state = DataContractStateClass.PENDING
     mcps = list(
         MetadataChangeProposalWrapper.construct_many(
             entityUrn=contract_urn,

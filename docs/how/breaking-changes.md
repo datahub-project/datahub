@@ -15,13 +15,21 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Data contracts: new `DEPRECATED` state
+
+**Affected:** clients that read data contract status and handle only `ACTIVE` and `PENDING`, such as GraphQL clients with an exhaustive switch on `DataContractState`, and older Python SDKs or Kafka consumers that deserialize the `dataContractStatus` aspect.
+
+**Now:** a data contract can be `DEPRECATED`: still in force, but due to be retired. When a dataset has several contracts, DataHub picks one to show and edit: an active one, else a deprecated one, else a pending one. Soft-deleted contracts are skipped.
+
+**Action:** upgrade SDKs and consumers that read contract status before anything writes `DEPRECATED`, and handle the new value in clients that switch on the state. The ODCS source only writes `DEPRECATED` once the connected server's schema lists it. Until then, and in runs without a DataHub connection, deprecated ODCS contracts stay `ACTIVE`.
+
 ### ODCS: deprecated and retired contracts ([#21893](https://github.com/datahub-project/datahub/pull/21893))
 
 **Affected:** ODCS ingestion of contracts whose `status` is `deprecated` or `retired`. Contracts that are `active`, `draft` or `proposed` are unchanged.
 
 **Now:**
 
-- A `deprecated` contract shows as active, because it stays in force until it is retired.
+- A `deprecated` contract shows as `DEPRECATED` on servers that support that state (see above). On older servers, and in runs without a DataHub connection, it shows as active, because it stays in force until it is retired.
 - A `retired` contract no longer gets a data contract or assertions. With a DataHub connection, the data contract an earlier run created is removed at the end of the run, unless another contract in the same run emits that data contract urn; stale removal cleans up its assertions. A contract on a physical table that may be hand-written is reported instead of removed.
 - Both mark the contract's logical `odcs` dataset deprecated, when it has one. A one-server contract bound to its physical table has none, so its status is only reported.
 
