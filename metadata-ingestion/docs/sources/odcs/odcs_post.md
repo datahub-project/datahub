@@ -295,7 +295,9 @@ physical table, column terms need a DataHub connection: the source reads the tab
 and matches each by physical name, exactly or else ignoring case when only one column fits;
 other columns are reported instead of written. With stateful ingestion, terms on a column,
 table or contract a run no longer writes to (a dropped column, a retired or deleted contract,
-a table no longer bound) are removed at the end of the run, unless a file could not be read.
+a table no longer bound) are removed at the end of the run. Nothing is removed when a
+file or contract was skipped, no contract was read, the run keeps no new state
+(`ignore_new_state`), or a table's columns could not be read.
 
 #### What changes for existing users
 

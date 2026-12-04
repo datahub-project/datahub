@@ -1782,6 +1782,10 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
         columns = self._physical_columns(physical_urn, source_uri)
         if columns is None:
+            # Unread columns are not dropped ones: keep what an earlier run wrote.
+            self._term_state.keep_previous(
+                attribution, f"urn:li:schemaField:({physical_urn},"
+            )
             return
         unmatched = []
         for path, terms in terms_by_path.items():
@@ -1856,8 +1860,17 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not previous and not self.report.governance_terms_entities_patched:
             # Nothing to track, so no checkpoint is written for this job.
             return
-        if self.report.files_skipped:
-            # A file this run could not read may still give these terms.
+        if not self._term_state.saves_state():
+            # With ignore_new_state this run's targets are not kept, so
+            # removing the earlier ones would repeat on every run.
+            return
+        if (
+            self.report.files_skipped
+            or self.report.contracts_skipped
+            or not self.report.contracts_parsed
+        ):
+            # A contract this run skipped or could not read may still give
+            # these terms, and a run that read none is more likely misconfigured.
             for target in previous:
                 self._term_state.record(target)
             return
