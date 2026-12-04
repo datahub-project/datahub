@@ -1641,6 +1641,8 @@ jobs:
               *) COMPOSE_PROFILES+=(--profile quickstart-ai) ;;
             esac
           fi
+          # Compose skips a missing job folder silently (required: false).
+          [[ -d smoke-test/env/gen-ai ]] || { echo "ERROR: job folder smoke-test/env/gen-ai does not exist" >&2; exit 1; }
 
           DATAHUB_VERSION=${{ needs.setup.outputs.tag }} \
           DATAHUB_TOKEN_SERVICE_SIGNING_KEY=${SIGNING_KEY} \
