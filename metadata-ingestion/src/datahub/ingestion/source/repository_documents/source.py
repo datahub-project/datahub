@@ -101,6 +101,7 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
 from datahub.metadata.schema_classes import (
     BrowsePathEntryClass,
     DataPlatformInstanceClass,
+    DocumentContentsClass,
     DocumentInfoClass,
     DocumentStateClass,
     ExecutionRequestInputClass,
@@ -565,13 +566,21 @@ class RepositoryDocumentsSourceBase(
         title = owner_repo.split("/")[-1] if "/" in owner_repo else owner_repo
         text = ""
         extra = {"is_repo_root_document": "true"}
+        doc_id = normalize_document_id(source_id)
         if index_path is not None and commit_sha is not None:
             index = self._read_folder_index(owner_repo, index_path, commit_sha)
-            if index is not None:
-                title = index.title or title
-                text = index.body
-                extra[self._prop("index_path")] = index_path
-        doc_id = normalize_document_id(source_id)
+            if index is None:
+                # Keep the previous title and body rather than blanking them.
+                doc = Document(urn=DocumentUrn(doc_id))
+                self._attach_platform_instance(doc, owner_repo)
+                self._register_document(
+                    doc, source_id, title, parent_source_id=None, is_directory=True
+                )
+                yield from doc.as_workunits()
+                return
+            title = index.title or title
+            text = index.body
+            extra[self._prop("index_path")] = index_path
         custom_properties = self._base_custom_properties(
             owner_repo=owner_repo,
             branch=branch,
@@ -722,10 +731,10 @@ class RepositoryDocumentsSourceBase(
 
         dir_source_id = self._dir_source_id(dir_path)
         parent_source_id = self._parent_source_id(dir_path)
-        parent_urn = self._resolve_parent_urn(parent_source_id)
         doc_id, document_urn = self._resolve_document_identity(
             dir_source_id, owner_repo, dir_path, is_directory=True
         )
+        parent_urn = self._known_parent_urn(document_urn, parent_source_id)
         source_hash = compute_source_hash(
             index.content,
             enable_okf=True,
@@ -778,28 +787,90 @@ class RepositoryDocumentsSourceBase(
         yield from doc.as_workunits()
 
     def _reparent_existing_folder(self, dir_path: str) -> Iterable[MetadataWorkUnit]:
-        """Move an existing folder document in an OKF bundle to its current parent.
+        """Bring an existing plain folder document in line with the OKF hierarchy.
 
         Existing folders are emitted without DocumentInfo so DataHub-side edits
-        survive. When a sibling ``<folder>.md`` appears in or leaves a bundle,
-        a folder's parent changes, so only that field is rewritten.
+        survive. Two things the OKF hierarchy sets can go stale, and only
+        those are rewritten:
+
+        - the parent, when a sibling ``<folder>.md`` appears or goes away, or
+          OKF is turned off for a bundle that nested the folder under one;
+        - the title and body taken from an ``index.md`` that no longer exists.
         """
-        if enclosing_bundle(f"{dir_path}/", self._okf_bundles) is None:
-            return
         dir_source_id = self._dir_source_id(dir_path)
         document_urn = self._resolved_source_id_urns.get(dir_source_id)
         if not document_urn:
             return
-        parent_urn = self._resolve_parent_urn(self._parent_source_id(dir_path))
-        if not self._stored_parent_differs(document_urn, parent_urn):
-            return
         info = self._stored_document_info(document_urn)
         if info is None:
             return
+        properties = info.customProperties or {}
+        # Only an OKF import stamps index_path, so plain trees never match.
+        index_removed = self._prop("index_path") in properties
+        in_bundle = enclosing_bundle(f"{dir_path}/", self._okf_bundles) is not None
+        if not (
+            index_removed
+            or in_bundle
+            or self._was_nested_by_okf(document_urn, dir_path)
+        ):
+            return
+        parent_source_id = self._parent_source_id(dir_path)
+        parent_urn = self._known_parent_urn(document_urn, parent_source_id)
+        if not index_removed and not self._stored_parent_differs(
+            document_urn, parent_urn
+        ):
+            return
         info.parentDocument = ParentDocumentClass(parent_urn) if parent_urn else None
+        if index_removed:
+            title = os.path.basename(dir_path.rstrip("/")) or dir_path
+            info.title = title
+            info.contents = DocumentContentsClass(text="")
+            info.customProperties = {
+                key: value
+                for key, value in properties.items()
+                if key not in self._folder_index_property_keys()
+            }
         yield MetadataChangeProposalWrapper(
             entityUrn=document_urn, aspect=info
         ).as_workunit()
+
+    def _folder_index_property_keys(self) -> Set[str]:
+        return {
+            self._prop("index_path"),
+            self._prop("commit_sha"),
+            self._prop("blob_sha"),
+            "source_content_hash",
+        }
+
+    def _was_nested_by_okf(self, document_urn: str, dir_path: str) -> bool:
+        """Whether a folder outside any bundle still sits under the sibling
+        ``<parent>.md`` document an earlier OKF import nested it under."""
+        parent_dir = str(PurePosixPath(dir_path).parent)
+        if parent_dir == ".":
+            return False
+        note_source_id = self._file_source_id(f"{parent_dir}.md")
+        note_urns = {
+            f"{_DOCUMENT_URN_PREFIX}{normalize_document_id(note_source_id)}",
+            self._source_id_to_urn.get(note_source_id),
+        }
+        info = self._stored_document_info(document_urn)
+        stored = info.parentDocument.document if info and info.parentDocument else None
+        return stored is not None and stored in note_urns
+
+    def _known_parent_urn(
+        self, document_urn: str, parent_source_id: Optional[str]
+    ) -> Optional[str]:
+        """The parent URN to write for a document.
+
+        When the parent document was not read this run (a ``<folder>.md``
+        that failed to download), keep the stored parent instead of moving
+        the document to the configured root.
+        """
+        if parent_source_id and parent_source_id not in self._source_id_to_urn:
+            info = self._stored_document_info(document_urn)
+            if info is not None and info.parentDocument is not None:
+                return info.parentDocument.document
+        return self._resolve_parent_urn(parent_source_id)
 
     def _stored_document_info(self, document_urn: str) -> Optional[DocumentInfoClass]:
         if document_urn in self._stored_document_infos:
@@ -809,7 +880,17 @@ class RepositoryDocumentsSourceBase(
             try:
                 info = self.ctx.graph.get_aspect(document_urn, DocumentInfoClass)
             except Exception as exc:
-                logger.debug("Could not load document %s: %s", document_urn, exc)
+                # Not cached: a later call for the same document retries.
+                self.report.warning(
+                    title="Could not read an existing document",
+                    message=(
+                        "The document's place in the hierarchy could not be "
+                        "checked, so it was left under its current parent this run."
+                    ),
+                    context=f"document={document_urn}",
+                    exc=exc,
+                )
+                return None
         self._stored_document_infos[document_urn] = info
         return info
 
@@ -880,7 +961,11 @@ class RepositoryDocumentsSourceBase(
 
         frontmatter = self._okf_frontmatter(file_path, content, bundle)
         parent_source_id = self._parent_source_id(file_path)
-        parent_urn = self._resolve_parent_urn(parent_source_id)
+        parent_urn = (
+            self._known_parent_urn(document_urn, parent_source_id)
+            if self.config.enable_okf and bundle is not None
+            else self._resolve_parent_urn(parent_source_id)
+        )
         if self._should_skip_unchanged_file(
             document_urn,
             source_hash,
@@ -990,6 +1075,14 @@ class RepositoryDocumentsSourceBase(
             )
             if existing_urn:
                 self._register_document_for_stale_removal(existing_urn)
+                if file_path in self._okf_hierarchy.folder_notes.values():
+                    # Its folder's contents still nest under it.
+                    self._register_skipped_document(
+                        existing_urn,
+                        source_id,
+                        os.path.basename(file_path),
+                        self._parent_source_id(file_path),
+                    )
         self.report.warning(
             title="Repository file not read",
             message=(

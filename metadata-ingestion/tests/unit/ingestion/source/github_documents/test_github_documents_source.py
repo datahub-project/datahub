@@ -3497,3 +3497,123 @@ def test_unreadable_folder_index_keeps_a_plain_folder() -> None:
         warning.title == "OKF folder index not read"
         for warning in source.report.warnings
     )
+
+
+def _probe_urn(source_id: str) -> str:
+    return f"urn:li:document:{normalize_document_id(source_id)}"
+
+
+def _stored_info(
+    source_id: str, parent_urn: Optional[str], **properties: str
+) -> DocumentInfoClass:
+    return DocumentInfoClass(
+        title=source_id,
+        **_STORED_INFO_DEFAULTS,
+        customProperties={PROP_IMPORT_SOURCE_ID: source_id, **properties},
+        parentDocument=ParentDocumentClass(parent_urn) if parent_urn else None,
+    )
+
+
+def _graph_with(stored: Dict[str, DocumentInfoClass]) -> MagicMock:
+    graph = MagicMock()
+    graph.get_urns_by_filter.return_value = []
+    graph.get_aspect.side_effect = lambda entity_urn, cls: (
+        stored.get(entity_urn) if cls is DocumentInfoClass else None
+    )
+    return graph
+
+
+def _infos_by_urn(workunits: List[MetadataWorkUnit]) -> Dict[str, DocumentInfoClass]:
+    infos: Dict[str, DocumentInfoClass] = {}
+    for wu in workunits:
+        info = wu.get_aspect_of_type(DocumentInfoClass)
+        if info is not None:
+            infos[wu.get_urn()] = info
+    return infos
+
+
+def test_unreadable_note_keeps_its_folder_contents_in_place() -> None:
+    source = _probe_source()
+    ids = _probe_ids()
+    note_urn = _probe_urn(ids["metrics.md"])
+    stored = {
+        note_urn: _stored_info(ids["metrics.md"], _probe_urn(ids["root"])),
+        # dau.md changed, so it is re-emitted.
+        _probe_urn(ids["dau.md"]): _stored_info(ids["dau.md"], note_urn),
+    }
+    source.ctx.graph = _graph_with(stored)
+    fetch = source.client.fetch_file_content
+    assert isinstance(fetch, MagicMock)
+    fetch.side_effect = lambda repo, path, ref: (
+        None if path == "kb/metrics.md" else _PROBE_BUNDLE.get(path)
+    )
+    source.client._last_api_error = "HTTP 502"
+
+    infos = _infos_by_urn(list(source.get_workunits_internal()))
+    assert note_urn not in infos
+    assert _parent_of(infos[_probe_urn(ids["dau.md"])]) == note_urn
+    assert ids["metrics/"] not in _document_infos_by_source_id(list(infos.values()))
+
+
+def test_existing_folders_follow_the_okf_hierarchy() -> None:
+    """Turning OKF off moves a folder out from under name.md, and a folder
+    whose index.md was deleted loses the title and body it supplied."""
+    source = _probe_source(enable_okf=False)
+    repo = "example-org/analytics"
+    ids = _probe_ids()
+    files = {**_PROBE_BUNDLE, "kb/metrics/daily/wau.md": "Weekly."}
+    del files["kb/guides/index.md"]
+    source.client.list_matching_files = MagicMock(  # type: ignore[method-assign]
+        return_value=(
+            [RepositoryFileInfo(path=path, size=1, sha="s") for path in files],
+            False,
+        )
+    )
+    fetch = source.client.fetch_file_content
+    assert isinstance(fetch, MagicMock)
+    fetch.side_effect = lambda repo, path, ref: files.get(path)
+    daily_id = make_dir_source_id(repo, "kb/metrics/daily", source_prefix="github")
+    stored = {
+        _probe_urn(daily_id): _stored_info(daily_id, _probe_urn(ids["metrics.md"])),
+        _probe_urn(ids["guides/"]): _stored_info(
+            ids["guides/"],
+            _probe_urn(ids["root"]),
+            github_index_path="kb/guides/index.md",
+            source_content_hash="old",
+            note="kept",
+        ),
+    }
+    source.ctx.graph = _graph_with(stored)
+
+    infos = _infos_by_urn(list(source.get_workunits_internal()))
+    assert _parent_of(infos[_probe_urn(daily_id)]) == _probe_urn(ids["metrics/"])
+    guides = infos[_probe_urn(ids["guides/"])]
+    assert guides.title == "guides"
+    assert guides.contents.text == ""
+    assert guides.customProperties == {
+        PROP_IMPORT_SOURCE_ID: ids["guides/"],
+        "note": "kept",
+    }
+
+
+def test_unreadable_root_index_keeps_the_root_document() -> None:
+    source = _probe_source()
+    fetch = source.client.fetch_file_content
+    assert isinstance(fetch, MagicMock)
+    fetch.side_effect = lambda repo, path, ref: (
+        None if path == "kb/index.md" else _PROBE_BUNDLE.get(path)
+    )
+    # The bundle is declared, so discovery does not need the index.
+    source.config.okf_bundle_roots = ["kb"]
+    workunits = list(source.get_workunits())
+    ids = _probe_ids()
+    assert ids["root"] not in _document_infos_by_source_id(workunits)
+    root_urn = _probe_urn(ids["root"])
+    assert any(wu.get_urn() == root_urn for wu in workunits)
+    assert _parent_of(_document_infos_by_source_id(workunits)[ids["metrics.md"]]) == (
+        root_urn
+    )
+    assert any(
+        warning.title == "OKF folder index not read"
+        for warning in source.report.warnings
+    )

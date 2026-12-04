@@ -143,9 +143,9 @@ Analytics             (repository root, body from index.md)
 
 An `index.md` that has no document to fill is not imported, and the run counts it in `okf_index_files_not_imported`. This happens when `name.md` stands for its folder, or when the import root has no repository root document (`parent_document_urn` is set or `create_repo_root_document` is false).
 
-A folder document with an `index.md` is imported like a file: the repository is the source of its title and body, and the source skips it while the index and its parent are unchanged. A folder without one keeps its existing behaviour: it is created empty and later runs do not change its title or body.
+A folder document with an `index.md` is imported like a file: the repository is the source of its title and body, and the source skips it while the index and its parent are unchanged. If the `index.md` is deleted, the folder goes back to its directory name and an empty body. A folder without one keeps its existing behaviour: it is created empty and later runs do not change its title or body. If an `index.md` or a `name.md` cannot be read in a run, the documents they shape keep their previous title, body and place in the tree.
 
-Outside OKF bundles, and when `enable_okf` is false, every folder is a folder document and every Markdown file, `index.md` included, is a document of its own.
+Outside OKF bundles, and when `enable_okf` is false, every folder is a folder document and every Markdown file, `index.md` included, is a document of its own. Turning `enable_okf` off for a bundle imported with it restores that layout on the next run.
 
 Upgrading changes the tree of existing imports without changing document URNs. On the first run, files and folders whose parent changed are moved to their new parent, even when their content did not change. The empty folder documents that `name.md` now replaces, and the documents previously imported from bundle `index.md` files, are no longer produced. With stateful ingestion enabled, they are soft-deleted; without it, delete them by hand.
 
