@@ -8,8 +8,17 @@ import TestPageContainer from '@utils/test-utils/TestPageContainer';
 
 import { OkfProperties } from '@types';
 
+const codeBlockState = vi.hoisted(() => ({ fail: false }));
+
 vi.mock('@components/components/CodeBlock', () => ({
-    CodeBlock: ({ code }: { code: string }) => <pre data-testid="okf-raw-yaml">{code}</pre>,
+    CodeBlock: ({ code }: { code: string }) => {
+        if (codeBlockState.fail) throw new Error('chunk failed to load');
+        return (
+            <pre data-testid="okf-raw-yaml" data-highlighted="true">
+                {code}
+            </pre>
+        );
+    },
 }));
 
 const RAW = '---\nid: guide:mau\ntype: Guide\naudience: analysts\n---\n';
@@ -169,5 +178,20 @@ describe('OkfFrontmatterCard', () => {
         renderCard(buildOkf({ verified: [{ by: 'human:alice' }] }));
         expect(screen.queryByTestId('okf-verified-pill')).not.toBeInTheDocument();
         expect(screen.queryByTestId('okf-verified-stale-pill')).not.toBeInTheDocument();
+    });
+
+    it('falls back to plain text when the YAML highlighter fails to load', async () => {
+        codeBlockState.fail = true;
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            renderCard(buildOkf());
+            fireEvent.click(screen.getByText('View raw YAML'));
+            const fallback = await screen.findByTestId('okf-raw-yaml');
+            expect(fallback).not.toHaveAttribute('data-highlighted');
+            expect(fallback).toHaveTextContent('audience: analysts');
+        } finally {
+            codeBlockState.fail = false;
+            vi.restoreAllMocks();
+        }
     });
 });

@@ -72,6 +72,7 @@ const FooterActions = styled.div`
 // Frontmatter descriptions often come from YAML block scalars, so keep their line breaks.
 const PreservedLines = styled(Text)`
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
 `;
 
 // Concept ids and bundle paths have no spaces; let them break rather than overflow the card.
