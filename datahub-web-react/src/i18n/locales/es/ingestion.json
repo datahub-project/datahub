@@ -55,6 +55,7 @@
     "executions.summaryRunning": "La Ingestion se está ejecutando...",
     "executions.summarySucceededWithWarnings": "La Ingestion se completó con algunas advertencias.",
     "executions.summarySuccess": "La Ingestion se completó sin errores ni advertencias.",
+    "executions.summaryTimedOut": "La Ingestion no finalizó dentro de su límite de tiempo.",
     "executions.summaryUnknown": "Estado de la Ingestion no reconocido.",
     "executions.viewMore": "Ver más",
     "filters.allStatuses": "Todos los estados",
@@ -123,6 +124,8 @@
     "source.createError": "No se pudo crear el origen de Ingestion.",
     "source.createErrorInterpolated": "No se pudo crear el origen de Ingestion.: \n {{error}}",
     "source.createSuccess": "Origen de Ingestion creado correctamente.",
+    "source.emptyLastRunFilterSubtitle": "Los orígenes que se ejecutaron antes de una actualización pueden tardar unos minutos en aparecer mientras se indexa su última ejecución.",
+    "source.emptyLastRunFilterTitle": "No hay orígenes con este estado de última ejecución",
     "source.emptySearchSubtitle": "Pruebe otra consulta de búsqueda con al menos 3 caracteres...",
     "source.emptySearchTitle": "Sin resultados de búsqueda.",
     "source.emptyTitle": "Aún no hay {{sourceType}}.",
@@ -162,5 +165,6 @@
     "status.succeeded": "Correcto",
     "status.succeededWithWarnings": "Correcto con advertencias",
     "status.success": "Correcto",
+    "status.timedOut": "Tiempo agotado",
     "status.upForRetry": "Pendiente de reintento"
 }
