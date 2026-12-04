@@ -413,3 +413,128 @@ def test_chart_upstream_metrics_golden() -> None:
     )
 
     assert_entity_golden(c, GOLDEN_DIR / "test_chart_upstream_metrics_golden.json")
+
+
+_ORDERS = DatasetUrn(platform="snowflake", name="orders")
+_ITEMS = DatasetUrn(platform="snowflake", name="items")
+_USERS = DatasetUrn(platform="snowflake", name="users")
+_UPSTREAM_CHART = ChartUrn("looker", "upstream_chart")
+
+
+def _chart_from_info(info: models.ChartInfoClass) -> Chart:
+    return Chart._new_from_graph(ChartUrn("looker", "graph_chart"), {"chartInfo": info})
+
+
+@pytest.mark.parametrize(
+    "inputs, input_edges, expected",
+    [
+        pytest.param([str(_ORDERS)], None, [_ORDERS], id="inputs_only"),
+        pytest.param(
+            None,
+            [models.EdgeClass(destinationUrn=str(_ITEMS))],
+            [_ITEMS],
+            id="input_edges_only",
+        ),
+        pytest.param(
+            [str(_ORDERS)],
+            [models.EdgeClass(destinationUrn=str(_ITEMS))],
+            [_ITEMS],
+            id="both_prefers_input_edges",
+        ),
+        pytest.param([str(_ORDERS)], [], [_ORDERS], id="empty_input_edges_falls_back"),
+        pytest.param(
+            None,
+            [
+                models.EdgeClass(destinationUrn=str(_UPSTREAM_CHART)),
+                models.EdgeClass(destinationUrn=str(_ITEMS)),
+            ],
+            [_ITEMS],
+            id="chart_edges_skipped",
+        ),
+    ],
+)
+def test_chart_input_datasets_read_fallback(
+    inputs: list, input_edges: list, expected: list
+) -> None:
+    c = _chart_from_info(
+        models.ChartInfoClass(
+            title="t",
+            description="",
+            lastModified=models.ChangeAuditStampsClass(),
+            inputs=inputs,
+            inputEdges=input_edges,
+        )
+    )
+    assert c.input_datasets == expected
+
+
+def test_chart_input_datasets_write_input_edges() -> None:
+    c = Chart(platform="looker", name="c", input_datasets=[_ORDERS, _ITEMS, _ORDERS])
+    info = c._ensure_chart_props()
+    assert info.inputs is None
+    assert [e.destinationUrn for e in info.inputEdges or []] == [
+        str(_ORDERS),
+        str(_ITEMS),
+    ]
+
+    c.add_input_dataset(_USERS)
+    c.remove_input_dataset(_ORDERS)
+    assert c.input_datasets == [_ITEMS, _USERS]
+    assert c._ensure_chart_props().inputs is None
+
+
+def test_chart_write_migrates_inputs_and_keeps_edge_metadata() -> None:
+    stamp = models.AuditStampClass(
+        time=1_700_000_000_000, actor="urn:li:corpuser:alice"
+    )
+    c = _chart_from_info(
+        models.ChartInfoClass(
+            title="t",
+            description="",
+            lastModified=models.ChangeAuditStampsClass(),
+            inputs=[str(_ORDERS)],
+            inputEdges=[
+                models.EdgeClass(destinationUrn=str(_UPSTREAM_CHART)),
+                models.EdgeClass(
+                    destinationUrn=str(_ITEMS), created=stamp, properties={"k": "v"}
+                ),
+            ],
+        )
+    )
+
+    c.set_input_datasets([_USERS, _ITEMS])
+
+    info = c._ensure_chart_props()
+    # The deprecated field is cleared so it cannot keep stale lineage.
+    assert info.inputs is None
+    edges = {e.destinationUrn: e for e in info.inputEdges or []}
+    assert list(edges) == [str(_USERS), str(_ITEMS), str(_UPSTREAM_CHART)]
+    # The edge for a dataset that stays keeps its stamp and properties.
+    assert edges[str(_ITEMS)].created == stamp
+    assert edges[str(_ITEMS)].properties == {"k": "v"}
+    assert edges[str(_USERS)].created is None
+    assert c.input_datasets == [_USERS, _ITEMS]
+
+
+def test_chart_add_input_dataset_migrates_inputs() -> None:
+    c = _chart_from_info(
+        models.ChartInfoClass(
+            title="t",
+            description="",
+            lastModified=models.ChangeAuditStampsClass(),
+            inputs=[str(_ORDERS)],
+        )
+    )
+    c.add_input_dataset(_ITEMS)
+    info = c._ensure_chart_props()
+    assert info.inputs is None
+    assert c.input_datasets == [_ORDERS, _ITEMS]
+
+
+def test_chart_set_input_datasets_rejects_bad_input_atomically() -> None:
+    c = Chart(platform="looker", name="c", input_datasets=[_ORDERS])
+    with pytest.raises(InvalidUpstreamUrnError):
+        c.set_input_datasets(
+            [_ITEMS, "urn:li:metric:(urn:li:dataPlatform:snowflake,a,b)"]
+        )
+    assert c.input_datasets == [_ORDERS]

@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Python SDK: `Chart` writes input datasets as `inputEdges` (PR_LINK)
+
+**Affected:** code and ingestion sources that build a chart with the Python SDK v2 `Chart` and set its input datasets (`input_datasets=`, `set_input_datasets`, `add_input_dataset`, `remove_input_dataset`), and anything that reads the emitted `chartInfo` aspect directly.
+
+**Now:** these write `chartInfo.inputEdges` and clear the deprecated `chartInfo.inputs`. `Chart.input_datasets` reads `inputEdges` when it is set, else `inputs`. Lineage in DataHub is the same: the server records both fields as the same `Consumes` relationship. Connectors built on the SDK `Chart` (Looker, QuickSight, Cube, ThoughtSpot, Omni) now emit `inputEdges` too.
+
+**Action:** none, unless you read `chartInfo.inputs` from emitted metadata yourself; read `inputEdges` as well.
+
 ### PATCH writes are checked against `@UrnValidation` ([#21465](https://github.com/datahub-project/datahub/pull/21465))
 
 PATCH writes are now checked against `@UrnValidation` for the URNs they add, as UPSERT writes

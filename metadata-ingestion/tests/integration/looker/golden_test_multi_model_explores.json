@@ -146,12 +146,12 @@
                 }
             },
             "chartUrl": "https://looker.company.com/x/",
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:looker,model_1.explore.explore_1,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:looker,model_1.explore.explore_1,PROD)"
                 },
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:looker,model_2.explore.explore_2,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:looker,model_2.explore.explore_2,PROD)"
                 }
             ]
         }
