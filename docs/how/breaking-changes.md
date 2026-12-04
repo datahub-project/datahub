@@ -15,19 +15,6 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### OKF document descriptions are searchable ([#21877](https://github.com/datahub-project/datahub/pull/21877))
-
-The `description` from an OKF document's frontmatter is now full-text searchable and part of the
-default search, on Search V2 and Search V3, like the description of other assets. On Search V2 it
-is the document's `description` field; on Search V3 it joins the shared `description` field. A
-document also gets `hasDescription` when it has one, so `hasDescription` can filter documents, and
-an empty (`*`) search gives OKF documents with a description the same ranking boost that other
-described assets get. A document written before this change has no value there until it is written
-again.
-
-- **Action:** run RestoreIndices for the `document` entity type (or `aspectNames=okfProperties`)
-  so existing OKF documents can be found by their description.
-
 ### Ingestion sources record their run history ([#20668](https://github.com/datahub-project/datahub/pull/20668))
 
 Ingestion sources can now be sorted and filtered by their last run. A new MAE consumer hook
