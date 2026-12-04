@@ -22,7 +22,6 @@ from typing import (
     Tuple,
     TypeVar,
     Union,
-    cast,
 )
 
 import anyio
@@ -285,7 +284,8 @@ class InProcessWorkloadRunner(WorkloadRunner, Generic[_W]):
             if isinstance(admitted, _Run):
                 self._give_up(admitted)
             raise
-        return cast(WorkloadResult, result)
+        assert result is not None
+        return result
 
     def cancel(self, exec_id: str, reason: str = CancelReason.REQUESTED) -> int:
         with self._cond:
