@@ -1,0 +1,6 @@
+function mount(element, props) {
+    element.textContent = [props.slot, props.area, props.basePath].join(':');
+    return () => element.replaceChildren();
+}
+
+export { mount };

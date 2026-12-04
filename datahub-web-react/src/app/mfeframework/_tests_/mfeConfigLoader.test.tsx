@@ -118,6 +118,50 @@ describe('mfeConfigLoader', () => {
         expect(result.microFrontends[1]).toMatchObject(validParsedYaml.microFrontends[1]);
     });
 
+    it('resolves same-origin ESM entries and keeps the first matching route', async () => {
+        const entry = { ...validParsedYaml.microFrontends[0], format: 'esm', from: 'vite', remoteEntry: '/remote.js' };
+        mockYamlLoad({ microFrontends: [entry, { ...entry, path: entry.path.toUpperCase() }] });
+        const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
+        expect(loadMFEConfigFromYAML('').microFrontends).toEqual([
+            { ...entry, remoteEntry: new URL('/remote.js', window.location.href).href },
+        ]);
+    });
+
+    it('normalizes page placement and rejects unsupported slots', async () => {
+        const common = {
+            id: 'example',
+            label: 'Example',
+            remoteEntry: '/entry.js',
+            module: 'example/mount',
+            flags: { enabled: true },
+        };
+        mockYamlLoad({
+            microFrontends: [
+                { ...common, placement: { path: '/one', navIcon: 'Gear', showInNav: true } },
+                { ...common, placement: { slot: 'unsupported', path: '/two', navIcon: 'Gear', showInNav: true } },
+            ],
+        });
+        const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
+        const parsed = loadMFEConfigFromYAML('');
+        expect(parsed.microFrontends.map((entry) => entry.path)).toEqual(['/one']);
+    });
+
+    it.each([
+        // eslint-disable-next-line no-script-url
+        'javascript:alert(1)',
+        '//example.org/remote.js',
+        'data:text/javascript,42',
+        `blob:${window.location.origin}/remote`,
+        '',
+        'https://[',
+    ])('rejects ESM entry %s', async (remoteEntry) => {
+        mockYamlLoad({
+            microFrontends: [{ ...validParsedYaml.microFrontends[0], format: 'esm', from: 'vite', remoteEntry }],
+        });
+        const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
+        expect(loadMFEConfigFromYAML('').microFrontends).toEqual([]);
+    });
+
     it('loadMFEConfigFromYAML filters out entries with missing required fields', async () => {
         const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         mockYamlLoad({
