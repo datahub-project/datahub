@@ -491,6 +491,27 @@ Two matching rules are worth knowing when writing patterns:
 - `table_pattern` is matched against `<namespace>.<table>`, not the bare table name, so write
   `^sales\.orders$` rather than `^orders$`.
 
+#### Catalog labels as tags
+
+Iceberg REST catalogs can return labels with a table: key-value metadata for the table and for its columns, such as classification or ownership. Databricks Unity Catalog uses them to expose its tags. The connector ingests these labels as DataHub tags:
+
+- Table labels become tags on the dataset.
+- Column labels become tags on the schema field with the same Iceberg field ID, including fields nested in structs.
+- A label becomes the tag `key:value`, or `key` when its value is empty. This matches the tags the Unity Catalog connector creates.
+
+Labels are on by default. Set `extract_catalog_labels: false` to turn them off, or use `catalog_label_pattern` to ingest only some label keys:
+
+```yaml
+source:
+  type: iceberg
+  config:
+    catalog_label_pattern:
+      deny:
+        - "cost_center"
+```
+
+Only REST catalogs return labels. Labels on list elements and map keys or values are not ingested.
+
 ### Limitations
 
 Module behavior is constrained by source APIs, permissions, and metadata exposed by the platform. Refer to capability notes for unsupported or conditional features.
