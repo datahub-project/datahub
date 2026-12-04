@@ -11,8 +11,10 @@ from datahub.ingestion.source.fabric.common.models import (
 )
 from datahub.ingestion.source.fabric.onelake.notebook_code_lineage import (
     CodeTable,
+    ColumnsOf,
     NotebookCodeExtractionError,
     analyze_notebook_code,
+    columns_resolver,
     extract_notebook_code_lineage,
     reconcile_spark_lineage,
 )
@@ -350,8 +352,10 @@ def test_walk_failure_is_an_extraction_error() -> None:
         analyze_notebook_code("value = 1\n")
 
 
-def _columns(source: str) -> dict[str, dict[str, set[tuple[str, str]]]]:
-    analysis = analyze_notebook_code(source)
+def _columns(
+    source: str, columns_of: ColumnsOf | None = None
+) -> dict[str, dict[str, set[tuple[str, str]]]]:
+    analysis = analyze_notebook_code(source, columns_of=columns_of)
     assert analysis is not None
     return {
         target.table: {
@@ -644,6 +648,87 @@ out.write.format("delta").save(f"{destination}priced_orders")
     }
 
 
+_JOIN_SOURCE = """
+source = f"{bronze}/Tables/dbo/"
+destination = f"{silver}/Tables/silver/"
+orders = spark.read.format("delta").load(f"{source}orders")
+customers = spark.read.format("delta").load(f"{source}customers")
+joined = orders.alias("o").join(
+    customers.alias("c"), F.col("o.cust_id") == F.col("c.id"), "left"
+)
+out = joined.select(
+    F.col("order_no").alias("OrderNo"),
+    F.col("cust_name").alias("CustName"),
+    F.col("region").alias("Region"),
+)
+out.write.format("delta").save(f"{destination}order_report")
+"""
+
+
+def _schemas(**tables: list[str] | None) -> ColumnsOf:
+    return lambda table: tables.get(table.table)
+
+
+def test_unqualified_columns_after_a_join_resolve_from_the_schemas() -> None:
+    columns = _columns(
+        _JOIN_SOURCE,
+        _schemas(
+            orders=["order_no", "cust_id", "region"], customers=["id", "cust_name"]
+        ),
+    )
+    assert columns["order_report"] == {
+        "OrderNo": {("orders", "order_no")},
+        "CustName": {("customers", "cust_name")},
+        "Region": {("orders", "region")},
+    }
+
+
+def test_unqualified_columns_after_a_join_need_the_schemas() -> None:
+    assert "order_report" not in _columns(_JOIN_SOURCE)
+
+
+def test_unqualified_column_goes_to_the_one_side_with_an_unknown_schema() -> None:
+    # customers has no schema, but orders is known not to have cust_name.
+    columns = _columns(_JOIN_SOURCE, _schemas(orders=["order_no", "cust_id", "region"]))
+    assert columns["order_report"]["CustName"] == {("customers", "cust_name")}
+    # Neither side's schema is known for a column both could own: not guessed.
+    columns = _columns(_JOIN_SOURCE, _schemas())
+    assert "order_report" not in columns
+
+
+def test_join_key_named_in_using_is_fed_by_both_sides() -> None:
+    source = """
+source = f"{bronze}/Tables/dbo/"
+destination = f"{silver}/Tables/silver/"
+orders = spark.read.format("delta").load(f"{source}orders")
+customers = spark.read.format("delta").load(f"{source}customers")
+out = orders.join(customers, "id").select(F.col("id").alias("Id"))
+out.write.format("delta").save(f"{destination}keyed")
+"""
+    columns = _columns(source, _schemas(orders=["id"], customers=["id"]))
+    assert columns["keyed"] == {"Id": {("orders", "id"), ("customers", "id")}}
+
+
+def test_columns_resolver_leaves_a_name_two_tables_share_unresolved() -> None:
+    def ref(item_id: str, table: str = "orders") -> SparkTableRef:
+        return SparkTableRef(
+            workspace_id="ws", item_id=item_id, table=table, schema="dbo"
+        )
+
+    schemas = {ref("lh1"): ["a"], ref("lh2"): ["b"]}
+    report = ref("lh3", "report")
+    execution = {report: {ref("lh1")}}
+    columns_of = columns_resolver(
+        execution, lambda name: name.lower(), lambda r: schemas.get(r)
+    )
+    assert columns_of(CodeTable("orders", "dbo")) == ["a"]
+    execution[report].add(ref("lh2"))
+    columns_of = columns_resolver(
+        execution, lambda name: name.lower(), lambda r: schemas.get(r)
+    )
+    assert columns_of(CodeTable("orders", "dbo")) is None
+
+
 def test_code_reconciliation_is_off_unless_enabled() -> None:
     io = _emit_dim_user(reconcile_code=False)
     products = SparkTableRef(
@@ -892,4 +977,103 @@ def test_copied_table_gets_same_name_column_lineage() -> None:
 
 def test_copy_without_ingested_schemas_has_no_column_lineage() -> None:
     _, _, fine_grained = _emit_copy(_COPY, {"source": ["id"], "target": []})
+    assert fine_grained == []
+
+
+_UNQUALIFIED_JOIN = """
+orders = spark.read.format('delta').load('Tables/silver/orders')
+customers = spark.read.format('delta').load('Tables/silver/customers')
+joined = orders.alias('o').join(
+    customers.alias('c'), F.col('o.cust_id') == F.col('c.id'), 'left'
+)
+report = joined.select(F.col('cust_name').alias('CustName'))
+report.write.format('delta').mode('overwrite').save('Tables/gold/order_report')
+"""
+
+
+def _emit_unqualified_join(table_columns: dict[str, list[str]]) -> list:
+    refs = {
+        name: SparkTableRef(workspace_id=WS, item_id=LH, table=name, schema=schema)
+        for name, schema in (
+            ("orders", "silver"),
+            ("customers", "silver"),
+            ("order_report", "gold"),
+        )
+    }
+    urns = {name: ref.to_urn("PROD", None) for name, ref in refs.items()}
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [
+        FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
+    ]
+    client.get_spark_sql_executions.return_value = _executions(
+        [
+            _plan(
+                "Tables/gold/order_report",
+                [
+                    "Tables/silver/orders/_delta_log/0.json",
+                    "Tables/silver/customers/_delta_log/0.json",
+                ],
+            )
+        ]
+    )
+    client.get_notebook_runs.return_value = []
+    emitter = NotebookProcessEmitter(
+        platform_instance=None,
+        env="PROD",
+        execution_history_days=30,
+        report=FabricOneLakeSourceReport(),
+        client=client,
+        known_table_urns=set(urns.values()),
+        normalize_name=lambda name: name,
+        owners_fn=lambda _upn: None,
+        reconcile_code=True,
+        table_columns={urns[name]: cols for name, cols in table_columns.items()},
+    )
+    emitted = list(
+        emitter.emit(
+            [
+                PendingNotebook(
+                    workspace_id=WS,
+                    workspace_name="analytics",
+                    notebook_id=NB,
+                    display_name="report",
+                    description=None,
+                    owner_user_principal_name=None,
+                    content=_UNQUALIFIED_JOIN,
+                    language="python",
+                )
+            ]
+        )
+    )
+    io = next(job for job in emitted if isinstance(job, DataJob))._get_aspect(
+        DataJobInputOutputClass
+    )
+    assert io is not None
+    return [
+        (
+            tuple(entry.upstreams or []),
+            tuple(entry.downstreams or []),
+        )
+        for entry in io.fineGrainedLineages or []
+    ] + [urns["customers"], urns["order_report"]]
+
+
+def test_emitter_resolves_unqualified_join_columns_from_ingested_schemas() -> None:
+    *fine_grained, customers_urn, report_urn = _emit_unqualified_join(
+        {
+            "orders": ["order_no", "cust_id"],
+            "customers": ["id", "cust_name"],
+            "order_report": ["CustName"],
+        }
+    )
+    assert fine_grained == [
+        (
+            (make_schema_field_urn(customers_urn, "cust_name"),),
+            (make_schema_field_urn(report_urn, "CustName"),),
+        )
+    ]
+
+
+def test_emitter_without_ingested_schemas_cannot_place_unqualified_columns() -> None:
+    *fine_grained, _customers_urn, _report_urn = _emit_unqualified_join({})
     assert fine_grained == []

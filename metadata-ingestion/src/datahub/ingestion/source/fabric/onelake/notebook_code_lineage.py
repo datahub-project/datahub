@@ -24,6 +24,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import (
     Callable,
+    Collection,
     Dict,
     FrozenSet,
     Iterable,
@@ -51,6 +52,9 @@ class CodeTable:
 
 # downstream column -> {(upstream table, upstream column)}
 ColumnLineage = Dict[str, Set[Tuple[CodeTable, str]]]
+
+# Columns of a table the notebook names, or None when its schema is not known.
+ColumnsOf = Callable[[CodeTable], Optional[Collection[str]]]
 
 
 @dataclass(frozen=True)
@@ -83,7 +87,10 @@ class NotebookCodeExtractionError(Exception):
 
 
 def analyze_notebook_code(
-    source: str, *, case_sensitive_columns: bool = False
+    source: str,
+    *,
+    case_sensitive_columns: bool = False,
+    columns_of: Optional[ColumnsOf] = None,
 ) -> Optional[NotebookCodeAnalysis]:
     """Recover per-write table lineage and column renames from notebook source.
 
@@ -91,6 +98,8 @@ def analyze_notebook_code(
     keep the Spark-plan lineage unchanged. Empty mappings mean the code parsed
     and contains no writes. Column names match without regard to case unless
     ``case_sensitive_columns`` is set, and the dataframe's own spelling is kept.
+    ``columns_of`` supplies the schema of a table the code reads, so a column
+    named without an alias after a join can be traced to the side that has it.
     Raises ``NotebookCodeExtractionError`` when analysis fails for any other
     reason.
     """
@@ -105,7 +114,9 @@ def analyze_notebook_code(
         ) from exc
 
     try:
-        extractor = _Extractor(case_sensitive_columns=case_sensitive_columns)
+        extractor = _Extractor(
+            case_sensitive_columns=case_sensitive_columns, columns_of=columns_of
+        )
         extractor.walk(tree.body)
         columns: Dict[CodeTable, ColumnLineage] = {}
         for target, mapping in extractor.column_lineage.items():
@@ -211,6 +222,26 @@ def reconcile_column_lineage(
                 if resolved:
                     colmap.setdefault(downstream, set()).update(resolved)
     return reconciled
+
+
+def columns_resolver(
+    execution: Dict[SparkTableRef, Set[SparkTableRef]],
+    normalize: Callable[[str], str],
+    columns_of_ref: Callable[[SparkTableRef], Optional[Collection[str]]],
+) -> ColumnsOf:
+    """Look up the schema of a table the code names, through the plans' refs.
+
+    The code names a table by schema and name, while ingested schemas are keyed
+    by the ref the plans resolved. A name that matches more than one table is
+    left unresolved rather than guessed.
+    """
+    pool = [ref for output, inputs in execution.items() for ref in (output, *inputs)]
+
+    def columns_of(table: CodeTable) -> Optional[Collection[str]]:
+        refs = _resolve(table, pool, normalize)
+        return columns_of_ref(refs[0]) if len(refs) == 1 else None
+
+    return columns_of
 
 
 def reconcile_passthrough(
@@ -483,6 +514,9 @@ class _Projection:
     projected: bool = False
     alias: Optional[str] = None
     aliases: Dict[str, _Projection] = field(default_factory=dict)
+    # The dataframes a join combined, aliased or not. A column named without an
+    # alias belongs to whichever of them has it.
+    sides: List[_Projection] = field(default_factory=list)
 
 
 # Dataframe methods that keep or reshape columns. Anything else (count, show)
@@ -553,12 +587,19 @@ def _clone(proj: _Projection) -> _Projection:
         projected=proj.projected,
         alias=proj.alias,
         aliases=dict(proj.aliases),
+        sides=list(proj.sides),
     )
 
 
 class _Extractor:
-    def __init__(self, *, case_sensitive_columns: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        case_sensitive_columns: bool = False,
+        columns_of: Optional[ColumnsOf] = None,
+    ) -> None:
         self._case_sensitive_columns = case_sensitive_columns
+        self._columns_of = columns_of
         self.lineage: Dict[CodeTable, Set[CodeTable]] = {}
         self.column_lineage: Dict[CodeTable, Dict[str, Set[_ColRef]]] = {}
         self._passthrough: Dict[CodeTable, PassthroughSource] = {}
@@ -1306,7 +1347,43 @@ class _Extractor:
                 return set()
         if proj.passthrough is not None:
             return {_ColRef(proj.passthrough, column)}
-        return set()
+        return self._from_sides(proj, column)
+
+    def _from_sides(self, proj: _Projection, column: str) -> Set[_ColRef]:
+        """Trace a column named without an alias to the joined side that has it.
+
+        Spark rejects an unqualified name that two sides share, except a join
+        key named in ``join(other, "key")``, which both sides feed. So a side
+        that has the column owns it, and when no side is known to, the one side
+        whose schema is unknown owns it by elimination.
+        """
+        owners: List[_Projection] = []
+        unknown: List[_Projection] = []
+        for side in proj.sides:
+            has = self._side_has(side, column)
+            if has is None:
+                unknown.append(side)
+            elif has:
+                owners.append(side)
+        if not owners and len(unknown) == 1:
+            owners = unknown
+        found: Set[_ColRef] = set()
+        for side in owners:
+            found.update(self._lookup(side, column))
+        return found
+
+    def _side_has(self, side: _Projection, column: str) -> Optional[bool]:
+        """Whether ``side`` has ``column``; None when its schema is unknown."""
+        if self._known_column(side.explicit, column) is not None:
+            return True
+        if self._is_dropped(side, column) or side.projected:
+            return False
+        if side.passthrough is None or self._columns_of is None:
+            return None
+        names = self._columns_of(side.passthrough)
+        if names is None:
+            return None
+        return self._known_column(names, column) is not None
 
     def _subscript(self, expr: ast.Subscript) -> Optional[Tuple[str, Set[_ColRef]]]:
         if not isinstance(expr.value, ast.Name):
@@ -1434,7 +1511,11 @@ def _joined(left: _Projection, right: _Projection) -> _Projection:
         aliases[left.alias] = left
     if right.alias:
         aliases[right.alias] = right
-    return _Projection(reads=left.reads | right.reads, aliases=aliases)
+    return _Projection(
+        reads=left.reads | right.reads,
+        aliases=aliases,
+        sides=[*(left.sides or [left]), *(right.sides or [right])],
+    )
 
 
 def _parameter_names(

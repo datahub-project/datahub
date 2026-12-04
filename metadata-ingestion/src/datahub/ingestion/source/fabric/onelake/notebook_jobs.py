@@ -58,6 +58,7 @@ from datahub.ingestion.source.fabric.onelake.notebook_code_lineage import (
     NotebookCodeAnalysis,
     NotebookCodeExtractionError,
     analyze_notebook_code,
+    columns_resolver,
     reconcile_column_lineage,
     reconcile_passthrough,
     reconcile_spark_lineage,
@@ -486,6 +487,15 @@ class NotebookProcessEmitter:
                 code = analyze_notebook_code(
                     nb.content,
                     case_sensitive_columns=self._case_sensitive_columns,
+                    columns_of=columns_resolver(
+                        raw,
+                        self._normalize_name,
+                        lambda ref: self._table_columns.get(
+                            ref.to_urn(
+                                self._env, self._platform_instance, self._normalize_name
+                            )
+                        ),
+                    ),
                 )
             except NotebookCodeExtractionError as exc:
                 self._report.report_notebook_code_lineage_failed()
