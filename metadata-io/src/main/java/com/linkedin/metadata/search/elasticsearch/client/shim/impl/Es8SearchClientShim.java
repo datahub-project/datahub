@@ -87,6 +87,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableMap;
+import com.linkedin.metadata.search.elasticsearch.client.shim.AliasLookupRequests;
 import com.linkedin.metadata.search.elasticsearch.client.shim.ElasticSearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchConnectionPoolMetrics;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchHttpProxyConfigurator;
@@ -1385,16 +1386,11 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       @Nonnull GetAliasesRequest getAliasesRequest,
       @Nonnull RequestOptions options)
       throws IOException {
+    GetAliasesRequest scoped = AliasLookupRequests.indexScoped(getAliasesRequest);
     GetAliasRequest esGetAliasRequest =
         new GetAliasRequest.Builder()
-            .name(
-                getAliasesRequest.aliases() != null
-                    ? Arrays.asList(getAliasesRequest.aliases())
-                    : null)
-            .index(
-                getAliasesRequest.indices() != null
-                    ? Arrays.asList(getAliasesRequest.indices())
-                    : null)
+            .name(scoped.aliases() != null ? Arrays.asList(scoped.aliases()) : null)
+            .index(scoped.indices() != null ? Arrays.asList(scoped.indices()) : null)
             .build();
     GetAliasResponse esGetAliasResponse;
     try {
