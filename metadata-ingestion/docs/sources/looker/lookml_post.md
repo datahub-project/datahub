@@ -89,7 +89,13 @@ Although liquid variables and LookML constants can be used anywhere in LookML co
 
 #### Semantic Models and Metrics
 
-Set `emit_semantic_model_entities: true` to also ingest each Explore as a first-class `semanticModel` entity. View datasets are still emitted as before.
+The `lookml` module can also ingest each Explore as a first-class `semanticModel` entity. View datasets are still emitted as before. `emit_semantic_model_entities` controls this:
+
+| `emit_semantic_model_entities` | Semantic models emitted                                                                                                                                                                      |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| unset (default)                | On DataHub Cloud 2.1.0 or later, unless the Metrics feature is disabled. Off on OSS, older Cloud versions, and runs without a DataHub connection (for example a file sink).                  |
+| `true`                         | Always requested. Where the server cannot accept the entities (older Cloud, or Metrics disabled), the run reports a warning and emits none. On OSS, the server needs `METRICS_ENABLED=true`. |
+| `false`                        | Never.                                                                                                                                                                                       |
 
 - Each view the Explore joins becomes a logical dataset (subtype `Semantic Model Dataset`) named after its join alias, with its non-hidden dimensions and measures. Its upstream is the view dataset, field by field.
 - Joins become relationships when their `sql_on` is one or more `${a.x} = ${b.y}` conditions joined by `AND`, or when they use `foreign_key`. Cardinality comes from `relationship:` (Looker's default is `many_to_one`). Hidden join keys are included when a relationship needs them. Other joins are reported as warnings, and the joined view stays in the semantic model.
@@ -115,7 +121,7 @@ source:
     metric_tag: datahub_metric
 ```
 
-This requires a DataHub server that registers the `semanticModel` and `metric` entities (DataHub Cloud 2.1.0 or later, or OSS with `METRICS_ENABLED=true`).
+The run report records the outcome in `semantic_model_emission_effective` and the reason in `semantic_model_emission_reason`.
 
 #### Multi-Project LookML (Advanced)
 
@@ -351,7 +357,7 @@ source:
 
 Module behavior is constrained by source APIs, permissions, and metadata exposed by the platform. Refer to capability notes for unsupported or conditional features.
 
-With `emit_semantic_model_entities: true`, an Explore's `fields:` lists are not applied, so its logical datasets carry every non-hidden field of the joined views. A dimension group is one time-dimension field, not one field per timeframe.
+When Explores are emitted as semantic models, an Explore's `fields:` lists are not applied, so its logical datasets carry every non-hidden field of the joined views. A dimension group is one time-dimension field, not one field per timeframe.
 
 ### Troubleshooting
 

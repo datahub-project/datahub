@@ -13,6 +13,9 @@ from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.git import GitInfo
 from datahub.configuration.source_common import EnvConfigMixin
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
+from datahub.ingestion.source.common.semantic_model_gate import (
+    SemanticModelEmissionReport,
+)
 from datahub.ingestion.source.looker.looker_config import (
     LookerCommonConfig,
     LookerConnectionDefinition,
@@ -46,7 +49,7 @@ DERIVED_VIEW_PATTERN: str = r"\$\{([^}]*)\}"
 
 
 @dataclass
-class LookMLSourceReport(StaleEntityRemovalSourceReport):
+class LookMLSourceReport(StaleEntityRemovalSourceReport, SemanticModelEmissionReport):
     git_clone_latency: Optional[timedelta] = None
     looker_query_api_latency_seconds: TopKDict[str, float] = dataclass_field(
         default_factory=float_top_k_dict
@@ -271,22 +274,31 @@ class LookMLSourceConfig(
         "Maximum allowed value is 100 to prevent resource exhaustion.",
     )
 
-    emit_semantic_model_entities: bool = Field(
-        default=False,
+    emit_semantic_model_entities: Optional[bool] = Field(
+        default=None,
         description=(
-            "If true, also emit each Explore as a first-class `semanticModel` entity: one "
-            "logical dataset (subtype `Semantic Model Dataset`) per view the Explore joins, "
-            "carrying its non-hidden dimensions and measures, with the Explore's joins as "
-            "relationships. View datasets are still emitted and stay the upstream of each "
-            "logical dataset. Requires a DataHub server that registers semanticModel/metric "
-            "(Cloud >= 2.1.0, or OSS with `METRICS_ENABLED=true`)."
+            "Tri-state control for also emitting each Explore as a first-class "
+            "`semanticModel` entity: one logical dataset (subtype `Semantic Model "
+            "Dataset`) per view the Explore joins, carrying its non-hidden dimensions "
+            "and measures, with the Explore's joins as relationships. Purely additive: "
+            "view datasets are still emitted and stay the upstream of each logical "
+            "dataset. "
+            "`None` (default): follow the server - enabled on DataHub Cloud new enough "
+            "to register these entity types (2.1.0 or later), unless the Metrics "
+            "feature is explicitly disabled; off on OSS/self-hosted, older Cloud, and "
+            "connectionless runs (e.g. a file sink). It also stays off if the server "
+            "version cannot be parsed or the Metrics probe cannot be read. "
+            "`true`: request emission - refused with a reported reason where the "
+            "server cannot accept these entities. On OSS the server needs "
+            "`METRICS_ENABLED=true`. "
+            "`false`: never emit them."
         ),
     )
     metric_tag: Optional[str] = Field(
         default=None,
         description=(
             "Which measures also become `metric` entities when "
-            "`emit_semantic_model_entities` is true. Unset (default): none. A tag name: "
+            "`emit_semantic_model_entities` resolves to true. Unset (default): none. A tag name: "
             "non-hidden measures whose LookML `tags` include it. `*`: every non-hidden "
             "measure. A measure exposed by several Explores becomes one metric per Explore."
         ),
@@ -374,9 +386,10 @@ class LookMLSourceConfig(
 
     @model_validator(mode="after")
     def check_metric_tag_requires_semantic_models(self) -> "LookMLSourceConfig":
-        if self.metric_tag is not None and not self.emit_semantic_model_entities:
+        # Only an explicit false: unset may still resolve to on against the server.
+        if self.metric_tag is not None and self.emit_semantic_model_entities is False:
             raise ValueError(
-                "metric_tag only applies when emit_semantic_model_entities is true."
+                "metric_tag has no effect when emit_semantic_model_entities is false."
             )
         return self
 

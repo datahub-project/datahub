@@ -26,6 +26,9 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import SourceCapability
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.common.semantic_model_gate import (
+    resolve_and_report_emission,
+)
 from datahub.ingestion.source.common.subtypes import (
     BIContainerSubTypes,
     DatasetSubTypes,
@@ -1052,7 +1055,7 @@ class LookMLSource(StatefulIngestionSourceBase):
 
         sm_mapper: Optional[LookMLSemanticModelMapper] = (
             LookMLSemanticModelMapper(config=self.source_config, report=self.reporter)
-            if self.source_config.emit_semantic_model_entities
+            if self._emit_semantic_model_entities()
             else None
         )
         # Views keyed by the file declaring them, kept across models: a view file
@@ -1373,6 +1376,18 @@ class LookMLSource(StatefulIngestionSourceBase):
         ):
             # Emit tag definitions for measures and dimensions if we produced any metadata:
             yield from LookerUtil.gen_tag_workunits()
+
+    def _emit_semantic_model_entities(self) -> bool:
+        # The shared gate owns all three states: None follows the server, True is
+        # refused with a reported reason where the server cannot accept the
+        # entities, False never emits them.
+        return resolve_and_report_emission(
+            self.ctx.graph,
+            self.source_config.emit_semantic_model_entities,
+            self.reporter,
+            setting_name="emit_semantic_model_entities",
+            fallback_description="Explores were not emitted as semantic models",
+        ).enabled
 
     def _emit_semantic_models(
         self,
