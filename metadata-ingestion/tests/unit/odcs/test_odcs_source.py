@@ -858,6 +858,29 @@ def test_physical_binding_needs_id_keyed_urns_and_physical_writes(
         _make_source(tmp_path, **overrides)
 
 
+def test_physically_bound_one_server_contract_sets_no_domain(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "status: active", "status: active\ndomain: sales"
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+        emit_domain_association=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert not _aspects_of(workunits, DomainsClass)
+    assert any(
+        i.title == "ODCS domain not set for a physically bound contract"
+        for i in src.report.infos
+    )
+
+
 def test_two_contracts_bound_to_one_table_are_reported(tmp_path: pathlib.Path) -> None:
     _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
     _write(

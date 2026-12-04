@@ -19,8 +19,9 @@ all attached to the **logical** dataset. When a `schema[]` entry resolves to a p
 dataset (derived from the contract's typed `servers[]`), the source also links the
 physical dataset to the logical one with `logicalParent` (the `PhysicalInstanceOf`
 relationship). Propagation of the contract's expectations onto physical instances is
-handled by DataHub through that relationship — the source itself never writes assertions
-against physical datasets.
+handled by DataHub through that relationship. With `bind_to_physical_dataset`, the
+assertions and contract go on the bound physical table instead, and a one-server contract
+gets no logical dataset.
 
 These ODCS datasets live on a data platform explicitly marked as logical.
 
