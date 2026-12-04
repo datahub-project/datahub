@@ -631,6 +631,11 @@ def test_dev_env_rejects_missing_extension_dir(monkeypatch):
         datahub_dev._dev_env()
 
 
+def test_dev_env_accepts_extension_root_without_docker_folder(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATAHUB_ENV_EXTENSION_DIR", str(tmp_path))
+    assert datahub_dev._dev_env()["DATAHUB_ENV_MODE"]
+
+
 def test_env_list_shows_layers_for_docker_instance_only(capsys):
     _register_docker_instance({"job": "smoke-test"})
     assert datahub_dev.cmd_env_list(argparse.Namespace()) == 0
