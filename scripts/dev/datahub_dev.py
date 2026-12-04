@@ -1114,11 +1114,12 @@ def _dev_env() -> Dict[str, str]:
     # relative paths from docker/profiles/.
     mode, job_dir = _docker_env_layers(_get_instance())
     # Compose lists these folders as `required: false`, so a typo would be skipped silently.
+    # Only the root is checked: compose treats an extension's docker/ subfolder as optional.
     extension_dir = _extension_docker_dir()
-    if extension_dir is not None and not extension_dir.is_dir():
+    if extension_dir is not None and not extension_dir.parent.is_dir():
         raise RuntimeError(
             f"DATAHUB_ENV_EXTENSION_DIR={os.environ['DATAHUB_ENV_EXTENSION_DIR']}: "
-            f"{extension_dir} does not exist. Fix or unset it."
+            f"{extension_dir.parent} does not exist. Fix or unset it."
         )
     if job_dir is not None and not job_dir.is_dir():
         raise RuntimeError(f"Job env folder {job_dir} does not exist.")
