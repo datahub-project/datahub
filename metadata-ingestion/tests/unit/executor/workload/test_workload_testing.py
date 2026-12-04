@@ -6,7 +6,6 @@ import anyio.from_thread
 import pytest
 from typing_extensions import Self
 
-from datahub.executor.workload import testing
 from datahub.executor.workload.contract import (
     ErrorLayer,
     RetryClass,
@@ -21,7 +20,8 @@ from datahub.executor.workload.contract import (
     WorkloadResources,
     WorkloadResult,
 )
-from datahub.executor.workload.testing import (
+from datahub.testing import workload_conformance
+from datahub.testing.workload_conformance import (
     WorkloadConformance,
     make_context,
     run_in_async_host,
@@ -174,7 +174,7 @@ def test_optional_cases_are_skipped_without_their_request(case: str) -> None:
 def test_a_wrong_workload_fails_the_case_and_is_closed(
     method: str, task: str, case: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(testing, "_TIMEOUT_SECONDS", 2.0)
+    monkeypatch.setattr(workload_conformance, "_TIMEOUT_SECONDS", 2.0)
     suite = _MinimalConformance()
     setattr(suite, method, lambda: WorkloadRequest(task=task, exec_id=f"exec-{task}"))
 
@@ -224,7 +224,7 @@ class _OkRequestHangs(WorkloadConformance):
 def test_a_run_that_does_not_return_fails_the_case_and_its_workload_closes_later(
     case: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(testing, "_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(workload_conformance, "_TIMEOUT_SECONDS", 0.1)
     suite = _OkRequestHangs()
     try:
         with pytest.raises(AssertionError):

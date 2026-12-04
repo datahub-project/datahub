@@ -344,7 +344,7 @@ class WorkloadContext:
     """What a run can read and check while it runs: its identity and cancellation.
 
     Not constructed directly: a runner builds it, with a `ContextControl` to cancel
-    it; tests use `datahub.executor.workload.testing.make_context`. Every method can be
+    it; tests use `datahub.testing.workload_conformance.make_context`. Every method can be
     called from any thread. Cancellation is cooperative: a run that wants to stop early
     checks `is_cancelled` or calls `raise_if_cancelled` at points where stopping is
     safe.
