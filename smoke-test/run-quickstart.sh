@@ -53,8 +53,8 @@ export USAGE_AGGREGATION_FLUSH_INTERVAL_SECONDS="${USAGE_AGGREGATION_FLUSH_INTER
 
 # The two settings left inline cannot move to the job layer without changing which services get
 # them: the shell value reaches only the services that name the key. DATAHUB_TELEMETRY_ENABLED is
-# named by some system-update and MAE services only, KAFKA_LISTENER_CONCURRENCY by the MAE/MCE
-# consumers except four postgres ones.
+# named by every GMS and consumer service but by the debug system-update services only,
+# KAFKA_LISTENER_CONCURRENCY by the MAE/MCE consumers except four postgres ones.
 quickstart_compose() {
   DATAHUB_TELEMETRY_ENABLED=false \
   DOCKER_COMPOSE_BASE="file://$( dirname "$DIR" )" \
