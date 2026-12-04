@@ -1,5 +1,6 @@
 import datetime
 import logging
+from pathlib import Path
 from typing import (
     Any,
     Callable,
@@ -1432,3 +1433,23 @@ def test_recover_lost_connection_leaves_healthy_connection_alone(
 
     assert {CHILD_URN, PARENT_URN, VIEW_URN} <= set(aspects)
     assert not _lost_connection_contexts(source)
+
+
+class _FileSQLiteConfig(SQLCommonConfig):
+    # File-backed SQLite uses QueuePool, so a returned connection stays open in the pool.
+    path: str
+
+    def get_sql_alchemy_url(self):
+        return f"sqlite:///{self.path}"
+
+
+def test_get_inspectors_closes_pooled_connections(tmp_path: Path) -> None:
+    config = _FileSQLiteConfig.model_validate({"path": str(tmp_path / "test.db")})
+    source = _TestSQLAlchemySource(config, PipelineContext(run_id="test"), "TEST")
+
+    engines = [inspector.engine for inspector in source.get_inspectors()]
+
+    assert len(engines) == 1
+    pool = engines[0].pool
+    assert isinstance(pool, QueuePool)
+    assert pool.checkedin() == 0
