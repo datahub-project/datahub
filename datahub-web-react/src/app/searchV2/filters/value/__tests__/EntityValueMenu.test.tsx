@@ -47,7 +47,6 @@ describe('EntityValueMenu', () => {
                         values={[]}
                         defaultOptions={options}
                         onChangeValues={vi.fn()}
-                        onApply={vi.fn()}
                     />
                 </TestPageContainer>
             </MockedProvider>,

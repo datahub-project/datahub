@@ -6,6 +6,8 @@ import { FilterOptionType } from '@app/searchV2/filters/types';
 import { getFilterIconAndLabel } from '@app/searchV2/filters/utils';
 import { EntityRegistry } from '@src/entityRegistryContext';
 
+import { Entity } from '@types';
+
 interface DisplayedFilterOption {
     key: string;
     label: React.ReactNode;

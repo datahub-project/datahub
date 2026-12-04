@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import styled from 'styled-components';
 
 import { generateColor } from '@app/entityV2/shared/components/styled/StyledTag';
+import { SingleEntityIcon } from '@app/searchV2/autoCompleteV2/components/icon/SingleEntityIcon';
 import ParentEntities from '@app/searchV2/filters/ParentEntities';
 import {
     DisambiguatingParent,
@@ -25,7 +26,6 @@ import {
     TYPE_NAMES_FILTER_NAME,
 } from '@app/searchV2/utils/constants';
 import { formatNumber } from '@app/sharedV2/formatNumber';
-import { SingleEntityIcon } from '@app/searchV2/autoCompleteV2/components/icon/SingleEntityIcon';
 import { EntitySelectOption } from '@app/sharedV2/select/EntitySelectOption';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 import { useEntityRegistry } from '@app/useEntityRegistry';
@@ -164,6 +164,12 @@ export default function FilterOption({
         }
     }
 
+    const defaultLabel = filterOption.entity ? (
+        <EntitySelectOption entity={filterOption.entity} />
+    ) : (
+        <Label style={{ maxWidth: 150 }}>{isSubTypeFilter ? capitalizeFirstLetterOnly(label as string) : label}</Label>
+    );
+
     return (
         <>
             <FilterOptionWrapper addPadding={addPadding} onClick={updateFilterValues}>
@@ -188,7 +194,9 @@ export default function FilterOption({
                                             return (
                                                 <Tooltip
                                                     key={segment.key}
-                                                    title={segment.hidden ?? getFullContainerPath(entity, getEntityLabel)}
+                                                    title={
+                                                        segment.hidden ?? getFullContainerPath(entity, getEntityLabel)
+                                                    }
                                                 >
                                                     {segment.hidden ? (
                                                         <ElidedSegment data-testid="filter-option-container-path-elided">
@@ -202,12 +210,8 @@ export default function FilterOption({
                                         })}
                                     </ContainerPath>
                                 </ContainerOption>
-                            ) : filterOption.entity ? (
-                                <EntitySelectOption entity={filterOption.entity} />
                             ) : (
-                                <Label style={{ maxWidth: 150 }}>
-                                    {isSubTypeFilter ? capitalizeFirstLetterOnly(label as string) : label}
-                                </Label>
+                                defaultLabel
                             )}
                             {nestedOptions && nestedOptions.length > 0 && (
                                 <ArrowButton
