@@ -107,6 +107,7 @@ import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.index.query.functionscore.ScoreFunctionBuilders;
 import org.opensearch.index.reindex.BulkByScrollTask;
 import org.opensearch.index.reindex.ReindexRequest;
+import org.opensearch.script.Script;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.sort.SortBuilders;
@@ -3001,6 +3002,7 @@ public class ESIndexBuilder {
             .setSlices(slices)
             .setSourceBatchSize(lBatchSize)
             .setRequestsPerSecond(requestsPerSecond);
+    applyRetiredEmbeddingRemoval(opContext, reindexRequest, sourceIndices, destinationIndex);
 
     RequestOptions requestOptions =
         ESUtils.buildReindexTaskRequestOptions(
@@ -3195,6 +3197,121 @@ public class ESIndexBuilder {
     return new TaskStatusResult(results, failedTaskIds);
   }
 
+  /**
+   * Drops stored embedding data that the destination must not keep. A V2 base entity index never
+   * holds the semantic-only fields: the semantic sidecar does, and a base index that maps them
+   * dynamically rejects multi-chunk vectors on Elasticsearch 8. So a reindex from a V2 base index
+   * removes them from every copied document.
+   *
+   * <p>For a V3 reindex it drops the embedding profiles of removed models. The destination is built
+   * from the target mappings, so a profile the source maps and the destination does not is retired.
+   * A reindex that does not run leaves those vectors in the live index until one does. Semantic
+   * search off leaves {@code embeddings} out of the target, which is not a removed model: those
+   * stored profiles stay in the copy.
+   */
+  private void applyRetiredEmbeddingRemoval(
+      @Nonnull OperationContext opContext,
+      @Nonnull ReindexRequest reindexRequest,
+      @Nonnull String[] sourceIndices,
+      @Nonnull String destinationIndex)
+      throws IOException {
+    if (applyV2BaseSemanticFieldRemoval(opContext, reindexRequest, sourceIndices)) {
+      return;
+    }
+    IndexConvention indexConvention = opContext.getSearchContext().getIndexConvention();
+    List<String> v3Sources = new ArrayList<>();
+    for (String sourceIndex : sourceIndices) {
+      // Backing indices (datasetindex_v3_<timestamp>) are what an in-place reindex copies. The
+      // alias check alone misses them.
+      if (indexConvention.isV3EntityIndexOrBackingType(sourceIndex)) {
+        v3Sources.add(sourceIndex);
+      }
+    }
+    if (v3Sources.isEmpty()) {
+      return;
+    }
+    Map<String, Object> destinationMappings = indexMappings(opContext, destinationIndex);
+    // An empty read is not a mapping that defines no profiles. Treating it as one would drop
+    // every profile from the copy.
+    if (!(destinationMappings.get(PROPERTIES) instanceof Map)) {
+      log.warn(
+          "Reindex to {} skips retired embedding removal because the destination mappings could"
+              + " not be read",
+          destinationIndex);
+      return;
+    }
+    // Semantic search off omits embeddings from the target. That is not a list of removed models,
+    // so the stored profiles stay. While it is on, a target with no embeddings object means every
+    // model was removed, and those profiles are retired below.
+    if (!RetiredEmbeddingProfiles.declaresEmbeddings(destinationMappings)
+        && !semanticSearchEnabled()) {
+      return;
+    }
+    Set<String> retired = new TreeSet<>();
+    for (String sourceIndex : v3Sources) {
+      retired.addAll(
+          RetiredEmbeddingProfiles.retiredKeys(
+              indexMappings(opContext, sourceIndex), destinationMappings));
+    }
+    Script removal = RetiredEmbeddingProfiles.removalScript(retired);
+    if (removal != null) {
+      log.info(
+          "Reindex {} -> {} drops retired embedding profiles {}",
+          v3Sources,
+          destinationIndex,
+          retired);
+      reindexRequest.setScript(removal);
+    }
+  }
+
+  /**
+   * Returns true when the sources are V2 base entity indices, which the V3 profile logic must not
+   * touch. The script is attached only when a source declares one of the semantic-only fields, so a
+   * reindex of an index without them copies documents unchanged. Semantic sidecar names never match
+   * {@link EntityIndexVersion#V2}.
+   */
+  private boolean applyV2BaseSemanticFieldRemoval(
+      @Nonnull OperationContext opContext,
+      @Nonnull ReindexRequest reindexRequest,
+      @Nonnull String[] sourceIndices)
+      throws IOException {
+    List<String> v2Sources = new ArrayList<>();
+    for (String sourceIndex : sourceIndices) {
+      if (EntityIndexVersion.V2.matches(sourceIndex)) {
+        v2Sources.add(sourceIndex);
+      }
+    }
+    if (v2Sources.isEmpty()) {
+      return false;
+    }
+    Set<String> declared = new TreeSet<>();
+    for (String sourceIndex : v2Sources) {
+      declared.addAll(
+          RetiredEmbeddingProfiles.declaredV2BaseExcludedFields(
+              indexMappings(opContext, sourceIndex)));
+    }
+    if (!declared.isEmpty()) {
+      log.info(
+          "Reindex {} drops semantic-only fields {} that the V2 base index must not hold",
+          v2Sources,
+          declared);
+      reindexRequest.setScript(RetiredEmbeddingProfiles.v2BaseFieldRemovalScript());
+    }
+    return true;
+  }
+
+  private Map<String, Object> indexMappings(
+      @Nonnull OperationContext opContext, @Nonnull String indexName) throws IOException {
+    return searchClient
+        .getIndexMapping(opContext, new GetMappingsRequest().indices(indexName), requestOptionsLong)
+        .mappings()
+        .values()
+        .stream()
+        .findFirst()
+        .map(MappingMetadata::getSourceAsMap)
+        .orElse(Map.of());
+  }
+
   private Map<String, Object> submitReindex(
       @Nonnull OperationContext opContext,
       String[] sourceIndices,
@@ -3226,6 +3343,7 @@ public class ESIndexBuilder {
     if (sourceFilterQuery != null) {
       reindexRequest.setSourceQuery(sourceFilterQuery);
     }
+    applyRetiredEmbeddingRemoval(opContext, reindexRequest, sourceIndices, destinationIndex);
     RequestOptions requestOptions =
         requestOptionsLong.toBuilder()
             .addHeader(

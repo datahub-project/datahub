@@ -1568,6 +1568,43 @@ public class SearchDocumentTransformerTest {
     assertTrue(doc.get("hasGlossaryTerms").asBoolean());
   }
 
+  @Test
+  public void testV2BaseIndexDocumentDropsSemanticOnlyFieldsAndKeepsTheRest() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+    doc.put("name", "one");
+    doc.putObject("embeddings").putObject("model_a");
+    doc.putNull("skipReason");
+    doc.putNull("skippedAt");
+
+    ObjectNode base = SearchDocumentTransformer.toV2BaseIndexDocument(doc).orElseThrow();
+
+    assertEquals(base.get("name").asText(), "one");
+    assertFalse(base.has("embeddings"));
+    assertFalse(base.has("skipReason"));
+    assertFalse(base.has("skippedAt"));
+    // The input is the sidecar's document and must stay whole.
+    assertTrue(doc.has("embeddings"));
+  }
+
+  @Test
+  public void testV2BaseIndexDocumentIsEmptyWhenOnlyTheUrnWouldRemain() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+    doc.putObject("embeddings").putObject("model_a");
+    doc.putNull("skipReason");
+
+    assertTrue(SearchDocumentTransformer.toV2BaseIndexDocument(doc).isEmpty());
+  }
+
+  @Test
+  public void testV2BaseIndexDocumentKeepsAUrnOnlyDocumentThatHadNoSemanticFields() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+
+    assertEquals(SearchDocumentTransformer.toV2BaseIndexDocument(doc).orElseThrow(), doc);
+  }
+
   private static SearchableFieldSpec searchableField(AspectSpec aspect, String fieldName) {
     return aspect.getSearchableFieldSpecs().stream()
         .filter(spec -> fieldName.equals(spec.getSearchableAnnotation().getFieldName()))
