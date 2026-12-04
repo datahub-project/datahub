@@ -804,4 +804,3 @@ def test_boolean_filter_combined_with_and():
     assert "_entityType" in fields
     assert "deprecated" in fields
     assert "hasActiveIncidents" in fields
-
