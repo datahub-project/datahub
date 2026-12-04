@@ -1,10 +1,12 @@
 import warnings
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 import time_machine
 from pydantic import ValidationError
 
+from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.sql.sql_config import SQLCommonConfig
 from datahub.ingestion.source.unity.config import (
     LineageDataSource,
@@ -199,9 +201,13 @@ def test_data_quality_auto_disabled_without_warehouse():
     )
     assert config.data_quality.enabled is False
     assert config.warehouse_id is None
-    # The forced-disable flag drives the structured report warning so the skip is
-    # surfaced in UI / --report-to runs, not just the logs.
-    assert config._forced_disable_data_quality_extraction is True
+    # The skip is surfaced in the structured report, not just the logs.
+    with patch("datahub.ingestion.source.unity.source.create_workspace_client"):
+        source = UnityCatalogSource(ctx=PipelineContext(run_id="test"), config=config)
+    assert any(
+        "Data Quality" in str(w.message) and "configuration-conflicts" in str(w.context)
+        for w in source.report.warnings
+    )
 
 
 def test_warehouse_id_not_required_when_tags_disabled():

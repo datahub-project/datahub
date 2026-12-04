@@ -2214,24 +2214,32 @@ class TestQueryFilterWithStatementTypesSerialisation:
 
 
 class TestUnityCatalogDataQualityProxy:
-    """run_sql_query raises (rather than returning []) on failure so the data-quality
-    extractor can tell a query error apart from a scan window with no rows."""
+    """stream_sql_query_or_raise raises (rather than yielding nothing) on failure so
+    the data-quality extractor can tell a query error apart from an empty window."""
 
-    def test_run_sql_query_returns_rows(self, mock_proxy):
+    def test_streams_rows_with_bound_parameters(self, mock_proxy):
         with patch("datahub.ingestion.source.unity.proxy.connect") as mock_connect:
-            cursor = MagicMock()
-            cursor.fetchall.return_value = ["row-a", "row-b"]
-            connection = MagicMock()
-            connection.cursor.return_value.__enter__.return_value = cursor
-            mock_connect.return_value.__enter__.return_value = connection
+            cursor = mock_connect.return_value.cursor.return_value
+            cursor.fetchmany.side_effect = [["row-a", "row-b"], []]
 
-            assert mock_proxy.run_sql_query("SELECT 1") == ["row-a", "row-b"]
-            cursor.execute.assert_called_once_with("SELECT 1")
+            rows = list(mock_proxy.stream_sql_query_or_raise("SELECT ?", ("x",)))
 
-    def test_run_sql_query_raises_on_failure(self, mock_proxy):
-        with patch(
-            "datahub.ingestion.source.unity.proxy.connect",
-            side_effect=RuntimeError("db down"),
-        ):
+            assert rows == ["row-a", "row-b"]
+            cursor.execute.assert_called_once_with("SELECT ?", ["x"])
+            assert mock_proxy.report.num_usage_query_fetch_failures == 0
+
+    @pytest.mark.parametrize("failing_step", ["connect", "execute", "fetch"])
+    def test_raises_on_failure(self, mock_proxy, failing_step):
+        with patch("datahub.ingestion.source.unity.proxy.connect") as mock_connect:
+            cursor = mock_connect.return_value.cursor.return_value
+            error = RuntimeError("db down")
+            if failing_step == "connect":
+                mock_connect.side_effect = error
+            elif failing_step == "execute":
+                cursor.execute.side_effect = error
+            else:
+                cursor.fetchmany.side_effect = error
+
             with pytest.raises(RuntimeError):
-                mock_proxy.run_sql_query("SELECT 1")
+                list(mock_proxy.stream_sql_query_or_raise("SELECT 1"))
+            assert mock_proxy.report.num_usage_query_fetch_failures == 0

@@ -2,7 +2,7 @@ import contextlib
 import json
 import uuid
 from collections import namedtuple
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, ContextManager, Dict, Iterable, List, Optional, Set
 from unittest import mock
@@ -761,7 +761,11 @@ def test_data_quality_ingestion(pytestconfig, tmp_path, requests_mock):
         patch(
             "datahub.ingestion.source.unity.connection.WorkspaceClient"
         ) as mock_client,
-        patch.object(UnityCatalogApiProxy, "run_sql_query", return_value=results_rows),
+        patch.object(
+            UnityCatalogApiProxy,
+            "stream_sql_query_or_raise",
+            return_value=iter(results_rows),
+        ) as mock_query,
     ):
         workspace_client: mock.MagicMock = mock.MagicMock()
         mock_client.return_value = workspace_client
@@ -801,6 +805,15 @@ def test_data_quality_ingestion(pytestconfig, tmp_path, requests_mock):
         pipeline = Pipeline.create(config_dict)
         pipeline.run()
         pipeline.raise_from_status()
+
+    # The window is anchored to the run's end_time (FROZEN_TIME), not start_time or
+    # the wall clock, and table ids are matched in Python rather than in the SQL.
+    query, params = mock_query.call_args.args
+    assert "system.data_quality_monitoring.table_results" in query
+    assert "event_time >= ? AND event_time <= ?" in query
+    assert "cff27aa1-1c6a-4d78-b713-562c660c2896" not in query
+    frozen = datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc)
+    assert list(params) == [frozen - timedelta(days=1), frozen]
 
     mce_helpers.check_golden_file(
         pytestconfig,
