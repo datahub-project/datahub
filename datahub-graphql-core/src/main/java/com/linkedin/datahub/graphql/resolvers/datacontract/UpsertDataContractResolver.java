@@ -4,6 +4,7 @@ import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.*;
 import static com.linkedin.datahub.graphql.resolvers.mutate.MutationUtils.*;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -101,14 +102,18 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
             final ImmutableList.Builder<MetadataChangeProposal> proposals =
                 ImmutableList.<MetadataChangeProposal>builder()
                     .add(propertiesProposal, statusProposal);
-            if (existingContract == null) {
-              // A given id can name a soft-deleted contract; creating it brings it back.
-              proposals.add(
-                  buildMetadataChangeProposalWithUrn(
-                      urn, Constants.STATUS_ASPECT_NAME, new Status().setRemoved(false)));
-            }
-
             try {
+              if (existingContract == null) {
+                // A given id can name a soft-deleted contract; creating it brings it back,
+                // keeping the rest of its status.
+                final Status removed = softDeletedStatus(context, urn);
+                if (removed != null) {
+                  proposals.add(
+                      buildMetadataChangeProposalWithUrn(
+                          urn, Constants.STATUS_ASPECT_NAME, removed.setRemoved(false)));
+                }
+              }
+
               _entityClient.batchIngestProposals(
                   context.getOperationContext(), proposals.build(), false);
 
@@ -197,6 +202,26 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
             DataHubGraphQLErrorCode.SERVER_ERROR);
       }
     }
+  }
+
+  @Nullable
+  private Status softDeletedStatus(@Nonnull QueryContext context, @Nonnull Urn contractUrn)
+      throws Exception {
+    final EntityResponse response =
+        _entityClient.getV2(
+            context.getOperationContext(),
+            Constants.DATA_CONTRACT_ENTITY_NAME,
+            contractUrn,
+            ImmutableSet.of(Constants.STATUS_ASPECT_NAME));
+    if (response == null) {
+      return null;
+    }
+    final EnvelopedAspect aspect = response.getAspects().get(Constants.STATUS_ASPECT_NAME);
+    if (aspect == null) {
+      return null;
+    }
+    final Status status = new Status(aspect.getValue().data());
+    return status.isRemoved() ? status : null;
   }
 
   @Nullable

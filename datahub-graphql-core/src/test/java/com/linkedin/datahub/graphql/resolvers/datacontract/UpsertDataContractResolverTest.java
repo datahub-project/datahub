@@ -157,16 +157,6 @@ public class UpsertDataContractResolverTest {
     statusProposal.setAspect(GenericRecordUtils.serializeAspect(status));
     statusProposal.setChangeType(ChangeType.UPSERT);
 
-    final MetadataChangeProposal restoreProposal = new MetadataChangeProposal();
-    restoreProposal.setEntityUrn(dataContractUrn);
-    restoreProposal.setEntityType(Constants.DATA_CONTRACT_ENTITY_NAME);
-    restoreProposal.setSystemMetadata(
-        createDefaultSystemMetadata()
-            .setProperties(new StringMap(ImmutableMap.of("appSource", "ui"))));
-    restoreProposal.setAspectName(Constants.STATUS_ASPECT_NAME);
-    restoreProposal.setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
-    restoreProposal.setChangeType(ChangeType.UPSERT);
-
     Mockito.verify(mockClient, Mockito.times(1))
         .batchIngestProposals(
             any(OperationContext.class), proposalCaptor.capture(), Mockito.eq(false));
@@ -181,7 +171,7 @@ public class UpsertDataContractResolverTest {
         proposalCaptor.getValue().stream()
             .map(m -> m.getSystemMetadata().setLastObserved(0))
             .collect(Collectors.toList()),
-        List.of(propertiesProposal, statusProposal, restoreProposal).stream()
+        List.of(propertiesProposal, statusProposal).stream()
             .map(m -> m.getSystemMetadata().setLastObserved(0))
             .collect(Collectors.toList()));
 
@@ -365,6 +355,58 @@ public class UpsertDataContractResolverTest {
             "application/json",
             DataContractStatus.class);
     Assert.assertEquals(written.getState(), com.linkedin.datacontract.DataContractState.DEPRECATED);
+  }
+
+  @Test
+  public void testCreateWithTheIdOfADeletedContractRestoresItKeepingItsStatus() throws Exception {
+    final Urn lifecycleStage = UrnUtils.getUrn("urn:li:lifecycleStageType:archived");
+    final EntityClient mockClient = Mockito.mock(EntityClient.class);
+    final GraphClient mockGraphClient = Mockito.mock(GraphClient.class);
+    initMockGraphClient(mockGraphClient, null);
+    initMockEntityClient(
+        mockClient, null, new DataContractProperties().setEntity(TEST_DATASET_URN));
+    Mockito.when(
+            mockClient.getV2(
+                any(OperationContext.class),
+                Mockito.eq(Constants.DATA_CONTRACT_ENTITY_NAME),
+                Mockito.eq(TEST_CONTRACT_URN),
+                Mockito.eq(ImmutableSet.of(Constants.STATUS_ASPECT_NAME))))
+        .thenReturn(
+            new EntityResponse()
+                .setUrn(TEST_CONTRACT_URN)
+                .setAspects(
+                    new EnvelopedAspectMap(
+                        ImmutableMap.of(
+                            Constants.STATUS_ASPECT_NAME,
+                            new EnvelopedAspect()
+                                .setValue(
+                                    new Aspect(
+                                        new Status()
+                                            .setRemoved(true)
+                                            .setLifecycleStage(lifecycleStage)
+                                            .data()))))));
+    final DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    final QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_CREATE_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    new UpsertDataContractResolver(mockClient, mockGraphClient).get(mockEnv).get();
+
+    Mockito.verify(mockClient)
+        .batchIngestProposals(
+            any(OperationContext.class), proposalCaptor.capture(), Mockito.eq(false));
+    final Status restored =
+        GenericRecordUtils.deserializeAspect(
+            proposalCaptor.getValue().stream()
+                .filter(proposal -> Constants.STATUS_ASPECT_NAME.equals(proposal.getAspectName()))
+                .findFirst()
+                .orElseThrow()
+                .getAspect()
+                .getValue(),
+            "application/json",
+            Status.class);
+    Assert.assertFalse(restored.isRemoved());
+    Assert.assertEquals(restored.getLifecycleStage(), lifecycleStage);
   }
 
   private static EntityRelationship contractEdge(final Urn contractUrn) {
