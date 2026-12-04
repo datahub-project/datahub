@@ -1,5 +1,6 @@
 package com.linkedin.metadata.graph;
 
+import static com.linkedin.metadata.Constants.METRIC_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.search.utils.QueryUtils.EMPTY_FILTER;
 
@@ -78,10 +79,11 @@ public class GraphFilters {
   }
 
   /**
-   * Column-level lineage (schemaField DownstreamOf schemaField). {@code fineGrainedLineages} has no
-   * {@code isLineage} annotation, so these edges are missing from the registry's lineage specs and
-   * are added here. Chart/dashboard {@code consumesField} edges are not: the scroll endpoint would
-   * orient them backwards.
+   * Column-level lineage (schemaField DownstreamOf schemaField, and schemaField ConsumesMetric
+   * metric from {@code upstreamMetrics.fieldMetrics}). Neither has an {@code isLineage} annotation,
+   * so these edges are missing from the registry's lineage specs and are added here. Both point
+   * from the downstream field, like table-level lineage. Chart/dashboard {@code consumesField}
+   * edges are not: the scroll endpoint would orient them backwards.
    */
   private static Set<Pair<String, LineageRegistry.EdgeInfo>> schemaFieldLineageTriplets(
       @Nonnull LineageRegistry lineageRegistry) {
@@ -93,8 +95,11 @@ public class GraphFilters {
                     .stream())
         .filter(
             edge ->
-                "DownstreamOf".equals(edge.getType())
-                    && SCHEMA_FIELD_ENTITY_NAME.equals(edge.getOpposingEntityType()))
+                ("DownstreamOf".equals(edge.getType())
+                        && SCHEMA_FIELD_ENTITY_NAME.equals(edge.getOpposingEntityType()))
+                    || ("ConsumesMetric".equals(edge.getType())
+                        && edge.getDirection() == RelationshipDirection.OUTGOING
+                        && METRIC_ENTITY_NAME.equals(edge.getOpposingEntityType())))
         .map(edge -> Pair.of(SCHEMA_FIELD_ENTITY_NAME.toLowerCase(), edge))
         .collect(Collectors.toSet());
   }

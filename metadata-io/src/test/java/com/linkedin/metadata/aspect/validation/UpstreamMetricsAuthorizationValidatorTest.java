@@ -11,6 +11,8 @@ import com.datahub.authorization.AuthorizationSession;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.Edge;
 import com.linkedin.common.EdgeArray;
+import com.linkedin.common.FieldUpstreamMetrics;
+import com.linkedin.common.FieldUpstreamMetricsArray;
 import com.linkedin.common.UpstreamMetrics;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -153,6 +155,28 @@ public class UpstreamMetricsAuthorizationValidatorTest {
                 AuthUtil.isAuthorizedUrns(
                     eq(mockAuthSession), eq(LINEAGE), eq(UPDATE), any(Collection.class)))
         .thenReturn(allowed);
+  }
+
+  @Test
+  public void testDenyFieldMetricWithoutPrivilegeWhenMetricsListIsMissing() {
+    stubLineageAuthForUrn(CHART_URN, true);
+    stubLineageAuthForUrn(METRIC_URN, false);
+    UpstreamMetrics fieldOnly =
+        new UpstreamMetrics()
+            .setFieldMetrics(
+                new FieldUpstreamMetricsArray(
+                    new FieldUpstreamMetrics()
+                        .setField(UrnUtils.getUrn("urn:li:schemaField:(" + CHART_URN + ",revenue)"))
+                        .setMetrics(new EdgeArray(new Edge().setDestinationUrn(METRIC_URN)))));
+
+    Stream<AspectValidationException> result =
+        validator.validateProposedAspectsWithAuth(
+            OperationFingerprint.EMPTY,
+            Collections.singletonList(buildItem(fieldOnly)),
+            retrieverContext,
+            mockAuthSession);
+
+    Assert.assertTrue(result.findAny().isPresent());
   }
 
   private void stubLineageAuthForUrn(Urn urn, boolean allowed) {

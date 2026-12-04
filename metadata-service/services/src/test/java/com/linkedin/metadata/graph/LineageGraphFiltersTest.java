@@ -65,6 +65,24 @@ public class LineageGraphFiltersTest {
   }
 
   @Test
+  public void testForEntityType_SchemaFieldUpstreamReachesMetrics() {
+    LineageRegistry lineageRegistry = opContext.getLineageRegistry();
+
+    LineageGraphFilters filters =
+        LineageGraphFilters.forEntityType(
+            lineageRegistry, "schemaField", LineageDirection.UPSTREAM);
+
+    assertTrue(filters.getAllowedEntityTypes().contains("metric"));
+    assertFalse(filters.getAllowedEntityTypes().contains("dataset"));
+    assertTrue(
+        filters
+            .getEdgeInfo(lineageRegistry, "schemaField")
+            .contains(
+                new LineageRegistry.EdgeInfo(
+                    "ConsumesMetric", RelationshipDirection.OUTGOING, "metric")));
+  }
+
+  @Test
   public void testForEntityType_SchemaFieldKeepsConsumerEdges() {
     LineageRegistry lineageRegistry = opContext.getLineageRegistry();
 

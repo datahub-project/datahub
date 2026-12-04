@@ -16,6 +16,8 @@ import com.linkedin.common.DataJobUrnArray;
 import com.linkedin.common.DatasetUrnArray;
 import com.linkedin.common.Edge;
 import com.linkedin.common.EdgeArray;
+import com.linkedin.common.FieldUpstreamMetrics;
+import com.linkedin.common.FieldUpstreamMetricsArray;
 import com.linkedin.common.UpstreamMetrics;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.ChartUrn;
@@ -731,6 +733,58 @@ public class LineageServiceTest {
     proposal.setChangeType(ChangeType.UPSERT);
     Mockito.verify(_mockClient, Mockito.times(1))
         .ingestProposal(any(OperationContext.class), eq(proposal), eq(false));
+  }
+
+  @Test
+  public void testRemovingAMetricDropsItsFieldMetrics() throws Exception {
+    Urn fieldA = Urn.createFromString("urn:li:schemaField:(" + datasetUrn1 + ",a)");
+    Urn fieldB = Urn.createFromString("urn:li:schemaField:(" + datasetUrn1 + ",b)");
+    UpstreamMetrics existing =
+        createUpstreamMetrics(datasetUrn1, Arrays.asList(metricUrn1, metricUrn2));
+    EdgeArray fieldAMetrics = new EdgeArray();
+    addNewEdge(metricUrn1, fieldA, fieldAMetrics);
+    EdgeArray fieldBMetrics = new EdgeArray();
+    addNewEdge(metricUrn1, fieldB, fieldBMetrics);
+    addNewEdge(metricUrn2, fieldB, fieldBMetrics);
+    existing.setFieldMetrics(
+        new FieldUpstreamMetricsArray(
+            new FieldUpstreamMetrics().setField(fieldA).setMetrics(fieldAMetrics),
+            new FieldUpstreamMetrics().setField(fieldB).setMetrics(fieldBMetrics)));
+    Mockito.when(
+            _mockClient.getV2(
+                any(OperationContext.class),
+                eq(Constants.DATASET_ENTITY_NAME),
+                eq(datasetUrn1),
+                eq(ImmutableSet.of(Constants.UPSTREAM_METRICS_ASPECT_NAME))))
+        .thenReturn(
+            new EntityResponse()
+                .setUrn(datasetUrn1)
+                .setEntityName(Constants.DATASET_ENTITY_NAME)
+                .setAspects(
+                    new EnvelopedAspectMap(
+                        ImmutableMap.of(
+                            Constants.UPSTREAM_METRICS_ASPECT_NAME,
+                            new EnvelopedAspect().setValue(new Aspect(existing.data()))))));
+
+    MetadataChangeProposal proposal =
+        _lineageService.buildUpstreamMetricsProposal(
+            opContext,
+            datasetUrn1,
+            Collections.emptyList(),
+            Collections.singletonList(metricUrn1),
+            actorUrn);
+
+    UpstreamMetrics updated =
+        GenericRecordUtils.deserializeAspect(
+            proposal.getAspect().getValue(),
+            proposal.getAspect().getContentType(),
+            UpstreamMetrics.class);
+    // Field a only read the removed metric, so it goes; field b keeps metric 2.
+    assertEquals(updated.getFieldMetrics().size(), 1);
+    assertEquals(updated.getFieldMetrics().get(0).getField(), fieldB);
+    assertEquals(
+        updated.getFieldMetrics().get(0).getMetrics().get(0).getDestinationUrn(), metricUrn2);
+    assertEquals(updated.getFieldMetrics().get(0).getMetrics().size(), 1);
   }
 
   // Adds a repository upstream alongside a dataset upstream -- verifies the mixed list is split

@@ -550,6 +550,41 @@ extend type Dataset {
   """
   semanticModelProperties: SemanticModelProperties
     @aspectMapping(aspects: ["semanticModelProperties"])
+
+  """
+  Metrics this Dataset reads, at entity level and per field.
+  """
+  upstreamMetrics: UpstreamMetrics @aspectMapping(aspects: ["upstreamMetrics"])
+}
+
+"""
+Metrics an entity reads: entity-level edges, and the metrics each of its own fields reads.
+"""
+type UpstreamMetrics {
+  """
+  Metrics the entity reads.
+  """
+  metrics: [EntityEdge!]
+
+  """
+  Metrics each of the entity's fields reads (column-level lineage from a metric).
+  """
+  fieldMetrics: [FieldUpstreamMetrics!]
+}
+
+"""
+The metrics one field reads.
+"""
+type FieldUpstreamMetrics {
+  """
+  The consuming entity's field.
+  """
+  field: SchemaFieldRef!
+
+  """
+  Metrics the field reads.
+  """
+  metrics: [EntityEdge!]!
 }
 
 extend type SchemaFieldEntity {

@@ -8,6 +8,7 @@ import static com.linkedin.metadata.Constants.UPSTREAM_METRICS_ASPECT_NAME;
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
 import com.linkedin.common.Edge;
+import com.linkedin.common.FieldUpstreamMetrics;
 import com.linkedin.common.UpstreamMetrics;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
@@ -22,10 +23,14 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
+import com.linkedin.metadata.utils.SchemaFieldUtils;
 import com.linkedin.metric.MetricUpstreams;
+import com.linkedin.util.Pair;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -38,7 +43,9 @@ import lombok.experimental.Accessors;
 /**
  * Rejects {@code upstreamMetrics} writes whose destinations are not Metrics, and Dataset↔Metric
  * 2-cycles: a Dataset cannot both consume a Metric here and appear on that Metric's {@code
- * metricUpstreams.datasetUpstreams}.
+ * metricUpstreams.datasetUpstreams}. For {@code fieldMetrics}, each field must be one of the
+ * consumer's own schema fields, each metric must also be in {@code metrics}, and a field cannot
+ * read a Metric that lists the same field in {@code metricUpstreams.fieldUpstreams}.
  */
 @Setter
 @Getter
@@ -128,12 +135,15 @@ public class UpstreamMetricsValidator extends AspectPayloadValidator {
       UpstreamMetrics proposed,
       Map<Urn, Map<String, Aspect>> metricAspects,
       ValidationExceptionCollection exceptions) {
-    if (proposed == null || !proposed.hasMetrics() || proposed.getMetrics() == null) {
+    if (proposed == null) {
       return;
     }
 
+    // Field metrics are still checked when metrics is absent, so each is reported missing.
+    List<Edge> metricEdges =
+        proposed.hasMetrics() && proposed.getMetrics() != null ? proposed.getMetrics() : List.of();
     Set<Urn> destinationMetrics = new HashSet<>();
-    for (Edge edge : proposed.getMetrics()) {
+    for (Edge edge : metricEdges) {
       Urn destination = edge.getDestinationUrn();
       if (destination == null) {
         exceptions.addException(
@@ -151,6 +161,8 @@ public class UpstreamMetricsValidator extends AspectPayloadValidator {
       }
       destinationMetrics.add(destination);
     }
+
+    validateFieldMetrics(item, proposed, destinationMetrics, metricAspects, exceptions);
 
     if (!DATASET_ENTITY_NAME.equals(item.getUrn().getEntityType())) {
       return;
@@ -182,6 +194,65 @@ public class UpstreamMetricsValidator extends AspectPayloadValidator {
                     item.getUrn(), metricUrn)));
       }
     }
+  }
+
+  private static void validateFieldMetrics(
+      BatchItem item,
+      UpstreamMetrics proposed,
+      Set<Urn> destinationMetrics,
+      Map<Urn, Map<String, Aspect>> metricAspects,
+      ValidationExceptionCollection exceptions) {
+    if (!proposed.hasFieldMetrics() || proposed.getFieldMetrics() == null) {
+      return;
+    }
+    for (FieldUpstreamMetrics fieldMetrics : proposed.getFieldMetrics()) {
+      Urn fieldUrn = fieldMetrics.getField();
+      Optional<Pair<Urn, String>> parsed = SchemaFieldUtils.parseSchemaFieldUrn(fieldUrn);
+      if (parsed.isEmpty() || !parsed.get().getFirst().equals(item.getUrn())) {
+        exceptions.addException(
+            AspectValidationException.forItem(
+                item,
+                String.format(
+                    "upstreamMetrics.fieldMetrics field %s must be a schemaField of %s",
+                    fieldUrn, item.getUrn())));
+        continue;
+      }
+      for (Edge edge : fieldMetrics.getMetrics()) {
+        Urn metricUrn = edge.getDestinationUrn();
+        if (metricUrn == null || !destinationMetrics.contains(metricUrn)) {
+          exceptions.addException(
+              AspectValidationException.forItem(
+                  item,
+                  String.format(
+                      "upstreamMetrics.fieldMetrics metric %s for %s must also be in upstreamMetrics.metrics",
+                      metricUrn, fieldUrn)));
+          continue;
+        }
+        if (metricReadsField(metricAspects, metricUrn, fieldUrn)) {
+          exceptions.addException(
+              AspectValidationException.forItem(
+                  item,
+                  String.format(
+                      "Field %s cannot read Metric %s via upstreamMetrics.fieldMetrics because that Metric already lists the field in metricUpstreams.fieldUpstreams",
+                      fieldUrn, metricUrn)));
+        }
+      }
+    }
+  }
+
+  private static boolean metricReadsField(
+      Map<Urn, Map<String, Aspect>> metricAspects, Urn metricUrn, Urn fieldUrn) {
+    Aspect metricUpstreamsAspect =
+        metricAspects.getOrDefault(metricUrn, Map.of()).get(METRIC_UPSTREAMS_ASPECT_NAME);
+    if (metricUpstreamsAspect == null) {
+      return false;
+    }
+    MetricUpstreams metricUpstreams =
+        RecordUtils.toRecordTemplate(MetricUpstreams.class, metricUpstreamsAspect.data());
+    return metricUpstreams.hasFieldUpstreams()
+        && metricUpstreams.getFieldUpstreams() != null
+        && metricUpstreams.getFieldUpstreams().stream()
+            .anyMatch(edge -> fieldUrn.equals(edge.getDestinationUrn()));
   }
 
   @Override
