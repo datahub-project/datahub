@@ -13,6 +13,7 @@ import com.linkedin.common.AuditStamp;
 import com.linkedin.common.EntityRelationship;
 import com.linkedin.common.EntityRelationshipArray;
 import com.linkedin.common.EntityRelationships;
+import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
@@ -156,6 +157,16 @@ public class UpsertDataContractResolverTest {
     statusProposal.setAspect(GenericRecordUtils.serializeAspect(status));
     statusProposal.setChangeType(ChangeType.UPSERT);
 
+    final MetadataChangeProposal restoreProposal = new MetadataChangeProposal();
+    restoreProposal.setEntityUrn(dataContractUrn);
+    restoreProposal.setEntityType(Constants.DATA_CONTRACT_ENTITY_NAME);
+    restoreProposal.setSystemMetadata(
+        createDefaultSystemMetadata()
+            .setProperties(new StringMap(ImmutableMap.of("appSource", "ui"))));
+    restoreProposal.setAspectName(Constants.STATUS_ASPECT_NAME);
+    restoreProposal.setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+    restoreProposal.setChangeType(ChangeType.UPSERT);
+
     Mockito.verify(mockClient, Mockito.times(1))
         .batchIngestProposals(
             any(OperationContext.class), proposalCaptor.capture(), Mockito.eq(false));
@@ -170,7 +181,7 @@ public class UpsertDataContractResolverTest {
         proposalCaptor.getValue().stream()
             .map(m -> m.getSystemMetadata().setLastObserved(0))
             .collect(Collectors.toList()),
-        List.of(propertiesProposal, statusProposal).stream()
+        List.of(propertiesProposal, statusProposal, restoreProposal).stream()
             .map(m -> m.getSystemMetadata().setLastObserved(0))
             .collect(Collectors.toList()));
 
@@ -303,6 +314,57 @@ public class UpsertDataContractResolverTest {
     Assert.assertTrue(
         proposalCaptor.getValue().stream()
             .allMatch(proposal -> TEST_CONTRACT_URN.equals(proposal.getEntityUrn())));
+  }
+
+  @Test
+  public void testEditWithoutStateKeepsADeprecatedContractDeprecated() throws Exception {
+    final EntityClient mockClient = Mockito.mock(EntityClient.class);
+    final GraphClient mockGraphClient = Mockito.mock(GraphClient.class);
+    initMockGraphClient(mockGraphClient, TEST_CONTRACT_URN);
+    initMockEntityClient(
+        mockClient, TEST_CONTRACT_URN, new DataContractProperties().setEntity(TEST_DATASET_URN));
+    Mockito.when(
+            mockClient.batchGetV2(
+                any(OperationContext.class),
+                Mockito.eq(Constants.DATA_CONTRACT_ENTITY_NAME),
+                Mockito.anySet(),
+                Mockito.eq(null)))
+        .thenReturn(
+            ImmutableMap.of(
+                TEST_CONTRACT_URN,
+                contractWithState(
+                    TEST_CONTRACT_URN, com.linkedin.datacontract.DataContractState.DEPRECATED)));
+    final UpsertDataContractInput withoutState =
+        new UpsertDataContractInput(
+            TEST_DATASET_URN.toString(),
+            ImmutableList.of(new FreshnessContractInput(TEST_FRESHNESS_ASSERTION_URN.toString())),
+            ImmutableList.of(new SchemaContractInput(TEST_SCHEMA_ASSERTION_URN.toString())),
+            ImmutableList.of(new DataQualityContractInput(TEST_QUALITY_ASSERTION_URN.toString())),
+            null,
+            null);
+    final DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    final QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(withoutState);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    new UpsertDataContractResolver(mockClient, mockGraphClient).get(mockEnv).get();
+
+    Mockito.verify(mockClient)
+        .batchIngestProposals(
+            any(OperationContext.class), proposalCaptor.capture(), Mockito.eq(false));
+    final DataContractStatus written =
+        GenericRecordUtils.deserializeAspect(
+            proposalCaptor.getValue().stream()
+                .filter(
+                    proposal ->
+                        Constants.DATA_CONTRACT_STATUS_ASPECT_NAME.equals(proposal.getAspectName()))
+                .findFirst()
+                .orElseThrow()
+                .getAspect()
+                .getValue(),
+            "application/json",
+            DataContractStatus.class);
+    Assert.assertEquals(written.getState(), com.linkedin.datacontract.DataContractState.DEPRECATED);
   }
 
   private static EntityRelationship contractEdge(final Urn contractUrn) {

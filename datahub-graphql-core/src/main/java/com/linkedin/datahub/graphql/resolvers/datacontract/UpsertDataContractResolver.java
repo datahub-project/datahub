@@ -4,6 +4,7 @@ import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.*;
 import static com.linkedin.datahub.graphql.resolvers.mutate.MutationUtils.*;
 
 import com.google.common.collect.ImmutableList;
+import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datacontract.DataContractProperties;
@@ -27,6 +28,7 @@ import com.linkedin.datahub.graphql.generated.SchemaContractInput;
 import com.linkedin.datahub.graphql.generated.UpsertDataContractInput;
 import com.linkedin.datahub.graphql.types.datacontract.DataContractMapper;
 import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.graph.GraphClient;
@@ -71,16 +73,15 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
             // Verify that the provided contract, dataset, assertions all exist as valid entities.
             validateInput(entityUrn, input, context);
 
-            // First determine if there is an existing data contract
             // The contract the entity is shown with, so an edit never lands on another one.
-            final Urn maybeExistingContractUrn = getEntityContractUrn(entityUrn, context);
+            final EntityResponse existingContract = getEntityContract(entityUrn, context);
 
             final DataContractProperties newProperties = mapInputToProperties(entityUrn, input);
-            final DataContractStatus newStatus = mapInputToStatus(input);
+            final DataContractStatus newStatus = mapInputToStatus(input, existingContract);
 
             final Urn urn =
-                maybeExistingContractUrn != null
-                    ? maybeExistingContractUrn
+                existingContract != null
+                    ? existingContract.getUrn()
                     : EntityKeyUtils.convertEntityKeyToUrn(
                         new DataContractKey()
                             .setId(
@@ -97,11 +98,19 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
                 buildMetadataChangeProposalWithUrn(
                     urn, Constants.DATA_CONTRACT_STATUS_ASPECT_NAME, newStatus);
 
+            final ImmutableList.Builder<MetadataChangeProposal> proposals =
+                ImmutableList.<MetadataChangeProposal>builder()
+                    .add(propertiesProposal, statusProposal);
+            if (existingContract == null) {
+              // A given id can name a soft-deleted contract; creating it brings it back.
+              proposals.add(
+                  buildMetadataChangeProposalWithUrn(
+                      urn, Constants.STATUS_ASPECT_NAME, new Status().setRemoved(false)));
+            }
+
             try {
               _entityClient.batchIngestProposals(
-                  context.getOperationContext(),
-                  ImmutableList.of(propertiesProposal, statusProposal),
-                  false);
+                  context.getOperationContext(), proposals.build(), false);
 
               //  Hydrate the contract entities based on the urns from step 1
               final EntityResponse entityResponse =
@@ -191,12 +200,10 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
   }
 
   @Nullable
-  private Urn getEntityContractUrn(@Nonnull Urn entityUrn, @Nonnull QueryContext context) {
+  private EntityResponse getEntityContract(@Nonnull Urn entityUrn, @Nonnull QueryContext context) {
     try {
-      final EntityResponse contract =
-          DataContractUtils.selectContract(
-              context, _entityClient, _graphClient, entityUrn.toString());
-      return contract == null ? null : contract.getUrn();
+      return DataContractUtils.selectContract(
+          context, _entityClient, _graphClient, entityUrn.toString());
     } catch (Exception e) {
       throw new RuntimeException(
           String.format("Failed to look up the data contract of %s", entityUrn), e);
@@ -234,14 +241,30 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
     return result;
   }
 
-  private DataContractStatus mapInputToStatus(@Nonnull final UpsertDataContractInput input) {
+  private DataContractStatus mapInputToStatus(
+      @Nonnull final UpsertDataContractInput input,
+      @Nullable final EntityResponse existingContract) {
     final DataContractStatus result = new DataContractStatus();
     if (input.getState() != null) {
       result.setState(DataContractState.valueOf(input.getState().toString()));
+    } else if (isDeprecated(existingContract)) {
+      // Editing a deprecated contract's assertions doesn't bring it back into force.
+      result.setState(DataContractState.DEPRECATED);
     } else {
       result.setState(DEFAULT_CONTRACT_STATE);
     }
     return result;
+  }
+
+  private static boolean isDeprecated(@Nullable final EntityResponse contract) {
+    if (contract == null) {
+      return false;
+    }
+    final EnvelopedAspect status =
+        contract.getAspects().get(Constants.DATA_CONTRACT_STATUS_ASPECT_NAME);
+    return status != null
+        && new DataContractStatus(status.getValue().data()).getState()
+            == DataContractState.DEPRECATED;
   }
 
   private FreshnessContract mapFreshnessInput(@Nonnull final FreshnessContractInput input) {

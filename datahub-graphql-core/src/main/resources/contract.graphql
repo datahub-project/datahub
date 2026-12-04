@@ -156,7 +156,8 @@ input UpsertDataContractInput {
   dataQuality: [DataQualityContractInput!]
 
   """
-  The state of the data contract. If not provided, it will be in ACTIVE mode by default.
+  The state of the data contract. If not provided, it will be in ACTIVE mode by default,
+  except that a DEPRECATED contract being edited stays DEPRECATED.
   """
   state: DataContractState
 
