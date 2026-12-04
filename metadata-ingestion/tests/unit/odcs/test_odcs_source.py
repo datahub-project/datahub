@@ -724,26 +724,6 @@ def test_retired_version_does_not_delete_the_active_contract_sharing_its_urn(
     assert _contract_workunits(workunits)
 
 
-def test_active_contract_wins_a_logical_dataset_shared_with_a_deprecated_one(
-    tmp_path: pathlib.Path,
-) -> None:
-    """On a first run DataHub holds no deprecation yet, so the active contract
-    must undo the one the deprecated contract wrote earlier in the run."""
-    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
-    _write(
-        tmp_path / "b.odcs.yaml",
-        _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated"),
-    )
-    graph = MagicMock()
-    graph.exists.return_value = True
-    graph.get_aspect.return_value = None
-    graph.get_entities.return_value = {}
-    src = _make_source(tmp_path, graph=graph)
-
-    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
-    assert [d.deprecated for d in deprecations] == [True, False]
-
-
 @pytest.mark.parametrize(
     "active_flag, expected",
     [
@@ -756,7 +736,9 @@ def test_active_contract_deprecation_flag_decides_a_shared_dataset(
     tmp_path: pathlib.Path, active_flag: str, expected: List[bool]
 ) -> None:
     """An active contract's own schema flag stands; without one, or with an
-    explicit `false`, it wins over a deprecated contract read later."""
+    explicit `false`, it wins over a deprecated contract read later. On a
+    first run DataHub holds no deprecation yet, so the active contract must
+    undo the one the deprecated contract wrote earlier in the run."""
     active = _VALID_CONTRACT_BODY.replace(
         "    physicalName: t\n", "    physicalName: t\n" + active_flag
     )
