@@ -2803,7 +2803,8 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
     assertTrue(template.isClasspathBridge(), template.getUrn());
     if ("urn:li:searchTemplate:light".equals(resolved.getUrn())) {
       assertNotNull(template.getLadder());
-      assertEquals(template.getLadder().getNext().toString(), "urn:li:searchTemplate:fulltext");
+      assertEquals(
+          template.getLadder().getNext().toString(), "urn:li:searchTemplate:fulltext-plain");
     }
   }
 }
