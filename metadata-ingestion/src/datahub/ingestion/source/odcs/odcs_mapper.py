@@ -2397,10 +2397,21 @@ def odcs_data_contract_id_urn(
     """The contract urn keyed on the ODCS `id` and schema entry.
 
     The schema name is always part of it, so an entry keeps its urn when the
-    contract gains or loses another entry.
+    contract gains or loses another entry. A `/` inside the id or schema name
+    is encoded, so `a/b` + `c` and `a` + `b/c` stay distinct.
     """
-    parts = [prefix, contract.id, schema_name] if prefix else [contract.id, schema_name]
+    parts = [part.strip().replace("/", "%2F") for part in (contract.id, schema_name)]
+    if prefix:
+        parts.insert(0, prefix)
     return DataContractUrn("/".join(parts)).urn()
+
+
+_URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+@")
+
+
+def redact_url_credentials(text: str) -> str:
+    """Replaces `user:password@` in URLs, so stored contract text holds no secrets."""
+    return _URL_CREDENTIALS_RE.sub("<redacted>@", text)
 
 
 def odcs_to_data_contract_mcps(
