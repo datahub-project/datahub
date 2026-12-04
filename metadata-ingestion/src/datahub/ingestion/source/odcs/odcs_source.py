@@ -509,6 +509,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._seen_physical_urns: Dict[str, str] = {}
         # Physical URNs a logicalParent link was written to this run.
         self._linked_physical_urns: Set[str] = set()
+        # Physical URN -> its columns as DataHub holds them, read once per run.
+        self._table_columns_cache: Dict[str, Optional[_PhysicalColumns]] = {}
         # Id-keyed contract urn -> the file and schema entry that emitted it this
         # run, to warn when two entries collapse onto one contract.
         self._seen_contract_urns: Dict[str, str] = {}
@@ -1287,9 +1289,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 or bound_urn in self._urn_verify_failed
             )
             column_paths = (
-                physical_column_paths(
-                    binding.schema_entry, self._lowercases_columns(bound_urn)
-                )
+                self._physical_column_paths(binding, bound_urn, source_uri)
                 if bound_urn is not None
                 else None
             )
@@ -1398,8 +1398,9 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.warning(
                 title="ODCS quality rules without an id on a physically bound contract",
                 message="Results posted to these assertions keep one history only "
-                "while the rule's name and position stay the same. Give each rule "
-                "an `id` so renaming or reordering rules keeps their history.",
+                "while the rule's name, kind and column stay the same, and an "
+                "unnamed rule also its position. Give each rule an `id` so "
+                "editing the rule keeps its history.",
                 context=f"file={source_uri} contract={contract.id} "
                 f"schema={binding.schema_entry.name} rules={', '.join(unnamed)}",
             )
@@ -1444,9 +1445,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Only an active contract lifts the deprecation an earlier deprecated or
         # retired version set; a draft, a typo or no status at all does not.
         deprecation = dataset_deprecation(contract, schema_entry)
-        if deprecation is not None and deprecation.deprecated:
+        # Only a deprecated or retired contract's deprecation can be lifted by
+        # an active one; an active contract's own `deprecated: true` stands.
+        if is_contract_deprecated_or_retired(contract):
             self._deprecated_this_run.add(logical_urn)
-        if deprecation is None and is_contract_active(contract):
+        if is_contract_active(contract) and (
+            deprecation is None or not deprecation.deprecated
+        ):
             self._deprecations_to_check.setdefault(logical_urn, []).append(contract)
         for mcp in logical_mcps:
             is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"
@@ -2051,6 +2056,15 @@ class ODCSSource(StatefulIngestionSourceBase):
                     f"rules={', '.join(trace.deprecated_rule_key)}"
                 ),
             )
+        if trace.skipped_no_column:
+            self.report.info(
+                title="ODCS quality rules on measures not bound to the physical table",
+                message="A measure is an aggregate, not a column of the table, so "
+                "its rules have no column to check there.",
+                context=f"file={source_uri} schema={schema_entry.name} "
+                f"rules={', '.join(trace.skipped_no_column)}",
+                log=False,
+            )
         for skipped in trace.skipped_no_body:
             self.report.rules_skipped_no_threshold.append(skipped)
             self.report.warning(
@@ -2233,6 +2247,63 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.logical_parents_emitted += 1
 
         return physical_urn
+
+    def _physical_column_paths(
+        self, binding: PhysicalBinding, physical_urn: str, source_uri: str
+    ) -> Dict[str, str]:
+        """Logical field path -> the table's own column for it. With a DataHub
+        connection, the table's columns are read and matched by physical name,
+        exactly or else ignoring case when only one column fits, so connector
+        settings such as Snowflake's `preserve_column_case` don't matter.
+        Otherwise, and for columns not found, the platform's casing rule."""
+        paths = physical_column_paths(
+            binding.schema_entry, self._lowercases_columns(physical_urn)
+        )
+        columns = self._table_columns(physical_urn, source_uri)
+        if columns is None:
+            return paths
+        unmatched = []
+        for logical, physical in physical_column_paths(
+            binding.schema_entry, lowercase=False
+        ).items():
+            field_path = columns.match(physical)
+            if field_path is None:
+                unmatched.append(physical)
+            else:
+                paths[logical] = get_simple_field_path_from_v2_field_path(field_path)
+        if unmatched:
+            self.report.info(
+                title="ODCS columns not matched on the physical table",
+                message="Their assertions use the platform's usual column casing, "
+                "since the table has no single column of that name.",
+                context=f"file={source_uri} urn={physical_urn} "
+                f"columns={', '.join(unmatched)}",
+                log=False,
+            )
+        return paths
+
+    def _table_columns(
+        self, physical_urn: str, source_uri: str
+    ) -> Optional["_PhysicalColumns"]:
+        if physical_urn in self._table_columns_cache:
+            return self._table_columns_cache[physical_urn]
+        columns: Optional[_PhysicalColumns] = None
+        graph = self.ctx.graph
+        if graph is not None:
+            try:
+                schema = graph.get_aspect(physical_urn, SchemaMetadataClass)
+                if schema is not None:
+                    columns = _PhysicalColumns([f.fieldPath for f in schema.fields])
+            except Exception as e:
+                self.report.warning(
+                    title="Could not read the physical table's columns",
+                    message="Its column assertions use the platform's usual column "
+                    "casing this run.",
+                    context=f"file={source_uri} urn={physical_urn}",
+                    exc=e,
+                )
+        self._table_columns_cache[physical_urn] = columns
+        return columns
 
     def _lowercases_columns(self, physical_urn: str) -> bool:
         """Whether the physical table's own connector lowercases its columns."""
