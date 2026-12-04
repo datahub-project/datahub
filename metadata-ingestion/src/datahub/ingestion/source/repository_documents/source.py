@@ -53,6 +53,7 @@ from datahub.ingestion.source.repository_documents.okf_bundles import (
     RESERVED_FILENAMES,
     discover_bundles,
     enclosing_bundle,
+    is_excluded_from_bundle,
 )
 from datahub.ingestion.source.repository_documents.okf_cleanup import clear_okf_metadata
 from datahub.ingestion.source.repository_documents.okf_frontmatter import (
@@ -458,6 +459,15 @@ class RepositoryDocumentsSourceBase(
                 report=self.report,
                 location=self._repository_url(owner_repo),
             )
+            # OKF leaves dot-files and dot-folders (such as .github/) out of
+            # a bundle; they are not imported as documents either.
+            kept = [
+                file
+                for file in files
+                if not is_excluded_from_bundle(file.path, self._okf_bundles)
+            ]
+            self.report.okf_dot_paths_excluded += len(files) - len(kept)
+            files = kept
 
         if self._repo_root_source_id:
             yield from self._emit_repo_root_document(

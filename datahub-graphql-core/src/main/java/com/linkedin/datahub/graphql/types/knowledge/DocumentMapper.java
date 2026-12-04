@@ -412,6 +412,7 @@ public class DocumentMapper {
     if (properties.hasStaleAfter()) {
       result.setStaleAfter(properties.getStaleAfter());
     }
+    result.setStaleAfterInvalid(Boolean.TRUE.equals(properties.isStaleAfterInvalid()));
     if (properties.hasGenerated()) {
       result.setGenerated(mapOkfStamp(properties.getGenerated()));
     }

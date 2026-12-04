@@ -1,0 +1,984 @@
+[
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9",
+    "changeType": "UPSERT",
+    "aspectName": "documentInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "import_source": "github",
+                "github_repo": "example-org/analytics",
+                "github_branch": "main",
+                "is_repo_root_document": "true",
+                "import_source_id": "github.example-org.analytics._repo"
+            },
+            "title": "analytics",
+            "source": {
+                "sourceType": "NATIVE",
+                "externalUrl": "https://github.com/example-org/analytics/blob/main/",
+                "externalId": "example-org/analytics"
+            },
+            "status": {
+                "state": "PUBLISHED"
+            },
+            "contents": {
+                "text": ""
+            },
+            "created": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "lastModified": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:github",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,example-org/analytics)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics._dir-acaf4c46f5696b89",
+    "changeType": "UPSERT",
+    "aspectName": "documentInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "import_source": "github",
+                "github_repo": "example-org/analytics",
+                "github_branch": "main",
+                "github_directory_path": "metrics",
+                "is_folder_document": "true",
+                "import_source_id": "github.example-org.analytics.metrics._dir"
+            },
+            "title": "metrics",
+            "source": {
+                "sourceType": "NATIVE",
+                "externalUrl": "https://github.com/example-org/analytics/blob/main/metrics",
+                "externalId": "metrics"
+            },
+            "status": {
+                "state": "PUBLISHED"
+            },
+            "contents": {
+                "text": ""
+            },
+            "created": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "lastModified": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "parentDocument": {
+                "document": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics._dir-acaf4c46f5696b89",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:github",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,example-org/analytics)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics._dir-acaf4c46f5696b89",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics._dir-acaf4c46f5696b89",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "analytics",
+                    "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.readme-bc82329913248f3f",
+    "changeType": "UPSERT",
+    "aspectName": "documentInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "import_source": "github",
+                "github_repo": "example-org/analytics",
+                "github_branch": "main",
+                "github_file_path": "README.md",
+                "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "import_source_id": "github.example-org.analytics.README",
+                "content_hash": "7bcd94d4050994c9308f2fbf85551c5f96001bd46b68703f61b2ae382b21fdb0",
+                "source_content_hash": "738e96a732cffd0b5984fba2dac05833c5c8f7dbba638f896241862628df6c23",
+                "extraction_algo_version": "2",
+                "github_blob_sha": "84a6206fd26b4fb8ae46430d35ee7ebfff37385e"
+            },
+            "title": "README.md",
+            "source": {
+                "sourceType": "NATIVE",
+                "externalUrl": "https://github.com/example-org/analytics/blob/main/README.md",
+                "externalId": "README.md"
+            },
+            "status": {
+                "state": "PUBLISHED"
+            },
+            "contents": {
+                "text": "# Analytics knowledge\n\nRead index.md first.\n"
+            },
+            "created": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "lastModified": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "parentDocument": {
+                "document": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.readme-bc82329913248f3f",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:github",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,example-org/analytics)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.readme-bc82329913248f3f",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.readme-bc82329913248f3f",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "analytics",
+                    "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.index-cc38dc8a34cf7503",
+    "changeType": "UPSERT",
+    "aspectName": "documentInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "import_source": "github",
+                "github_repo": "example-org/analytics",
+                "github_branch": "main",
+                "github_file_path": "index.md",
+                "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "import_source_id": "github.example-org.analytics.index",
+                "content_hash": "17c4e0cc33aad6a70db54b10d2cafcc448f44c6cc1f09840210c4b72241f508d",
+                "source_content_hash": "ca468153e11e830bc6760f4043bf9136f9e312952801a5d4b1da5c6ace589ef3",
+                "extraction_algo_version": "2",
+                "github_blob_sha": "7060f8b392c5a5ca9aff2022de6857a0f5490de5"
+            },
+            "title": "index.md",
+            "source": {
+                "sourceType": "NATIVE",
+                "externalUrl": "https://github.com/example-org/analytics/blob/main/index.md",
+                "externalId": "index.md"
+            },
+            "status": {
+                "state": "PUBLISHED"
+            },
+            "contents": {
+                "text": "---\nokf_version: 0.3\ntitle: Analytics knowledge\ndescription: Metrics and guides for product analytics.\nlicense: CC-BY-4.0\n---\n\n# Metrics\n\n- [Revenue](metrics/revenue.md) - Recognized revenue\n"
+            },
+            "created": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "lastModified": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "parentDocument": {
+                "document": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.index-cc38dc8a34cf7503",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:github",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,example-org/analytics)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.index-cc38dc8a34cf7503",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.index-cc38dc8a34cf7503",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "analytics",
+                    "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.index-7df371059d31e62a",
+    "changeType": "UPSERT",
+    "aspectName": "documentInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "import_source": "github",
+                "github_repo": "example-org/analytics",
+                "github_branch": "main",
+                "github_file_path": "metrics/index.md",
+                "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "import_source_id": "github.example-org.analytics.metrics.index",
+                "content_hash": "b1ac5b2b8deead85651a26b91929a7d946591fe3f0b7d379b09ccebc5b564380",
+                "source_content_hash": "fb60ca7a8eb4cbdfe1099082885e18c921bdcb6182ebca4f93a8c6a8da044eb9",
+                "extraction_algo_version": "2",
+                "github_blob_sha": "449653cef9cfdb08073875840aa859b023b2724c"
+            },
+            "title": "index.md",
+            "source": {
+                "sourceType": "NATIVE",
+                "externalUrl": "https://github.com/example-org/analytics/blob/main/metrics/index.md",
+                "externalId": "metrics/index.md"
+            },
+            "status": {
+                "state": "PUBLISHED"
+            },
+            "contents": {
+                "text": "# Metrics\n\n- [Revenue](revenue.md) - Recognized revenue\n- [Legacy revenue](legacy-revenue.md) - Replaced by revenue\n"
+            },
+            "created": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "lastModified": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "parentDocument": {
+                "document": "urn:li:document:github.example-org.analytics.metrics._dir-acaf4c46f5696b89"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.index-7df371059d31e62a",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:github",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,example-org/analytics)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.index-7df371059d31e62a",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.index-7df371059d31e62a",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "analytics",
+                    "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+                },
+                {
+                    "id": "metrics",
+                    "urn": "urn:li:document:github.example-org.analytics.metrics._dir-acaf4c46f5696b89"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.legacy-revenue-b752909dfb2fd39e",
+    "changeType": "UPSERT",
+    "aspectName": "documentInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "import_source": "github",
+                "github_repo": "example-org/analytics",
+                "github_branch": "main",
+                "github_file_path": "metrics/legacy-revenue.md",
+                "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "import_source_id": "github.example-org.analytics.metrics.legacy-revenue",
+                "content_hash": "f0f5fe35d3e82b8a918e722730cdb41f8ee58cfec85d92147cf59b0cc6477b6e",
+                "source_content_hash": "893921fdd50ee2c6834b83f9beed4e507e2a2ca3337cc83d5021d2b5865eefec",
+                "extraction_algo_version": "2",
+                "github_blob_sha": "06112468967ea3b07d052663ef887aa2a2a2da8a"
+            },
+            "title": "legacy-revenue.md",
+            "source": {
+                "sourceType": "NATIVE",
+                "externalUrl": "https://github.com/example-org/analytics/blob/main/metrics/legacy-revenue.md",
+                "externalId": "metrics/legacy-revenue.md"
+            },
+            "status": {
+                "state": "PUBLISHED"
+            },
+            "contents": {
+                "text": "\n# Legacy revenue\n\nKept for links; use revenue instead.\n"
+            },
+            "created": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "lastModified": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "parentDocument": {
+                "document": "urn:li:document:github.example-org.analytics.metrics._dir-acaf4c46f5696b89"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.legacy-revenue-b752909dfb2fd39e",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:github",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,example-org/analytics)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.legacy-revenue-b752909dfb2fd39e",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.legacy-revenue-b752909dfb2fd39e",
+    "changeType": "UPSERT",
+    "aspectName": "okfProperties",
+    "aspect": {
+        "json": {
+            "bundle": {
+                "location": "https://github.com/example-org/analytics",
+                "rootPath": ".",
+                "okfVersion": "0.3"
+            },
+            "conceptId": "metrics/legacy-revenue",
+            "type": "Metric",
+            "status": "deprecated",
+            "staleAfterInvalid": true,
+            "raw": "---\ntype: Metric\nstatus: deprecated\nsuperseded_by: /metrics/revenue.md\nstale_after: next quarter\nowners:\n---\n",
+            "revision": {
+                "ref": "main",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "blobSha": "06112468967ea3b07d052663ef887aa2a2a2da8a"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.legacy-revenue-b752909dfb2fd39e",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Metric"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.legacy-revenue-b752909dfb2fd39e",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "analytics",
+                    "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+                },
+                {
+                    "id": "metrics",
+                    "urn": "urn:li:document:github.example-org.analytics.metrics._dir-acaf4c46f5696b89"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.revenue-da970a8de57f83ed",
+    "changeType": "UPSERT",
+    "aspectName": "documentInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "import_source": "github",
+                "github_repo": "example-org/analytics",
+                "github_branch": "main",
+                "github_file_path": "metrics/revenue.md",
+                "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "import_source_id": "github.example-org.analytics.metrics.revenue",
+                "content_hash": "10514848af9aa2000c9438c279fbb9ace037c03fbfcf487a2235dd74cbcceb08",
+                "source_content_hash": "129591d86bf611b17cfdf5992373b5c2bd78d550965a9626e6f19a1f3a3781c6",
+                "extraction_algo_version": "2",
+                "github_blob_sha": "814f8f586c26382876069ee603aec6978f49eed6"
+            },
+            "title": "Revenue",
+            "source": {
+                "sourceType": "NATIVE",
+                "externalUrl": "https://github.com/example-org/analytics/blob/main/metrics/revenue.md",
+                "externalId": "metrics/revenue.md"
+            },
+            "status": {
+                "state": "PUBLISHED"
+            },
+            "contents": {
+                "text": "\n# Revenue\n\nRecognized revenue for the period.\n"
+            },
+            "created": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "lastModified": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "parentDocument": {
+                "document": "urn:li:document:github.example-org.analytics.metrics._dir-acaf4c46f5696b89"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.revenue-da970a8de57f83ed",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:github",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,example-org/analytics)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.revenue-da970a8de57f83ed",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.revenue-da970a8de57f83ed",
+    "changeType": "UPSERT",
+    "aspectName": "okfProperties",
+    "aspect": {
+        "json": {
+            "bundle": {
+                "location": "https://github.com/example-org/analytics",
+                "rootPath": ".",
+                "okfVersion": "0.3"
+            },
+            "conceptId": "metrics/revenue",
+            "declaredId": "metric:revenue",
+            "type": "Metric",
+            "staleAfter": 1782777600000,
+            "generated": {
+                "by": "reference_agent/model",
+                "at": 1780272000000
+            },
+            "verified": [
+                {
+                    "by": "human:alice",
+                    "at": 1780390800000
+                }
+            ],
+            "raw": "---\ntype: Metric\nx-datahub-id: metric:revenue\ntitle: Revenue\ndescription: \"\"\nstale_after: 2026-06-30\ngenerated: { by: \"reference_agent/model\", at: \"2026-06-01\" }\nverified:\n  - { by: \"human:alice\", at: \"2026-06-02T09:00:00Z\" }\n  - { by: \"process:nightly\" }\nx-datahub-owners: [alice@example.com]\nx-datahub-glossary_terms: [\"urn:li:glossaryTerm:revenue\"]\ntags: finance\n---\n",
+            "revision": {
+                "ref": "main",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "blobSha": "814f8f586c26382876069ee603aec6978f49eed6"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.revenue-da970a8de57f83ed",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Metric"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.revenue-da970a8de57f83ed",
+    "changeType": "PATCH",
+    "aspectName": "ownership",
+    "aspect": {
+        "json": {
+            "arrayPrimaryKeys": {
+                "owners": [
+                    "owner",
+                    "type",
+                    "typeUrn",
+                    "attribution\u241fsource"
+                ]
+            },
+            "patch": [
+                {
+                    "op": "add",
+                    "path": "/owners/urn:li:corpuser:alice@example.com/TECHNICAL_OWNER//urn:li:dataHubIngestionSource:cli-1585131e06f6a1ebcf342373e886dced",
+                    "value": {
+                        "owner": "urn:li:corpuser:alice@example.com",
+                        "type": "TECHNICAL_OWNER",
+                        "attribution": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__datahub_system",
+                            "source": "urn:li:dataHubIngestionSource:cli-1585131e06f6a1ebcf342373e886dced",
+                            "sourceDetail": {
+                                "origin": "okf",
+                                "bundle": "https://github.com/example-org/analytics",
+                                "rootPath": ".",
+                                "conceptId": "metrics/revenue",
+                                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                "key": "owners",
+                                "mappingVersion": "7"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.revenue-da970a8de57f83ed",
+    "changeType": "PATCH",
+    "aspectName": "globalTags",
+    "aspect": {
+        "json": {
+            "arrayPrimaryKeys": {
+                "tags": [
+                    "attribution\u241fsource",
+                    "tag"
+                ]
+            },
+            "patch": [
+                {
+                    "op": "add",
+                    "path": "/tags/urn:li:dataHubIngestionSource:cli-1585131e06f6a1ebcf342373e886dced/urn:li:tag:finance",
+                    "value": {
+                        "tag": "urn:li:tag:finance",
+                        "attribution": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__datahub_system",
+                            "source": "urn:li:dataHubIngestionSource:cli-1585131e06f6a1ebcf342373e886dced",
+                            "sourceDetail": {
+                                "origin": "okf",
+                                "bundle": "https://github.com/example-org/analytics",
+                                "rootPath": ".",
+                                "conceptId": "metrics/revenue",
+                                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                "key": "tags",
+                                "mappingVersion": "7"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.revenue-da970a8de57f83ed",
+    "changeType": "PATCH",
+    "aspectName": "glossaryTerms",
+    "aspect": {
+        "json": {
+            "arrayPrimaryKeys": {
+                "terms": [
+                    "urn",
+                    "attribution\u241fsource"
+                ]
+            },
+            "patch": [
+                {
+                    "op": "add",
+                    "path": "/terms/urn:li:glossaryTerm:revenue/urn:li:dataHubIngestionSource:cli-1585131e06f6a1ebcf342373e886dced",
+                    "value": {
+                        "urn": "urn:li:glossaryTerm:revenue",
+                        "attribution": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__datahub_system",
+                            "source": "urn:li:dataHubIngestionSource:cli-1585131e06f6a1ebcf342373e886dced",
+                            "sourceDetail": {
+                                "origin": "okf",
+                                "bundle": "https://github.com/example-org/analytics",
+                                "rootPath": ".",
+                                "conceptId": "metrics/revenue",
+                                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                "key": "glossary_terms",
+                                "mappingVersion": "7"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.revenue-da970a8de57f83ed",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "analytics",
+                    "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+                },
+                {
+                    "id": "metrics",
+                    "urn": "urn:li:document:github.example-org.analytics.metrics._dir-acaf4c46f5696b89"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+}
+]
