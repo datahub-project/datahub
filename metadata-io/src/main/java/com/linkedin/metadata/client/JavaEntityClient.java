@@ -852,6 +852,10 @@ public class JavaEntityClient implements EntityClient {
    * Implements {@code SystemEntityClient#ingestValidProposals}: one write per {@code
    * batchIngestSize} group, as in {@link #batchIngestProposals}, of the proposals in it that pass
    * proposal validation.
+   *
+   * <p>When a group write is rejected because one of its proposals adds a reference to an entity
+   * type this version doesn't know, that proposal is rejected and the rest of the group is written
+   * one proposal at a time (see {@link #ingestOneAtATime}).
    */
   @Nonnull
   public List<Pair<MetadataChangeProposal, Exception>> ingestValidProposals(
@@ -860,30 +864,40 @@ public class JavaEntityClient implements EntityClient {
     List<Pair<MetadataChangeProposal, Exception>> rejected = new ArrayList<>();
     for (List<MetadataChangeProposal> group :
         Lists.partition(proposals, Math.max(1, entityClientConfig.getBatchIngestSize()))) {
-      List<MetadataChangeProposal> remaining = new ArrayList<>(group);
-      while (!remaining.isEmpty()) {
-        AspectsBatchImpl aspectsBatch =
-            AspectsBatchImpl.builder()
-                .mcpsRecordingRejected(
-                    remaining,
-                    auditStamp,
-                    opContext.getRetrieverContext(),
-                    opContext.getValidationContext().isAlternateValidation(),
-                    opContext.isSystemAuth())
-                .buildSkippingRejected(opContext);
-        rejected.addAll(aspectsBatch.getRejectedProposals());
-        if (aspectsBatch.getItems().isEmpty()) {
-          break;
-        }
-        try {
-          entityService.ingestProposal(opContext, aspectsBatch, false);
-          break;
-        } catch (UnknownReferenceAddedException e) {
-          rejectAddingProposal(remaining, aspectsBatch, e, rejected);
-        }
+      AspectsBatchImpl aspectsBatch = buildValid(opContext, group, auditStamp, rejected);
+      if (aspectsBatch.getItems().isEmpty()) {
+        continue;
+      }
+      try {
+        entityService.ingestProposal(opContext, aspectsBatch, false);
+      } catch (UnknownReferenceAddedException e) {
+        ingestOneAtATime(
+            opContext, restAfterRejection(group, aspectsBatch, e, rejected), auditStamp, rejected);
       }
     }
     return rejected;
+  }
+
+  /**
+   * The batch of the proposals that pass proposal validation; the others go to {@code rejected}.
+   */
+  @Nonnull
+  private static AspectsBatchImpl buildValid(
+      @Nonnull OperationContext opContext,
+      @Nonnull List<MetadataChangeProposal> proposals,
+      @Nonnull AuditStamp auditStamp,
+      @Nonnull List<Pair<MetadataChangeProposal, Exception>> rejected) {
+    final AspectsBatchImpl aspectsBatch =
+        AspectsBatchImpl.builder()
+            .mcpsRecordingRejected(
+                proposals,
+                auditStamp,
+                opContext.getRetrieverContext(),
+                opContext.getValidationContext().isAlternateValidation(),
+                opContext.isSystemAuth())
+            .buildSkippingRejected(opContext);
+    rejected.addAll(aspectsBatch.getRejectedProposals());
+    return aspectsBatch;
   }
 
   /**
@@ -891,26 +905,27 @@ public class JavaEntityClient implements EntityClient {
    * version doesn't know. That is only thrown when unknown entity types are tolerated, and found
    * while the group is written, after proposal validation. The group's versioned aspects are
    * written in one transaction, so none of them was written: the proposal that adds the reference
-   * is rejected and the rest are left in {@code remaining} to write again, instead of failing every
-   * proposal in the group.
+   * is rejected, and the proposals left to write are returned.
    *
-   * <p>Timeseries aspects were written before that transaction, so they are removed from {@code
-   * remaining} rather than written again.
+   * <p>Timeseries aspects were written before that transaction, so they are left out rather than
+   * written again.
    */
-  private static void rejectAddingProposal(
-      @Nonnull List<MetadataChangeProposal> remaining,
+  @Nonnull
+  private static List<MetadataChangeProposal> restAfterRejection(
+      @Nonnull List<MetadataChangeProposal> group,
       @Nonnull AspectsBatchImpl attempted,
       @Nonnull UnknownReferenceAddedException rejection,
       @Nonnull List<Pair<MetadataChangeProposal, Exception>> rejected) {
-    List<MetadataChangeProposal> alreadyRejected =
+    final List<MetadataChangeProposal> rest = new ArrayList<>(group);
+    final List<MetadataChangeProposal> alreadyRejected =
         attempted.getRejectedProposals().stream().map(Pair::getFirst).toList();
-    remaining.removeIf(alreadyRejected::contains);
+    rest.removeIf(alreadyRejected::contains);
     attempted.getItems().stream()
         .filter(item -> item.getAspectSpec() != null && item.getAspectSpec().isTimeseries())
-        .forEach(
-            item -> remaining.removeIf(mcp -> writes(mcp, item.getUrn(), item.getAspectName())));
-    int adding = indexOfAddingProposal(remaining, rejection);
-    rejected.add(Pair.of(remaining.remove(adding), rejection));
+        .forEach(item -> rest.removeIf(mcp -> writes(mcp, item.getUrn(), item.getAspectName())));
+    final int adding = indexOfAddingProposal(rest, rejection);
+    rejected.add(Pair.of(rest.remove(adding), rejection));
+    return rest;
   }
 
   /**
@@ -930,6 +945,32 @@ public class JavaEntityClient implements EntityClient {
       }
     }
     throw rejection;
+  }
+
+  /**
+   * Writes each proposal in its own transaction, in order, after a group write was rejected for one
+   * of its proposals. Writing the rest as a group again would repeat the whole group for each
+   * further proposal that adds such a reference; one at a time, each proposal is written at most
+   * once more. Each write commits on its own, so a failure rejects only its proposal: failing the
+   * group would also send the proposals already written to the failure topic.
+   */
+  private void ingestOneAtATime(
+      @Nonnull OperationContext opContext,
+      @Nonnull List<MetadataChangeProposal> proposals,
+      @Nonnull AuditStamp auditStamp,
+      @Nonnull List<Pair<MetadataChangeProposal, Exception>> rejected) {
+    for (MetadataChangeProposal proposal : proposals) {
+      final AspectsBatchImpl single =
+          buildValid(opContext, List.of(proposal), auditStamp, rejected);
+      if (single.getItems().isEmpty()) {
+        continue;
+      }
+      try {
+        entityService.ingestProposal(opContext, single, false);
+      } catch (RuntimeException e) {
+        rejected.add(Pair.of(proposal, e));
+      }
+    }
   }
 
   private static boolean writes(

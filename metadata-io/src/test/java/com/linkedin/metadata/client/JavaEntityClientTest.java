@@ -648,11 +648,91 @@ public class JavaEntityClientTest {
     assertEquals(rejected.size(), 1);
     assertSame(rejected.get(0).getFirst(), adding);
     assertSame(rejected.get(0).getSecond(), rejection);
+    // The rest is written one proposal per write.
     assertEquals(
-        written.getAllValues().get(1).getMCPItems().stream()
-            .map(item -> item.getMetadataChangeProposal())
-            .toList(),
-        List.of(first, last));
+        written.getAllValues().stream().map(JavaEntityClientTest::proposalsOf).toList(),
+        List.of(List.of(first, adding, last), List.of(first), List.of(last)));
+  }
+
+  @Test
+  void ingestValidProposalsWritesTheRestOneAtATimeAfterARejection() throws Exception {
+    // Two proposals add an unknown reference: after the first rejection the group isn't written
+    // again, so the second costs one more single write, not another pass over the group.
+    MetadataChangeProposal p1 = containerStatus("p1");
+    MetadataChangeProposal adding1 = containerStatus("adding1");
+    MetadataChangeProposal p2 = containerStatus("p2");
+    MetadataChangeProposal adding2 = containerStatus("adding2");
+    MetadataChangeProposal p3 = containerStatus("p3");
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenAnswer(
+            invocation -> {
+              for (MetadataChangeProposal mcp : proposalsOf(invocation.getArgument(1))) {
+                if (mcp.equals(adding1) || mcp.equals(adding2)) {
+                  throw rejecting(mcp);
+                }
+              }
+              return List.of();
+            });
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient()
+            .ingestValidProposals(opContext, List.of(p1, adding1, p2, adding2, p3));
+
+    assertEquals(rejected.stream().map(Pair::getFirst).toList(), List.of(adding1, adding2));
+    assertEquals(
+        written.getAllValues().stream().map(JavaEntityClientTest::proposalsOf).toList(),
+        List.of(
+            List.of(p1, adding1, p2, adding2, p3),
+            List.of(p1),
+            List.of(p2),
+            List.of(adding2),
+            List.of(p3)));
+  }
+
+  @Test
+  void ingestValidProposalsRejectsOnlyTheFailingProposalAfterARejection() throws Exception {
+    // Once proposals are written one at a time, earlier ones are already committed: any failure,
+    // including a reference a derived write adds, rejects only its own proposal.
+    MetadataChangeProposal adding = containerStatus("adding");
+    MetadataChangeProposal before = containerStatus("before");
+    MetadataChangeProposal failing = containerStatus("failing");
+    MetadataChangeProposal derived = containerStatus("derived");
+    MetadataChangeProposal after = containerStatus("after");
+    IllegalStateException failure = new IllegalStateException("write failed");
+    UnknownReferenceAddedException derivedRejection = rejecting(containerStatus("side-effect"));
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenAnswer(
+            invocation -> {
+              List<MetadataChangeProposal> batch = proposalsOf(invocation.getArgument(1));
+              if (batch.contains(adding)) {
+                throw rejecting(adding);
+              }
+              if (batch.equals(List.of(failing))) {
+                throw failure;
+              }
+              if (batch.equals(List.of(derived))) {
+                throw derivedRejection;
+              }
+              return List.of();
+            });
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient()
+            .ingestValidProposals(opContext, List.of(adding, before, failing, derived, after));
+
+    assertEquals(rejected.stream().map(Pair::getFirst).toList(), List.of(adding, failing, derived));
+    assertSame(rejected.get(1).getSecond(), failure);
+    assertSame(rejected.get(2).getSecond(), derivedRejection);
+    assertEquals(
+        written.getAllValues().stream().map(JavaEntityClientTest::proposalsOf).toList(),
+        List.of(
+            List.of(adding, before, failing, derived, after),
+            List.of(before),
+            List.of(failing),
+            List.of(derived),
+            List.of(after)));
   }
 
   @Test
@@ -820,6 +900,10 @@ public class JavaEntityClientTest {
             .map(item -> item.getMetadataChangeProposal())
             .toList(),
         List.of(valid));
+  }
+
+  private static List<MetadataChangeProposal> proposalsOf(AspectsBatch batch) {
+    return batch.getMCPItems().stream().map(item -> item.getMetadataChangeProposal()).toList();
   }
 
   private static UnknownReferenceAddedException rejecting(MetadataChangeProposal adding) {

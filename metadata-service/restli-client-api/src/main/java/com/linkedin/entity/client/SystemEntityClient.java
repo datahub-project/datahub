@@ -23,7 +23,9 @@ public interface SystemEntityClient extends EntityClient {
    * Ingests proposals for a queue consumer, whose batches hold unrelated proposals: proposals that
    * fail proposal validation, or cannot be read as a proposal at all, are returned with their
    * errors instead of failing every proposal, and the rest are written. A proposal a validator
-   * filters out is neither written nor returned. Any other failure is thrown.
+   * filters out is neither written nor returned. Any other failure is thrown, unless some proposals
+   * of the call were already written: then the failed proposal is returned with its error, so the
+   * written ones aren't reported as failed.
    *
    * <p>This default cannot tell which proposal failed: it writes the proposals as {@link
    * #batchIngestProposals} does and throws on any failure.
