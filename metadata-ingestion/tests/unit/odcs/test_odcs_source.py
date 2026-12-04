@@ -4380,13 +4380,29 @@ def test_bound_rule_key_keeps_a_unit_that_changes_the_check(
     assert rows and percent and rows != percent
 
 
+def test_bound_rule_key_keeps_the_unit_of_a_multi_column_duplicate_rule(
+    tmp_path: pathlib.Path,
+) -> None:
+    rule = (
+        "          - metric: duplicateValues\n            mustBe: 0\n"
+        "            arguments:\n              properties: [id, other]\n"
+    )
+    rows = _bound_assertion_urns(tmp_path / "a", rule)
+    percent = _bound_assertion_urns(
+        tmp_path / "b", rule + "            unit: percent\n"
+    )
+
+    assert rows and percent and rows != percent
+
+
 def test_bound_text_rules_without_id_are_keyed_on_their_text(
     tmp_path: pathlib.Path,
 ) -> None:
     urns = _bound_assertion_urns(
         tmp_path,
         "          - type: text\n            description: ids are never reused\n"
-        "          - type: text\n            description: ids are increasing\n",
+        "          - type: text\n            implementation: '  '\n"
+        "            description: ids are increasing\n",
     )
 
     assert len(urns) == 2
