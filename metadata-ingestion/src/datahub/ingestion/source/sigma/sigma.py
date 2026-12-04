@@ -6582,7 +6582,11 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         self._customsql_schema_resolvers.clear()
 
     def close(self) -> None:
-        # A run that fails before the end of get_workunits_internal leaves resolvers open.
+        # A run that fails before the end of get_workunits_internal leaves
+        # aggregators and resolvers open.
+        for aggregator in self._sql_aggregators.values():
+            aggregator.close()
+        self._sql_aggregators.clear()
         for resolver in self._customsql_schema_resolvers.values():
             resolver.close()
         self._customsql_schema_resolvers.clear()
