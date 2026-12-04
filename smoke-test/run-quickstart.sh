@@ -34,6 +34,12 @@ USE_AWS_ELASTICSEARCH="${USE_AWS_ELASTICSEARCH:=true}"
 # from docker/profiles/, so the path is absolute. Mode follows the Docker-free launcher: ci when CI
 # is set.
 export DATAHUB_ENV_JOB_DIR="$DIR/env"
+# Compose skips a missing job or extension folder silently (required: false), so check them here.
+[[ -d "$DATAHUB_ENV_JOB_DIR" ]] || { echo "ERROR: DATAHUB_ENV_JOB_DIR $DATAHUB_ENV_JOB_DIR does not exist" >&2; exit 1; }
+if [[ -n "${DATAHUB_ENV_EXTENSION_DIR:-}" ]]; then
+  ext_dir="$DATAHUB_ENV_EXTENSION_DIR"; [[ "$ext_dir" == /* ]] || ext_dir="$DIR/../docker/profiles/$ext_dir"
+  [[ -d "$ext_dir/docker" ]] || { echo "ERROR: DATAHUB_ENV_EXTENSION_DIR has no docker/ folder: $ext_dir/docker" >&2; exit 1; }
+fi
 DATAHUB_ENV_MODE=local
 [[ -z "${CI+x}" ]] || DATAHUB_ENV_MODE=ci
 export DATAHUB_ENV_MODE

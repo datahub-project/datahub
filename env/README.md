@@ -60,9 +60,8 @@ names are `gms`, `system-update`, `mae-consumer`, `mce-consumer`, `frontend`, `a
    `env/docker/<service>.env`, then the same names in `env/docker/${DATAHUB_ENV_MODE:-local}/`, then
    for each variant the service belongs to `env/docker/variants/<name>/shared.env` (if it reads it)
    and `env/docker/variants/<name>/<service>.env`, in this order: datastore (`postgres`, `cassandra`),
-   graph (`neo4j`), cloud (`localstack`), `debug`, then `onnx` (added by
-   `docker-compose.onnx-override.yml` after the service's own list). The group and service files
-   hold the default stack: MySQL, the Elasticsearch graph, OpenSearch and Kafka.
+   graph (`neo4j`), cloud (`localstack`), then `debug`. The group and service files hold the default
+   stack: MySQL, the Elasticsearch graph, OpenSearch and Kafka.
 3. Extension: `${DATAHUB_ENV_EXTENSION_DIR}/docker/{all,<service>}.env`.
 4. Job: `${DATAHUB_ENV_JOB_DIR}/{all,<service>}.env`, then the same names in its
    `${DATAHUB_ENV_MODE}/` subfolder, then in its `docker/` subfolder (values only compose reads).
@@ -82,7 +81,11 @@ A service lists a group file only if it wants every value in it; it loads before
 file, so the service file can still override one. Docker `system-update` and `datahub-upgrade.sh`
 read the same groups.
 
-Compose's `environment:` blocks beat every file. Every entry except the existing service files and
+Compose's `environment:` blocks beat every file. The one exception to the order above is the `onnx`
+variant: `docker-compose.onnx-override.yml` adds `env/docker/variants/onnx/<service>.env` to the debug
+`gms` and `system-update` services after their whole list, so it wins over the extension, job and
+ad-hoc layers too, and only `environment:` beats it. To change an ONNX value, edit the variant file
+or the override. Every entry except the existing service files and
 the ad-hoc slots is optional and skipped when the file is missing. An unset directory variable
 resolves to `.unset`, a folder that does not exist under `docker/profiles/`, so its entries are
 skipped. Set the directory variables to absolute paths: a relative path is resolved from

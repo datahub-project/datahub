@@ -16,6 +16,8 @@
 
 services:
   datahub-gms-debug:
+    # Compose appends this file after the service's whole env_file list, so it wins over the
+    # extension, job and ad-hoc layers; only environment: beats it.
     env_file:
       - ../../env/docker/variants/onnx/shared.env
     environment:
@@ -33,6 +35,8 @@ services:
   # it either skips the semantic index (flags off) or fails to start the
   # provider bean (flags on, model missing). It mirrors the GMS service exactly.
   system-update-debug:
+    # Compose appends this file after the service's whole env_file list, so it wins over the
+    # extension, job and ad-hoc layers; only environment: beats it.
     env_file:
       - ../../env/docker/variants/onnx/shared.env
     environment:
