@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Dict, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,6 +9,9 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.common.gcp_project_filter import GcpProject
 from datahub.ingestion.source.vertexai.vertexai import VertexAIConfig, VertexAISource
 from datahub.ingestion.source.vertexai.vertexai_builder import VertexAIURIParser
+from datahub.ingestion.source.vertexai.vertexai_constants import (
+    INCREMENTAL_LINEAGE_IGNORED_TITLE,
+)
 from datahub.utilities.ratelimiter import RateLimiter
 
 
@@ -189,6 +193,26 @@ def test_rate_limit_disabled_by_default() -> None:
     source = VertexAISource(ctx=PipelineContext(run_id="test"), config=config)
 
     assert not isinstance(source._rate_limiter, RateLimiter)
+
+
+@pytest.mark.parametrize(
+    "incremental_lineage",
+    [True, False, None],
+    ids=["set_true", "set_false", "left_out"],
+)
+def test_incremental_lineage_set_in_recipe_gets_a_notice(
+    incremental_lineage: Optional[bool],
+) -> None:
+    recipe: Dict[str, object] = {"project_id": "test-project", "region": "us-central1"}
+    if incremental_lineage is not None:
+        recipe["incremental_lineage"] = incremental_lineage
+    config = VertexAIConfig.model_validate(recipe)
+    source = VertexAISource(ctx=PipelineContext(run_id="test"), config=config)
+
+    notices = [
+        i for i in source.report.infos if i.title == INCREMENTAL_LINEAGE_IGNORED_TITLE
+    ]
+    assert len(notices) == (0 if incremental_lineage is None else 1)
 
 
 def test_region_validator_accepts_legacy_region() -> None:
