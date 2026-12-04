@@ -497,3 +497,35 @@ def test_contract_that_drops_its_schema_loses_its_terms(
         "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
     )
     assert _term_patches(out2) == {logical_urn: []}
+
+
+def _documentation_ops(output_path: pathlib.Path) -> Dict[str, List[str]]:
+    ops: Dict[str, List[str]] = {}
+    for record in json.loads(output_path.read_text()):
+        if record.get("aspectName") == "documentation":
+            for op in record["aspect"]["json"]["patch"]:
+                ops.setdefault(record["entityUrn"], []).append(op["op"])
+    return ops
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_unbinding_a_table_removes_the_contract_description(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    body = _contract_body(_SCHEMA_ORDERS).replace(
+        "    physicalName: orders\n",
+        "    physicalName: orders\n    description: One row per order.\n",
+    )
+    bound = {"data_contract_urn": "id", "bind_to_physical_dataset": True}
+    out1, out2 = _two_runs(
+        tmp_path,
+        mock_datahub_graph,
+        [(body, bound), (body, {"data_contract_urn": "id"})],
+    )
+
+    physical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.orders,PROD)"
+    )
+    assert _documentation_ops(out1) == {physical_urn: ["add"]}
+    assert _documentation_ops(out2) == {physical_urn: ["remove"]}

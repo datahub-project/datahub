@@ -13,10 +13,12 @@ from datahub.ingestion.source.state.use_case_handler import (
 
 
 class TermTarget(BaseModel, frozen=True):
-    """An entity ODCS patched glossary terms onto, under one attribution source."""
+    """An entity ODCS patched an attributed aspect onto (glossary terms, or the
+    contract description), under one attribution source."""
 
     entity_urn: str
     attribution: str
+    aspect: str = "glossaryTerms"
 
 
 class ODCSTermCheckpointState(CheckpointStateBase):

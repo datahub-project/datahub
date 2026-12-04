@@ -41,10 +41,15 @@ source:
 
 With physical binding, a bound `schema[]` entry whose table is in DataHub gets its quality,
 freshness and schema assertions and its data contract on the physical table, so results
-posted to them build one history on the table people use. Nothing else is written onto the
-physical dataset: its schema, description, owners and tags stay as its own source ingested
-them, and the declared schema lives in the schema assertion and `rawContract`. Glossary terms
-are the one addition (see [Glossary terms](#glossary-terms)).
+posted to them build one history on the table people use. Its schema, description, owners
+and tags stay as its own source ingested them, and the declared schema lives in the schema
+assertion and `rawContract`. Two additions are attributed to the contract, so each run
+replaces only what the contract gave and other sources' entries stay:
+
+- the contract's description (table description, grain and contract description) as an
+  entry in the table's `documentation`, removed when the contract has none, the table is
+  unbound, or the contract is retired or deleted (with stateful ingestion);
+- glossary terms (see [Glossary terms](#glossary-terms)).
 
 - Entries that are unbound, or whose table isn't in DataHub, keep the logical mapping. The
   table is only checked with a DataHub connection and `verify_physical_urns_exist` on; without

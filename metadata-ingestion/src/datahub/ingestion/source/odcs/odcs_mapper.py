@@ -1286,7 +1286,7 @@ def _field_aspect_mcps(
     return mcps
 
 
-def _dataset_description(
+def dataset_description(
     contract: ODCSContract, schema_entry: ODCSSchemaObject
 ) -> Optional[str]:
     """Table description, then its grain, then the contract description.
@@ -1565,7 +1565,7 @@ def odcs_to_logical_dataset_mcps(
     """
     mcps: List[MetadataChangeProposalWrapper] = []
 
-    description = _dataset_description(contract, schema_entry)
+    description = dataset_description(contract, schema_entry)
     custom_props: Dict[str, str] = {
         PROP_ID: contract.id,
         PROP_SCHEMA_NAME: schema_entry.name,

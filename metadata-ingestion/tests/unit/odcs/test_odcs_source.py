@@ -4255,9 +4255,10 @@ def _bound_assertion_urns(tmp_path: pathlib.Path, rule_yaml: str) -> Set[str]:
     )
     src = _physical_first_source(tmp_path, body)
     return {
-        _mcp(wu).entityUrn or ""
+        wu.metadata.entityUrn or ""
         for wu in src.get_workunits_internal()
-        if isinstance(info := _mcp(wu).aspect, AssertionInfoClass)
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(info := wu.metadata.aspect, AssertionInfoClass)
         and info.fieldAssertion is not None
     }
 
@@ -4281,3 +4282,42 @@ def test_bound_rule_without_id_keeps_its_urn_through_a_rename(
 
     assert first and first == renamed
     assert changed != first
+
+
+def _documentation_ops(workunits: List) -> List[Dict[str, Any]]:
+    ops = []
+    for wu in workunits:
+        raw = wu.metadata
+        if isinstance(raw, MetadataChangeProposalWrapper) or (
+            getattr(raw, "aspectName", None) != "documentation"
+        ):
+            continue
+        ops.extend(json.loads(raw.aspect.value)["patch"])
+    return ops
+
+
+def test_bound_table_gets_the_contract_description_attributed(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "    physicalName: t\n",
+        "    physicalName: t\n    description: One row per order.\n",
+    )
+    src = _physical_first_source(tmp_path, body)
+    [op] = _documentation_ops(list(src.get_workunits_internal()))
+
+    assert op["op"] == "add"
+    assert op["value"]["documentation"].startswith("One row per order.")
+    assert (
+        op["value"]["attribution"]["source"] == "urn:li:dataContract:test-contract-1/t"
+    )
+
+
+def test_bound_table_without_a_description_clears_the_contracts_entry(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _physical_first_source(tmp_path, _VALID_CONTRACT_BODY)
+    [op] = _documentation_ops(list(src.get_workunits_internal()))
+
+    assert op["op"] == "remove"
+    assert "urn:li:dataContract:test-contract-1~1t" in op["path"]
