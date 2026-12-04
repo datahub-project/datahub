@@ -15,6 +15,15 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### PATCH writes are checked against `@UrnValidation` ([#21465](https://github.com/datahub-project/datahub/pull/21465))
+
+PATCH writes are now checked against `@UrnValidation` for the URNs they add, as UPSERT writes
+already were. For example, a PATCH that adds a platform that does not exist to a structured
+property's `allowedPlatforms` is now rejected. URNs the aspect already holds are not checked again,
+so a stored reference to a deleted entity does not block unrelated edits. A PATCH sent through the
+asynchronous ingestion path that fails this check goes to the failed-MCP topic, like other
+pre-commit validation failures, rather than being rejected when it is submitted.
+
 ### Docker Compose 2.24 or later for local Docker stacks ([#21821](https://github.com/datahub-project/datahub/pull/21821))
 
 **Affected:** building or running DataHub from a repository checkout with the compose files in `docker/profiles/` (Gradle `quickstart*` tasks, `scripts/dev/datahub-dev.sh`, plain `docker compose`).
@@ -71,6 +80,14 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
 - `Metric.upstream_datasets` now returns `None` when no upstream datasets are set, instead of
   an empty list: on a `Metric` created without `upstream_datasets`, or read from DataHub with
   none stored. If your script loops over it, use `metric.upstream_datasets or []`.
+
+### ClickHouse: column lineage from every materialized view writing to the same table ([#21804](https://github.com/datahub-project/datahub/pull/21804))
+
+**Affected config:** ClickHouse recipes with `include_view_lineage` on (default) that have materialized views with a `TO` table.
+
+**Now:** a table that several materialized views write `TO` gets column lineage from all of them, not only the last one. Each materialized view's query on the table has its own Query entity, so the Query on a `TO` table gets a new URN once, even when only one view writes to it.
+
+**Action:** none required. The Query from earlier runs stays on the table's Queries tab; delete it with `datahub delete --urn "<query urn>"` if you want it gone.
 
 ### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
 
