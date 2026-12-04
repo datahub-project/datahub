@@ -9,5 +9,5 @@ The DataHub integration for Pulsar covers streaming/integration entities such as
 | Source Concept | DataHub Concept                                                    | Notes                                                                     |
 | -------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------- |
 | `pulsar`       | [Data Platform](docs/generated/metamodel/entities/dataPlatform.md) |                                                                           |
-| Pulsar Topic   | [Dataset](docs/generated/metamodel/entities/dataset.md)            | _subType_: `topic`                                                        |
+| Pulsar Topic   | [Dataset](docs/generated/metamodel/entities/dataset.md)            | _subType_: `Topic`                                                        |
 | Pulsar Schema  | [SchemaField](docs/generated/metamodel/entities/schemaField.md)    | Maps to the fields defined within the `Avro` or `JSON` schema definition. |

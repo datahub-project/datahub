@@ -19,4 +19,5 @@ The DataHub integration for Redshift covers core metadata entities such as datas
 | Column / field              | SchemaField                       | `dist_key` and `sort_key` columns are tagged accordingly.                                                           |
 | User (schema / table owner) | CorpUser                          | Extracted when `extract_ownership` is enabled.                                                                      |
 | Table / column lineage      | Lineage edges                     | From STL_SCAN, view dependencies, COPY/UNLOAD commands, ALTER TABLE RENAME, and datashare references.               |
+| Query (from query history)  | Query                             | Query entities linked to lineage edges. Controlled by `lineage_generate_queries`.                                   |
 | Query operations and usage  | DatasetUsageStatistics, Operation | From STL_SCAN (provisioned) or SYS_QUERY_DETAIL (serverless).                                                       |
