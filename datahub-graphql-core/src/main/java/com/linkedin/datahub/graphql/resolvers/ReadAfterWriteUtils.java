@@ -53,16 +53,27 @@ public final class ReadAfterWriteUtils {
     final boolean writeCoversResponse =
         written.written().hasAspects()
             && written.written().getAspects().keySet().containsAll(responseAspects);
-    final EntityResponse readResponse =
-        writeCoversResponse
-            ? null
-            : readBack.apply(opContext.withReadPreference(ReadPreference.PRIMARY), urn);
-    if (readResponse == null && !writeCoversResponse) {
-      log.warn(
-          "Read-back of {} returned no entity after a committed write. requestId={} actor={}",
-          urn,
-          opContext.getRequestID(),
-          context.getActorUrn());
+    EntityResponse readResponse = null;
+    if (!writeCoversResponse) {
+      try {
+        readResponse = readBack.apply(opContext.withReadPreference(ReadPreference.PRIMARY), urn);
+        if (readResponse == null) {
+          log.warn(
+              "Read-back of {} returned no entity after a committed write. requestId={} actor={}",
+              urn,
+              opContext.getRequestID(),
+              context.getActorUrn());
+        }
+      } catch (RuntimeException e) {
+        // The write is committed, so a failed read must not surface as a failed write: the
+        // missing-aspect check below reports that the change was saved when it matters.
+        log.warn(
+            "Read-back of {} failed after a committed write. requestId={} actor={}",
+            urn,
+            opContext.getRequestID(),
+            context.getActorUrn(),
+            e);
+      }
     }
 
     final EnvelopedAspectMap aspects = new EnvelopedAspectMap();

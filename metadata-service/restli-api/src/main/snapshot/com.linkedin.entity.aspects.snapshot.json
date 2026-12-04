@@ -342,7 +342,7 @@
           } ]
         }
       },
-      "doc" : "The aspects the call committed, as stored, one entry per entity that had at least one. This is\nnot a view of the entity: an aspect that the call did not commit, such as one a validator\ndropped, is absent, and an aspect that was not proposed is never present. A proposal that\nchanged nothing is still reported, with the value already stored.\n"
+      "doc" : "The aspects the call committed, as stored, one entry per entity that had at least one. This is\nnot a view of the entity: an aspect that the call did not commit, such as one a validator\ndropped, is absent, and an aspect that was not proposed is never present. A proposal that left\nthe stored aspect unchanged is not reported; a semantic no-op is reported with the stored\nvalue. Callers read back what is not reported.\n"
     } ]
   }, {
     "type" : "record",

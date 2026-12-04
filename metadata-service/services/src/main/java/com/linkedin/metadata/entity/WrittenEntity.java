@@ -13,8 +13,9 @@ import javax.annotation.Nonnull;
  *
  * <p>{@code written} holds only aspects committed by the write. It is not a view of the entity: an
  * aspect the caller wrote can be absent (a validator filtered it, or the client cannot report
- * persisted aspects), and aspects the write did not touch are never present. A write that changed
- * nothing is reported with the value already stored. Whoever needs those must read them.
+ * persisted aspects), and aspects the write did not touch are never present. A proposal that left
+ * the stored aspect unchanged is not reported; a semantic no-op is reported with the stored value.
+ * Whoever needs those must read them.
  */
 public record WrittenEntity(@Nonnull Urn urn, @Nonnull EntityResponse written) {
 

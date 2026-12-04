@@ -22,7 +22,8 @@ public final class PersistedAspects {
   /**
    * The aspects committed by the ingest, as stored (after mutators), by entity. A timeseries aspect
    * is not written to SQL, and an item the ingest returns without a result or a new value is not
-   * reported as written. An item that changed nothing is reported with the value already stored.
+   * reported as written. An item that left the stored aspect unchanged yields no result and is not
+   * reported; a semantic no-op is reported with the value already stored.
    */
   @Nonnull
   public static Map<Urn, EntityResponse> fromIngestResults(

@@ -126,6 +126,46 @@ public class ReadAfterWriteUtilsTest {
   }
 
   @Test
+  public void testFailedReadBackDoesNotHideAWriteThatCoversTheExpectedAspects() {
+    final QueryContext context = getMockAllowContext();
+    final WrittenEntity written = new WrittenEntity(URN, response(Map.of(INFO, "written")));
+
+    final EntityResponse result =
+        ReadAfterWriteUtils.resolveAfterWrite(
+            context,
+            written,
+            Set.of(INFO),
+            Set.of(INFO, ACTIONS),
+            (opContext, urn) -> {
+              throw new RuntimeException("read failed");
+            });
+
+    assertEquals(marker(result, INFO), "written");
+    assertFalse(result.getAspects().containsKey(ACTIONS));
+  }
+
+  @Test
+  public void testFailedReadBackReportsTheWriteWasSavedWhenAnExpectedAspectIsMissing() {
+    final QueryContext context = getMockAllowContext();
+
+    final DataHubGraphQLException thrown =
+        expectThrows(
+            DataHubGraphQLException.class,
+            () ->
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    WrittenEntity.withoutAspects(URN),
+                    Set.of(INFO),
+                    Set.of(INFO, ACTIONS),
+                    (opContext, urn) -> {
+                      throw new RuntimeException("read failed");
+                    }));
+
+    assertEquals(thrown.errorCode(), DataHubGraphQLErrorCode.SERVER_ERROR);
+    assertTrue(thrown.getMessage().contains(URN.toString()));
+  }
+
+  @Test
   public void testReadBackIsSkippedWhenTheWriteCoversTheResponse() {
     final QueryContext context = getMockAllowContext();
     final WrittenEntity written =

@@ -411,6 +411,51 @@ public class AspectResourceTest {
     assertEquals(stored.getName(), "stored");
   }
 
+  @Test
+  public void testIngestProposalBatchReturningWrittenOmitsRejectedProposals()
+      throws URISyntaxException {
+    reset(producer, aspectDao);
+    aspectResource.setSystemOperationContext(opContext);
+    Authentication mockAuthentication = mock(Authentication.class);
+    AuthenticationContext.setAuthentication(mockAuthentication);
+    when(mockAuthentication.getActor()).thenReturn(new Actor(ActorType.USER, "user"));
+    Urn urn = new DatasetUrn(new DataPlatformUrn("platform"), "mixed", FabricType.PROD);
+    MetadataChangeProposal valid = datasetPropertiesProposal(urn);
+
+    ChangeItemImpl req =
+        ChangeItemImpl.builder()
+            .urn(urn)
+            .aspectName(valid.getAspectName())
+            .recordTemplate(valid.getAspect())
+            .auditStamp(opContext.getAuditStamp())
+            .metadataChangeProposal(valid)
+            .build(opContext.getAspectRetriever());
+    when(aspectDao.runInTransactionWithRetry(
+            any(OperationContext.class), any(), any(AspectsBatch.class), anyInt()))
+        .thenReturn(
+            Optional.of(
+                IngestAspectsResult.builder()
+                    .updateAspectResults(
+                        List.of(
+                            UpdateAspectResult.builder()
+                                .urn(urn)
+                                .newValue(new DatasetProperties().setName("name"))
+                                .auditStamp(opContext.getAuditStamp())
+                                .request(req)
+                                .build()))
+                    .build()));
+
+    IngestProposalBatchResponse response =
+        awaitTask(
+            aspectResource.ingestProposalBatchReturningWritten(
+                new MetadataChangeProposal[] {
+                  valid, datasetPropertiesProposal(INVALID_ORIGIN_URN)
+                }));
+
+    assertEquals(response.getWritten().size(), 1);
+    assertEquals(response.getWritten().get(0).getUrn(), urn);
+  }
+
   /** Turns REST API authorization on for a test; it is off unless the deployment enables it. */
   private static class RestApiAuthorization extends AuthUtil {
     void configure(boolean enabled) {

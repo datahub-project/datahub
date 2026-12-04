@@ -739,9 +739,9 @@ public interface EntityClient {
    *
    * <p>The result holds only aspects that were committed by this call, as stored (after mutators).
    * It is not a view of the entity: an aspect the caller wrote can be absent from it, for example
-   * when a validator filtered it out, and an unwritten aspect is never present. A write that
-   * changed nothing is reported with the value already stored. Callers must read back whatever they
-   * need that is missing.
+   * when a validator filtered it out, and an unwritten aspect is never present. A proposal that
+   * left the stored aspect unchanged is not reported; a semantic no-op is reported with the stored
+   * value. Callers must read back whatever they need that is missing.
    *
    * <p>The default writes the proposals with {@link #batchIngestProposals} and reports nothing,
    * which is what a client that cannot report persisted aspects does. It keeps existing
