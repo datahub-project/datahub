@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from abc import abstractmethod
+from dataclasses import dataclass
 from functools import cached_property, partial
 from pathlib import PurePosixPath
 from typing import (
@@ -41,6 +42,7 @@ from datahub.ingestion.reporting.datahub_ingestion_run_summary_provider import (
 from datahub.ingestion.source.documents.document_import_mode import DocumentImportMode
 from datahub.ingestion.source.repository_documents.client import (
     RepositoryDocumentsClient,
+    RepositoryFileInfo,
     RepositoryTarget,
 )
 from datahub.ingestion.source.repository_documents.config import (
@@ -58,8 +60,13 @@ from datahub.ingestion.source.repository_documents.okf_cleanup import clear_okf_
 from datahub.ingestion.source.repository_documents.okf_frontmatter import (
     OkfFrontmatter,
     is_okf_concept,
+    parse_frontmatter,
     parse_okf_frontmatter,
     read_okf_frontmatter,
+)
+from datahub.ingestion.source.repository_documents.okf_hierarchy import (
+    OkfHierarchy,
+    plan_okf_hierarchy,
 )
 from datahub.ingestion.source.repository_documents.okf_mapping import (
     MAPPING_VERSION,
@@ -99,6 +106,7 @@ from datahub.metadata.schema_classes import (
     ExecutionRequestInputClass,
     OkfBundleClass,
     OkfRevisionClass,
+    ParentDocumentClass,
     StatusClass,
 )
 from datahub.metadata.urns import DocumentUrn
@@ -112,6 +120,15 @@ PROP_IMPORT_SOURCE_ID = "import_source_id"
 _DOCUMENT_URN_PREFIX = "urn:li:document:"
 
 ConfigT = TypeVar("ConfigT", bound=RepositoryDocumentsSourceConfigBase)
+
+
+@dataclass(frozen=True)
+class _FolderIndex:
+    """An OKF ``index.md`` read as its folder's content."""
+
+    content: str
+    title: Optional[str]
+    body: str
 
 
 def _property_filter(key: str, value: str) -> Dict[str, Any]:
@@ -226,6 +243,10 @@ class RepositoryDocumentsSourceBase(
         self._okf_index_contents: Dict[str, Optional[str]] = {}
         self._okf_unread_index_dirs: Set[PurePosixPath] = set()
         self._okf_lookup_cache = OkfLookupCache()
+        self._okf_hierarchy = OkfHierarchy()
+        # DocumentInfo read for identity and change detection, reused to check
+        # a document's stored parent and title without another request.
+        self._stored_document_infos: Dict[str, Optional[DocumentInfoClass]] = {}
 
     @classmethod
     def create(
@@ -304,7 +325,13 @@ class RepositoryDocumentsSourceBase(
         )
 
     def _parent_source_id(self, path: str) -> Optional[str]:
-        """The source id of the folder (or repository root) holding ``path``."""
+        """The source id of the document holding ``path``: its folder, the
+        ``<folder>.md`` that stands for that folder in an OKF bundle, or the
+        repository root."""
+        parent_dir = str(PurePosixPath(path).parent)
+        note = self._okf_hierarchy.folder_notes.get(parent_dir)
+        if note is not None:
+            return self._file_source_id(note)
         return resolve_parent_dir_source_id(
             self._repository,
             path,
@@ -435,6 +462,7 @@ class RepositoryDocumentsSourceBase(
 
         self._okf_index_contents.clear()
         self._okf_unread_index_dirs.clear()
+        self._stored_document_infos.clear()
         self._okf_bundles = {}
         if self.config.enable_okf:
 
@@ -459,52 +487,102 @@ class RepositoryDocumentsSourceBase(
                 location=self._repository_url(owner_repo),
             )
 
-        if self._repo_root_source_id:
-            yield from self._emit_repo_root_document(
-                owner_repo=owner_repo, branch=branch
-            )
-
         dir_paths = sorted(
             collect_intermediate_directories(files, path_prefix),
             key=lambda path: path.count("/"),
         )
+        self._okf_hierarchy = plan_okf_hierarchy(
+            file_paths=[file.path for file in files],
+            dir_paths=dir_paths,
+            bundles=self._okf_bundles,
+            path_prefix=path_prefix,
+            has_root_document=self._repo_root_source_id is not None,
+        )
+        self._report_unused_okf_indexes()
+        blob_shas = {file.path: file.sha for file in files}
 
-        for dir_path in dir_paths:
-            yield from self._emit_folder_document(
+        if self._repo_root_source_id:
+            yield from self._emit_repo_root_document(
                 owner_repo=owner_repo,
                 branch=branch,
-                dir_path=dir_path,
-            )
-
-        for file in files:
-            yield from self._emit_file_document(
-                owner_repo=owner_repo,
-                branch=branch,
-                file_path=file.path,
                 commit_sha=commit_sha,
-                blob_sha=file.sha,
+                index_path=self._okf_hierarchy.root_index,
             )
+
+        index_paths = self._okf_hierarchy.index_paths()
+        dirs = [
+            path for path in dir_paths if path not in self._okf_hierarchy.folder_notes
+        ]
+        file_entries = [file for file in files if file.path not in index_paths]
+        nodes: List[Tuple[str, Optional[RepositoryFileInfo]]] = [
+            *((path, None) for path in dirs),
+            *((file.path, file) for file in file_entries),
+        ]
+        if self._okf_hierarchy.folder_notes:
+            # A file can now be the parent of a folder, so emit by depth rather
+            # than all folders first: parents must be registered before children.
+            nodes.sort(key=lambda node: node[0].count("/"))
+
+        for path, file in nodes:
+            if file is None:
+                index_path = self._okf_hierarchy.folder_indexes.get(path)
+                if index_path is not None:
+                    yield from self._emit_indexed_folder_document(
+                        owner_repo=owner_repo,
+                        branch=branch,
+                        dir_path=path,
+                        index_path=index_path,
+                        commit_sha=commit_sha,
+                        blob_sha=blob_shas.get(index_path),
+                    )
+                else:
+                    yield from self._emit_folder_document(
+                        owner_repo=owner_repo,
+                        branch=branch,
+                        dir_path=path,
+                    )
+                    yield from self._reparent_existing_folder(path)
+            else:
+                yield from self._emit_file_document(
+                    owner_repo=owner_repo,
+                    branch=branch,
+                    file_path=file.path,
+                    commit_sha=commit_sha,
+                    blob_sha=file.sha,
+                )
 
     def _emit_repo_root_document(
-        self, owner_repo: str, branch: str
+        self,
+        owner_repo: str,
+        branch: str,
+        commit_sha: Optional[str] = None,
+        index_path: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:
         source_id = self._repo_root_source_id
         if not source_id:
             return
 
         title = owner_repo.split("/")[-1] if "/" in owner_repo else owner_repo
+        text = ""
+        extra = {"is_repo_root_document": "true"}
+        if index_path is not None and commit_sha is not None:
+            index = self._read_folder_index(owner_repo, index_path, commit_sha)
+            if index is not None:
+                title = index.title or title
+                text = index.body
+                extra[self._prop("index_path")] = index_path
         doc_id = normalize_document_id(source_id)
         custom_properties = self._base_custom_properties(
             owner_repo=owner_repo,
             branch=branch,
             source_id=source_id,
-            extra={"is_repo_root_document": "true"},
+            extra=extra,
         )
 
         doc = self._build_document(
             doc_id=doc_id,
             title=title,
-            text="",
+            text=text,
             owner_repo=owner_repo,
             branch=branch,
             repo_path="",
@@ -569,6 +647,201 @@ class RepositoryDocumentsSourceBase(
         )
         yield from doc.as_workunits()
 
+    def _read_folder_index(
+        self, owner_repo: str, index_path: str, commit_sha: str
+    ) -> Optional[_FolderIndex]:
+        """Read an OKF ``index.md`` as a folder's title and body.
+
+        OKF reserves ``index.md`` for a directory listing (and, at the bundle
+        root, bundle metadata), so its frontmatter is never shown as text. A
+        ``title`` there names the folder; otherwise the folder keeps its name.
+        """
+        content = (
+            self._okf_index_contents[index_path]
+            if index_path in self._okf_index_contents
+            else self.client.fetch_file_content(owner_repo, index_path, commit_sha)
+        )
+        if content is None:
+            self.report.warning(
+                title="OKF folder index not read",
+                message=(
+                    "A folder's index.md could not be read, so the folder "
+                    "document was imported without its title and body this run."
+                ),
+                context=f"platform={self.platform}, repository={owner_repo}, "
+                f"path={index_path}, "
+                f"error={self.client.last_api_error or 'file too large or not readable as text'}",
+            )
+            return None
+        frontmatter = parse_frontmatter(content, path=index_path, report=self.report)
+        if frontmatter is None:
+            return _FolderIndex(content=content, title=None, body=content)
+        title = frontmatter.values.get("title")
+        return _FolderIndex(
+            content=content,
+            title=title.strip() if isinstance(title, str) and title.strip() else None,
+            body=frontmatter.body,
+        )
+
+    def _report_unused_okf_indexes(self) -> None:
+        for path, reason in self._okf_hierarchy.unused_indexes.items():
+            self.report.okf_index_files_not_imported += 1
+            self.report.info(
+                title="OKF index file not imported",
+                message=(
+                    "OKF reserves index.md for a folder listing, so it is "
+                    "imported as its folder's content. This one has no folder "
+                    "document to fill and was not imported."
+                ),
+                context=f"path={path}, reason={reason}",
+                log=False,
+            )
+
+    def _emit_indexed_folder_document(
+        self,
+        owner_repo: str,
+        branch: str,
+        dir_path: str,
+        index_path: str,
+        commit_sha: str,
+        blob_sha: Optional[str],
+    ) -> Iterable[MetadataWorkUnit]:
+        """Emit a folder document whose title and body come from its OKF ``index.md``.
+
+        Unlike a plain folder, the repository is the source of its content, so
+        it is imported like a file: skipped while ``index.md`` and the folder's
+        parent are unchanged, and replaced when either changes.
+        """
+        index = self._read_folder_index(owner_repo, index_path, commit_sha)
+        if index is None:
+            yield from self._emit_folder_document(
+                owner_repo=owner_repo, branch=branch, dir_path=dir_path
+            )
+            yield from self._reparent_existing_folder(dir_path)
+            return
+
+        dir_source_id = self._dir_source_id(dir_path)
+        parent_source_id = self._parent_source_id(dir_path)
+        parent_urn = self._resolve_parent_urn(parent_source_id)
+        doc_id, document_urn = self._resolve_document_identity(
+            dir_source_id, owner_repo, dir_path, is_directory=True
+        )
+        source_hash = compute_source_hash(
+            index.content,
+            enable_okf=True,
+            bundle=enclosing_bundle(index_path, self._okf_bundles),
+        )
+        if self._should_skip_unchanged_file(
+            document_urn,
+            source_hash,
+            compute_file_content_hash(index.body),
+            is_okf_concept=True,
+        ) and not self._stored_parent_differs(document_urn, parent_urn):
+            self.report.files_skipped_unchanged += 1
+            self._register_skipped_document(
+                document_urn,
+                dir_source_id,
+                os.path.basename(dir_path),
+                parent_source_id,
+            )
+            yield from self._resurrect_unchanged_document(document_urn)
+            return
+
+        title = index.title or os.path.basename(dir_path.rstrip("/")) or dir_path
+        doc = self._build_document(
+            doc_id=doc_id,
+            title=title,
+            text=index.body,
+            owner_repo=owner_repo,
+            branch=branch,
+            repo_path=dir_path,
+            parent_document=parent_urn,
+            custom_properties=self._base_custom_properties(
+                owner_repo=owner_repo,
+                branch=branch,
+                source_id=dir_source_id,
+                extra={
+                    self._prop("directory_path"): dir_path,
+                    "is_folder_document": "true",
+                    self._prop("index_path"): index_path,
+                    self._prop("commit_sha"): commit_sha,
+                    **({self._prop("blob_sha"): blob_sha} if blob_sha else {}),
+                    "source_content_hash": source_hash,
+                },
+            ),
+            is_directory=True,
+        )
+        doc._set_aspect(StatusClass(removed=False))
+        self._register_document(
+            doc, dir_source_id, title, parent_source_id, is_directory=True
+        )
+        yield from doc.as_workunits()
+
+    def _reparent_existing_folder(self, dir_path: str) -> Iterable[MetadataWorkUnit]:
+        """Move an existing folder document in an OKF bundle to its current parent.
+
+        Existing folders are emitted without DocumentInfo so DataHub-side edits
+        survive. When a sibling ``<folder>.md`` appears in or leaves a bundle,
+        a folder's parent changes, so only that field is rewritten.
+        """
+        if enclosing_bundle(f"{dir_path}/", self._okf_bundles) is None:
+            return
+        dir_source_id = self._dir_source_id(dir_path)
+        document_urn = self._resolved_source_id_urns.get(dir_source_id)
+        if not document_urn:
+            return
+        parent_urn = self._resolve_parent_urn(self._parent_source_id(dir_path))
+        if not self._stored_parent_differs(document_urn, parent_urn):
+            return
+        info = self._stored_document_info(document_urn)
+        if info is None:
+            return
+        info.parentDocument = ParentDocumentClass(parent_urn) if parent_urn else None
+        yield MetadataChangeProposalWrapper(
+            entityUrn=document_urn, aspect=info
+        ).as_workunit()
+
+    def _stored_document_info(self, document_urn: str) -> Optional[DocumentInfoClass]:
+        if document_urn in self._stored_document_infos:
+            return self._stored_document_infos[document_urn]
+        info: Optional[DocumentInfoClass] = None
+        if self.ctx.graph:
+            try:
+                info = self.ctx.graph.get_aspect(document_urn, DocumentInfoClass)
+            except Exception as exc:
+                logger.debug("Could not load document %s: %s", document_urn, exc)
+        self._stored_document_infos[document_urn] = info
+        return info
+
+    def _stored_parent_differs(
+        self, document_urn: str, parent_urn: Optional[str]
+    ) -> bool:
+        """Whether a document in DataHub sits under another parent than ``parent_urn``.
+
+        False when the stored document cannot be read: change detection then
+        decides alone, as for files outside OKF bundles.
+        """
+        info = self._stored_document_info(document_urn)
+        if info is None:
+            return False
+        stored = info.parentDocument.document if info.parentDocument else None
+        return stored != parent_urn
+
+    def _register_skipped_document(
+        self,
+        document_urn: str,
+        source_id: str,
+        default_title: str,
+        parent_source_id: Optional[str],
+    ) -> None:
+        """Record a document that was not re-emitted, so its children still
+        find their parent and browse path, and stale removal keeps it."""
+        self._register_document_for_stale_removal(document_urn)
+        info = self._stored_document_info(document_urn)
+        title = info.title if info is not None and info.title else default_title
+        self._register_hierarchy(source_id, title, parent_source_id=parent_source_id)
+        self._source_id_to_urn[source_id] = document_urn
+
     def _emit_file_document(
         self,
         owner_repo: str,
@@ -598,30 +871,42 @@ class RepositoryDocumentsSourceBase(
             # as plain text would clear its OKF state, so keep the previous import.
             self.report.files_skipped += 1
             self._register_document_for_stale_removal(document_urn)
+            # Its children still nest under it when it stands for a folder.
+            self._source_id_to_urn[source_id] = document_urn
             return
         source_hash = compute_source_hash(
             content, enable_okf=self.config.enable_okf, bundle=bundle
         )
 
         frontmatter = self._okf_frontmatter(file_path, content, bundle)
+        parent_source_id = self._parent_source_id(file_path)
+        parent_urn = self._resolve_parent_urn(parent_source_id)
         if self._should_skip_unchanged_file(
             document_urn,
             source_hash,
             compute_file_content_hash(content),
             is_okf_concept=is_okf_concept(frontmatter),
+        ) and not (
+            # Bundle hierarchy can move an unchanged file (a sibling
+            # <folder>.md appeared or went away), so check where it sits.
+            self.config.enable_okf
+            and bundle is not None
+            and self._stored_parent_differs(document_urn, parent_urn)
         ):
             logger.info("Skipping unchanged file document: %s", file_path)
             self.report.files_skipped_unchanged += 1
-            self._register_document_for_stale_removal(document_urn)
+            self._register_skipped_document(
+                document_urn,
+                source_id,
+                os.path.basename(file_path),
+                parent_source_id,
+            )
             yield from self._resurrect_unchanged_document(document_urn)
             if not is_okf_concept(frontmatter):
                 yield from clear_okf_metadata(
                     document_urn, ctx=self.ctx, report=self.report
                 )
             return
-
-        parent_source_id = self._parent_source_id(file_path)
-        parent_urn = self._resolve_parent_urn(parent_source_id)
 
         title = os.path.basename(file_path)
         okf_mapping = None
@@ -846,6 +1131,7 @@ class RepositoryDocumentsSourceBase(
             )
             return False
 
+        self._stored_document_infos[document_urn] = document_info
         if not document_info or not document_info.customProperties:
             return False
 
@@ -937,6 +1223,7 @@ class RepositoryDocumentsSourceBase(
         # with this import_source_id. Avoid a search round-trip per file.
         try:
             aspect = self.ctx.graph.get_aspect(canonical_urn, DocumentInfoClass)
+            self._stored_document_infos[canonical_urn] = aspect
             if (
                 aspect
                 and aspect.customProperties

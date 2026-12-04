@@ -47,8 +47,11 @@ from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     ChangeTypeClass,
     DataPlatformInstanceClass,
+    DocumentContentsClass,
     DocumentInfoClass,
     DocumentSourceTypeClass,
+    DocumentStateClass,
+    DocumentStatusClass,
     ExecutionRequestInputClass,
     ExecutionRequestSourceClass,
     GlobalTagsClass,
@@ -62,6 +65,7 @@ from datahub.metadata.schema_classes import (
     OwnerClass,
     OwnershipClass,
     OwnershipTypeClass,
+    ParentDocumentClass,
     StatusClass,
     SubTypesClass,
     TagAssociationClass,
@@ -1590,6 +1594,12 @@ def test_existing_folder_document_does_not_overwrite_body(
     assert any(status is not None and status.removed is False for status in statuses)
 
 
+def _okf_source_root_parent() -> ParentDocumentClass:
+    """Where ``okf_source`` puts a top-level file: under the repository root."""
+    root_id = make_repo_source_id("example-org/analytics", source_prefix="github")
+    return ParentDocumentClass(f"urn:li:document:{normalize_document_id(root_id)}")
+
+
 @pytest.fixture
 def okf_source() -> GitHubDocumentsSource:
     return GitHubDocumentsSource(
@@ -2512,6 +2522,7 @@ def test_frontmatter_without_concept_type_keeps_sync_back_skip(
     info.customProperties = {
         "last_exported_content_hash": compute_file_content_hash(content)
     }
+    info.parentDocument = _okf_source_root_parent()
     graph = MagicMock()
     graph.get_urns_by_filter.return_value = []
     graph.get_aspect.side_effect = lambda urn, cls: (
@@ -2544,6 +2555,7 @@ def test_hash_skip_contract(okf_source: GitHubDocumentsSource, hash_key: str) ->
     graph.get_urns_by_filter.return_value = []
     info = MagicMock()
     info.customProperties = {hash_key: stored_hash}
+    info.parentDocument = _okf_source_root_parent()
     graph.get_aspect.side_effect = lambda urn, cls: (
         info if cls is DocumentInfoClass else None
     )
@@ -2779,6 +2791,7 @@ def test_sync_back_skip_still_clears_stale_okf_state(
     info.customProperties = {
         "last_exported_content_hash": compute_file_content_hash(content)
     }
+    info.parentDocument = _okf_source_root_parent()
     graph = MagicMock()
     graph.get_urns_by_filter.return_value = []
     graph.get_aspect.side_effect = lambda urn, cls: (
@@ -3224,4 +3237,263 @@ def test_platform_instance_prefixes_ids_and_sets_the_instance(
     }
     assert instances[urn] == (
         f"urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,{instance})"
+    )
+
+
+_PROBE_BUNDLE = {
+    "kb/index.md": '---\nokf_version: "0.2"\ntitle: Analytics\n---\n# Analytics\n\n- [Metrics](metrics.md)\n',
+    "kb/metrics.md": "---\ntype: Metric Group\ntitle: Metrics\n---\nAll metrics.",
+    "kb/metrics/dau.md": "---\ntype: Metric\ntitle: Daily active users\n---\nDAU.",
+    "kb/metrics/index.md": "# Metrics\n\n- [DAU](dau.md)\n",
+    "kb/guides/index.md": "# Guides\n\n- [Setup](setup.md)\n",
+    "kb/guides/setup.md": "---\ntype: Guide\n---\nSetup steps.",
+}
+
+
+def _probe_source(*, enable_okf: bool = True) -> GitHubDocumentsSource:
+    source = GitHubDocumentsSource(
+        GitHubDocumentsSourceConfig(
+            github_token=SecretStr("test-token"),
+            repository="example-org/analytics",
+            path_prefix="kb",
+            enable_okf=enable_okf,
+        ),
+        PipelineContext(run_id="test-run"),
+    )
+    _mock_github_client(
+        source,
+        files=[
+            RepositoryFileInfo(path=path, size=len(text), sha=f"sha-{path}")
+            for path, text in _PROBE_BUNDLE.items()
+        ],
+    )
+    source.client._index_file_paths = {
+        path for path in _PROBE_BUNDLE if path.endswith("index.md")
+    }
+    fetch = source.client.fetch_file_content
+    assert isinstance(fetch, MagicMock)
+    fetch.side_effect = lambda repo, path, ref: _PROBE_BUNDLE.get(path)
+    return source
+
+
+def _probe_ids() -> Dict[str, str]:
+    repo = "example-org/analytics"
+    return {
+        "root": make_repo_source_id(repo, source_prefix="github"),
+        "metrics.md": make_file_source_id(
+            repo, "kb/metrics.md", source_prefix="github"
+        ),
+        "dau.md": make_file_source_id(
+            repo, "kb/metrics/dau.md", source_prefix="github"
+        ),
+        "metrics/": make_dir_source_id(repo, "kb/metrics", source_prefix="github"),
+        "guides/": make_dir_source_id(repo, "kb/guides", source_prefix="github"),
+        "setup.md": make_file_source_id(
+            repo, "kb/guides/setup.md", source_prefix="github"
+        ),
+    }
+
+
+_STORED_INFO_DEFAULTS: Dict[str, Any] = {
+    "contents": DocumentContentsClass(text=""),
+    "status": DocumentStatusClass(state=DocumentStateClass.PUBLISHED),
+    "created": AuditStampClass(time=0, actor="urn:li:corpuser:test"),
+    "lastModified": AuditStampClass(time=0, actor="urn:li:corpuser:test"),
+}
+
+
+def _parent_of(info: DocumentInfoClass) -> Optional[str]:
+    return info.parentDocument.document if info.parentDocument else None
+
+
+def test_okf_bundle_hierarchy() -> None:
+    source = _probe_source()
+    workunits = list(source.get_workunits())
+    infos = _document_infos_by_source_id(workunits)
+    urns = _entity_urns_by_source_id(workunits)
+    ids = _probe_ids()
+
+    # name.md stands for name/: no folder document, its children nest under it.
+    assert ids["metrics/"] not in infos
+    assert infos[ids["metrics.md"]].title == "Metrics"
+    assert _parent_of(infos[ids["metrics.md"]]) == urns[ids["root"]]
+    assert _parent_of(infos[ids["dau.md"]]) == urns[ids["metrics.md"]]
+    dau_path = _browse_paths_by_urn(workunits)[urns[ids["dau.md"]]]
+    assert [entry.id for entry in dau_path.path] == ["Analytics", "Metrics"]
+
+    # A folder's index.md is its body, not a document of its own.
+    guides = infos[ids["guides/"]]
+    assert guides.title == "guides"
+    assert guides.contents.text == _PROBE_BUNDLE["kb/guides/index.md"]
+    assert guides.customProperties["github_index_path"] == "kb/guides/index.md"
+    assert _parent_of(infos[ids["setup.md"]]) == urns[ids["guides/"]]
+
+    # The bundle-root index.md fills the root document; its frontmatter is
+    # bundle metadata, never body text.
+    root = infos[ids["root"]]
+    assert root.title == "Analytics"
+    assert root.contents.text == "# Analytics\n\n- [Metrics](metrics.md)\n"
+
+    assert not any(path.endswith("index") for path in infos)
+    # metrics/index.md has no folder to fill: metrics.md stands for it.
+    assert source.report.okf_index_files_not_imported == 1
+    assert source.report.folders_processed == 2
+
+
+def test_hierarchy_outside_okf_is_unchanged() -> None:
+    source = _probe_source(enable_okf=False)
+    infos = _document_infos_by_source_id(list(source.get_workunits()))
+    ids = _probe_ids()
+    repo = "example-org/analytics"
+
+    assert ids["metrics/"] in infos
+    assert _parent_of(infos[ids["dau.md"]]) == (
+        f"urn:li:document:{normalize_document_id(ids['metrics/'])}"
+    )
+    index_id = make_file_source_id(repo, "kb/guides/index.md", source_prefix="github")
+    assert infos[index_id].title == "index.md"
+    assert infos[ids["guides/"]].contents.text == ""
+    assert infos[ids["root"]].contents.text == ""
+
+
+def test_okf_hierarchy_moves_unchanged_documents_on_reimport() -> None:
+    """An import from before name.md stood for name/ re-parents what it moved."""
+    source = _probe_source()
+    bundle_files = {**_PROBE_BUNDLE, "kb/metrics/daily/wau.md": "Weekly."}
+    fetch = source.client.fetch_file_content
+    assert isinstance(fetch, MagicMock)
+    fetch.side_effect = lambda repo, path, ref: bundle_files.get(path)
+    source.client.list_matching_files = MagicMock(  # type: ignore[method-assign]
+        return_value=(
+            [
+                RepositoryFileInfo(path=path, size=1, sha=f"sha-{path}")
+                for path in bundle_files
+            ],
+            False,
+        )
+    )
+    ids = _probe_ids()
+    repo = "example-org/analytics"
+    daily_id = make_dir_source_id(repo, "kb/metrics/daily", source_prefix="github")
+
+    def urn(source_id: str) -> str:
+        return f"urn:li:document:{normalize_document_id(source_id)}"
+
+    bundle = OkfBundleClass(
+        location="https://github.com/example-org/analytics",
+        rootPath="kb",
+        okfVersion="0.2",
+    )
+    old_folder = urn(ids["metrics/"])
+    stored = {
+        # Unchanged since the last import, but under the old metrics/ folder.
+        urn(ids["dau.md"]): DocumentInfoClass(
+            title="Daily active users",
+            **_STORED_INFO_DEFAULTS,
+            customProperties={
+                PROP_IMPORT_SOURCE_ID: ids["dau.md"],
+                "source_content_hash": compute_source_hash(
+                    _PROBE_BUNDLE["kb/metrics/dau.md"], bundle=bundle, enable_okf=True
+                ),
+            },
+            parentDocument=ParentDocumentClass(old_folder),
+        ),
+        urn(daily_id): DocumentInfoClass(
+            title="daily",
+            **_STORED_INFO_DEFAULTS,
+            customProperties={PROP_IMPORT_SOURCE_ID: daily_id},
+            parentDocument=ParentDocumentClass(old_folder),
+        ),
+    }
+    graph = MagicMock()
+    graph.get_urns_by_filter.return_value = []
+    graph.get_aspect.side_effect = lambda entity_urn, cls: (
+        stored.get(entity_urn) if cls is DocumentInfoClass else None
+    )
+    source.ctx.graph = graph
+
+    workunits = list(source.get_workunits_internal())
+    infos_by_urn: Dict[str, DocumentInfoClass] = {}
+    for wu in workunits:
+        info = wu.get_aspect_of_type(DocumentInfoClass)
+        if info is not None:
+            infos_by_urn[wu.get_urn()] = info
+
+    new_parent = urn(ids["metrics.md"])
+    assert _parent_of(infos_by_urn[urn(ids["dau.md"])]) == new_parent
+    # An existing folder keeps its DataHub-side info; only its parent moves.
+    assert infos_by_urn[urn(daily_id)].title == "daily"
+    assert _parent_of(infos_by_urn[urn(daily_id)]) == new_parent
+    assert old_folder not in infos_by_urn
+
+    # A second run with everything in place re-emits neither.
+    for document_urn in (urn(ids["dau.md"]), urn(daily_id)):
+        stored[document_urn].parentDocument = ParentDocumentClass(new_parent)
+    rerun = _probe_source()
+    rerun.client.list_matching_files = source.client.list_matching_files  # type: ignore[method-assign]
+    rerun.client.fetch_file_content = fetch  # type: ignore[method-assign]
+    rerun.ctx.graph = graph
+    rerun_urns = {
+        wu.get_urn()
+        for wu in rerun.get_workunits_internal()
+        if wu.get_aspect_of_type(DocumentInfoClass) is not None
+    }
+    assert urn(ids["dau.md"]) not in rerun_urns
+    assert urn(daily_id) not in rerun_urns
+
+
+def test_unchanged_note_still_parents_its_folder_contents() -> None:
+    source = _probe_source()
+    ids = _probe_ids()
+    note_urn = f"urn:li:document:{normalize_document_id(ids['metrics.md'])}"
+    root_urn = f"urn:li:document:{normalize_document_id(ids['root'])}"
+    bundle = OkfBundleClass(
+        location="https://github.com/example-org/analytics",
+        rootPath="kb",
+        okfVersion="0.2",
+    )
+    stored_note = DocumentInfoClass(
+        title="Metrics",
+        **_STORED_INFO_DEFAULTS,
+        customProperties={
+            PROP_IMPORT_SOURCE_ID: ids["metrics.md"],
+            "source_content_hash": compute_source_hash(
+                _PROBE_BUNDLE["kb/metrics.md"], bundle=bundle, enable_okf=True
+            ),
+        },
+        parentDocument=ParentDocumentClass(root_urn),
+    )
+    graph = MagicMock()
+    graph.get_urns_by_filter.return_value = []
+    graph.get_aspect.side_effect = lambda entity_urn, cls: (
+        stored_note if entity_urn == note_urn and cls is DocumentInfoClass else None
+    )
+    source.ctx.graph = graph
+
+    workunits = list(source.get_workunits_internal())
+    infos = _document_infos_by_source_id(workunits)
+    assert ids["metrics.md"] not in infos
+    assert source.report.files_skipped_unchanged == 1
+    assert _parent_of(infos[ids["dau.md"]]) == note_urn
+    dau_urn = f"urn:li:document:{normalize_document_id(ids['dau.md'])}"
+    dau_path = _browse_paths_by_urn(workunits)[dau_urn]
+    assert [entry.id for entry in dau_path.path] == ["Analytics", "Metrics"]
+
+
+def test_unreadable_folder_index_keeps_a_plain_folder() -> None:
+    source = _probe_source()
+    fetch = source.client.fetch_file_content
+    assert isinstance(fetch, MagicMock)
+    fetch.side_effect = lambda repo, path, ref: (
+        None if path == "kb/guides/index.md" else _PROBE_BUNDLE.get(path)
+    )
+    infos = _document_infos_by_source_id(list(source.get_workunits()))
+    ids = _probe_ids()
+    assert infos[ids["guides/"]].contents.text == ""
+    assert _parent_of(infos[ids["setup.md"]]) == (
+        f"urn:li:document:{normalize_document_id(ids['guides/'])}"
+    )
+    assert any(
+        warning.title == "OKF folder index not read"
+        for warning in source.report.warnings
     )

@@ -110,7 +110,7 @@ def test_bundle_relative_identity_and_deepest_root() -> None:
         assert fetched.count(path) == 1
 
 
-def test_only_bundle_concepts_are_parsed_and_reserved_files_remain_documents() -> None:
+def test_only_bundle_concepts_are_parsed_and_index_files_fill_their_folders() -> None:
     index = '---\nokf_version: "0.2"\ntype: Listing\n---\nBundle listing'
     reserved = "---\ntype: Guide\ntitle: Listing title\n---\nListing body"
     outside = "---\ntype: Post\ntitle: Hugo page\n---\nArticle body"
@@ -126,25 +126,31 @@ def test_only_bundle_concepts_are_parsed_and_reserved_files_remain_documents() -
     }
     source = _source(files)
     infos: Dict[str, DocumentInfoClass] = {}
+    folders: Dict[str, DocumentInfoClass] = {}
     concepts: List[OkfPropertiesClass] = []
     for wu in source.get_workunits():
         info = wu.get_aspect_of_type(DocumentInfoClass)
-        if (
-            info
-            and info.customProperties
-            and "github_file_path" in info.customProperties
-        ):
-            infos[info.customProperties["github_file_path"]] = info
+        if info and info.customProperties:
+            if "github_file_path" in info.customProperties:
+                infos[info.customProperties["github_file_path"]] = info
+            elif "github_directory_path" in info.customProperties:
+                folders[info.customProperties["github_directory_path"]] = info
         concept = wu.get_aspect_of_type(OkfPropertiesClass)
         if concept is not None:
             concepts.append(concept)
     assert len(concepts) == 1
     assert concepts[0].conceptId == "mau"
-    assert infos["context/index.md"].contents.text == index
+    # A reserved index.md is never a concept or a document of its own: it is
+    # its folder's body, without frontmatter.
+    assert "context/index.md" not in infos
+    assert "context/nested/index.md" not in infos
+    assert folders["context"].title == "context"
+    assert folders["context"].contents.text == "Bundle listing"
+    assert folders["context/nested"].title == "Listing title"
+    assert folders["context/nested"].contents.text == "Listing body"
     assert infos["outside.md"].title == "outside.md"
     for path in [
         "context/log.md",
-        "context/nested/index.md",
         "context/nested/log.md",
         "context/plain.txt",
         "outside.md",

@@ -112,7 +112,42 @@ GraphQL exposes a read-only, nullable `okfProperties.frontmatter` field containi
 
 Status strings are kept as written, including unknown values. An omitted status remains unset in the aspect. OKF consumers can apply the spec's implicit `stable` default. Timestamps require ISO 8601 datetimes with an explicit offset and are stored as epoch milliseconds. An invalid timestamp produces a warning and leaves the typed timestamp null. Its original value stays in raw YAML. `generated.by` and `verified[].by` retain the producer's actor strings. A single `verified` object is normalized to a one-element list.
 
-`index.md` and `log.md` are reserved at every level inside a bundle. They remain imported documents and receive no concept aspect or native OKF mapping, even if they contain `type`. All index and log files retain their full text, including frontmatter. Files outside bundles, non-Markdown files, and files without `type` retain their original text. Malformed concept frontmatter is also imported verbatim with a warning.
+`index.md` and `log.md` are reserved at every level inside a bundle and never become concepts, even if they contain `type`. `log.md` is imported as a plain document with its full text. Files outside bundles, non-Markdown files, and files without `type` retain their original text. Malformed concept frontmatter is also imported verbatim with a warning.
+
+##### Bundle hierarchy
+
+Inside a bundle, the document tree follows the bundle's folders with two rules:
+
+- **`name.md` stands for the folder `name/`.** When a Markdown file sits next to a folder with the same name, the file is that folder's document. Everything in `name/` nests under `name.md`, and no separate folder document is created. A bundle root folder keeps its own folder document, because its `index.md` holds the bundle metadata.
+- **A folder's `index.md` is the folder's content.** OKF reserves `index.md` for a folder listing, so it is not imported as a document of its own. Its body becomes the body of the folder document. Its frontmatter is not shown: a `title` key names the folder, and the folder keeps its directory name otherwise. The `index.md` at the import root (the repository root, or `path_prefix`) fills the repository root document. The folder document records the index path in `github_index_path`.
+
+For example, this bundle:
+
+```
+index.md          # okf_version: "0.2", title: Analytics
+metrics.md        # type: Metric Group, title: Metrics
+metrics/dau.md    # type: Metric, title: Daily active users
+guides/index.md   # listing of the guides
+guides/setup.md   # type: Guide, title: Setup
+```
+
+is imported as:
+
+```
+Analytics             (repository root, body from index.md)
+├── Metrics           (metrics.md)
+│   └── Daily active users
+└── guides            (body from guides/index.md)
+    └── Setup
+```
+
+An `index.md` that has no document to fill is not imported, and the run counts it in `okf_index_files_not_imported`. This happens when `name.md` stands for its folder, or when the import root has no repository root document (`parent_document_urn` is set or `create_repo_root_document` is false).
+
+A folder document with an `index.md` is imported like a file: the repository is the source of its title and body, and the source skips it while the index and its parent are unchanged. A folder without one keeps its existing behaviour: it is created empty and later runs do not change its title or body.
+
+Outside OKF bundles, and when `enable_okf` is false, every folder is a folder document and every Markdown file, `index.md` included, is a document of its own.
+
+Upgrading changes the tree of existing imports without changing document URNs. On the first run, files and folders whose parent changed are moved to their new parent, even when their content did not change. The empty folder documents that `name.md` now replaces, and the documents previously imported from bundle `index.md` files, are no longer produced. With stateful ingestion enabled, they are soft-deleted; without it, delete them by hand.
 
 Mapped owners, tags, and terms carry attribution with `origin: okf`, `bundle` (the canonical location URI), `rootPath`, `conceptId`, `key`, and `mappingVersion`. The commit is included only when known. On each document, re-import adds listed values and removes previously imported values identified by `origin: okf`; the bundle and revision fields describe provenance and do not limit reconciliation. Changes to the bundle root or ingestion source do not leave old copies behind. DataHub-added associations without OKF attribution are preserved. A null or empty association key means no values. Unresolved values prevent missing-value removals for that key, while resolved values can still move from an old source key to the current source key. Without a graph connection, imports emit additions only and cannot remove existing values.
 
