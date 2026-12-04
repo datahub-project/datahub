@@ -26,7 +26,8 @@ Enabling `stateful_ingestion` soft-deletes entities that were deleted from Verte
 For improved organization in the DataHub UI:
 
 - Model versions are organized under their respective model group folders
-- Pipeline tasks and task runs are nested under their parent pipeline folders
+- Pipeline tasks sit in their pipeline's folder, and nested tasks show under their container steps in Browse
+- Pipeline runs, task runs and job records have no folder, except jobs ingested as Training Jobs before this release, which keep theirs. Pipeline runs show on the Runs tab of their pipeline, and task runs on the Runs tab of their own task
 
 ### Prerequisites
 
@@ -45,6 +46,8 @@ Set up Application Default Credentials (ADC) following [GCP docs](https://cloud.
 Grant the following permissions to the service account on all target projects.
 
 **Default GCP Role:** [roles/aiplatform.viewer](https://cloud.google.com/vertex-ai/docs/general/access-control#aiplatform.viewer)
+
+The connector only reads. It never creates, updates or adds to a resource in Google Cloud. This role covers every permission below. Project auto-discovery also needs `resourcemanager.projects.get`, as described under Project Auto-Discovery Permissions.
 
 | Permission                                             | Description                                                                           |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------- |

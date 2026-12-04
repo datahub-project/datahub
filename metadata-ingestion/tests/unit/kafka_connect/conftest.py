@@ -7,11 +7,7 @@ Fixtures are picked up by pytest; the plain builders are imported with
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, cast
 from unittest.mock import MagicMock
 
-# jpype.imports must be loaded before the kafka_connect modules: transform_plugins
-# resolves java.util.regex at import time, and without it RegexRouter support is
-# switched off for the whole process.
 import jpype
-import jpype.imports
 import pytest
 import requests_mock
 
@@ -46,6 +42,11 @@ def ensure_jvm_started() -> None:
     has its own tests that stub jpype."""
     if not jpype.isJVMStarted():
         jpype.startJVM(*prepare_jvm_settings())
+    # Enables `from java... import` in these tests. Imported here, not at module
+    # level: pytest loads this conftest whenever it collects this directory, and
+    # jpype.imports without a running JVM breaks every import under `com` or `org`
+    # (protobuf-generated modules included) in tests elsewhere in the session.
+    import jpype.imports as _java_imports  # noqa: F401
 
 
 @pytest.fixture

@@ -1,6 +1,7 @@
-from typing import Any, Callable, List, Protocol, TypeVar
+from typing import Any, Callable, Iterable, List, Optional, Protocol, TypeVar
 
 from datahub.errors import ItemNotFoundError
+from datahub.metadata.schema_classes import EdgeClass
 from datahub.metadata.urns import CorpUserUrn
 
 # TODO: Change __ingestion to _ingestion.
@@ -29,11 +30,41 @@ def remove_list_unique(
 ) -> None:
     # Poor man's patch implementation.
     item_key = key(item)
-    removed = False
-    for i, existing in enumerate(lst):
-        if key(existing) == item_key:
-            lst.pop(i)
-            removed = True
-            # Tricky: no break. In case there's already duplicates, we want to remove all of them.
+    # Filter in place rather than popping while enumerating, which skips the
+    # element after each removal and so can leave an adjacent duplicate behind.
+    kept = [existing for existing in lst if key(existing) != item_key]
+    removed = len(kept) != len(lst)
+    lst[:] = kept
     if not removed and not missing_ok:
         raise ItemNotFoundError(f"Cannot remove item {item} from list: not found")
+
+
+class _HasDestinationUrn(Protocol):
+    @property
+    def destinationUrn(self) -> str: ...
+
+
+_EdgeT = TypeVar("_EdgeT", bound=_HasDestinationUrn)
+
+
+def replace_edges_with(
+    current: Optional[Iterable[_EdgeT]],
+    urns: Iterable[str],
+    make_edge: Callable[[str], _EdgeT],
+) -> List[_EdgeT]:
+    """Build the edge list for ``urns``, de-duplicated in order.
+
+    The existing edge for a URN that stays is reused, so a graph-hydrated
+    entity does not lose the edge's created stamp or properties on re-emit.
+    ``make_edge`` builds the edge for a URN that is not there yet, for edge
+    records that include ``Edge`` without being ``EdgeClass``.
+    """
+    existing = {edge.destinationUrn: edge for edge in current or []}
+    return [existing.get(urn) or make_edge(urn) for urn in dict.fromkeys(urns)]
+
+
+def replace_edges(
+    current: Optional[Iterable[EdgeClass]], urns: Iterable[str]
+) -> List[EdgeClass]:
+    """:func:`replace_edges_with` for ``EdgeClass`` lists."""
+    return replace_edges_with(current, urns, lambda urn: EdgeClass(destinationUrn=urn))

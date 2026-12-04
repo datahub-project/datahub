@@ -13,6 +13,7 @@ import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.elasticsearch.query.request.PreparedSearchRequest;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchAfterWrapper;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchRequestHandler;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.HighlightCarry;
 import com.linkedin.metadata.search.elasticsearch.query.template.MergedSearchTemplate;
 import com.linkedin.metadata.search.elasticsearch.query.template.OwnRungComponent;
 import com.linkedin.metadata.search.elasticsearch.query.template.PostProcessComponent;
@@ -40,6 +41,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -120,6 +123,7 @@ final class TemplateSearchExecutor {
                     sortCriteria,
                     0,
                     size,
+                    false,
                     facets);
               },
               (first, entities, total) -> {
@@ -241,6 +245,9 @@ final class TemplateSearchExecutor {
           false);
     }
     String normalizedQuery = normalizeQuery(bound, input);
+    // The vector rungs attempted, so the served rung's kind needs no second template load.
+    // Parallel members run on the ladder executor.
+    final Set<String> vectorRungs = ConcurrentHashMap.newKeySet();
     SearchTemplateWalk.Served<SearchResult> served =
         SearchTemplateWalk.walk(
             bound,
@@ -271,6 +278,7 @@ final class TemplateSearchExecutor {
             (urn, assigned) -> {
               MergedSearchTemplate template = coordinator.loader().load(bound, urn);
               if (SearchTemplateCapabilities.vectorRetrieval(template)) {
+                vectorRungs.add(urn);
                 return vectorSearch.attempt(
                     bound, template, assigned, input, postFilters, from, size, facets);
               }
@@ -285,6 +293,7 @@ final class TemplateSearchExecutor {
                   sortCriteria,
                   page ? from : fetchFrom,
                   page ? size : fetchSize,
+                  !page && hybridFetchSize > 0,
                   facets);
             },
             (first, entities, total) -> {
@@ -300,6 +309,7 @@ final class TemplateSearchExecutor {
     if (current != null) {
       current.setHighlightFields(served.highlights());
       current.setTemplateSortApplied(served.templateSort());
+      current.setVectorServed(served.urn() != null && vectorRungs.contains(served.urn()));
     }
     // Every sort records the served rung, so a keywordRerank search can report that its rerank does
     // not apply. Whether it applies is decided where the page is ranked.
@@ -347,6 +357,10 @@ final class TemplateSearchExecutor {
     return coordinator.bind(opContext, query, scroll, entityNames);
   }
 
+  /**
+   * @param hybridWindow whether {@code from} and {@code size} already hold the hybrid keyword
+   *     window rather than the requested page
+   */
   @Nonnull
   private SearchTemplateWalk.AttemptResult<SearchResult> searchAttempt(
       @Nonnull OperationContext opContext,
@@ -358,12 +372,14 @@ final class TemplateSearchExecutor {
       @Nullable List<SortCriterion> sortCriteria,
       int from,
       @Nullable Integer size,
+      boolean hybridWindow,
       @Nonnull List<String> facets) {
     try {
       SearchTemplateCoordinator coordinator = SearchTemplateRuntimes.coordinator(opContext);
       int fetchFrom = from;
       Integer fetchSize = size;
       boolean runPostProcess = false;
+      boolean postProcessWidened = false;
       if (coordinator != null) {
         MergedSearchTemplate template = coordinator.loader().load(opContext, urn);
         com.linkedin.search.template.SearchTemplateComponent spec = template.getComponent();
@@ -435,33 +451,43 @@ final class TemplateSearchExecutor {
             fetchFrom = 0;
             fetchSize = post.fetchSize(from, size, window);
             runPostProcess = true;
+            postProcessWidened = fetchSize != null && size != null && fetchSize > size;
           }
         }
       }
+      // The request's source includes and the hit stash both read this on the current thread. A
+      // parallel ladder member runs without the carry and keeps its whole source.
+      boolean deferSource =
+          dao.defersMatchedFieldSource()
+              && HighlightCarry.isDeferred()
+              && (postProcessWidened || hybridWindow);
       SearchExecution<SearchResult> execution;
       SearchTemplateCandidates candidates = null;
       if (runPostProcess) {
-        PreparedRequestComponents prepared =
-            prepareTemplateSearch(
-                opContext,
-                entityNames,
-                input,
-                postFilters,
-                sortCriteria,
-                fetchFrom,
-                fetchSize,
-                facets,
-                urn);
-        execution =
-            executeTemplateSearch(
-                opContext,
-                prepared.entitySpecs(),
-                prepared.prepared().request(),
-                prepared.filter(),
-                fetchFrom,
-                fetchSize,
-                prepared.prepared().template(),
-                prepared.prepared().templateSort());
+        PreparedRequestComponents prepared;
+        try (HighlightCarry.Attempt ignored = HighlightCarry.attempt(deferSource)) {
+          prepared =
+              prepareTemplateSearch(
+                  opContext,
+                  entityNames,
+                  input,
+                  postFilters,
+                  sortCriteria,
+                  fetchFrom,
+                  fetchSize,
+                  facets,
+                  urn);
+          execution =
+              executeTemplateSearch(
+                  opContext,
+                  prepared.entitySpecs(),
+                  prepared.prepared().request(),
+                  prepared.filter(),
+                  fetchFrom,
+                  fetchSize,
+                  prepared.prepared().template(),
+                  prepared.prepared().templateSort());
+        }
         int mergeWindow = fetchSize == null ? 0 : fetchSize;
         SearchTemplateCandidates.SupplementaryMerge merge =
             TemplateResultSupplements.get()
@@ -470,17 +496,19 @@ final class TemplateSearchExecutor {
             new SearchTemplateCandidates(
                 SearchTemplateCandidates.lookup(execution.response()), merge);
       } else {
-        execution =
-            searchOnceExecution(
-                opContext,
-                entityNames,
-                input,
-                postFilters,
-                sortCriteria,
-                fetchFrom,
-                fetchSize,
-                facets,
-                urn);
+        try (HighlightCarry.Attempt ignored = HighlightCarry.attempt(deferSource)) {
+          execution =
+              searchOnceExecution(
+                  opContext,
+                  entityNames,
+                  input,
+                  postFilters,
+                  sortCriteria,
+                  fetchFrom,
+                  fetchSize,
+                  facets,
+                  urn);
+        }
       }
       SearchResult page = execution.page();
       List<SearchEntity> entities =
