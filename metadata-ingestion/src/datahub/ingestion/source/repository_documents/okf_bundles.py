@@ -34,15 +34,7 @@ def enclosing_bundle(
     path: str, bundles: Dict[str, OkfBundleClass]
 ) -> Optional[OkfBundleClass]:
     roots = [root for root in bundles if not root or path.startswith(root + "/")]
-    if not roots:
-        return None
-    root = max(roots, key=len)
-    relative = path[len(root) + 1 :] if root else path
-    # OKF 0.3 §3.2: files and directories whose names start with "." are not
-    # part of the bundle.
-    if any(part.startswith(".") for part in relative.split("/")):
-        return None
-    return bundles[root]
+    return bundles[max(roots, key=len)] if roots else None
 
 
 def concept_id(path: str, bundle: OkfBundleClass) -> str:
@@ -52,6 +44,25 @@ def concept_id(path: str, bundle: OkfBundleClass) -> str:
         .with_suffix("")
         .as_posix()
     )
+
+
+def has_dot_segment(path: str) -> bool:
+    """Whether a file or folder name in the relative path starts with ``.``."""
+    return any(part.startswith(".") for part in PurePosixPath(path).parts)
+
+
+def is_excluded_from_bundle(path: str, bundles: Dict[str, OkfBundleClass]) -> bool:
+    """Whether OKF leaves this path out of its enclosing bundle.
+
+    Files and folders whose names start with ``.`` (such as ``.github/``) are
+    not part of a bundle. Only the path below the bundle root counts, so a
+    configured bundle root may itself sit in a dot-folder.
+    """
+    bundle = enclosing_bundle(path, bundles)
+    if bundle is None:
+        return False
+    key = _key(bundle.rootPath)
+    return has_dot_segment(path[len(key) + 1 :] if key else path)
 
 
 def discover_bundles(

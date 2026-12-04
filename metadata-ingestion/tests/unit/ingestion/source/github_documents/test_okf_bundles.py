@@ -110,17 +110,46 @@ def test_bundle_relative_identity_and_deepest_root() -> None:
         assert fetched.count(path) == 1
 
 
-def test_dot_paths_are_not_part_of_the_bundle() -> None:
-    concept = "---\ntype: Guide\n---\nBody"
+def test_dot_files_and_folders_are_not_part_of_a_bundle() -> None:
     source = _source(
         {
-            "context/index.md": '---\nokf_version: "0.3"\n---\nListing',
-            "context/mau.md": concept,
-            "context/.github/template.md": concept,
-            "context/guides/.draft.md": concept,
+            "index.md": '---\nokf_version: "0.3"\n---\nRoot',
+            "mau.md": "---\ntype: Guide\n---\nMAU",
+            ".github/index.md": "---\ntitle: Workflows\n---\nListing",
+            ".github/pull_request_template.md": "---\ntype: Template\n---\nPR",
+            "guides/.draft.md": "---\ntype: Guide\n---\nDraft",
+            "guides/kept.md": "---\ntype: Guide\n---\nKept",
         }
     )
-    assert set(_concepts(source)) == {"context/mau.md"}
+    paths = set()
+    concepts: List[str] = []
+    for wu in source.get_workunits():
+        info = wu.get_aspect_of_type(DocumentInfoClass)
+        if info and info.customProperties:
+            paths.add(
+                info.customProperties.get("github_file_path")
+                or info.customProperties.get("github_directory_path")
+            )
+        concept = wu.get_aspect_of_type(OkfPropertiesClass)
+        if concept is not None and concept.conceptId is not None:
+            concepts.append(concept.conceptId)
+    assert sorted(concepts) == ["guides/kept", "mau"]
+    assert not any(path and ".github" in path for path in paths)
+    assert "guides/.draft.md" not in paths
+    assert source.report.okf_dot_paths_excluded == 3
+
+
+def test_dot_paths_outside_bundles_and_in_a_configured_root_are_kept() -> None:
+    source = _source(
+        {
+            ".knowledge/mau.md": "---\ntype: Guide\n---\nMAU",
+            ".github/notes.md": "---\ntype: Note\n---\nOutside any bundle",
+        },
+        roots=[".knowledge"],
+    )
+    assert set(_concepts(source)) == {".knowledge/mau.md"}
+    assert source.report.okf_dot_paths_excluded == 0
+    assert source.report.files_processed == 2
 
 
 def test_only_bundle_concepts_are_parsed_and_index_files_fill_their_folders() -> None:

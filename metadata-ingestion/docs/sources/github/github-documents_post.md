@@ -98,6 +98,8 @@ audience: analysts
 
 With `context/` as its bundle root, this file has `conceptId: guides/mau`. The identity is scoped to `bundle.location` and `bundle.rootPath`. For GitHub, `bundle.location` is the canonical repository URI, such as `https://github.com/example-org/analytics`, without a branch or trailing slash. `rootPath` is relative to that location, without leading or trailing slashes, and is `.` for a repository-root bundle (an empty value could not be used as a search filter). The optional producer extension `id: guide:mau` becomes `declaredId`. Resolve a declared ID within its bundle, rather than treating it as a global identifier. Only the bundle-root index's `okf_version` supplies `bundle.okfVersion`. OKF permits unversioned bundles; declare these in `okf_bundle_roots`. Index files with frontmatter but no `okf_version` increment `okf_unversioned_index_files` and produce an info entry suggesting this setting. Concept-level version keys remain extensions in the raw frontmatter.
 
+Files and folders whose names start with `.` below a bundle root, such as `.github/` or `guides/.draft.md`, are not part of the bundle and are not imported; they increment `okf_dot_paths_excluded`. A root listed in `okf_bundle_roots` may itself be a dot-folder. Files outside every bundle are imported as before.
+
 For each concept the source:
 
 - imports the text after the frontmatter block as the document body;
@@ -140,8 +142,6 @@ Analytics             (repository root, body from index.md)
 └── Guides            (body from guides/index.md)
     └── Setup
 ```
-
-Files and folders whose names start with `.`, such as `.github/`, are not part of a bundle (OKF 0.3 §3.2). They get no OKF mapping or bundle hierarchy and are imported like files outside a bundle.
 
 An `index.md` that has no document to fill is not imported, and the run counts it in `okf_index_files_not_imported`. This happens when `name.md` stands for its folder, or when the import root has no repository root document (`parent_document_urn` is set or `create_repo_root_document` is false).
 
