@@ -622,6 +622,34 @@ def test_warehouse_only_workspace_records_endpoint_host() -> None:
 
 
 @pytest.mark.parametrize(
+    "lakehouse_failure",
+    [
+        pytest.param(_http_error(500), id="http_error"),
+        pytest.param(None, id="no_endpoint"),
+    ],
+)
+def test_warehouse_supplies_host_when_lakehouse_endpoint_fails(
+    lakehouse_failure: Optional[Exception],
+) -> None:
+    api = _api(
+        items=[
+            FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID),
+            FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID),
+        ]
+    )
+    resolver = api._PowerBiAPI__fabric_resolver  # type: ignore[attr-defined]
+    if lakehouse_failure is None:
+        resolver.get_lakehouse_sql_endpoint.return_value = None
+    else:
+        resolver.get_lakehouse_sql_endpoint.side_effect = lakehouse_failure
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+
+    assert workspace.fabric_sql_endpoint_hosts == {ENDPOINT_HOST}
+    resolver.get_warehouse_connection_string.assert_called_once()
+
+
+@pytest.mark.parametrize(
     "failure",
     [
         pytest.param(_http_error(500), id="http_error"),
