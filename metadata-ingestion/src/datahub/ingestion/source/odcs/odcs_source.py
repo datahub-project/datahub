@@ -40,6 +40,7 @@ from datahub.ingestion.source.common.object_store_files import (
 )
 from datahub.ingestion.source.gcs.gcs_utils import is_gcs_uri
 from datahub.ingestion.source.odcs.odcs_config import (
+    LOWERCASE_BY_DEFAULT_PLATFORMS,
     ODCS_PLATFORM,
     DataContractUrnMode,
     ODCSSourceConfig,
@@ -71,6 +72,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_to_physical_bindings,
     odcs_to_schema_assertion_mcps,
     odcs_to_sla_freshness_assertion_mcps,
+    physical_column_paths,
     physical_field_term_urns,
     redact_url_credentials,
     retention_term_urn,
@@ -148,7 +150,12 @@ from datahub.metadata.schema_classes import (
     SchemaMetadataClass,
     StatusClass,
 )
-from datahub.metadata.urns import DataProductUrn, DomainUrn
+from datahub.metadata.urns import (
+    DataPlatformUrn,
+    DataProductUrn,
+    DatasetUrn,
+    DomainUrn,
+)
 from datahub.specific.aspect_helpers.terms import HasTermsPatch
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.urns.error import InvalidUrnError
@@ -488,7 +495,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._ai_context_unmerged_reported = False
         # Logical dataset -> the active contract that may lift an ODCS-set
         # deprecation on it, checked in batches at the end of the run.
-        self._deprecations_to_check: Dict[str, ODCSContract] = {}
+        self._deprecations_to_check: Dict[str, List[ODCSContract]] = {}
+        # Logical datasets a deprecated or retired contract deprecated this run.
+        self._deprecated_this_run: Set[str] = set()
         # Contract urns of retired contracts -> context, soft-deleted at the end
         # of the run unless a contract in force wrote the urn.
         self._retired_contracts: Dict[str, str] = {}
@@ -1262,19 +1271,28 @@ class ODCSSource(StatefulIngestionSourceBase):
                 not self.config.verify_physical_urns_exist
                 or self._physical_urn_exists(binding.physical_urn)
             )
-            # A lookup that failed is not proof the table exists, so the entry
-            # keeps its logical dataset rather than risk losing it.
             bound_urn = (
                 binding.physical_urn
-                if self.config.bind_to_physical_dataset
-                and physical_usable
-                and binding.physical_urn not in self._urn_verify_failed
+                if self.config.bind_to_physical_dataset and physical_usable
                 else None
             )
             target_urn = bound_urn or binding.logical_urn
             # A one-server contract describes exactly that table, so a logical
-            # copy of it would be a dataset nobody browses.
-            emit_logical = bound_urn is None or len(contract.servers or []) != 1
+            # copy of it would be a dataset nobody browses. A failed lookup keeps
+            # the assertions on the table, so their urns don't flip, but is not
+            # proof the table exists, so the logical dataset stays too.
+            emit_logical = (
+                bound_urn is None
+                or len(contract.servers or []) != 1
+                or bound_urn in self._urn_verify_failed
+            )
+            column_paths = (
+                physical_column_paths(
+                    binding.schema_entry, self._lowercases_columns(bound_urn)
+                )
+                if bound_urn is not None
+                else None
+            )
             if emit_logical:
                 yield from self._emit_logical_dataset(
                     contract, binding, source_uri, source_file
@@ -1288,14 +1306,19 @@ class ODCSSource(StatefulIngestionSourceBase):
             retired = is_contract_retired(contract)
             if self.config.emit_assertions and not retired:
                 assertions.quality_urns = yield from self._emit_assertions(
-                    contract, binding, target_urn, source_uri, physical_usable
+                    contract,
+                    binding,
+                    target_urn,
+                    source_uri,
+                    physical_usable,
+                    column_paths,
                 )
                 assertions.freshness_urns = yield from self._emit_freshness_assertions(
                     contract, binding, target_urn
                 )
             if self.config.emit_schema_assertion and not retired:
                 assertions.schema_urn = yield from self._emit_schema_assertion(
-                    contract, binding, target_urn
+                    contract, binding, target_urn, column_paths
                 )
             # A retired contract gives no terms, so the end of the run removes
             # the ones an earlier run wrote.
@@ -1420,10 +1443,11 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._check_term_resolution(logical_mcps, source_uri)
         # Only an active contract lifts the deprecation an earlier deprecated or
         # retired version set; a draft, a typo or no status at all does not.
-        if dataset_deprecation(contract, schema_entry) is None and is_contract_active(
-            contract
-        ):
-            self._deprecations_to_check[logical_urn] = contract
+        deprecation = dataset_deprecation(contract, schema_entry)
+        if deprecation is not None and deprecation.deprecated:
+            self._deprecated_this_run.add(logical_urn)
+        if deprecation is None and is_contract_active(contract):
+            self._deprecations_to_check.setdefault(logical_urn, []).append(contract)
         for mcp in logical_mcps:
             is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"
             if is_field and isinstance(mcp.aspect, AiContextClass):
@@ -1932,6 +1956,19 @@ class ODCSSource(StatefulIngestionSourceBase):
         deprecation someone set in DataHub is left alone."""
         if not self._deprecations_to_check:
             return
+        # An active contract sharing a logical dataset with a deprecated or
+        # retired one wins, including over a deprecation written earlier this
+        # run, which DataHub may not hold yet.
+        for urn in [
+            u for u in self._deprecations_to_check if u in self._deprecated_this_run
+        ]:
+            del self._deprecations_to_check[urn]
+            yield MetadataChangeProposalWrapper(
+                entityUrn=urn,
+                aspect=DeprecationClass(deprecated=False, note="", actor=ODCS_ACTOR),
+            ).as_workunit()
+        if not self._deprecations_to_check:
+            return
         graph = self.ctx.graph
         if graph is None:
             self.report.info(
@@ -1959,8 +1996,9 @@ class ODCSSource(StatefulIngestionSourceBase):
             for urn in batch:
                 found = entities.get(urn, {}).get(DeprecationClass.ASPECT_NAME)
                 existing = found[0] if found else None
-                if isinstance(existing, DeprecationClass) and is_odcs_deprecation(
-                    self._deprecations_to_check[urn], existing
+                if isinstance(existing, DeprecationClass) and any(
+                    is_odcs_deprecation(contract, existing)
+                    for contract in self._deprecations_to_check[urn]
                 ):
                     yield MetadataChangeProposalWrapper(
                         entityUrn=urn,
@@ -1976,6 +2014,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         target_urn: str,
         source_uri: str,
         physical_usable: bool,
+        column_paths: Optional[Dict[str, str]],
     ) -> Generator[MetadataWorkUnit, None, List[str]]:
         # Emitted whether or not a physical binding resolved. The URNs are
         # returned so a native contract can reference them.
@@ -1997,6 +2036,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             schema_entry=schema_entry,
             entity_urn=target_urn,
             bound_table=bound_table,
+            column_paths=column_paths,
         )
         self.report.rules_routed_to_custom.extend(trace.routed_to_custom)
         if trace.deprecated_rule_key:
@@ -2045,6 +2085,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract: ODCSContract,
         binding: PhysicalBinding,
         target_urn: str,
+        column_paths: Optional[Dict[str, str]],
     ) -> Generator[MetadataWorkUnit, None, Optional[str]]:
         schema_assertion_urn, schema_assertion_mcps = odcs_to_schema_assertion_mcps(
             contract=contract,
@@ -2052,6 +2093,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             entity_urn=target_urn,
             compatibility=self.config.schema_assertion_compatibility,
             classification_terms=self.config.classification_glossary_term_mapping,
+            column_paths=column_paths,
         )
         if schema_assertion_urn is not None:
             self.report.schema_assertions_emitted += 1
@@ -2191,6 +2233,16 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.logical_parents_emitted += 1
 
         return physical_urn
+
+    def _lowercases_columns(self, physical_urn: str) -> bool:
+        """Whether the physical table's own connector lowercases its columns."""
+        return (
+            self.config.lowercase_physical_urns
+            and DataPlatformUrn.from_string(
+                DatasetUrn.from_string(physical_urn).platform
+            ).platform_name
+            in LOWERCASE_BY_DEFAULT_PLATFORMS
+        )
 
     @property
     def _physical_contract_enabled(self) -> bool:
