@@ -20,6 +20,7 @@ import com.linkedin.entity.Entity;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.entity.client.EntityClientConfig;
+import com.linkedin.entity.client.WrittenEntityResponses;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
 import com.linkedin.metadata.aspect.EnvelopedAspectArray;
@@ -30,6 +31,7 @@ import com.linkedin.metadata.entity.DeleteEntityService;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
+import com.linkedin.metadata.entity.PersistedAspects;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.validation.ValidationUtils;
@@ -70,6 +72,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -949,6 +952,52 @@ public class JavaEntityClient implements EntityClient {
       }
     }
     return updatedUrns;
+  }
+
+  /**
+   * Writes the proposals as {@link #batchIngestProposals} does, and reports the aspects each
+   * synchronous write committed, as stored. A batch whose proposals were all rejected writes
+   * nothing and reports nothing, and throws the same way {@link #batchIngestProposals} does.
+   */
+  @Override
+  @Nonnull
+  public Map<Urn, EntityResponse> batchIngestProposalsReturningWritten(
+      @Nonnull OperationContext opContext,
+      @Nonnull Collection<MetadataChangeProposal> metadataChangeProposals) {
+    final AuditStamp auditStamp = sessionAuditStamp(opContext);
+
+    final Map<Urn, EntityResponse> written = new LinkedHashMap<>();
+    List<AspectsBatchImpl> rejectedOnly = new ArrayList<>();
+    Iterators.partition(
+            metadataChangeProposals.iterator(),
+            Math.max(1, entityClientConfig.getBatchIngestSize()))
+        .forEachRemaining(
+            batch -> {
+              AspectsBatchImpl aspectsBatch =
+                  AspectsBatchImpl.builder()
+                      .mcps(
+                          batch,
+                          auditStamp,
+                          opContext.getRetrieverContext(),
+                          opContext.getValidationContext().isAlternateValidation(),
+                          opContext.isSystemAuth())
+                      .build(opContext);
+              if (aspectsBatch.getItems().isEmpty()) {
+                rejectedOnly.add(aspectsBatch);
+                return;
+              }
+              WrittenEntityResponses.merge(
+                  written,
+                  PersistedAspects.fromIngestResults(
+                          entityService.ingestProposal(opContext, aspectsBatch, false))
+                      .values());
+            });
+    if (written.isEmpty()) {
+      for (AspectsBatchImpl rejected : rejectedOnly) {
+        rejected.throwIfAllRejected();
+      }
+    }
+    return written;
   }
 
   @SneakyThrows
