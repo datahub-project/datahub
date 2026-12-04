@@ -232,7 +232,9 @@ class GenieSpaceExtractor:
                 and source.identifier in metric_view_ids
                 else None
             )
-            if logical_urns:
+            # Empty for a metric view that was not mapped and has no logical
+            # dataset left: its own dataset URN is not emitted either.
+            if logical_urns is not None:
                 upstream_urns.update(logical_urns)
             else:
                 upstream_urns.add(self.table_urn_builder(ref))
