@@ -277,6 +277,11 @@ describe('ODCS recipe form fields', () => {
     it('names the field and location in the localized required-field message', async () => {
         const rule = (ODCS_AWS_REGION.rules ?? [])[0] as any;
         const check = rule({ getFieldValue: () => ODCS_LOCATION_S3 }).validator(null, '');
-        await expect(check).rejects.toThrow('AWS Region is required for an Amazon S3 source');
+        await expect(check).rejects.toThrow(
+            i18next.t(`${NAMESPACE}:odcs.validation.requiredForLocation`, {
+                field: i18next.t(`${NAMESPACE}:odcs.awsRegion.label`),
+                location: i18next.t(`${NAMESPACE}:odcs.validation.s3Source`),
+            }),
+        );
     });
 });

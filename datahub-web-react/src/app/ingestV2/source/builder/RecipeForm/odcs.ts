@@ -76,7 +76,9 @@ export const ODCS_PATH: RecipeField = {
     },
     type: FieldType.TEXT,
     fieldPath: pathFieldPath,
-    placeholder: '/path/to/contracts or s3://bucket/contracts/*.odcs.yaml',
+    get placeholder() {
+        return i18next.t('ingestion.sourceBuilder:odcs.path.placeholder');
+    },
     rules: null,
     required: true,
 };
