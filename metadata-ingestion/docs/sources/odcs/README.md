@@ -22,7 +22,8 @@ relationship). Propagation of the contract's expectations onto physical instance
 handled by DataHub through that relationship. With `bind_to_physical_dataset`, entries bound
 to a table that exists in DataHub get their assertions and contract on that table instead,
 and such an entry of a one-server contract gets no logical dataset. The mapping below
-describes the default; "logical dataset" then reads as the bound physical table.
+describes the default. For a bound entry only the assertions and the contract move to the
+physical table; its schema, descriptions, owners and tags are not written there.
 
 These ODCS datasets live on a data platform explicitly marked as logical.
 

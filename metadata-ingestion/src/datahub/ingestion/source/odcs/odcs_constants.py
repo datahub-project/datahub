@@ -60,7 +60,6 @@ CONTRACT_STATUS_RETIRED = "retired"
 CONTRACT_STATUSES_IN_FORCE = frozenset(
     (CONTRACT_STATUS_ACTIVE, CONTRACT_STATUS_DEPRECATED)
 )
-CONTRACT_STATUSES_PENDING = frozenset(("draft", "proposed"))
 # RFC 0050 variable reference: `${VAR}` / `${VAR:-default}`.
 VARIABLE_MARKER = "${"
 

@@ -46,10 +46,10 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     ASSERTION_SLA_LATENCY,
     AUTHDEF_TYPE_BUSINESS_DEFINITION,
     CLASSIFICATION_TERM_PREFIX,
+    CONTRACT_STATUS_ACTIVE,
     CONTRACT_STATUS_DEPRECATED,
     CONTRACT_STATUS_RETIRED,
     CONTRACT_STATUSES_IN_FORCE,
-    CONTRACT_STATUSES_PENDING,
     LOGICAL_TYPE_MAP,
     METRIC_DUPLICATE_COUNT,
     METRIC_DUPLICATE_VALUES,
@@ -1190,8 +1190,8 @@ def _contract_status(contract: ODCSContract) -> str:
     return (contract.status or "").strip().lower()
 
 
-def is_contract_pending(contract: ODCSContract) -> bool:
-    return _contract_status(contract) in CONTRACT_STATUSES_PENDING
+def is_contract_active(contract: ODCSContract) -> bool:
+    return _contract_status(contract) == CONTRACT_STATUS_ACTIVE
 
 
 def is_contract_retired(contract: ODCSContract) -> bool:
@@ -2543,7 +2543,7 @@ def odcs_data_contract_id_urn(
 
 def contract_urn_part(value: str) -> str:
     """An id or schema name as it appears in an id-keyed contract urn."""
-    return value.strip().replace("/", "%2F")
+    return value.strip().replace("%", "%25").replace("/", "%2F")
 
 
 def urn_encoded_length(urn: str) -> int:
@@ -2552,7 +2552,9 @@ def urn_encoded_length(urn: str) -> int:
     return len(urllib.parse.quote_plus(urn, safe="*"))
 
 
-_URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+@")
+# The password runs to the last `@` before whitespace, since unencoded `/` or
+# `@` in it would otherwise end the match early and leave part of it.
+_URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^\s/@:]+:\S*@")
 
 
 def redact_url_credentials(text: str) -> str:
