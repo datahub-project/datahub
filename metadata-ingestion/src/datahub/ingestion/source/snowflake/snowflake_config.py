@@ -30,6 +30,9 @@ from datahub.emitter.mcp_builder import StructuredPropertyWriteMode
 from datahub.ingestion.api.incremental_properties_helper import (
     IncrementalPropertiesConfigMixin,
 )
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.glossary.classification_mixin import (
     ClassificationSourceConfigMixin,
 )
@@ -514,6 +517,7 @@ class SnowflakeV2Config(
     ClassificationSourceConfigMixin,
     IncrementalPropertiesConfigMixin,
     DataLakeLineageProviderConfigBase,
+    PlatformInstanceRegistryProducerConfigMixin,
 ):
     # Redeclared so Snowflake picks up its own profiling defaults; SQLCommonConfig
     # declares the shared ProfilingConfig, which does not sample.

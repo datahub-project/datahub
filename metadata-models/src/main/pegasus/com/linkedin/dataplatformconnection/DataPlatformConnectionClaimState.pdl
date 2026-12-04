@@ -1,0 +1,17 @@
+namespace com.linkedin.dataplatformconnection
+
+/**
+ * Whether some pipeline still presents a claimed connection.
+ */
+enum DataPlatformConnectionClaimState {
+  /**
+   * At least one pipeline presents this connection.
+   */
+  ACTIVE
+
+  /**
+   * No pipeline presents it any more. A retired alias still resolves, and an active claim
+   * for another instance may take it over.
+   */
+  RETIRED
+}

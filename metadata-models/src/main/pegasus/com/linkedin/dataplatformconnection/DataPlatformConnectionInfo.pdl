@@ -1,0 +1,67 @@
+namespace com.linkedin.dataplatformconnection
+
+import com.linkedin.common.Urn
+import com.linkedin.common.FabricType
+
+/**
+ * A claim: which platform instance a connection belongs to. Written by the connector that
+ * ingests the platform (or an operator); read by consumers such as BI sources, Spark and
+ * Airflow, so they can build the same dataset URNs without their own instance mapping.
+ */
+@Aspect = {
+  "name": "dataPlatformConnectionInfo"
+}
+record DataPlatformConnectionInfo {
+  /**
+   * The data platform the connection belongs to.
+   */
+  platform: Urn
+
+  /**
+   * The normalized connection namespace, "{datahub platform}://{authority}",
+   * e.g. "snowflake://acme-prod" or "postgres://pg.internal:5432".
+   */
+  connectionNamespace: string
+
+  /**
+   * Optional scope: the first segment of the dataset names the claiming recipe emits (usually
+   * the database), for recipes that ingest only part of a server.
+   */
+  scope: optional string
+
+  /**
+   * The platform instance this connection resolves to. Absent means the connection is claimed
+   * with no instance: consumers emit URNs without an instance, exactly as today.
+   */
+  @Relationship = {
+    "name": "ResolvesTo",
+    "entityTypes": [ "dataPlatformInstance" ]
+  }
+  instance: optional Urn
+
+  /**
+   * Env of the claiming recipe. A consumer uses it only when its own env is a default.
+   */
+  env: optional FabricType
+
+  /**
+   * Every ingestion pipeline that presents this connection for the claimed instance.
+   */
+  claimedBy: array[string] = []
+
+  /**
+   * Who made the claim. Decides which claim wins when two disagree.
+   */
+  origin: DataPlatformConnectionClaimOrigin
+
+  /**
+   * ACTIVE while some pipeline presents this connection.
+   */
+  state: DataPlatformConnectionClaimState = "ACTIVE"
+
+  /**
+   * Server identities that survive URL changes, e.g. "snowflake:account:org.account".
+   * Recorded so the history exists when automatic instance matching is added.
+   */
+  fingerprints: array[string] = []
+}

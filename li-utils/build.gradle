@@ -40,3 +40,10 @@ idea {
 
 // Need to compile backing java parameterDefinitions with the data template.
 sourceSets.mainGeneratedDataTemplate.java.srcDirs('src/main/javaPegasus/')
+
+tasks.withType(Test).configureEach {
+    // The connection-key normalizer spec, owned by metadata-ingestion and read by
+    // ConnectionKeysTest: a change to it must rerun the tests.
+    inputs.file("${rootDir}/metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json")
+        .withPropertyName("connectionRegistryVectors")
+}
