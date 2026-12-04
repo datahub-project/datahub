@@ -199,6 +199,8 @@ def test_unmapped_scalar_keys_become_extensions() -> None:
         "x-datahub-glossary_terms: [Active User]\n"
         "x-team: {name: core, lead: {name: alice, contact: {email: a@example.com}}}\n"
         "empty_object: {}\n"
+        "deep_empty: {a: {b: {c: null}}}\n"
+        "padded_list: [' ', a]\n"
         "list_of_objects: [{a: 1}]\n"
         "nested_list: [[a]]\n"
         "with_null: [a, null]\n"
@@ -220,6 +222,7 @@ def test_unmapped_scalar_keys_become_extensions() -> None:
         "x-domain": "sales",
         "x-team.name": "core",
         "x-team.lead.name": "alice",
+        "padded_list": "a",
     }
     # Only the level beyond the depth cap is reported; values that are not
     # indexable by design are skipped silently. All stay in raw.
@@ -256,3 +259,12 @@ def test_extensions_over_the_caps_are_dropped_with_one_warning() -> None:
     assert len(report.warnings) == 1
     # Dropped keys are still in the stored frontmatter.
     assert _raw_frontmatter_values(properties)["long"] == long_value
+
+
+def test_colliding_dotted_keys_keep_the_first_and_warn() -> None:
+    report = RepositoryDocumentsSourceReport()
+    properties = _properties("x-team: {lead: alice}\nx-team.lead: bob\n", report)
+
+    assert properties.extensions == {"x-team.lead": "alice"}
+    assert report.okf_extensions_dropped == 1
+    assert len(report.warnings) == 1
