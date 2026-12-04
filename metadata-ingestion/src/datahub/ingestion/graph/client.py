@@ -2097,6 +2097,10 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         for an aspect that does exist would make every write conflict.
         """
         aspect_name = aspect_type.ASPECT_NAME
+        if aspect_name in TIMESERIES_ASPECT_MAP:
+            raise TypeError(
+                'Cannot get a timeseries aspect using "get_aspect_with_version". Use "get_latest_timeseries_value" instead.'
+            )
         try:
             raw = self.get_entity_raw(entity_urn, aspects=[aspect_name])
         except HTTPError as e:

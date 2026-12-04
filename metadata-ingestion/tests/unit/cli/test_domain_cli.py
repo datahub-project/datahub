@@ -461,6 +461,7 @@ def test_set_description_reports_a_rejected_write_without_the_retry_hint(
     assert result.exit_code != 0
     assert "Unauthorized" in result.output
     assert "changed since it was read" not in result.output
+    assert "status" not in result.output
 
 
 def test_set_description_from_markdown_file(graph: MagicMock, tmp_path: Path) -> None:

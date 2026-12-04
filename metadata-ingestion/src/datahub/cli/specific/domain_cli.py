@@ -179,9 +179,9 @@ def _write_domain_properties(
         if DataHubGraph.is_version_conflict(e):
             raise click.ClickException(
                 f"Could not update {urn}: it was changed since it was read. Run the "
-                f"command again. {e}"
+                f"command again. {e.message}"
             ) from e
-        raise click.ClickException(f"Could not update {urn}. {e}") from e
+        raise click.ClickException(f"Could not update {urn}. {e.message}") from e
 
 
 @domain.command(name="set_description")
