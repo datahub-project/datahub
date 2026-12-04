@@ -476,3 +476,24 @@ def test_contract_without_schema_does_not_block_term_removal(
         "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
     )
     assert _term_patches(tmp_path / "run2.json") == {logical_urn: []}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_contract_that_drops_its_schema_loses_its_terms(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    """A run whose only contract now has no schema entries is complete, so the
+    terms that contract gave earlier are removed."""
+    active = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
+    schema_less = "apiVersion: v3.1.0\nkind: DataContract\nid: stateful-contract\nstatus: active\n"
+    _, out2 = _two_runs(
+        tmp_path,
+        mock_datahub_graph,
+        [(active, _RETENTION_CONFIG), (schema_less, _RETENTION_CONFIG)],
+    )
+
+    logical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
+    )
+    assert _term_patches(out2) == {logical_urn: []}
