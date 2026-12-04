@@ -119,15 +119,15 @@ Status strings are kept as written, including unknown values. An omitted status 
 Inside a bundle, the document tree follows the bundle's folders with two rules:
 
 - **`name.md` stands for the folder `name/`.** When a Markdown file sits next to a folder with the same name, the file is that folder's document. Everything in `name/` nests under `name.md`, and no separate folder document is created. A bundle root folder keeps its own folder document, because its `index.md` holds the bundle metadata.
-- **A folder's `index.md` is the folder's content.** OKF reserves `index.md` for a folder listing, so it is not imported as a document of its own. Its body becomes the body of the folder document. Its frontmatter is not shown: a `title` key names the folder, and the folder keeps its directory name otherwise. The `index.md` at the import root (the repository root, or `path_prefix`) fills the repository root document. The folder document records the index path in `github_index_path`.
+- **A folder's `index.md` is the folder's content.** OKF reserves `index.md` for a folder listing, so it is not imported as a document of its own. Its body becomes the body of the folder document, and its frontmatter is never shown. The folder's title is the bundle `title` from the bundle-root `index.md` frontmatter (OKF 0.3 bundle metadata), else the first `#` heading of the listing, else the directory name. A nested `index.md` has no frontmatter in OKF, so a `title` key there is ignored. The `index.md` at the import root (the repository root, or `path_prefix`) fills the repository root document. The folder document records the index path in `github_index_path`.
 
 For example, this bundle:
 
 ```
-index.md          # okf_version: "0.2", title: Analytics
+index.md          # okf_version: "0.3", title: Analytics
 metrics.md        # type: Metric Group, title: Metrics
 metrics/dau.md    # type: Metric, title: Daily active users
-guides/index.md   # listing of the guides
+guides/index.md   # "# Guides" and a list of the guides
 guides/setup.md   # type: Guide, title: Setup
 ```
 
@@ -137,9 +137,11 @@ is imported as:
 Analytics             (repository root, body from index.md)
 ├── Metrics           (metrics.md)
 │   └── Daily active users
-└── guides            (body from guides/index.md)
+└── Guides            (body from guides/index.md)
     └── Setup
 ```
+
+Files and folders whose names start with `.`, such as `.github/`, are not part of a bundle (OKF 0.3 §3.2). They get no OKF mapping or bundle hierarchy and are imported like files outside a bundle.
 
 An `index.md` that has no document to fill is not imported, and the run counts it in `okf_index_files_not_imported`. This happens when `name.md` stands for its folder, or when the import root has no repository root document (`parent_document_urn` is set or `create_repo_root_document` is false).
 

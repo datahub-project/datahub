@@ -14,7 +14,7 @@
                 "github_index_path": "index.md",
                 "import_source_id": "github.example-org.analytics._repo"
             },
-            "title": "analytics",
+            "title": "Analytics knowledge bundle",
             "source": {
                 "sourceType": "NATIVE",
                 "externalUrl": "https://github.com/example-org/analytics/blob/main/",
@@ -80,7 +80,7 @@
                 "source_content_hash": "84e588c06644053a45f9e77bd5604dedd1c537848533f8d030e147abb1df8015",
                 "import_source_id": "github.example-org.analytics.guides._dir"
             },
-            "title": "guides",
+            "title": "Guides",
             "source": {
                 "sourceType": "NATIVE",
                 "externalUrl": "https://github.com/example-org/analytics/blob/main/guides",
@@ -156,7 +156,7 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 }
             ]
@@ -264,11 +264,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:github.example-org.analytics.guides._dir-fc9b09937d37e3c0"
                 }
             ]
@@ -573,7 +573,7 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 }
             ]
@@ -755,11 +755,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:github.example-org.analytics.guides._dir-fc9b09937d37e3c0"
                 }
             ]
@@ -867,11 +867,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:github.example-org.analytics.guides._dir-fc9b09937d37e3c0"
                 }
             ]
@@ -979,11 +979,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:github.example-org.analytics.guides._dir-fc9b09937d37e3c0"
                 }
             ]
@@ -1108,7 +1108,7 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 }
             ]
@@ -1130,7 +1130,7 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 },
                 {

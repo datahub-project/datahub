@@ -14,7 +14,7 @@
                 "gitlab_index_path": "index.md",
                 "import_source_id": "gitlab.example-group.data.analytics._repo"
             },
-            "title": "analytics",
+            "title": "Analytics knowledge bundle",
             "source": {
                 "sourceType": "NATIVE",
                 "externalUrl": "https://gitlab.example.com/example-group/data/analytics",
@@ -80,7 +80,7 @@
                 "source_content_hash": "d66fbb3c5169b0f897e670c6740db76de9c8ac12838cfb2227f3af6bb7c0ab5e",
                 "import_source_id": "gitlab.example-group.data.analytics.guides._dir"
             },
-            "title": "guides",
+            "title": "Guides",
             "source": {
                 "sourceType": "NATIVE",
                 "externalUrl": "https://gitlab.example.com/example-group/data/analytics/-/tree/main/guides",
@@ -156,7 +156,7 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 }
             ]
@@ -264,11 +264,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics.guides._dir-02b9793d265e3221"
                 }
             ]
@@ -445,7 +445,7 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 }
             ]
@@ -755,11 +755,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics.guides._dir-02b9793d265e3221"
                 }
             ]
@@ -867,11 +867,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics.guides._dir-02b9793d265e3221"
                 }
             ]
@@ -979,11 +979,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics.guides._dir-02b9793d265e3221"
                 }
             ]
@@ -1091,7 +1091,7 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 }
             ]
@@ -1246,7 +1246,7 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 },
                 {

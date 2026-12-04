@@ -110,6 +110,19 @@ def test_bundle_relative_identity_and_deepest_root() -> None:
         assert fetched.count(path) == 1
 
 
+def test_dot_paths_are_not_part_of_the_bundle() -> None:
+    concept = "---\ntype: Guide\n---\nBody"
+    source = _source(
+        {
+            "context/index.md": '---\nokf_version: "0.3"\n---\nListing',
+            "context/mau.md": concept,
+            "context/.github/template.md": concept,
+            "context/guides/.draft.md": concept,
+        }
+    )
+    assert set(_concepts(source)) == {"context/mau.md"}
+
+
 def test_only_bundle_concepts_are_parsed_and_index_files_fill_their_folders() -> None:
     index = '---\nokf_version: "0.2"\ntype: Listing\n---\nBundle listing'
     reserved = "---\ntype: Guide\ntitle: Listing title\n---\nListing body"
@@ -146,7 +159,8 @@ def test_only_bundle_concepts_are_parsed_and_index_files_fill_their_folders() ->
     assert "context/nested/index.md" not in infos
     assert folders["context"].title == "context"
     assert folders["context"].contents.text == "Bundle listing"
-    assert folders["context/nested"].title == "Listing title"
+    # A nested index has no frontmatter in OKF, so its title key names nothing.
+    assert folders["context/nested"].title == "nested"
     assert folders["context/nested"].contents.text == "Listing body"
     assert infos["outside.md"].title == "outside.md"
     for path in [

@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from abc import abstractmethod
 from dataclasses import dataclass
 from functools import cached_property, partial
@@ -121,6 +122,27 @@ PROP_IMPORT_SOURCE_ID = "import_source_id"
 _DOCUMENT_URN_PREFIX = "urn:li:document:"
 
 ConfigT = TypeVar("ConfigT", bound=RepositoryDocumentsSourceConfigBase)
+
+
+_H1 = re.compile(r"^# +(.+?)(?: +#+)? *$")
+_FENCE = re.compile(r"^ {0,3}(```|~~~)")
+
+
+def _first_h1(markdown: str) -> Optional[str]:
+    """The text of the first ATX level-1 heading outside a code fence."""
+    in_fence = False
+    for line in markdown.splitlines():
+        if _FENCE.match(line):
+            in_fence = not in_fence
+            continue
+        match = None if in_fence else _H1.match(line)
+        if match:
+            return match.group(1).strip()
+    return None
+
+
+def _bundle_key(directory: str) -> str:
+    return "" if directory == "." else directory
 
 
 @dataclass(frozen=True)
@@ -661,9 +683,11 @@ class RepositoryDocumentsSourceBase(
     ) -> Optional[_FolderIndex]:
         """Read an OKF ``index.md`` as a folder's title and body.
 
-        OKF reserves ``index.md`` for a directory listing (and, at the bundle
-        root, bundle metadata), so its frontmatter is never shown as text. A
-        ``title`` there names the folder; otherwise the folder keeps its name.
+        OKF reserves ``index.md`` for a directory listing. Only the bundle
+        root's may have frontmatter, which is bundle metadata, so frontmatter
+        is never shown as text. The folder's title is the bundle ``title``
+        (bundle root only), else the listing's first H1; without either the
+        folder keeps its name.
         """
         content = (
             self._okf_index_contents[index_path]
@@ -683,14 +707,14 @@ class RepositoryDocumentsSourceBase(
             )
             return None
         frontmatter = parse_frontmatter(content, path=index_path, report=self.report)
-        if frontmatter is None:
-            return _FolderIndex(content=content, title=None, body=content)
-        title = frontmatter.values.get("title")
-        return _FolderIndex(
-            content=content,
-            title=title.strip() if isinstance(title, str) and title.strip() else None,
-            body=frontmatter.body,
-        )
+        body = frontmatter.body if frontmatter is not None else content
+        title: Optional[str] = None
+        index_dir = str(PurePosixPath(index_path).parent)
+        if frontmatter is not None and _bundle_key(index_dir) in self._okf_bundles:
+            bundle_title = frontmatter.values.get("title")
+            if isinstance(bundle_title, str) and bundle_title.strip():
+                title = bundle_title.strip()
+        return _FolderIndex(content=content, title=title or _first_h1(body), body=body)
 
     def _report_unused_okf_indexes(self) -> None:
         for path, reason in self._okf_hierarchy.unused_indexes.items():

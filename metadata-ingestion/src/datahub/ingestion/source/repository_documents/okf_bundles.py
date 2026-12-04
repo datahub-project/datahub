@@ -34,7 +34,15 @@ def enclosing_bundle(
     path: str, bundles: Dict[str, OkfBundleClass]
 ) -> Optional[OkfBundleClass]:
     roots = [root for root in bundles if not root or path.startswith(root + "/")]
-    return bundles[max(roots, key=len)] if roots else None
+    if not roots:
+        return None
+    root = max(roots, key=len)
+    relative = path[len(root) + 1 :] if root else path
+    # OKF 0.3 §3.2: files and directories whose names start with "." are not
+    # part of the bundle.
+    if any(part.startswith(".") for part in relative.split("/")):
+        return None
+    return bundles[root]
 
 
 def concept_id(path: str, bundle: OkfBundleClass) -> str:
