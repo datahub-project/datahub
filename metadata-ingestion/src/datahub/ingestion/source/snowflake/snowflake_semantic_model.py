@@ -1221,16 +1221,21 @@ class SnowflakeSemanticModelMapper:
     def _gen_common_entity_aspects(
         self, entity_urn: str, browse_path: List[BrowsePathEntryClass]
     ) -> Iterable[MetadataWorkUnit]:
-        if self.config.platform_instance:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=entity_urn,
-                aspect=DataPlatformInstanceClass(
-                    platform=str(DataPlatformUrn(self.platform)),
-                    instance=make_dataplatform_instance_urn(
+        # Always written, with the instance only when one is configured, as the
+        # SDK does for the metrics: GMS derives no default for semanticModel.
+        yield MetadataChangeProposalWrapper(
+            entityUrn=entity_urn,
+            aspect=DataPlatformInstanceClass(
+                platform=str(DataPlatformUrn(self.platform)),
+                instance=(
+                    make_dataplatform_instance_urn(
                         self.platform, self.config.platform_instance
-                    ),
+                    )
+                    if self.config.platform_instance
+                    else None
                 ),
-            ).as_workunit()
+            ),
+        ).as_workunit()
 
         yield MetadataChangeProposalWrapper(
             entityUrn=entity_urn, aspect=BrowsePathsV2Class(path=browse_path)

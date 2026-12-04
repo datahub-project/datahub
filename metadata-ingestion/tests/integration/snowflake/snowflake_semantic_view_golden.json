@@ -3538,6 +3538,22 @@
     "entityType": "semanticModel",
     "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,test_db.test_schema,sales_model)",
     "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:snowflake"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796376162869,
+        "runId": "snowflake-2026_12_04-09_22_41-16epol",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,test_db.test_schema,sales_model)",
+    "changeType": "UPSERT",
     "aspectName": "browsePathsV2",
     "aspect": {
         "json": {
@@ -3873,6 +3889,22 @@
 },
 {
     "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:snowflake"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796376162871,
+        "runId": "snowflake-2026_12_04-09_22_41-16epol",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.customers,PROD)",
     "changeType": "UPSERT",
     "aspectName": "status",
@@ -4050,6 +4082,22 @@
     "systemMetadata": {
         "lastObserved": 1791364633327,
         "runId": "snowflake-2026_10_07-09_17_00-o587sh",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.customers,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:snowflake"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796376162874,
+        "runId": "snowflake-2026_12_04-09_22_41-16epol",
         "lastRunId": "no-run-id-provided"
     }
 },

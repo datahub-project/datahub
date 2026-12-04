@@ -2,6 +2,8 @@ import datetime
 from typing import Dict, List, Optional, Tuple, Type, TypeVar
 from unittest import mock
 
+import pytest
+
 from datahub.emitter.mce_builder import (
     make_dataplatform_instance_urn,
     make_schema_field_urn,
@@ -33,6 +35,7 @@ from datahub.metadata.schema_classes import (
     BrowsePathEntryClass,
     BrowsePathsV2Class,
     ContainerClass,
+    DataPlatformInstanceClass,
     DatasetPropertiesClass,
     DimensionClass,
     ERModelRelationshipCardinalityClass,
@@ -3280,3 +3283,40 @@ def test_semantic_model_and_metric_share_the_ingestion_actor():
     )[0]
     assert model_info.created is not None and metric_info.created is not None
     assert model_info.created.actor == metric_info.created.actor
+
+
+@pytest.mark.parametrize(
+    "platform_instance, expected_instance",
+    [
+        (None, None),
+        ("prod", "urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod)"),
+    ],
+)
+def test_every_semantic_view_entity_has_a_data_platform_instance(
+    platform_instance: Optional[str], expected_instance: Optional[str]
+) -> None:
+    # The semantic model, its logical datasets and its metrics all carry the
+    # platform; the instance only when one is configured.
+    mapper = _make_mapper(platform_instance=platform_instance)
+    semantic_view = _orders_metric_view("SUM(amount)")
+
+    workunits = _gen(mapper, semantic_view)
+
+    by_entity_type: Dict[str, List[DataPlatformInstanceClass]] = {}
+    for wu in workunits:
+        assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        if isinstance(wu.metadata.aspect, DataPlatformInstanceClass):
+            assert wu.metadata.entityType is not None
+            by_entity_type.setdefault(wu.metadata.entityType, []).append(
+                wu.metadata.aspect
+            )
+    # One semantic model, two logical datasets (ORDERS, CUSTOMERS), one metric.
+    assert {k: len(v) for k, v in by_entity_type.items()} == {
+        "semanticModel": 1,
+        "dataset": 2,
+        "metric": 1,
+    }
+    for aspects in by_entity_type.values():
+        for aspect in aspects:
+            assert aspect.platform == "urn:li:dataPlatform:snowflake"
+            assert aspect.instance == expected_instance
