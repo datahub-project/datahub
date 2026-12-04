@@ -346,6 +346,155 @@ def test_superset_dataset_includes_ownership_when_owner_resolves(requests_mock):
     )
 
 
+_USERS_URL = "http://localhost:8088/api/v1/security/users/"
+_OWNERS_WITH_EMAIL = [
+    {"extra": {"email": "john.doe@example.com"}, "text": "John Doe", "value": 1},
+    {"extra": {"email": "jane.roe@example.com"}, "text": "Jane Roe", "value": 3},
+]
+_DASHBOARD_OWNED_BY_1_AND_3 = {
+    "id": 7,
+    "dashboard_title": "Sales",
+    "owners": [{"id": 1}, {"id": 3}],
+    "changed_by": {"id": 2},
+}
+
+
+def _owner_urns(aspects: List[Any]) -> List[str]:
+    return [
+        owner.owner
+        for aspect in aspects
+        if isinstance(aspect, OwnershipClass)
+        for owner in aspect.owners
+    ]
+
+
+def test_owner_username_instead_of_email_keys_owners_and_last_editor(requests_mock):
+    # User 2 owns nothing, so only the users API knows them. User 3 is an owner
+    # that the users API does not return.
+    requests_mock.get(
+        _USERS_URL,
+        json={
+            "count": 2,
+            "result": [
+                {"id": 1, "username": "jdoe", "email": "john.doe@example.com"},
+                {"id": 2, "username": "asmith", "email": "anna.smith@example.com"},
+            ],
+        },
+    )
+    source = _build_source(
+        requests_mock,
+        config=SupersetConfig(owner_username_instead_of_email=True),
+        owners_result=_OWNERS_WITH_EMAIL,
+    )
+
+    aspects = source.construct_dashboard_from_api_data(
+        _DASHBOARD_OWNED_BY_1_AND_3, position_data={}
+    )
+
+    assert _owner_urns(aspects) == [
+        "urn:li:corpuser:jdoe",
+        "urn:li:corpuser:jane.roe@example.com",
+    ]
+    dashboard_info = next(a for a in aspects if isinstance(a, DashboardInfoClass))
+    assert dashboard_info.lastModified.lastModified.actor == "urn:li:corpuser:asmith"
+    assert dashboard_info.customProperties["Owners"] == "jdoe, jane.roe@example.com"
+
+
+def test_owner_username_instead_of_email_keeps_email_when_users_api_is_denied(
+    requests_mock,
+):
+    requests_mock.get(_USERS_URL, json={"message": "Forbidden"}, status_code=403)
+    source = _build_source(
+        requests_mock,
+        config=SupersetConfig(owner_username_instead_of_email=True),
+        owners_result=_OWNERS_WITH_EMAIL,
+    )
+
+    aspects = source.construct_dashboard_from_api_data(
+        _DASHBOARD_OWNED_BY_1_AND_3, position_data={}
+    )
+
+    assert _owner_urns(aspects) == [
+        "urn:li:corpuser:john.doe@example.com",
+        "urn:li:corpuser:jane.roe@example.com",
+    ]
+    assert [w.title for w in source.report.warnings] == [
+        "Failed to fetch data from Superset API"
+    ]
+
+
+def test_owner_username_instead_of_email_keeps_what_it_read_when_a_later_page_fails(
+    requests_mock,
+):
+    # Two pages of users: the first one has user 1, the second one fails.
+    requests_mock.get(
+        _USERS_URL,
+        [
+            {"json": {"count": 101, "result": [{"id": 1, "username": "jdoe"}]}},
+            {"json": {"message": "Internal error"}, "status_code": 500},
+        ],
+    )
+    source = _build_source(
+        requests_mock,
+        config=SupersetConfig(owner_username_instead_of_email=True),
+        owners_result=_OWNERS_WITH_EMAIL,
+    )
+
+    aspects = source.construct_dashboard_from_api_data(
+        _DASHBOARD_OWNED_BY_1_AND_3, position_data={}
+    )
+
+    assert _owner_urns(aspects) == [
+        "urn:li:corpuser:jdoe",
+        "urn:li:corpuser:jane.roe@example.com",
+    ]
+    assert [w.title for w in source.report.warnings] == [
+        "Failed to fetch data from Superset API"
+    ]
+
+
+def test_owner_username_resolves_owners_without_the_related_owners_api(requests_mock):
+    requests_mock.post(
+        "http://localhost:8088/api/v1/security/login",
+        json={"access_token": "dummy_token"},
+    )
+    requests_mock.get("http://localhost:8088/api/v1/dashboard/", json={})
+    for entity in ["dataset", "dashboard", "chart"]:
+        requests_mock.get(
+            f"http://localhost:8088/api/v1/{entity}/related/owners",
+            json={"message": "Not found"},
+            status_code=404,
+        )
+    requests_mock.get(
+        _USERS_URL, json={"count": 1, "result": [{"id": 1, "username": "jdoe"}]}
+    )
+    source = SupersetSource(
+        ctx=PipelineContext(run_id="superset-owner-username-test"),
+        config=SupersetConfig(owner_username_instead_of_email=True),
+    )
+
+    aspects = source.construct_dashboard_from_api_data(
+        {"id": 7, "dashboard_title": "Sales", "owners": [{"id": 1}]}, position_data={}
+    )
+
+    assert _owner_urns(aspects) == ["urn:li:corpuser:jdoe"]
+
+
+def test_owners_use_email_and_users_api_is_not_called_by_default(requests_mock):
+    users_api = requests_mock.get(_USERS_URL, json={"count": 0, "result": []})
+    source = _build_source(requests_mock, owners_result=_OWNERS_WITH_EMAIL)
+
+    aspects = source.construct_dashboard_from_api_data(
+        _DASHBOARD_OWNED_BY_1_AND_3, position_data={}
+    )
+
+    assert _owner_urns(aspects) == [
+        "urn:li:corpuser:john.doe@example.com",
+        "urn:li:corpuser:jane.roe@example.com",
+    ]
+    assert not users_api.called
+
+
 def test_column_level_lineage(requests_mock):
     login_url = "http://localhost:8088/api/v1/security/login"
     requests_mock.post(login_url, json={"access_token": "dummy_token"}, status_code=200)
