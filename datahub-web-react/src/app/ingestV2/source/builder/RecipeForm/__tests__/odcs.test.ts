@@ -1,3 +1,5 @@
+import i18next from 'i18next';
+
 import { DATASET_ALLOW, DATASET_DENY } from '@app/ingestV2/source/builder/RecipeForm/bigqueryBeta';
 import { FieldType } from '@app/ingestV2/source/builder/RecipeForm/common';
 import { RECIPE_FIELDS } from '@app/ingestV2/source/builder/RecipeForm/constants';
@@ -28,6 +30,20 @@ import {
     ODCS_SOURCE_LOCATION,
 } from '@app/ingestV2/source/builder/RecipeForm/odcs';
 import { ODCS } from '@app/ingestV2/source/conf/odcs/odcs';
+
+const NAMESPACE = 'ingestion.sourceBuilder';
+
+// Translations load before the module is imported, so changing one afterwards is
+// what proves a label is read lazily from i18n rather than copied at import.
+function withTranslation(key: string, value: string, run: () => void) {
+    const original = i18next.t(`${NAMESPACE}:${key}`);
+    i18next.addResourceBundle('en', NAMESPACE, { [key]: value }, true, true);
+    try {
+        run();
+    } finally {
+        i18next.addResourceBundle('en', NAMESPACE, { [key]: original }, true, true);
+    }
+}
 
 describe('ODCS recipe form fields', () => {
     it('registers ODCS in RECIPE_FIELDS with path first and the source-location selector in the connection section', () => {
@@ -192,10 +208,19 @@ describe('ODCS recipe form fields', () => {
         );
     });
 
-    it('shows translated labels and option names', () => {
-        expect(ODCS_PATH.label).toBe('Path');
-        expect(ODCS_BIND_TO_PHYSICAL_DATASET.label).toBe('Bind to Physical Dataset');
-        expect((ODCS_SOURCE_LOCATION.options ?? []).map((o) => o.label)).toContain('Git repository');
+    it('reads labels, option names and validator messages from the translations when used', async () => {
+        withTranslation('odcs.bindToPhysicalDataset.label', 'Translated bind', () => {
+            expect(ODCS_BIND_TO_PHYSICAL_DATASET.label).toBe('Translated bind');
+        });
+        withTranslation('odcs.sourceLocation.git', 'Translated git', () => {
+            expect((ODCS_SOURCE_LOCATION.options ?? []).map((o) => o.label)).toContain('Translated git');
+        });
+        const rule = (ODCS_BIND_TO_PHYSICAL_DATASET.rules ?? [])[0] as any;
+        let result: Promise<void> = Promise.resolve();
+        withTranslation('odcs.validation.bindNeedsIdUrns', 'Translated error', () => {
+            result = rule({ getFieldValue: () => undefined }).validator(null, true);
+        });
+        await expect(result).rejects.toThrow('Translated error');
     });
 
     it('offers the contract urn mode, prefix and physical binding as advanced options', () => {
@@ -216,6 +241,18 @@ describe('ODCS recipe form fields', () => {
             ODCS_DATA_CONTRACT_URN_ENTITY,
             ODCS_DATA_CONTRACT_URN_ID,
         ]);
+    });
+
+    it('drops the hidden urn prefix when the mode leaves id-keyed contracts', () => {
+        const recipe = {
+            source: { config: { data_contract_urn: 'ID', data_contract_urn_prefix: 'my-org/contracts' } },
+        };
+        const toEntity = ODCS_DATA_CONTRACT_URN.setValueOnRecipeOverride?.(recipe, ODCS_DATA_CONTRACT_URN_ENTITY);
+        expect(toEntity.source.config.data_contract_urn).toBe(ODCS_DATA_CONTRACT_URN_ENTITY);
+        expect(toEntity.source.config.data_contract_urn_prefix).toBeUndefined();
+
+        const stayId = ODCS_DATA_CONTRACT_URN.setValueOnRecipeOverride?.(recipe, ODCS_DATA_CONTRACT_URN_ID);
+        expect(stayId.source.config.data_contract_urn_prefix).toBe('my-org/contracts');
     });
 
     it('shows the urn prefix only for id-keyed contracts', () => {

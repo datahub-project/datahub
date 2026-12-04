@@ -256,7 +256,7 @@
     "odcs.gcsHmacKeySecret.helper": "Obbligatorio per i percorsi gs://",
     "odcs.gcsHmacKeySecret.label": "Segreto chiave HMAC GCS",
     "odcs.gcsHmacKeySecret.tooltip": "Segreto della chiave HMAC GCS associato all'ID chiave HMAC, per leggere URI gs:// nel percorso.",
-    "odcs.gitBranch.helper": "Branch da estrarre (predefinito: main)",
+    "odcs.gitBranch.helper": "Branch da estrarre (predefinito: il branch predefinito del repository)",
     "odcs.gitBranch.label": "Branch Git",
     "odcs.gitBranch.tooltip": "Branch, tag o commit da estrarre dal repository Git. Per impostazione predefinita, il branch predefinito del repository.",
     "odcs.gitDeployKey.helper": "Chiave privata SSH per accedere al repository",

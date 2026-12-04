@@ -409,6 +409,7 @@ export const ODCS_DATA_CONTRACT_URN_ID = 'ID';
 
 // The connector accepts either case; the form shows the connector default when unset.
 const dataContractUrnFieldPath = 'source.config.data_contract_urn';
+const dataContractUrnPrefixFieldPath = 'source.config.data_contract_urn_prefix';
 export const ODCS_DATA_CONTRACT_URN: RecipeField = {
     name: 'data_contract_urn',
     get label() {
@@ -436,6 +437,11 @@ export const ODCS_DATA_CONTRACT_URN: RecipeField = {
         const value = get(recipe, dataContractUrnFieldPath);
         return typeof value === 'string' ? value.toUpperCase() : ODCS_DATA_CONTRACT_URN_ENTITY;
     },
+    // The connector rejects a prefix outside ID mode, so drop the hidden prefix.
+    setValueOnRecipeOverride: (recipe: any, value: string) => {
+        const updated = setFieldValueOnRecipe(recipe, value, dataContractUrnFieldPath);
+        return value === ODCS_DATA_CONTRACT_URN_ID ? updated : omit(updated, [dataContractUrnPrefixFieldPath]);
+    },
 };
 
 export const ODCS_DATA_CONTRACT_URN_PREFIX: RecipeField = {
@@ -450,7 +456,7 @@ export const ODCS_DATA_CONTRACT_URN_PREFIX: RecipeField = {
         return i18next.t('ingestion.sourceBuilder:odcs.dataContractUrnPrefix.tooltip');
     },
     type: FieldType.TEXT,
-    fieldPath: 'source.config.data_contract_urn_prefix',
+    fieldPath: dataContractUrnPrefixFieldPath,
     placeholder: 'my-org/data-contracts',
     rules: null,
     dynamicHidden: (values) => values?.data_contract_urn !== ODCS_DATA_CONTRACT_URN_ID,

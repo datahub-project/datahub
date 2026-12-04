@@ -256,7 +256,7 @@
     "odcs.gcsHmacKeySecret.helper": "Obligatorio para rutas gs://",
     "odcs.gcsHmacKeySecret.label": "Secreto de clave HMAC de GCS",
     "odcs.gcsHmacKeySecret.tooltip": "Secreto de clave HMAC de GCS asociado al ID de clave HMAC, para leer URI gs:// de la ruta.",
-    "odcs.gitBranch.helper": "Rama que se extrae (main por defecto)",
+    "odcs.gitBranch.helper": "Rama que se extrae (por defecto, la rama predeterminada del repositorio)",
     "odcs.gitBranch.label": "Rama de Git",
     "odcs.gitBranch.tooltip": "Rama, etiqueta o commit que se extrae del repositorio Git. De forma predeterminada, la rama predeterminada del repositorio.",
     "odcs.gitDeployKey.helper": "Clave privada SSH para acceder al repositorio",
