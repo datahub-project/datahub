@@ -241,6 +241,9 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
   private static final Urn FREIGHT_BOARD = UrnUtils.getUrn("urn:li:dashboard:(looker,dash_four)");
   private static final Urn FLEET_OVERVIEW = UrnUtils.getUrn("urn:li:dashboard:(looker,dash_five)");
   private static final Urn FLEET_NOTES = UrnUtils.getUrn("urn:li:dashboard:(looker,dash_six)");
+  // A camelCase word inside a description: the index adds its parts after it, one position each
+  private static final Urn CAMEL_DESCRIPTION =
+      UrnUtils.getUrn("urn:li:dashboard:(looker,dash_seven)");
   // Words of Indic and Thai scripts hold combining marks (vowel signs), which must not split them
   private static final Urn NON_LATIN = UrnUtils.getUrn("urn:li:dashboard:(looker,non_latin)");
   // A description holding snake_case identifiers, some with only short parts, and one holding a
@@ -648,6 +651,13 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
                     new DashboardInfo()
                         .setTitle("Engineering notes")
                         .setDescription("Built on fleet_v2")
+                        .setLastModified(new ChangeAuditStamps())),
+                CAMEL_DESCRIPTION,
+                events(
+                    CAMEL_DESCRIPTION,
+                    new DashboardInfo()
+                        .setTitle("Wharf rebuilds")
+                        .setDescription("Rebuilds the tideMarker snapshots weekly")
                         .setLastModified(new ChangeAuditStamps())),
                 NON_LATIN,
                 events(
@@ -1800,24 +1810,82 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
   }
 
   /**
-   * A quoted query uses the exact template. Four or more tokens also match a description that
-   * contains every term, so quoting this description matches the customers dataset.
+   * A quoted query uses the exact template, which matches a description holding the phrase. Quoting
+   * this whole description matches the customers dataset.
    */
   @Test
   public void testQuotedDescriptionPhrase() {
+    assertQuotedMatch(CUSTOMERS_DESCRIPTION, CUSTOMERS, DATASET_ENTITY_NAME, true);
+  }
+
+  /**
+   * A letter and digit word in a quoted query matches a description as the index holds it, whole,
+   * not split into its letters and digits.
+   */
+  @Test
+  public void testQuotedLetterDigitWordMatchesDescription() {
+    assertQuotedMatch(
+        "Berth plan for cargo2018 vessels", FREIGHT_BOARD, DASHBOARD_ENTITY_NAME, true);
+    assertQuotedMatch("cargo2018 vessels", FREIGHT_BOARD, DASHBOARD_ENTITY_NAME, true);
+  }
+
+  /** A quoted query of any length finds a description holding its words in order and adjacent. */
+  @Test
+  public void testQuotedShortPhraseMatchesDescription() {
+    assertQuotedMatch("revenue archive", DESCRIPTION_MATCH, DASHBOARD_ENTITY_NAME, true);
+    assertQuotedMatch("quarterly revenue archive", DESCRIPTION_MATCH, DASHBOARD_ENTITY_NAME, true);
+    // A camelCase word inside the phrase, as written in the description. The index puts its parts
+    // after it, so the phrase is analyzed as the index analyzes it.
+    assertQuotedMatch(
+        "tideMarker snapshots weekly", CAMEL_DESCRIPTION, DASHBOARD_ENTITY_NAME, true);
+    assertQuotedMatch("the tideMarker snapshots", CAMEL_DESCRIPTION, DASHBOARD_ENTITY_NAME, true);
+  }
+
+  /** A quoted query whose words a description holds, but not in that order, does not match it. */
+  @Test
+  public void testQuotedPhraseRequiresWordOrder() {
+    assertQuotedMatch("archive revenue", DESCRIPTION_MATCH, DASHBOARD_ENTITY_NAME, false);
+    assertQuotedMatch("vessels cargo2018", FREIGHT_BOARD, DASHBOARD_ENTITY_NAME, false);
+    // Four words, which used to match a description holding every word in any order
+    assertQuotedMatch("nightly refreshed and kept", CUSTOMERS, DATASET_ENTITY_NAME, false);
+    // The words are all there, but not adjacent
+    assertQuotedMatch("revenue quarterly", DESCRIPTION_MATCH, DASHBOARD_ENTITY_NAME, false);
+  }
+
+  /** A short quoted phrase in a title ranks above the same phrase in a description. */
+  @Test
+  public void testQuotedPhraseInTitleOutranksDescription() {
+    SearchEntityArray hits =
+        searchService
+            .search(
+                opContext.withSearchFlags(flags -> flags.setFulltext(true)),
+                List.of(DASHBOARD_ENTITY_NAME),
+                "\"revenue archive\"",
+                null,
+                null,
+                0,
+                10)
+            .getEntities();
+    assertEquals(
+        hits.stream().map(SearchEntity::getEntity).collect(Collectors.toList()),
+        List.of(TITLE_MATCH, DESCRIPTION_MATCH),
+        hits.toString());
+  }
+
+  private void assertQuotedMatch(String phrase, Urn urn, String entityType, boolean matches) {
     ExplainResponse explain =
         searchService.explain(
             opContext.withSearchFlags(flags -> flags.setFulltext(true)),
-            "\"" + CUSTOMERS_DESCRIPTION + "\"",
-            CUSTOMERS.toString(),
-            DATASET_ENTITY_NAME,
+            "\"" + phrase + "\"",
+            urn.toString(),
+            entityType,
             null,
             null,
             null,
             null,
             10,
             List.of());
-    assertTrue(explain.isMatch());
+    assertEquals(explain.isMatch(), matches, phrase + " on " + urn);
   }
 
   /**
