@@ -34,7 +34,8 @@ Example, run in this process with `InProcessWorkloadRunner`::
     runner.close()
 
 Status, retry class, error layer and code fields are open strings, so a reader accepts
-values a newer writer adds. The classes below name the values this version produces.
+values a newer writer adds. The `StrEnum` classes below name the values this version
+produces; the fields stay typed `str`, so a value outside them is still accepted.
 Inputs (`WorkloadRequest`, `WorkloadConfig`) reject unknown fields and outputs ignore
 them: a field added to an input later has a default, and a writer sends it only to a
 reader that supports it.
@@ -60,6 +61,7 @@ from typing_extensions import Self
 
 from datahub.configuration.env_vars import get_debug
 from datahub.executor.request.execution_request import ExecutionRequest
+from datahub.utilities.str_enum import StrEnum
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.config import DatahubClientConfig
@@ -69,67 +71,67 @@ JsonDict = Dict[str, Any]
 """A mapping whose values must be JSON-safe. Not checked in-process."""
 
 
-class WorkloadStatus:
+class WorkloadStatus(StrEnum):
     """Values of `WorkloadResult.status`. An unknown value means not succeeded."""
 
-    SUCCEEDED: Final = "SUCCEEDED"
-    FAILED: Final = "FAILED"
-    REJECTED: Final = "REJECTED"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    REJECTED = "REJECTED"
     """Refused before any work started; the run had no side effects."""
-    CANCELLED: Final = "CANCELLED"
+    CANCELLED = "CANCELLED"
 
 
-class RetryClass:
+class RetryClass(StrEnum):
     """Values of `WorkloadError.retry`: whether the same request may be retried."""
 
-    NEVER: Final = "never"
+    NEVER = "never"
     """The same request cannot succeed."""
-    SAFE: Final = "safe"
+    SAFE = "safe"
     """No writes happened, or only idempotent ones."""
-    IF_IDEMPOTENT: Final = "if_idempotent"
+    IF_IDEMPOTENT = "if_idempotent"
     """May be transient, but writes may have happened: retry only idempotent work."""
 
 
-class ErrorLayer:
+class ErrorLayer(StrEnum):
     """Values of `WorkloadError.layer`: who is at fault. A workload may add its own."""
 
-    REQUEST: Final = "request"
-    WORKLOAD: Final = "workload"
-    PLATFORM: Final = "platform"
+    REQUEST = "request"
+    WORKLOAD = "workload"
+    PLATFORM = "platform"
 
 
-class ErrorCode:
+class ErrorCode(StrEnum):
     """The codes `InProcessWorkloadRunner` and `WorkloadCancelled` produce.
 
     Workloads and other runners add their own. In `RUNTIME_*` codes, the runtime is the
     runner that runs the workload.
     """
 
-    INVALID_REQUEST: Final = "INVALID_REQUEST"
+    INVALID_REQUEST = "INVALID_REQUEST"
     """REJECTED: the task is not one of `WorkloadInfo.tasks`. Layer request, retry never."""
-    RUNTIME_BUSY: Final = "RUNTIME_BUSY"
+    RUNTIME_BUSY = "RUNTIME_BUSY"
     """REJECTED: every slot is in use. Layer platform, retry safe."""
-    RUNTIME_UNAVAILABLE: Final = "RUNTIME_UNAVAILABLE"
+    RUNTIME_UNAVAILABLE = "RUNTIME_UNAVAILABLE"
     """REJECTED: the runner is closing or closed. Layer platform, retry safe."""
-    CANCELLED: Final = "CANCELLED"
+    CANCELLED = "CANCELLED"
     """CANCELLED: the run stopped because it was cancelled. Layer platform, retry safe."""
-    UNHANDLED_ERROR: Final = "UNHANDLED_ERROR"
+    UNHANDLED_ERROR = "UNHANDLED_ERROR"
     """FAILED: `run` raised an exception that is not a `WorkloadException`.
     Layer workload, retry if_idempotent. The message is the exception's `str()`, not
     masked or truncated."""
-    INVALID_OUTPUT: Final = "INVALID_OUTPUT"
+    INVALID_OUTPUT = "INVALID_OUTPUT"
     """FAILED: `run` returned something that is not a `WorkloadOutput`.
     Layer workload, retry never."""
 
 
-class CancelReason:
+class CancelReason(StrEnum):
     """Values of `WorkloadContext.cancel_reason`."""
 
-    REQUESTED: Final = "requested"
+    REQUESTED = "requested"
     """`WorkloadRunner.cancel` was called for the run."""
-    SHUTDOWN: Final = "shutdown"
+    SHUTDOWN = "shutdown"
     """`WorkloadRunner.cancel_all` was called."""
-    ABANDONED: Final = "abandoned"
+    ABANDONED = "abandoned"
     """The caller awaiting `WorkloadRunner.run_async` left after the run started."""
 
 

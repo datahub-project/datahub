@@ -23,6 +23,7 @@ from datahub.executor.workload.contract import (
     WorkloadResult,
     WorkloadStatus,
 )
+from datahub.utilities.str_enum import StrEnum
 
 V1_ERROR: Dict[str, Any] = {
     "code": "UNHANDLED_ERROR",
@@ -66,7 +67,7 @@ V1_PAYLOADS: Dict[Type[BaseModel], Dict[str, Any]] = {
         "options": {"key": "value"},
     },
 }
-WIRE_STRINGS: Dict[type, Dict[str, str]] = {
+WIRE_STRINGS: Dict[Type[StrEnum], Dict[str, str]] = {
     WorkloadStatus: {
         "SUCCEEDED": "SUCCEEDED",
         "FAILED": "FAILED",
@@ -92,8 +93,8 @@ WIRE_STRINGS: Dict[type, Dict[str, str]] = {
 
 
 @pytest.mark.parametrize("values", WIRE_STRINGS, ids=lambda values: values.__name__)
-def test_wire_strings_are_unchanged(values: type) -> None:
-    public = {k: v for k, v in vars(values).items() if not k.startswith("_")}
+def test_wire_strings_are_unchanged(values: Type[StrEnum]) -> None:
+    public = {member.name: member.value for member in values}
 
     assert public == WIRE_STRINGS[values]
 
