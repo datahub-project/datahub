@@ -63,8 +63,9 @@ from datahub.metadata.schema_classes import (
 from datahub.metadata.urns import MetricUrn, SemanticModelUrn
 from datahub.sdk._shared import UrnOrStr
 from datahub.sdk.dataset import UpstreamInputType
-from datahub.sdk.metric import DialectExpressionInput, Metric
+from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
+    DialectExpressionInput,
     SemanticFieldInput,
     SemanticModel,
     SemanticModelDataset,
