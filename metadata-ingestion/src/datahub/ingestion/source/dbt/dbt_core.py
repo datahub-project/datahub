@@ -277,7 +277,7 @@ def extract_contract_columns(
     """
     manifest_columns = manifest_node.get("columns") or {}
     columns: List[DBTColumn] = []
-    for index, (_, manifest_column) in enumerate(manifest_columns.items()):
+    for index, (column_key, manifest_column) in enumerate(manifest_columns.items()):
         tags = [tag_prefix + tag for tag in manifest_column.get("tags", []) or []]
         constraints = [
             parse_dbt_constraint(constraint_dict)
@@ -285,7 +285,9 @@ def extract_contract_columns(
         ]
         columns.append(
             DBTColumn(
-                name=manifest_column["name"],
+                # dbt Core always writes `name`; dbt v2 (Fusion) may omit it, leaving the
+                # manifest mapping key as the column name.
+                name=manifest_column.get("name", column_key),
                 comment="",
                 description=manifest_column.get("description", "") or "",
                 data_type=manifest_column.get("data_type") or "",

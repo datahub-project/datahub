@@ -12,6 +12,7 @@ from datahub.ingestion.source.dbt.dbt_core import (
     DBTRunResult,
     _parse_model_run,
     _parse_test_result,
+    extract_contract_columns,
     get_columns,
 )
 from datahub.ingestion.source.dbt.dbt_tests import (
@@ -198,6 +199,21 @@ class TestColumnParsing:
         assert [column.name for column in columns] == ["id", "amount"]
         # An unknown type stays empty rather than raising.
         assert all(column.data_type == "" for column in columns)
+
+    def test_missing_column_name_falls_back_to_the_mapping_key(self):
+        """Both column readers take the name from the key when the value omits it."""
+        manifest_node = {
+            "columns": {
+                "id": {"description": "Primary key."},
+                "amount": {"data_type": "int"},
+            }
+        }
+        columns = get_columns("model.pkg.my_model", None, manifest_node, "")
+        assert [column.name for column in columns] == ["id", "amount"]
+
+        contract_columns = extract_contract_columns(manifest_node, "")
+        assert [column.name for column in contract_columns] == ["id", "amount"]
+        assert contract_columns[1].data_type == "int"
 
     def test_catalog_data_type_is_kept(self):
         manifest_node = {"columns": {"id": {"name": "id", "description": ""}}}
