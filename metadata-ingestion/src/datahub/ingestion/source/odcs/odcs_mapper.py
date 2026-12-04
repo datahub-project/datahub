@@ -1864,14 +1864,24 @@ _RULE_TEXT_FIELDS = frozenset(
 
 
 def _unit_ignored(rule: ODCSQualityRule, column: Optional[str]) -> bool:
-    """No nulls and no duplicates on a column build the same assertion
-    whatever the unit, so the unit is not part of what they check."""
+    """The native no-nulls and single-column no-duplicates assertions are the
+    same whatever the unit, so the unit is not part of what they check. Rules
+    that fall back to custom assertions show the unit in their logic."""
     return (
         column is not None
+        and (rule.type or RULE_TYPE_LIBRARY).strip().lower() == RULE_TYPE_LIBRARY
+        and not (rule.arguments is not None and rule.arguments.properties)
         and _must_be_zero(rule)
         and rule.effective_metric
         in (METRIC_NULL_VALUES, METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT)
     )
+
+
+def _has_implementation(rule: ODCSQualityRule) -> bool:
+    # A blank implementation string is skipped by `_custom_logic_for_rule`.
+    if isinstance(rule.implementation, str):
+        return bool(rule.implementation.strip())
+    return rule.implementation is not None
 
 
 def rule_content_key(
@@ -1898,7 +1908,7 @@ def rule_content_key(
             body[name] = float(value)
         elif isinstance(value, list):
             body[name] = [float(v) if _is_plain_number(v) else v for v in value]
-    if not (rule.query or rule.implementation is not None or _library_rule_logic(rule)):
+    if not (rule.query or _has_implementation(rule) or _library_rule_logic(rule)):
         # A text rule's wording is its check.
         body["text"] = _description_to_str(rule.description) or rule.name
     return json.dumps(
