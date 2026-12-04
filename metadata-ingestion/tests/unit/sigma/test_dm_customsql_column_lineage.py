@@ -615,6 +615,18 @@ def test_sql_reading_no_warehouse_table_is_counted_as_skipped() -> None:
     assert source.reporter.dm_customsql_skipped == 1
 
 
+def test_close_releases_sql_aggregators_and_schema_resolvers() -> None:
+    source = _make_source()
+    aggregator, resolver = MagicMock(), MagicMock()
+    source._sql_aggregators[("snowflake", "PROD", None)] = aggregator
+    source._customsql_schema_resolvers[("snowflake", "PROD", None)] = resolver
+    source.close()
+    aggregator.close.assert_called_once()
+    resolver.close.assert_called_once()
+    assert not source._sql_aggregators
+    assert not source._customsql_schema_resolvers
+
+
 def test_a_column_reading_an_unresolvable_sql_column_gets_no_edge_nor_do_its_dependents() -> (
     None
 ):
