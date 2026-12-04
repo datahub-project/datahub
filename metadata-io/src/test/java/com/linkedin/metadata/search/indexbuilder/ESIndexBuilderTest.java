@@ -4510,7 +4510,8 @@ public class ESIndexBuilderTest {
             elasticSearchConfiguration,
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion));
+            gitVersion,
+            searchClient));
   }
 
   private ReindexConfig resumeIndexState() {
