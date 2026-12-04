@@ -30,6 +30,7 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.odcs.odcs_config import (
+    ILLEGAL_URN_ID_CHARACTERS,
     LOWERCASE_BY_DEFAULT_PLATFORMS,
     ODCS_PLATFORM,
     SERVER_TYPE_TO_PLATFORM,
@@ -2346,12 +2347,33 @@ def odcs_data_contract_urn(entity_urn: str) -> str:
     return f"urn:li:dataContract:{datahub_guid({'entity': entity_urn})}"
 
 
+def odcs_data_contract_id_urn(
+    contract: ODCSContract, schema_name: str, prefix: Optional[str]
+) -> Optional[str]:
+    """The contract urn keyed on the ODCS `id`, or None when the id or schema
+    name holds a character DataHub does not allow in urns.
+
+    A contract with several schema entries governs several tables, so each gets
+    its own urn with the schema name appended.
+    """
+    parts = [contract.id]
+    if len(contract.schema_ or []) > 1:
+        parts.append(schema_name)
+    if any(c in part for part in parts for c in ILLEGAL_URN_ID_CHARACTERS):
+        return None
+    if prefix:
+        parts.insert(0, prefix)
+    return f"urn:li:dataContract:{'/'.join(parts)}"
+
+
 def odcs_to_data_contract_mcps(
     contract: ODCSContract,
     entity_urn: str,
     schema_assertion_urn: Optional[str],
     data_quality_assertion_urns: List[str],
     freshness_assertion_urns: List[str],
+    contract_urn: Optional[str] = None,
+    raw_contract: Optional[str] = None,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit a native DataHub `dataContract` on `entity_urn`.
 
@@ -2361,6 +2383,7 @@ def odcs_to_data_contract_mcps(
     freshness assertion urns, never duplicating assertion entities. State
     mirrors ODCS `status` (`active` -> ACTIVE, otherwise PENDING). Returns
     (None, []) when the entry produced no assertions worth pinning a contract to.
+    `contract_urn` defaults to the urn keyed on `entity_urn`.
     """
     schema_contracts = (
         [SchemaContractClass(assertion=schema_assertion_urn)]
@@ -2376,7 +2399,7 @@ def odcs_to_data_contract_mcps(
     if schema_contracts is None and not dq_contracts and not freshness_contracts:
         return None, []
 
-    contract_urn = odcs_data_contract_urn(entity_urn)
+    contract_urn = contract_urn or odcs_data_contract_urn(entity_urn)
     state = (
         DataContractStateClass.ACTIVE
         if (contract.status or "").strip().lower() == "active"
@@ -2391,6 +2414,7 @@ def odcs_to_data_contract_mcps(
                     schema=schema_contracts,
                     dataQuality=dq_contracts or None,
                     freshness=freshness_contracts or None,
+                    rawContract=raw_contract,
                 ),
                 StatusClass(removed=False),
                 DataContractStatusClass(state=state),

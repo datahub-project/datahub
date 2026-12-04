@@ -108,6 +108,18 @@ class SchemaAssertionCompatibility(ConfigEnum):
     SUBSET = auto()
 
 
+class DataContractUrn(ConfigEnum):
+    """How the native `dataContract` urn is keyed."""
+
+    ENTITY = auto()
+    ID = auto()
+    PREFIXED = auto()
+
+
+# GMS rejects urns containing these characters.
+ILLEGAL_URN_ID_CHARACTERS = frozenset(("(", ")", ",", "␟"))
+
+
 class ODCSSourceConfig(
     StatefulIngestionConfigBase[StatefulStaleMetadataRemovalConfig], EnvConfigMixin
 ):
@@ -288,6 +300,32 @@ class ODCSSourceConfig(
             )
         return self
 
+    @model_validator(mode="after")
+    def data_contract_urn_prefix_matches_mode(self) -> "ODCSSourceConfig":
+        prefixed = self.data_contract_urn is DataContractUrn.PREFIXED
+        if prefixed and not self.data_contract_urn_prefix:
+            raise ValueError(
+                "data_contract_urn_prefix is required when data_contract_urn is PREFIXED."
+            )
+        if not prefixed and self.data_contract_urn_prefix:
+            raise ValueError(
+                "data_contract_urn_prefix is only used when data_contract_urn is PREFIXED."
+            )
+        return self
+
+    @field_validator("data_contract_urn_prefix")
+    @classmethod
+    def data_contract_urn_prefix_is_urn_safe(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip().strip("/")
+        if any(c in v for c in ILLEGAL_URN_ID_CHARACTERS):
+            raise ValueError(
+                "data_contract_urn_prefix cannot contain '(', ')', ',' or '␟', "
+                "which DataHub does not allow in urns."
+            )
+        return v or None
+
     emit_logical_parent: bool = Field(
         default=True,
         description="Whether to emit a `logicalParent` link from each resolved physical dataset to "
@@ -314,7 +352,25 @@ class ODCSSourceConfig(
         "non-primary (never stale-removed, so it cannot soft-delete a hand-authored contract) and "
         "requires `emit_logical_parent` (the master switch for writing onto physical datasets). "
         "Note: the referenced assertions target the logical dataset, so the contract may render "
-        "with limited detail on the physical table until assertions can target it directly.",
+        "with limited detail on the physical table until assertions can target it directly. "
+        "With `data_contract_urn` set to `ID` or `PREFIXED`, the one contract per schema entry "
+        "goes on the physical table instead of the logical one.",
+    )
+    data_contract_urn: DataContractUrn = Field(
+        default=DataContractUrn.ENTITY,
+        description="How native data contract urns are keyed. `ENTITY` (default) keys each "
+        "contract on the dataset it governs, as the DataHub SDK does. `ID` uses the ODCS "
+        "contract `id` (`urn:li:dataContract:<id>`) and `PREFIXED` puts "
+        "`data_contract_urn_prefix` in front of it (`urn:li:dataContract:<prefix>/<id>`). "
+        "A contract with several `schema[]` entries gets one urn per entry, with `/<schema "
+        "name>` appended. With `ID` or `PREFIXED` each schema entry gets one contract, which "
+        "ODCS owns, holding the full ODCS document, so contracts on one table no longer "
+        "replace each other or a hand-written contract.",
+    )
+    data_contract_urn_prefix: Optional[str] = Field(
+        default=None,
+        description="Prefix for contract urns when `data_contract_urn` is `PREFIXED`, for "
+        "example `<github org>/<repo>`, so ids only need to be unique within one repository.",
     )
     emit_data_product_association: bool = Field(
         default=False,
@@ -397,9 +453,8 @@ class ODCSSourceConfig(
     )
 
     # Removed when ODCS pivoted from emitting `dataContract` entities to logical
-    # datasets: the raw contract was embedded in DataContractProperties.rawContract,
-    # which no longer exists, and dataset URN overrides became physical_urn_overrides
-    # (a list per contract to match the schema[] fan-out).
+    # datasets; dataset URN overrides became physical_urn_overrides (a list per
+    # contract to match the schema[] fan-out).
     _removed_raw_contract_size_limit = pydantic_removed_field(
         "raw_contract_size_limit_bytes", "June", 2026
     )

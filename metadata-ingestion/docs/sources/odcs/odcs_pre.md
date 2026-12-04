@@ -49,6 +49,17 @@ how to disable replication.
   the bound physical table. The physical write is always non-primary because the contract URN
   matches the hand-authored SDK convention exactly — enabling it makes ODCS the owner of that
   table's contract — and it requires `emit_logical_parent`.
+- **Contract URNs can follow the ODCS `id`.** By default a contract URN is derived from the
+  dataset it governs, so two contracts on one table become one entity. Set
+  `data_contract_urn: id` to use `urn:li:dataContract:<id>`, or `data_contract_urn: prefixed`
+  with `data_contract_urn_prefix: <org>/<repo>` for `urn:li:dataContract:<org>/<repo>/<id>`.
+  A contract with several `schema[]` entries gets one URN per entry, ending in
+  `/<schema name>`. Each entry then has a single contract that ODCS owns and stale removal
+  manages, holding the full ODCS YAML in `rawContract`. It goes on the physical table when
+  `emit_physical_data_contract` is on and the entry is bound, otherwise on the logical
+  dataset. Switching an existing source to `id` or `prefixed` replaces the dataset-keyed
+  contracts on its logical datasets, which stale removal soft-deletes on the next run. A
+  dataset-keyed contract an earlier run wrote on a physical table is left in place.
 - **Physical binding is derived from the contract itself.** The spec requires
   `servers[].type`; the source maps supported types (postgres, mysql, snowflake, bigquery,
   redshift, databricks, sqlserver, trino, glue, iceberg) to DataHub platforms and composes fully-qualified

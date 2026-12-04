@@ -592,6 +592,115 @@ def test_unstorable_authoritative_definition_urls_skipped_and_warned(
     assert "jdbc:postgresql://db.example/orders" in str(warnings[0].context)
 
 
+def _contract_workunits(workunits: List) -> List:
+    return [
+        wu
+        for wu in workunits
+        if isinstance(getattr(wu.metadata, "aspect", None), DataContractPropertiesClass)
+    ]
+
+
+def test_id_keyed_contract_holds_the_odcs_document(tmp_path: pathlib.Path) -> None:
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    [contract_wu] = _contract_workunits(workunits)
+    assert _mcp(contract_wu).entityUrn == "urn:li:dataContract:test-contract-1"
+    assert contract_wu.is_primary_source is True
+    props = _mcp(contract_wu).aspect
+    assert isinstance(props, DataContractPropertiesClass)
+    assert "urn:li:dataPlatform:odcs" in props.entity
+    assert props.rawContract == _VALID_CONTRACT_BODY
+
+
+def test_prefixed_contract_goes_on_the_physical_table_only(
+    tmp_path: pathlib.Path,
+) -> None:
+    """One ODCS-owned contract per schema entry: on the physical table when
+    opted in, never a second entity-keyed copy beside it."""
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        data_contract_urn="prefixed",
+        data_contract_urn_prefix="acme/contracts/",
+        emit_physical_data_contract=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    [contract_wu] = _contract_workunits(workunits)
+    assert _mcp(contract_wu).entityUrn == (
+        "urn:li:dataContract:acme/contracts/test-contract-1"
+    )
+    assert contract_wu.is_primary_source is True
+    props = _mcp(contract_wu).aspect
+    assert isinstance(props, DataContractPropertiesClass)
+    assert props.entity == _physical_urn_of(workunits)
+
+
+def test_id_keyed_contract_per_schema_entry(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY + (
+        "  - name: u\n"
+        "    physicalName: u\n"
+        "    properties:\n"
+        "      - name: id\n"
+        "        logicalType: number\n"
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert {_mcp(wu).entityUrn for wu in _contract_workunits(workunits)} == {
+        "urn:li:dataContract:test-contract-1/t",
+        "urn:li:dataContract:test-contract-1/u",
+    }
+
+
+def test_contract_id_unusable_in_urn_skips_only_the_contract(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: orders(v2)")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert not _contract_workunits(workunits)
+    assert _aspects_of(workunits, AssertionInfoClass)
+    assert src.report.data_contracts_skipped_invalid_urn == 1
+    assert any(
+        w.title == "ODCS contract id cannot form a data contract urn"
+        for w in src.report.warnings
+    )
+
+
+def test_contract_id_reused_across_files_is_reported(tmp_path: pathlib.Path) -> None:
+    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(tmp_path, data_contract_urn="id")
+    list(src.get_workunits_internal())
+
+    assert any(
+        w.title == "ODCS contract id used by more than one file"
+        for w in src.report.warnings
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"data_contract_urn": "prefixed"},
+        {"data_contract_urn": "id", "data_contract_urn_prefix": "acme/contracts"},
+        {"data_contract_urn": "prefixed", "data_contract_urn_prefix": "acme,eu"},
+    ],
+)
+def test_data_contract_urn_prefix_config_is_validated(
+    tmp_path: pathlib.Path, overrides: Dict[str, str]
+) -> None:
+    with pytest.raises(ValidationError):
+        _make_source(tmp_path, **overrides)
+
+
 def test_data_contract_skipped_when_no_assertions(tmp_path: pathlib.Path) -> None:
     """With nothing to reference (assertions + schema assertion disabled), a
     bound entry gets a logicalParent link but no empty contract."""
@@ -2023,10 +2132,10 @@ def test_bad_file_is_skipped_and_run_continues(
 
     original = src._emit_bindings
 
-    def emit_or_raise(contract, bindings, file_path, source_file):  # type: ignore[no-untyped-def]
+    def emit_or_raise(contract, bindings, raw_text, file_path, source_file):  # type: ignore[no-untyped-def]
         if source_file == first.name:
             raise RuntimeError("boom in first file")
-        yield from original(contract, bindings, file_path, source_file)
+        yield from original(contract, bindings, raw_text, file_path, source_file)
 
     monkeypatch.setattr(src, "_emit_bindings", emit_or_raise)
     workunits = list(src.get_workunits_internal())
