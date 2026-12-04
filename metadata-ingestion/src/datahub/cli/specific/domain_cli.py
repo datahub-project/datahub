@@ -100,6 +100,13 @@ def get(urn: str, to_file: str) -> None:
             click.secho(f"Domain yaml written to {to_file}", fg="green")
 
 
+def _error_text(e: Exception) -> str:
+    # OperationalError keeps the server's reason in .message; str() is empty.
+    if isinstance(e, OperationalError):
+        return e.message
+    return str(e)
+
+
 @domain.command(name="delete")
 @click.option(
     "--urn", required=False, type=str, help="The urn for the domain to delete"
@@ -138,13 +145,18 @@ def delete(urn: str, file: Path) -> None:
         # A delete whose reference cleanup failed leaves the entity gone but
         # references behind; running it again finishes the cleanup.
         exists = graph.exists(domain_urn)
-        if (
-            not exists
-            and not graph.delete_references_to_urn(domain_urn, dry_run=True)[0]
-        ):
-            raise click.ClickException(
-                f"Domain {domain_urn} does not exist. Will not delete."
-            )
+        if not exists:
+            try:
+                remaining, _ = graph.delete_references_to_urn(domain_urn, dry_run=True)
+            except Exception as e:
+                raise click.ClickException(
+                    f"Could not check for references to {domain_urn}: "
+                    f"{_error_text(e)} Run the command again."
+                ) from e
+            if not remaining:
+                raise click.ClickException(
+                    f"Domain {domain_urn} does not exist. Will not delete."
+                )
         # Removing the references would otherwise strip parentDomain from the
         # children and silently make them top-level, also when the domain itself
         # is already gone. A domain that lists itself as its parent is not its
@@ -168,7 +180,8 @@ def delete(urn: str, file: Path) -> None:
         except Exception as e:
             raise click.ClickException(
                 f"Domain {domain_urn} is deleted, but removing references to it "
-                f"failed: {e}. Run the command again to finish removing them."
+                f"failed: {_error_text(e)} Run the command again to finish removing "
+                "them."
             ) from e
         if exists:
             click.secho(f"Domain {domain_urn} deleted")

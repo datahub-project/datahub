@@ -340,13 +340,31 @@ def test_delete_retry_refuses_while_child_domains_remain(graph: MagicMock) -> No
 
 
 def test_delete_fails_when_reference_cleanup_fails(graph: MagicMock) -> None:
-    graph.delete_references_to_urn.side_effect = OperationalError("boom")
+    graph.delete_references_to_urn.side_effect = OperationalError(
+        "server said no", {"status": 500}
+    )
 
     result = _invoke(["delete", "--urn", "marketing"])
 
     assert result.exit_code != 0
     assert isinstance(result.exception, SystemExit)
+    # The server's reason, not str() of the error with its debug info.
+    assert "server said no" in result.output
+    assert "'status'" not in result.output
     graph.delete_entity.assert_called_once_with("urn:li:domain:marketing", hard=True)
+
+
+def test_delete_retry_fails_cleanly_when_the_reference_check_fails(
+    graph: MagicMock,
+) -> None:
+    graph.exists.return_value = False
+    graph.delete_references_to_urn.side_effect = OperationalError("server said no")
+
+    result = _invoke(["delete", "--urn", "marketing"])
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, SystemExit)
+    assert "server said no" in result.output
 
 
 def test_delete_requires_urn_or_file(graph: MagicMock) -> None:
