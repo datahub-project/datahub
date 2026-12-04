@@ -23,6 +23,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -142,12 +143,26 @@ public class LogicalParentPlatformValidator extends AspectPayloadValidator {
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
     // A PATCH carries no aspect at proposal time, so its parent is checked on the patched result.
+    // An unchanged stored parent is not re-checked: its platform may have changed since it was
+    // written, and that must not block a patch to another field.
     List<ChangeMCP> patched =
         changeMCPs.stream()
             .filter(PatchOperationUtils::isAppliedPatch)
+            .filter(
+                item ->
+                    !Objects.equals(
+                        parentUrn(item.getAspect(LogicalParent.class)),
+                        parentUrn(item.getPreviousAspect(LogicalParent.class))))
             .collect(Collectors.toList());
     return patched.isEmpty()
         ? Stream.empty()
         : validateProposedAspects(operationContext, patched, retrieverContext);
+  }
+
+  @Nullable
+  private static Urn parentUrn(@Nullable LogicalParent logicalParent) {
+    return logicalParent == null || logicalParent.getParent() == null
+        ? null
+        : logicalParent.getParent().getDestinationUrn();
   }
 }

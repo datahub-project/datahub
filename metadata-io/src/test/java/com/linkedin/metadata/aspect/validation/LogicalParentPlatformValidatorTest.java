@@ -14,6 +14,7 @@ import com.linkedin.logical.LogicalParent;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
@@ -237,5 +238,27 @@ public class LogicalParentPlatformValidatorTest {
                 OperationFingerprint.EMPTY, List.<ChangeMCP>of(upsert), retrieverContext)
             .count(),
         0);
+  }
+
+  /** A patch that leaves a stored, now-invalid parent unchanged is not rejected for it. */
+  @Test
+  public void unchangedStoredParentNotRecheckedOnPatchedResult() {
+    stubPlatform(UrnUtils.getUrn("urn:li:dataPlatform:snowflake"), false);
+    TestMCP upsert = (TestMCP) datasetLink(NON_LOGICAL_PARENT_DATASET);
+    SystemAspect previous = Mockito.mock(SystemAspect.class);
+    Mockito.when(previous.getRecordTemplate()).thenReturn(upsert.getRecordTemplate());
+    ChangeMCP patched =
+        upsert.toBuilder()
+            .metadataChangeProposal(new MetadataChangeProposal().setChangeType(ChangeType.PATCH))
+            .previousSystemAspect(previous)
+            .build();
+
+    Assert.assertEquals(
+        validator
+            .validatePreCommitAspects(
+                OperationFingerprint.EMPTY, List.of(patched), retrieverContext)
+            .count(),
+        0);
+    Mockito.verifyNoInteractions(mockAspectRetriever);
   }
 }
