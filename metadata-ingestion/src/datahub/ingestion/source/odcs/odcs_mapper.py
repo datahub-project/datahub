@@ -782,13 +782,18 @@ def physical_column_paths(
     schema_entry: ODCSSchemaObject, lowercase: bool
 ) -> Dict[str, str]:
     """Logical field path -> the column path on the physical table: physical
-    names, lowercased for platforms whose connectors lowercase them."""
-    logical = [path for path, _ in _walk_properties(schema_entry.properties)]
+    names, lowercased for platforms whose connectors lowercase them. Measures
+    are aggregates, not columns, so they have no physical path."""
+    logical = list(_walk_properties(schema_entry.properties))
     physical = [
         path.lower() if lowercase else path
         for path, _ in _walk_properties(schema_entry.properties, physical=True)
     ]
-    return dict(zip(logical, physical, strict=True))
+    return {
+        logical_path: physical_path
+        for (logical_path, prop), physical_path in zip(logical, physical, strict=True)
+        if (prop.semanticType or "").strip().lower() != SEMANTIC_TYPE_MEASURE
+    }
 
 
 def _map_field_type(prop: ODCSProperty) -> Tuple[SchemaFieldDataTypeClass, bool]:
@@ -2005,6 +2010,7 @@ class AssertionRoutingTrace:
     """Per-rule routing decisions for SourceReport telemetry."""
 
     skipped_no_body: List[str] = field(default_factory=list)
+    skipped_no_column: List[str] = field(default_factory=list)
     routed_to_custom: List[str] = field(default_factory=list)
     deprecated_rule_key: List[str] = field(default_factory=list)
 
@@ -2214,6 +2220,10 @@ def odcs_to_assertion_mcps(
             rule = rule.model_copy(
                 update={"query": substitute_object_placeholder(rule.query, bound_table)}
             )
+        if column and column_paths is not None and column not in column_paths:
+            # A measure has no column on the physical table to check.
+            trace.skipped_no_column.append(rule.name or rule.id or column)
+            continue
         ctx = _RuleContext(
             rule=rule,
             column=(column_paths or {}).get(column, column) if column else column,

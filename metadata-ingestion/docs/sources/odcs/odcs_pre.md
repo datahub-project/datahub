@@ -55,8 +55,11 @@ how to disable replication.
   hand-written one on the same table, and `emit_logical_parent`, the switch for writing onto
   physical tables. When a one-server entry stops having a logical dataset, the
   `logicalParent` link an earlier run wrote from the table to it is cleared.
-  Column assertions on the table use each property's `physicalName`, lowercased for platforms
-  whose connectors lowercase columns (Snowflake, Glue) while `lowercase_physical_urns` is on.
+  Column assertions on the table use each property's `physicalName`, matched against the
+  table's columns in DataHub (exactly, or ignoring case when only one column fits). Without a
+  DataHub connection, or for a column not found, it is lowercased for platforms whose
+  connectors lowercase columns (Snowflake, Glue) while `lowercase_physical_urns` is on. Rules
+  on a `semanticType: measure` property are not bound, since a measure is not a column.
   If the table lookup fails, the assertions still go on the table so their urns stay the
   same, and the logical dataset is kept for that run. Turning this on for an existing source
   moves the assertions from the logical dataset to the table: stale removal soft-deletes the
