@@ -55,19 +55,19 @@ def test_okf_description_is_full_text_searchable(graph_client: DataHubGraph) -> 
             title="Revenue guide",
             text="How revenue is counted.",
             status=DocumentStateClass.PUBLISHED,
-        )
-        doc._set_aspect(
-            OkfPropertiesClass(
-                bundle=OkfBundleClass(
-                    location="https://github.com/example-org/analytics",
-                    rootPath=".",
-                    okfVersion="0.2",
-                ),
-                conceptId="guides/revenue",
-                type="Guide",
-                description=f"Reconciles the {marker} quarterly close",
-                raw="---\ntype: Guide\n---\n",
-            )
+            extra_aspects=[
+                OkfPropertiesClass(
+                    bundle=OkfBundleClass(
+                        location="https://github.com/example-org/analytics",
+                        rootPath=".",
+                        okfVersion="0.2",
+                    ),
+                    conceptId="guides/revenue",
+                    type="Guide",
+                    description=f"Reconciles the {marker} quarterly close",
+                    raw="---\ntype: Guide\n---\n",
+                )
+            ],
         )
         for mcp in doc.as_mcps():
             graph_client.emit_mcp(mcp)
