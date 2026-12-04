@@ -190,8 +190,8 @@ def test_external_url_base_links_each_topic(
 def test_external_url_base_skips_schema_subjects(
     kafka_clients: KafkaClientMocks, make_kafka_source: SourceFactory
 ) -> None:
-    """A subject is not addressable under a broker's topic path, so a topic URL
-    built for it would 404."""
+    """A Schema Registry subject has no page under the topic path, so it gets no
+    external URL."""
     kafka_clients.set_topics(["orders"])
     kafka_clients.registry.return_value.get_subjects.return_value = ["orders-value"]
     kafka_clients.registry.return_value.get_latest_version.return_value = (
