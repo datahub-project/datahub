@@ -13,6 +13,7 @@ from tableauserverclient import Server
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigModel
+from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
 from datahub.ingestion.source.tableau import tableau_constant as c
 from datahub.metadata.com.linkedin.pegasus2avro.dataset import (
     DatasetLineageType,
@@ -838,6 +839,7 @@ class TableauUpstreamReference:
         database_hostname_to_platform_instance_map: Optional[Dict[str, str]] = None,
         database_server_hostname_map: Optional[Dict[str, str]] = None,
         database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
+        platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
     ) -> str:
         (
             upstream_db,
@@ -853,6 +855,7 @@ class TableauUpstreamReference:
             database_hostname_to_platform_instance_map=database_hostname_to_platform_instance_map,
             database_server_hostname_map=database_server_hostname_map,
             database_id_to_platform_instance_map=database_id_to_platform_instance_map,
+            platform_instance_resolver=platform_instance_resolver,
         )
 
         # Name the table in the overridden platform's shape, not the source's, so it
@@ -882,6 +885,7 @@ class OverriddenInfoFn(Protocol):
         database_hostname_to_platform_instance_map: Optional[Dict[str, str]] = None,
         database_server_hostname_map: Optional[Dict[str, str]] = None,
         database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
+        platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
     ) -> Tuple[Optional[str], Optional[str], str, str]: ...
 
 
@@ -894,6 +898,7 @@ def get_overridden_info(
     database_hostname_to_platform_instance_map: Optional[Dict[str, str]] = None,
     database_server_hostname_map: Optional[Dict[str, str]] = None,
     database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
+    platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
 ) -> Tuple[Optional[str], Optional[str], str, str]:
     original_platform = platform = get_platform(connection_type)
     if (
@@ -934,6 +939,24 @@ def get_overridden_info(
         and upstream_db_id in database_id_to_platform_instance_map
     ):
         platform_instance = database_id_to_platform_instance_map[upstream_db_id]
+
+    # Last rung: the instance the upstream platform's own connector claimed for this
+    # server. It only fills a gap; an instance configured above wins unless the recipe
+    # sets registry_overrides_config.
+    if (
+        platform_instance_resolver is not None
+        and database_server_hostname_map is not None
+        and upstream_db_id is not None
+        and upstream_db_id in database_server_hostname_map
+    ):
+        resolution = platform_instance_resolver.resolve(
+            platform=platform,
+            connection=database_server_hostname_map[upstream_db_id],
+            scope=upstream_db,
+            configured_instance=platform_instance,
+        )
+        if resolution.resolved:
+            platform_instance = resolution.instance
 
     # Either side being two-tier leaves nothing for the database segment: a two-tier
     # target has no slot for one, and a two-tier source has no catalog to fill one.

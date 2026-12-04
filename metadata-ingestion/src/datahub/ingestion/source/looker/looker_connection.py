@@ -5,6 +5,7 @@ from looker_sdk.error import SDKError
 from looker_sdk.sdk.api40.models import DBConnection
 
 from datahub.configuration.common import ConfigurationError
+from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
 from datahub.ingestion.source.looker.looker_config import LookerConnectionDefinition
 from datahub.ingestion.source.looker.looker_lib_wrapper import LookerAPI
 from datahub.ingestion.source.looker.lookml_config import (
@@ -20,6 +21,7 @@ def get_connection_def_based_on_connection_string(
     source_config: LookMLSourceConfig,
     looker_client: Optional[LookerAPI],
     reporter: LookMLSourceReport,
+    platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
 ) -> Optional[LookerConnectionDefinition]:
     if source_config.connection_to_platform_map is None:
         source_config.connection_to_platform_map = {}
@@ -43,6 +45,13 @@ def get_connection_def_based_on_connection_string(
                 connection_def = LookerConnectionDefinition.from_looker_connection(
                     looker_connection
                 )
+                if platform_instance_resolver is not None:
+                    _resolve_platform_instance(
+                        connection_def,
+                        looker_connection,
+                        platform_instance_resolver,
+                        env_is_default="env" not in source_config.model_fields_set,
+                    )
 
                 # Populate the cache (using the config map) to avoid calling looker again for this connection
                 source_config.connection_to_platform_map[connection] = connection_def
@@ -54,3 +63,28 @@ def get_connection_def_based_on_connection_string(
                 )
 
     return connection_def
+
+
+def _resolve_platform_instance(
+    connection_def: LookerConnectionDefinition,
+    looker_connection: DBConnection,
+    resolver: PlatformInstanceResolver,
+    env_is_default: bool,
+) -> None:
+    """Fills the instance (and env) of a connection the recipe did not map, from the
+    claim the upstream platform's own connector made for the same server."""
+    if not looker_connection.host:
+        return
+    host = looker_connection.host
+    if looker_connection.port:
+        host = f"{host}:{looker_connection.port}"
+    resolution = resolver.resolve(
+        platform=connection_def.platform,
+        connection=host,
+        scope=connection_def.default_db,
+    )
+    if not resolution.resolved:
+        return
+    connection_def.platform_instance = resolution.instance
+    if env_is_default and resolution.env:
+        connection_def.platform_env = resolution.env

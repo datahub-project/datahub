@@ -1,0 +1,27 @@
+namespace com.linkedin.dataplatformconnection
+
+/**
+ * Who made a connection claim. Decides which claim wins when two disagree:
+ * OPERATOR beats CONNECTOR and FINGERPRINT_MATCH, which beat LEGACY_MAP_IMPORT.
+ */
+enum DataPlatformConnectionClaimOrigin {
+  /**
+   * Written by the connector that ingests the platform.
+   */
+  CONNECTOR
+
+  /**
+   * Alias added automatically because the server reported a known fingerprint.
+   */
+  FINGERPRINT_MATCH
+
+  /**
+   * Written by an operator.
+   */
+  OPERATOR
+
+  /**
+   * Imported from a consumer's legacy per-connection instance map.
+   */
+  LEGACY_MAP_IMPORT
+}

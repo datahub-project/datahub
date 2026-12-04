@@ -26,6 +26,7 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claims import claim_connections
 from datahub.ingestion.source.common.semantic_model_gate import (
     resolve_and_report_emission,
 )
@@ -45,6 +46,9 @@ from datahub.ingestion.source.snowflake.snowflake_connection import (
     SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_URL,
     SnowflakeConnection,
     SnowflakeConnectionConfig,
+)
+from datahub.ingestion.source.snowflake.snowflake_connection_claims import (
+    build_snowflake_connection_claims,
 )
 from datahub.ingestion.source.snowflake.snowflake_lineage_v2 import (
     SnowflakeLineageExtractor,
@@ -641,6 +645,9 @@ class SnowflakeV2Source(
 
         self.inspect_session_metadata(self.connection)
 
+        if self.config.claim_platform_instance_connections:
+            self._claim_platform_instance_connections()
+
         snowsight_url_builder = None
         if self.config.include_external_url:
             snowsight_url_builder = self.get_snowsight_url_builder()
@@ -977,6 +984,27 @@ class SnowflakeV2Source(
             self.config.start_time,
             self.config.end_time,
         )
+
+    def _claim_platform_instance_connections(self) -> None:
+        with self.report.new_stage("*: PLATFORM_INSTANCE_CLAIMS"):
+            claim_connections(
+                graph=self.ctx.graph,
+                # Without a DataHub connection nothing can be claimed, so the account
+                # identity query is not worth running.
+                claims=build_snowflake_connection_claims(self.config, self.connection)
+                if self.ctx.graph is not None
+                else [],
+                report=self.report.platform_instance_claims,
+                pipeline_name=self.ctx.pipeline_name,
+            )
+        claims = self.report.platform_instance_claims
+        if claims.claims_rejected:
+            self.report.warning(
+                title="Platform instance claim rejected",
+                message="Another recipe already claimed this Snowflake account for a "
+                "different platform instance. Consumers keep resolving to that claim.",
+                context=str(list(claims.claims_rejected)),
+            )
 
     def inspect_session_metadata(self, connection: SnowflakeConnection) -> None:
         try:

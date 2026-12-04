@@ -246,6 +246,23 @@ pre-commit validation failures, rather than being rejected when it is submitted.
 
 **Action:** none for the CLI. For SDK patches, upgrade the server first.
 
+### Tableau and LookML can pick up the platform instance from the upstream connector
+
+The Snowflake source now records in DataHub which platform instance the account it
+connects to belongs to. When a Tableau or LookML recipe has no platform instance
+configured for an upstream connection to that account, it now uses the Snowflake
+recipe's instance, so its lineage points at the tables Snowflake ingested instead of
+at empty placeholder datasets.
+
+- Nothing changes for connections your Tableau or LookML recipe already maps to an
+  instance. A disagreement with the Snowflake recipe is listed in the run report.
+- Lineage moves only where the Snowflake recipe sets a `platform_instance` and the
+  Tableau or LookML recipe did not map that connection. The old upstream datasets
+  stay until you delete them.
+- To keep the old behavior, set `resolve_platform_instances_from_registry: false` in
+  the Tableau or LookML recipe. To stop the Snowflake source from recording its
+  instance, set `claim_platform_instance_connections: false`.
+
 ### Ingestion sources record their run history ([#20668](https://github.com/datahub-project/datahub/pull/20668))
 
 Ingestion sources can now be sorted and filtered by their last run. A new MAE consumer hook

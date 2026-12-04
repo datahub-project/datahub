@@ -1,0 +1,17 @@
+namespace com.linkedin.metadata.key
+
+/**
+ * Key for a Data Platform Connection: one connection a client can observe (a host, an account
+ * URL, a cluster endpoint), optionally narrowed to one database.
+ */
+@Aspect = {
+  "name": "dataPlatformConnectionKey"
+}
+record DataPlatformConnectionKey {
+  /**
+   * Lowercase hex SHA-256 of "{platform id}|{normalized namespace}", followed by "|{scope}" when
+   * the claim is scoped. Deriving the id from the connection key makes "one connection, one
+   * claim" a primary-key property, and keeps hostnames out of the URN.
+   */
+  id: string
+}
