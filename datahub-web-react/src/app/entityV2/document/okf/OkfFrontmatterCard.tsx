@@ -6,8 +6,6 @@ import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import type { ColorOptions } from '@components/theme/config';
-
 import { OkfEntriesTable } from '@app/entityV2/document/okf/OkfFrontmatterCard.components';
 import {
     OKF_COLLAPSE_THRESHOLD,
@@ -24,12 +22,6 @@ import { toLocalDateString } from '@app/sharedV2/time/timeUtils';
 import { OkfProperties } from '@types';
 
 const OkfRawYaml = lazy(() => import('@app/entityV2/document/okf/OkfRawYaml'));
-
-const STATUS_COLORS = new Map<string, ColorOptions>([
-    ['stable', 'green'],
-    ['draft', 'yellow'],
-    ['deprecated', 'red'],
-]);
 
 const Card = styled.section`
     display: flex;
@@ -95,6 +87,8 @@ function RawYamlFallback({ raw }: { raw: string }) {
 
 type Props = {
     okfProperties?: OkfProperties | null;
+    /** Set where the page already shows the OKF description elsewhere (the About section). */
+    hideDescription?: boolean;
 };
 
 function getBundleName(okfProperties: OkfProperties): string | undefined {
@@ -109,7 +103,7 @@ function getBundleName(okfProperties: OkfProperties): string | undefined {
     return bundle.rootPath && bundle.rootPath !== '.' ? `${name}/${bundle.rootPath}` : name;
 }
 
-export default function OkfFrontmatterCard({ okfProperties }: Props) {
+export default function OkfFrontmatterCard({ okfProperties, hideDescription }: Props) {
     const { t } = useTranslation('entity.types');
     const entries = useMemo(
         () => getOkfTableEntries(parseOkfFrontmatter(okfProperties?.frontmatter)),
@@ -123,8 +117,8 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
     // An okfProperties aspect without `raw` means the document is not (or no longer) an OKF concept.
     if (!okfProperties?.raw) return null;
 
-    const { status, staleAfter, description, bundle, conceptId, revision } = okfProperties;
-    const stale = isOkfStale(staleAfter);
+    const { staleAfter, description, bundle, conceptId, revision } = okfProperties;
+    const staleSince = staleAfter && isOkfStale(staleAfter) ? staleAfter : undefined;
     const verification = getLatestOkfVerification(okfProperties.verified);
     let verifiedLabel: string | undefined;
     if (verification) {
@@ -150,42 +144,36 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
                 <Text size="sm" weight="semiBold" color="textSecondary">
                     {t('document.okf.title')}
                 </Text>
-                <Pills>
-                    {status && (
-                        <Pill
-                            label={status}
-                            size="sm"
-                            variant="filled"
-                            color={STATUS_COLORS.get(status.toLowerCase()) ?? 'gray'}
-                            dataTestId="okf-status-pill"
-                        />
-                    )}
-                    {stale && staleAfter && (
-                        <Tooltip title={t('document.okf.staleSince', { date: toLocalDateString(staleAfter) })}>
+                {/* The OKF status is shown next to the native Status in the summary properties row instead. */}
+                {(staleSince !== undefined || verifiedLabel) && (
+                    <Pills>
+                        {staleSince !== undefined && (
+                            <Tooltip title={t('document.okf.staleSince', { date: toLocalDateString(staleSince) })}>
+                                <Pill
+                                    label={t('document.okf.stale')}
+                                    size="sm"
+                                    variant="filled"
+                                    color="yellow"
+                                    leftIcon={Warning}
+                                    dataTestId="okf-stale-pill"
+                                />
+                            </Tooltip>
+                        )}
+                        {verifiedLabel && (
                             <Pill
-                                label={t('document.okf.stale')}
+                                label={verifiedLabel}
                                 size="sm"
-                                variant="filled"
-                                color="yellow"
-                                leftIcon={Warning}
-                                dataTestId="okf-stale-pill"
+                                variant="outline"
+                                color="blue"
+                                leftIcon={SealCheck}
+                                dataTestId="okf-verified-pill"
                             />
-                        </Tooltip>
-                    )}
-                    {verifiedLabel && (
-                        <Pill
-                            label={verifiedLabel}
-                            size="sm"
-                            variant="outline"
-                            color="blue"
-                            leftIcon={SealCheck}
-                            dataTestId="okf-verified-pill"
-                        />
-                    )}
-                </Pills>
+                        )}
+                    </Pills>
+                )}
             </Stack>
 
-            {description && (
+            {description && !hideDescription && (
                 <PreservedLines size="md" color="text">
                     {description}
                 </PreservedLines>

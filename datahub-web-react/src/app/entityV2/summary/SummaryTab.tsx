@@ -2,7 +2,7 @@ import React from 'react';
 import styled from 'styled-components';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
-import AboutSection from '@app/entityV2/summary/documentation/AboutSection';
+import AboutSection, { AboutFallbackDescription } from '@app/entityV2/summary/documentation/AboutSection';
 import PropertiesHeader from '@app/entityV2/summary/properties/PropertiesHeader';
 import { StyledDivider } from '@app/entityV2/summary/styledComponents';
 import { PageTemplateProvider } from '@app/homeV3/context/PageTemplateContext';
@@ -23,6 +23,8 @@ interface Props {
     hideEditDescription?: boolean;
     /** Optional content rendered between PropertiesHeader and AboutSection. */
     preContent?: React.ReactNode;
+    /** Read-only description from another source, shown in About while there is no DataHub description. */
+    fallbackDescription?: AboutFallbackDescription;
 }
 
 export default function SummaryTab({ properties }: { properties?: Props }) {
@@ -37,6 +39,7 @@ export default function SummaryTab({ properties }: { properties?: Props }) {
                 <AboutSection
                     hideLinksButton={!!properties?.hideLinksButton}
                     hideEditDescription={!!properties?.hideEditDescription}
+                    fallbackDescription={properties?.fallbackDescription}
                     key={urn}
                 />
                 <StyledDivider />

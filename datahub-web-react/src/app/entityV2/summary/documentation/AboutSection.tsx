@@ -1,4 +1,4 @@
-import { Button, Text, Tooltip } from '@components';
+import { Button, Text, Tooltip, spacing } from '@components';
 import { PencilSimpleLine } from '@phosphor-icons/react/dist/csr/PencilSimpleLine';
 import queryString from 'query-string';
 import React, { useEffect, useRef, useState } from 'react';
@@ -42,12 +42,31 @@ const DescriptionContainer = styled.div`
     max-width: 100%;
 `;
 
+const FallbackDescription = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: ${spacing.xxsm};
+    margin-top: ${spacing.xxsm};
+`;
+
+// Fallback descriptions are plain text (e.g. YAML block scalars), so keep their line breaks.
+const PreservedLines = styled(Text)`
+    white-space: pre-wrap;
+`;
+
+/** A read-only description from another source, shown only while the entity has no DataHub description. */
+export type AboutFallbackDescription = {
+    text: string;
+    sourceLabel: string;
+};
+
 interface Props {
     hideLinksButton: boolean;
     hideEditDescription?: boolean;
+    fallbackDescription?: AboutFallbackDescription;
 }
 
-export default function AboutSection({ hideLinksButton, hideEditDescription }: Props) {
+export default function AboutSection({ hideLinksButton, hideEditDescription, fallbackDescription }: Props) {
     const { t } = useTranslation('entity.profile.summary');
     const history = useHistory();
     const { search, pathname } = useLocation();
@@ -64,6 +83,9 @@ export default function AboutSection({ hideLinksButton, hideEditDescription }: P
         handleDescriptionUpdate,
         emptyDescriptionText,
     } = useDescriptionUtils();
+
+    // A DataHub-written description always wins over the fallback.
+    const shownFallback = !displayedDescription && fallbackDescription?.text ? fallbackDescription : undefined;
 
     useEffect(() => {
         setShowDescriptionModal(isEditingDescription);
@@ -127,12 +149,23 @@ export default function AboutSection({ hideLinksButton, hideEditDescription }: P
             </SectionHeaderWrapper>
             <DescriptionContainer>
                 <DescriptionViewer>
-                    <StyledEditor
-                        content={displayedDescription}
-                        placeholder={emptyDescriptionText}
-                        dataTestId="description-viewer"
-                        readOnly
-                    />
+                    {shownFallback ? (
+                        <FallbackDescription data-testid="fallback-description">
+                            <PreservedLines size="md" color="text">
+                                {shownFallback.text}
+                            </PreservedLines>
+                            <Text size="sm" color="textTertiary">
+                                {shownFallback.sourceLabel}
+                            </Text>
+                        </FallbackDescription>
+                    ) : (
+                        <StyledEditor
+                            content={displayedDescription}
+                            placeholder={emptyDescriptionText}
+                            dataTestId="description-viewer"
+                            readOnly
+                        />
+                    )}
                 </DescriptionViewer>
             </DescriptionContainer>
             {!hideLinksButton && <RelatedSection hideLinksButton={hideLinksButton} />}
