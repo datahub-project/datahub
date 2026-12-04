@@ -285,27 +285,29 @@ def test_thoughtspot_lineage_extraction(
     with open(output_file) as f:
         output = json.load(f)
 
-    # SDK V2 stores lineage in chartInfo.inputs field, not separate upstreamLineage aspects
+    # SDK V2 stores lineage in chartInfo.inputEdges, not separate upstreamLineage aspects
     # Find chartInfo aspects with inputs (lineage)
     chart_infos_with_inputs = [
         mcp
         for mcp in output
         if mcp.get("aspectName") == "chartInfo"
-        and mcp.get("aspect", {}).get("json", {}).get("inputs")
+        and mcp.get("aspect", {}).get("json", {}).get("inputEdges")
     ]
 
     assert len(chart_infos_with_inputs) > 0, "No charts with lineage inputs found"
 
-    # Verify at least one chart has upstream references in inputs field
+    # Verify at least one chart has upstream references in inputEdges
     found_lineage = False
     for chart_info in chart_infos_with_inputs:
-        inputs = chart_info.get("aspect", {}).get("json", {}).get("inputs", [])
+        inputs = chart_info.get("aspect", {}).get("json", {}).get("inputEdges", [])
         if len(inputs) > 0:
             found_lineage = True
-            # Verify input structure (SDK V2 format: [{"string": "urn:..."}])
+            # Verify input structure (SDK V2 format: [{"destinationUrn": "urn:..."}])
             first_input = inputs[0]
-            assert "string" in first_input, "Input should have 'string' field"
-            assert "urn:li:" in first_input["string"], "Input should be a valid URN"
+            assert "destinationUrn" in first_input, "Input should be an edge"
+            assert "urn:li:" in first_input["destinationUrn"], (
+                "Input should be a valid URN"
+            )
             break
 
     assert found_lineage, "No lineage inputs found in chartInfo aspects"

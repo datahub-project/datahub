@@ -32,9 +32,14 @@ from datahub.sdk._shared import (
     parse_dataset_urn_input,
 )
 from datahub.sdk._upstream_metrics import HasUpstreamMetrics, UpstreamMetricsInputType
+from datahub.sdk._utils import replace_edges
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.sentinels import Unset, unset
+
+
+def _is_dataset_urn(urn: str) -> bool:
+    return urn.startswith("urn:li:dataset:")
 
 
 class Chart(
@@ -348,16 +353,39 @@ class Chart(
 
     @property
     def input_datasets(self) -> List[DatasetUrn]:
-        """Get the input datasets of the chart."""
+        """Get the input datasets of the chart.
+
+        Read from ``inputEdges``, then from the deprecated ``inputs`` field for
+        datasets not already listed: some sources keep datasets in ``inputs``
+        and only chart edges in ``inputEdges``, and the server treats both as
+        lineage. Chart edges in ``inputEdges`` are not returned.
+        """
         props = self._ensure_chart_props()
-        # Convert all inputs to DatasetUrn
-        return [DatasetUrn.from_string(input_urn) for input_urn in (props.inputs or [])]
+        urns = [
+            edge.destinationUrn
+            for edge in props.inputEdges or []
+            if _is_dataset_urn(edge.destinationUrn)
+        ]
+        urns.extend(props.inputs or [])
+        return [DatasetUrn.from_string(urn) for urn in dict.fromkeys(urns)]
+
+    def _set_input_dataset_urns(self, urns: Sequence[str]) -> None:
+        props = self._ensure_chart_props()
+        current = props.inputEdges or []
+        dataset_edges = [e for e in current if _is_dataset_urn(e.destinationUrn)]
+        other_edges = [e for e in current if not _is_dataset_urn(e.destinationUrn)]
+        props.inputEdges = replace_edges(dataset_edges, urns) + other_edges
+        # Clear the deprecated field so it cannot keep lineage to datasets
+        # that were removed: the server indexes both fields as Consumes.
+        props.inputs = None
 
     def set_input_datasets(
         self, input_datasets: Sequence[Union[DatasetUrnOrStr, Dataset]]
     ) -> None:
         """Set the input datasets of the chart."""
-        inputs = [
+        # Parse every input before touching the aspect, so a rejected input
+        # leaves the chart unchanged.
+        urns = [
             str(
                 input_dataset.urn
                 if isinstance(input_dataset, Dataset)
@@ -365,7 +393,7 @@ class Chart(
             )
             for input_dataset in input_datasets
         ]
-        self._ensure_chart_props().inputs = inputs
+        self._set_input_dataset_urns(urns)
 
     def add_input_dataset(self, input_dataset: Union[DatasetUrnOrStr, Dataset]) -> None:
         """Add an input to the chart."""
@@ -375,12 +403,9 @@ class Chart(
             input_dataset_urn = parse_dataset_urn_input(
                 input_dataset, input_name="input_datasets"
             )
-
-        chart_props = self._ensure_chart_props()
-        inputs = chart_props.inputs or []
-        if str(input_dataset_urn) not in inputs:
-            inputs.append(str(input_dataset_urn))
-        chart_props.inputs = inputs
+        self._set_input_dataset_urns(
+            [str(urn) for urn in self.input_datasets] + [str(input_dataset_urn)]
+        )
 
     def remove_input_dataset(
         self, input_dataset: Union[DatasetUrnOrStr, Dataset]
@@ -392,8 +417,8 @@ class Chart(
             input_dataset_urn = parse_dataset_urn_input(
                 input_dataset, input_name="input_datasets"
             )
-        chart_props = self._ensure_chart_props()
-        inputs = chart_props.inputs or []
-        if str(input_dataset_urn) in inputs:
-            inputs.remove(str(input_dataset_urn))
-            chart_props.inputs = inputs
+        current = [str(urn) for urn in self.input_datasets]
+        if str(input_dataset_urn) in current:
+            self._set_input_dataset_urns(
+                [urn for urn in current if urn != str(input_dataset_urn)]
+            )
