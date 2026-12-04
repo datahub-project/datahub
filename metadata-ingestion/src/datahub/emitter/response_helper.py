@@ -258,9 +258,10 @@ class RejectedProposal:
     urn: Optional[str]
     aspect_name: Optional[str]
     reason: str
-    # For an unnamed rejection: the urns sent in the request it came from. Any of
-    # them may be the rejected one, so none of them is confirmed as written.
-    request_urns: FrozenSet[str] = frozenset()
+    # For an unnamed rejection: the urns sent in the request it came from, with None
+    # for a proposal sent without one. Any of them may be the rejected one, so none
+    # of them is confirmed as written.
+    request_urns: FrozenSet[Optional[str]] = frozenset()
 
     def __str__(self) -> str:
         if self.urn is None:
@@ -284,7 +285,7 @@ def parse_rejected_proposals(
     """
     if not isinstance(value, str) or value == _RESTLI_SUCCESS:
         return []
-    request_urns = frozenset(mcp.entityUrn for mcp in mcps if mcp.entityUrn)
+    request_urns = frozenset(mcp.entityUrn for mcp in mcps)
     unreadable = [
         RejectedProposal(
             urn=None, aspect_name=None, reason=value, request_urns=request_urns

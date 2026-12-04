@@ -527,7 +527,9 @@ class TestRestSinkRejectedProposals:
         requests_mock.post(
             f"{MOCK_GMS_ENDPOINT}/aspects?action=ingestProposalBatch",
             json=lambda request, context: {
-                "value": response([p["entityUrn"] for p in request.json()["proposals"]])
+                "value": response(
+                    [p.get("entityUrn") for p in request.json()["proposals"]]
+                )
             },
         )
 
@@ -716,6 +718,26 @@ class TestRestSinkRejectedProposals:
         assert entry["info"]["urn"] == self.GOOD_URN
         assert entry["info"]["workunit_id"] == f"wu-{self.GOOD_URN}"
         assert "bad" in str(entry["info"]["rejected"])
+
+    def test_unnamed_rejection_leaves_a_record_without_urn_unconfirmed(
+        self, requests_mock, monkeypatch
+    ):
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN],
+            lambda sent: "success; skipped 1 invalid proposal(s): something unreadable",
+            make_record=lambda urn: models.MetadataChangeProposalClass(
+                entityType="dataset",
+                changeType="UPSERT",
+                entityKeyAspect=models.GenericAspectClass(
+                    contentType="application/json", value=b"{}"
+                ),
+            ),
+        )
+
+        assert report.total_records_written == 0
+        callback.on_failure.assert_called_once()
 
     def test_record_matching(self):
         from datahub.emitter.response_helper import RejectedProposal

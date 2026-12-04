@@ -513,11 +513,9 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
         # unconfirmed; report that once for the batch.
         unmatched = [r for r in rejected if r.urn is None]
         if unmatched:
-            urns = frozenset().union(*(r.request_urns for r in unmatched))
             message = (
                 "GMS rejected proposal(s) it did not name or that match no record; "
-                f"the records of {len(urns)} entities sent with them are not counted "
-                "as written"
+                "the records sent in the same request are not counted as written"
             )
             info = {"message": message, "rejected": [str(r) for r in unmatched]}
             if self._fail_on_rejected_proposals:
