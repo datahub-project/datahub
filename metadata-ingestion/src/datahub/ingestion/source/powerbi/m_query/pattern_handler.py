@@ -1,3 +1,4 @@
+import dataclasses
 import logging
 import re
 from abc import ABC, abstractmethod
@@ -458,11 +459,9 @@ def apply_table_rename_columns(
                 logic=info.logic,
             )
         )
-    return Lineage(
-        upstreams=lineage.upstreams,
-        column_lineage=updated,
-        downstream_names_are_powerbi_fields=lineage.downstream_names_are_powerbi_fields,
-    )
+    # replace() keeps the reference lists (dataflow, Fabric SQL endpoint) that a
+    # field-by-field rebuild would drop, which disabled the OneLake swap.
+    return dataclasses.replace(lineage, column_lineage=updated)
 
 
 def make_urn(
