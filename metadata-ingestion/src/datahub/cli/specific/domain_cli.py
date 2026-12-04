@@ -135,23 +135,20 @@ def delete(urn: str, file: Path) -> None:
             raise click.ClickException(str(e)) from e
 
     with get_default_graph(ClientMode.CLI) as graph:
-        if not graph.exists(domain_urn):
-            # A delete whose reference cleanup failed left the entity gone but
-            # references behind; running it again finishes the cleanup.
-            remaining, _ = graph.delete_references_to_urn(domain_urn, dry_run=True)
-            if not remaining:
-                raise click.ClickException(
-                    f"Domain {domain_urn} does not exist. Will not delete."
-                )
-            graph.delete_references_to_urn(domain_urn)
-            click.secho(
-                f"Domain {domain_urn} was already deleted; removed {remaining} "
-                "remaining references to it."
+        # A delete whose reference cleanup failed leaves the entity gone but
+        # references behind; running it again finishes the cleanup.
+        exists = graph.exists(domain_urn)
+        if (
+            not exists
+            and not graph.delete_references_to_urn(domain_urn, dry_run=True)[0]
+        ):
+            raise click.ClickException(
+                f"Domain {domain_urn} does not exist. Will not delete."
             )
-            return
-        # Deleting the references would otherwise strip parentDomain from the
-        # children and silently make them top-level. A domain that lists itself
-        # as its parent is not its own child.
+        # Removing the references would otherwise strip parentDomain from the
+        # children and silently make them top-level, also when the domain itself
+        # is already gone. A domain that lists itself as its parent is not its
+        # own child.
         children = [
             child
             for child in find_domain_urns(graph, parent_domain_urn=domain_urn)
@@ -164,9 +161,22 @@ def delete(urn: str, file: Path) -> None:
             )
         # Entity first, then references (as GraphQL deleteDomain does), so a
         # failed delete doesn't leave the domain with its references stripped.
-        graph.delete_entity(domain_urn, hard=True)
-        graph.delete_references_to_urn(domain_urn)
-        click.secho(f"Domain {domain_urn} deleted")
+        if exists:
+            graph.delete_entity(domain_urn, hard=True)
+        try:
+            graph.delete_references_to_urn(domain_urn)
+        except Exception as e:
+            raise click.ClickException(
+                f"Domain {domain_urn} is deleted, but removing references to it "
+                f"failed: {e}. Run the command again to finish removing them."
+            ) from e
+        if exists:
+            click.secho(f"Domain {domain_urn} deleted")
+        else:
+            click.secho(
+                f"Domain {domain_urn} was already deleted; removed the remaining "
+                "references to it."
+            )
 
 
 def _domain_properties(

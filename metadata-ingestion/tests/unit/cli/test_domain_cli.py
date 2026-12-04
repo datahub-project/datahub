@@ -323,6 +323,32 @@ def test_delete_retry_removes_references_left_by_a_failed_cleanup(
     ]
 
 
+def test_delete_retry_refuses_while_child_domains_remain(graph: MagicMock) -> None:
+    # The children's parentDomain is a reference too: stripping it would make
+    # them top-level even though the parent is already gone.
+    graph.exists.return_value = False
+    graph.delete_references_to_urn.return_value = (2, [])
+    graph.get_urns_by_filter.return_value = ["urn:li:domain:campaigns"]
+
+    result = _invoke(["delete", "--urn", "marketing"])
+
+    assert result.exit_code != 0
+    assert "urn:li:domain:campaigns" in result.output
+    graph.delete_references_to_urn.assert_called_once_with(
+        "urn:li:domain:marketing", dry_run=True
+    )
+
+
+def test_delete_fails_when_reference_cleanup_fails(graph: MagicMock) -> None:
+    graph.delete_references_to_urn.side_effect = OperationalError("boom")
+
+    result = _invoke(["delete", "--urn", "marketing"])
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, SystemExit)
+    graph.delete_entity.assert_called_once_with("urn:li:domain:marketing", hard=True)
+
+
 def test_delete_requires_urn_or_file(graph: MagicMock) -> None:
     result = _invoke(["delete"])
 
