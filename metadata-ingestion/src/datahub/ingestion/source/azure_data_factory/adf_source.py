@@ -1517,7 +1517,6 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
         # Build dataset name from type properties
         table_name = self._extract_table_name(
             dataset,
-            linked_service,
             dataset_name,
             factory_key,
             activity_dataset_parameters,
@@ -1979,7 +1978,6 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
     def _extract_table_name(
         self,
         dataset: DatasetResource,
-        linked_service: LinkedServiceResource,
         dataset_name: str,
         factory_key: str,
         activity_dataset_parameters: Optional[dict[str, Any]] = None,
