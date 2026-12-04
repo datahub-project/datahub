@@ -4,12 +4,13 @@ import json
 import pathlib
 from functools import partial
 from typing import Any, Dict, List, Optional, Set, Tuple
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import git
 import pytest
 from pydantic import ValidationError
 
+from datahub.configuration.git import GitInfo
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import StructuredLogEntry
@@ -19,8 +20,10 @@ from datahub.ingestion.source.odcs import odcs_source
 from datahub.ingestion.source.odcs.odcs_config import ODCSSourceConfig
 from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_data_contract_urn,
+    physical_column_paths,
     redact_url_credentials,
 )
+from datahub.ingestion.source.odcs.odcs_models import ODCSSchemaObject
 from datahub.ingestion.source.odcs.odcs_source import ODCSSource
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     auto_stale_entity_removal,
@@ -723,26 +726,6 @@ def test_retired_version_does_not_delete_the_active_contract_sharing_its_urn(
     assert _contract_workunits(workunits)
 
 
-def test_active_contract_wins_a_logical_dataset_shared_with_a_deprecated_one(
-    tmp_path: pathlib.Path,
-) -> None:
-    """On a first run DataHub holds no deprecation yet, so the active contract
-    must undo the one the deprecated contract wrote earlier in the run."""
-    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
-    _write(
-        tmp_path / "b.odcs.yaml",
-        _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated"),
-    )
-    graph = MagicMock()
-    graph.exists.return_value = True
-    graph.get_aspect.return_value = None
-    graph.get_entities.return_value = {}
-    src = _make_source(tmp_path, graph=graph)
-
-    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
-    assert [d.deprecated for d in deprecations] == [True, False]
-
-
 @pytest.mark.parametrize(
     "active_flag, expected",
     [
@@ -755,7 +738,9 @@ def test_active_contract_deprecation_flag_decides_a_shared_dataset(
     tmp_path: pathlib.Path, active_flag: str, expected: List[bool]
 ) -> None:
     """An active contract's own schema flag stands; without one, or with an
-    explicit `false`, it wins over a deprecated contract read later."""
+    explicit `false`, it wins over a deprecated contract read later. On a
+    first run DataHub holds no deprecation yet, so the active contract must
+    undo the one the deprecated contract wrote earlier in the run."""
     active = _VALID_CONTRACT_BODY.replace(
         "    physicalName: t\n", "    physicalName: t\n" + active_flag
     )
@@ -1102,13 +1087,16 @@ def test_data_contract_urn_prefix_needs_id_mode(
         _make_source(tmp_path, **overrides)
 
 
-def _physical_first_source(tmp_path: pathlib.Path, body: str) -> ODCSSource:
+def _physical_first_source(
+    tmp_path: pathlib.Path, body: str, **overrides: Any
+) -> ODCSSource:
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
     return _make_source(
         tmp_path,
         path=str(contract_file),
         data_contract_urn="id",
         bind_to_physical_dataset=True,
+        **overrides,
     )
 
 
@@ -1123,6 +1111,14 @@ def _assertion_entities(workunits: List) -> Set[str]:
         )
         entities.add(sub.entity)
     return entities
+
+
+def _assertion_urns(workunits: List) -> Set[str]:
+    return {
+        str(_mcp(wu).entityUrn)
+        for wu in workunits
+        if isinstance(getattr(wu.metadata, "aspect", None), AssertionInfoClass)
+    }
 
 
 _PHYSICAL_URN = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.t,PROD)"
@@ -1322,13 +1318,11 @@ def _field_assertion_paths(workunits: List) -> Set[str]:
     return paths
 
 
-def test_bound_columns_follow_the_tables_own_casing(tmp_path: pathlib.Path) -> None:
-    """With a DataHub connection the table's columns decide the casing, so a
-    Snowflake table ingested with `preserve_column_case` still matches."""
-    body = _VALID_CONTRACT_BODY.replace(
-        "      - name: id\n",
-        "      - name: customerId\n        physicalName: CUSTOMER_ID\n",
-    ).replace("type: postgres", "type: snowflake\n    account: acme")
+def _bound_to_cased_table(
+    tmp_path: pathlib.Path, body: str, table_schema: bool
+) -> List:
+    """Workunits for a Snowflake-bound contract whose table has a
+    `CUSTOMER_ID` column, read from DataHub when `table_schema` is set."""
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
     schema = SchemaMetadataClass(
         schemaName="t",
@@ -1347,7 +1341,7 @@ def test_bound_columns_follow_the_tables_own_casing(tmp_path: pathlib.Path) -> N
     graph = MagicMock()
     graph.exists.return_value = True
     graph.get_aspect.side_effect = lambda urn, aspect_cls: (
-        schema if aspect_cls is SchemaMetadataClass else None
+        schema if table_schema and aspect_cls is SchemaMetadataClass else None
     )
     src = _make_source(
         tmp_path,
@@ -1356,8 +1350,33 @@ def test_bound_columns_follow_the_tables_own_casing(tmp_path: pathlib.Path) -> N
         data_contract_urn="id",
         bind_to_physical_dataset=True,
     )
+    return list(src.get_workunits_internal())
 
-    assert _field_assertion_paths(list(src.get_workunits_internal())) == {"CUSTOMER_ID"}
+
+_CASED_COLUMN_BODY = _VALID_CONTRACT_BODY.replace(
+    "      - name: id\n",
+    "      - name: customerId\n        physicalName: CUSTOMER_ID\n",
+).replace("type: postgres", "type: snowflake\n    account: acme")
+
+
+def test_bound_columns_follow_the_tables_own_casing(tmp_path: pathlib.Path) -> None:
+    """With a DataHub connection the table's columns decide the casing, so a
+    Snowflake table ingested with `preserve_column_case` still matches."""
+    workunits = _bound_to_cased_table(tmp_path, _CASED_COLUMN_BODY, table_schema=True)
+    assert _field_assertion_paths(workunits) == {"CUSTOMER_ID"}
+
+
+def test_rule_without_id_keeps_its_urn_whether_the_table_is_read(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _CASED_COLUMN_BODY.replace(
+        "- id: t_id_no_nulls\n            metric", "- metric"
+    )
+    read = _bound_to_cased_table(tmp_path / "read", body, table_schema=True)
+    unread = _bound_to_cased_table(tmp_path / "unread", body, table_schema=False)
+
+    assert _field_assertion_paths(read) != _field_assertion_paths(unread)
+    assert _assertion_urns(read) == _assertion_urns(unread)
 
 
 def test_measure_rules_are_not_bound_to_the_physical_table(
@@ -1374,6 +1393,23 @@ def test_measure_rules_are_not_bound_to_the_physical_table(
         i.title == "ODCS quality rules on measures not bound to the physical table"
         for i in src.report.infos
     )
+
+
+def test_columns_nested_under_a_measure_have_no_physical_path() -> None:
+    entry = ODCSSchemaObject.model_validate(
+        {
+            "name": "t",
+            "properties": [
+                {"name": "id", "physicalName": "ID"},
+                {
+                    "name": "total",
+                    "semanticType": "measure",
+                    "properties": [{"name": "x"}],
+                },
+            ],
+        }
+    )
+    assert physical_column_paths(entry, lowercase=True) == {"id": "id"}
 
 
 def test_two_contracts_bound_to_one_table_are_reported(tmp_path: pathlib.Path) -> None:
@@ -4220,6 +4256,22 @@ def test_everything_a_contract_emits_carries_its_file_relative_to_the_root(
     }
 
 
+def _git_run(tmp_path: pathlib.Path, repo_dir: pathlib.Path, **overrides: Any) -> List:
+    """Runs the source with `git_info`, the clone returning `repo_dir`."""
+    src = _make_source(
+        tmp_path,
+        git_info={
+            "repo": "https://user:secret@github.com/acme/contracts",
+            "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            "repo_ssh_locator": "git@github.com:acme/contracts.git",
+            "deploy_key": "k",
+        },
+        **overrides,
+    )
+    with patch.object(GitInfo, "clone", return_value=repo_dir):
+        return list(src.get_workunits_internal())
+
+
 def test_git_contracts_record_repo_file_and_commit(tmp_path: pathlib.Path) -> None:
     repo = git.Repo.init(tmp_path / "repo")
     contract = _write(
@@ -4227,39 +4279,31 @@ def test_git_contracts_record_repo_file_and_commit(tmp_path: pathlib.Path) -> No
     )
     repo.index.add([str(contract)])
     commit = repo.index.commit("add contract").hexsha
-    src = _make_source(
-        tmp_path,
-        path="contracts/",
-        git_info={"repo": "https://github.com/acme/contracts", "deploy_key": "k"},
-    )
-    src._checkout_dir = tmp_path / "repo"
-    src._git_commit = src._checkout_commit(tmp_path / "repo")
-    workunits = [
-        wu
-        for path in src._resolve_paths(tmp_path / "repo")
-        for wu in src._process_file(path)
-    ]
+
+    workunits = _git_run(tmp_path, tmp_path / "repo", path="contracts/")
 
     assert _locators(workunits)[0] == {
         "odcs.file": "contracts/c.odcs.yaml",
         "odcs.version": "1.0.0",
-        "odcs.repo": "https://github.com/acme/contracts",
+        "odcs.repo": "https://<redacted>@github.com/acme/contracts",
         "odcs.commit": commit,
     }
 
 
-def _bound_assertion_urns(tmp_path: pathlib.Path, rule_yaml: str) -> Set[str]:
+def _bound_assertion_urns(
+    tmp_path: pathlib.Path, rule_yaml: str, **overrides: Any
+) -> Set[str]:
     body = _VALID_CONTRACT_BODY.replace(
         "          - id: t_id_no_nulls\n            metric: nullValues\n            mustBe: 0\n",
         rule_yaml,
     )
-    src = _physical_first_source(tmp_path, body)
+    src = _physical_first_source(tmp_path, body, **overrides)
     return {
         wu.metadata.entityUrn or ""
         for wu in src.get_workunits_internal()
         if isinstance(wu.metadata, MetadataChangeProposalWrapper)
         and isinstance(info := wu.metadata.aspect, AssertionInfoClass)
-        and info.fieldAssertion is not None
+        and (info.fieldAssertion is not None or info.customAssertion is not None)
     }
 
 
@@ -4281,7 +4325,126 @@ def test_bound_rule_without_id_keeps_its_urn_through_a_rename(
     )
 
     assert first and first == renamed
-    assert changed != first
+    assert changed and changed != first
+
+
+_NO_NULLS = "            metric: nullValues\n            mustBe: 0\n"
+_UNIQUE = "            metric: duplicateValues\n            mustBe: 0\n"
+
+
+def test_bound_rules_without_id_keep_their_urns_when_reordered(
+    tmp_path: pathlib.Path,
+) -> None:
+    forward = _bound_assertion_urns(
+        tmp_path / "a",
+        "          - name: a\n" + _NO_NULLS + "          - name: b\n" + _UNIQUE,
+    )
+    reversed_ = _bound_assertion_urns(
+        tmp_path / "b",
+        "          - name: b\n" + _UNIQUE + "          - name: a\n" + _NO_NULLS,
+    )
+
+    assert len(forward) == 2
+    assert forward == reversed_
+
+
+def test_bound_rule_key_ignores_annotations_and_equivalent_spellings(
+    tmp_path: pathlib.Path,
+) -> None:
+    plain = _bound_assertion_urns(tmp_path / "a", "          - " + _NO_NULLS.lstrip())
+    annotated = _bound_assertion_urns(
+        tmp_path / "b",
+        "          - severity: error\n            tags: [pii]\n"
+        "            customProperties:\n              - property: team\n"
+        "                value: core\n" + _NO_NULLS,
+    )
+    respelled = _bound_assertion_urns(
+        tmp_path / "c",
+        "          - rule: nullValues\n            type: Library\n"
+        "            unit: Rows\n            mustBe: 0\n",
+    )
+
+    assert plain and plain == annotated == respelled
+
+
+def test_bound_text_rules_without_id_are_keyed_on_their_text(
+    tmp_path: pathlib.Path,
+) -> None:
+    urns = _bound_assertion_urns(
+        tmp_path,
+        "          - type: text\n            description: ids are never reused\n"
+        "          - type: text\n            description: ids are increasing\n",
+    )
+
+    assert len(urns) == 2
+
+
+def test_bound_rules_without_id_differ_per_table(tmp_path: pathlib.Path) -> None:
+    rule = "          - " + _NO_NULLS.lstrip()
+    prod = _bound_assertion_urns(tmp_path / "a", rule)
+    dev = _bound_assertion_urns(
+        tmp_path / "b",
+        rule,
+        server_overrides=[{"server": "prod-postgres", "env": "DEV"}],
+    )
+
+    assert prod and dev and prod != dev
+
+
+def test_unreadable_commit_is_reported_and_left_out(tmp_path: pathlib.Path) -> None:
+    _write(tmp_path / "repo" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(
+        tmp_path,
+        path="c.odcs.yaml",
+        git_info={"repo": "https://github.com/acme/contracts", "deploy_key": "k"},
+    )
+    with patch.object(GitInfo, "clone", return_value=tmp_path / "repo"):
+        workunits = list(src.get_workunits_internal())
+
+    assert workunits
+    assert all("odcs.commit" not in loc for loc in _locators(workunits))
+    assert any(
+        w.title == "Could not read the commit of the ODCS git checkout"
+        for w in src.report.warnings
+    )
+
+
+def test_file_outside_the_checkout_has_no_git_provenance(
+    tmp_path: pathlib.Path,
+) -> None:
+    git.Repo.init(tmp_path / "repo")
+    outside = _write(tmp_path / "local" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+
+    workunits = _git_run(tmp_path, tmp_path / "repo", path=str(outside))
+
+    assert {frozenset(loc.items()) for loc in _locators(workunits)} == {
+        frozenset({"odcs.file": "c.odcs.yaml", "odcs.version": "1.0.0"}.items())
+    }
+
+
+def test_retired_contract_deletion_carries_its_locator(tmp_path: pathlib.Path) -> None:
+    _write(
+        tmp_path / "c.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: retired"),
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.return_value = {}
+    src = _make_source(tmp_path, graph=graph, data_contract_urn="id")
+
+    deletions = [
+        wu
+        for wu in src.get_workunits_internal()
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, StatusClass)
+        and wu.metadata.aspect.removed
+        and str(wu.metadata.entityUrn).startswith("urn:li:dataContract:")
+    ]
+    assert deletions
+    assert _locators(deletions) == [
+        {"odcs.file": "c.odcs.yaml", "odcs.version": "1.0.0"}
+    ]
 
 
 def _documentation_ops(workunits: List) -> List[Dict[str, Any]]:
