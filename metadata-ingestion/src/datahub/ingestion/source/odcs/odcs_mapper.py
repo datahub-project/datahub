@@ -7,6 +7,7 @@ from typing import (
     FrozenSet,
     Iterable,
     List,
+    Mapping,
     Optional,
     Set,
     Tuple,
@@ -757,16 +758,33 @@ def unmapped_owner_roles(contract: ODCSContract) -> List[str]:
 
 
 def _walk_properties(
-    properties: Optional[List[ODCSProperty]], parent_path: str = ""
+    properties: Optional[List[ODCSProperty]],
+    parent_path: str = "",
+    physical: bool = False,
 ) -> Iterable[Tuple[str, ODCSProperty]]:
-    """Yield (field_path, property) pairs, recursing into nested properties."""
+    """Yield (field_path, property) pairs, recursing into nested properties.
+    With `physical`, each path segment is the column's physical name."""
     if not properties:
         return
     for prop in properties:
-        path = f"{parent_path}.{prop.name}" if parent_path else prop.name
+        name = (prop.physicalName or prop.name) if physical else prop.name
+        path = f"{parent_path}.{name}" if parent_path else name
         yield path, prop
         if prop.properties:
-            yield from _walk_properties(prop.properties, path)
+            yield from _walk_properties(prop.properties, path, physical)
+
+
+def physical_column_paths(
+    schema_entry: ODCSSchemaObject, lowercase: bool
+) -> Dict[str, str]:
+    """Logical field path -> the column path on the physical table: physical
+    names, lowercased for platforms whose connectors lowercase them."""
+    logical = [path for path, _ in _walk_properties(schema_entry.properties)]
+    physical = [
+        path.lower() if lowercase else path
+        for path, _ in _walk_properties(schema_entry.properties, physical=True)
+    ]
+    return dict(zip(logical, physical, strict=True))
 
 
 def _map_field_type(prop: ODCSProperty) -> Tuple[SchemaFieldDataTypeClass, bool]:
@@ -2122,6 +2140,7 @@ def odcs_to_assertion_mcps(
     schema_entry: ODCSSchemaObject,
     entity_urn: str,
     bound_table: Optional[str] = None,
+    column_paths: Optional[Mapping[str, str]] = None,
 ) -> Tuple[List[str], List[MetadataChangeProposalWrapper], AssertionRoutingTrace]:
     """Emit Assertion entities for every rule on one schema entry.
 
@@ -2144,7 +2163,7 @@ def odcs_to_assertion_mcps(
             )
         ctx = _RuleContext(
             rule=rule,
-            column=column,
+            column=(column_paths or {}).get(column, column) if column else column,
             scope=scope,
             entity_urn=entity_urn,
             contract_id=contract.id,
@@ -2185,6 +2204,7 @@ def odcs_to_schema_assertion_mcps(
     schema_entry: ODCSSchemaObject,
     entity_urn: str,
     compatibility: SchemaAssertionCompatibility,
+    column_paths: Optional[Mapping[str, str]] = None,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit one DATA_SCHEMA assertion pinning the contract's schema.
 
@@ -2197,6 +2217,10 @@ def odcs_to_schema_assertion_mcps(
     schema_result = build_schema_metadata(_without_measures(schema_entry))
     if schema_result.schema_metadata is None:
         return None, []
+    for schema_field in schema_result.schema_metadata.fields:
+        schema_field.fieldPath = (column_paths or {}).get(
+            schema_field.fieldPath, schema_field.fieldPath
+        )
     assertion_urn = make_assertion_urn(
         datahub_guid(
             {

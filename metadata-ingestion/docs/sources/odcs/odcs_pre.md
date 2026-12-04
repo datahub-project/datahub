@@ -55,6 +55,12 @@ how to disable replication.
   hand-written one on the same table, and `emit_logical_parent`, the switch for writing onto
   physical tables. When a one-server entry stops having a logical dataset, the
   `logicalParent` link an earlier run wrote from the table to it is cleared.
+  Column assertions on the table use each property's `physicalName`, lowercased for platforms
+  whose connectors lowercase columns (Snowflake, Glue) while `lowercase_physical_urns` is on.
+  If the table lookup fails, the assertions still go on the table so their urns stay the
+  same, and the logical dataset is kept for that run. Turning this on for an existing source
+  moves the assertions from the logical dataset to the table: stale removal soft-deletes the
+  logical-keyed assertions and their result history stays with them.
 - **A native `dataContract` is emitted per `schema[]` entry** (`emit_data_contract`, default
   on) so contracts surface on the **Contract tab**. By default it is written only on the
   logical `odcs` dataset — the self-consistent home, since the referenced assertions target
