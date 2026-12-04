@@ -23,20 +23,24 @@ from datahub.configuration.common import (
 )
 from datahub.configuration.env_vars import (
     get_emit_mode,
+    get_rest_emitter_fail_on_rejected_proposals,
     get_rest_sink_default_max_threads,
     get_rest_sink_default_mode,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper, mcps_from_mce
+from datahub.emitter.response_helper import RejectedProposal
 from datahub.emitter.rest_emitter import (
     BATCH_INGEST_MAX_PAYLOAD_LENGTH,
     DEFAULT_REST_EMITTER_ENDPOINT,
     DataHubRestEmitter,
     EmitMode,
+    RejectedProposalsError,
     RestSinkEndpoint,
 )
 from datahub.emitter.token_provider import TokenProviderAuth
 from datahub.ingestion.api.common import RecordEnvelope, WorkUnit
 from datahub.ingestion.api.sink import (
+    FAILURE_REPORTED_AS_WARNING,
     NoopWriteCallback,
     Sink,
     SinkReport,
@@ -93,6 +97,10 @@ class DatahubRestSinkConfig(DatahubClientConfig):
     max_per_batch: pydantic.PositiveInt = 100
     min_process_interval_seconds: pydantic.PositiveFloat = 30
 
+    # Report writes GMS left out of a batch as failures instead of warnings. Unset
+    # falls back to DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS.
+    fail_on_rejected_proposals: Optional[bool] = None
+
     @field_validator("max_per_batch", mode="before")
     @classmethod
     def validate_max_per_batch(cls, v: int) -> int:
@@ -129,6 +137,22 @@ def _get_urn(record_envelope: RecordEnvelope) -> Optional[str]:
         return metadata.entityUrn
 
     return None
+
+
+def _rejected_for_record(
+    record_envelope: RecordEnvelope, rejected: List[RejectedProposal]
+) -> List[RejectedProposal]:
+    record = record_envelope.record
+    urn = _get_urn(record_envelope)
+    if urn is None:
+        return []
+    # An MCE is sent as one proposal per aspect, so any of its aspects counts.
+    is_mce = isinstance(record, MetadataChangeEvent)
+    return [
+        r
+        for r in rejected
+        if r.urn == urn and (is_mce or r.aspect_name == record.aspectName)
+    ]
 
 
 def _get_partition_key(record_envelope: RecordEnvelope) -> str:
@@ -192,6 +216,11 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
         self._emitter_thread_local = threading.local()
         self._gms_emit_mode = _resolve_gms_emit_mode(
             self.config.mode, _configured_gms_emit_mode()
+        )
+        self._fail_on_rejected_proposals = (
+            self.config.fail_on_rejected_proposals
+            if self.config.fail_on_rejected_proposals is not None
+            else get_rest_emitter_fail_on_rejected_proposals()
         )
 
         try:
@@ -301,6 +330,7 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
         cls,
         config: DatahubRestSinkConfig,
         auth: Optional[requests.auth.AuthBase] = None,
+        fail_on_rejected_proposals: Optional[bool] = None,
     ) -> DataHubRestEmitter:
         return DataHubRestEmitter(
             config.server,
@@ -325,6 +355,7 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
             client_mode=config.client_mode,
             datahub_component=config.datahub_component,
             tcp_keepalive=config.tcp_keepalive,
+            fail_on_rejected_proposals=fail_on_rejected_proposals,
         )
 
     @property
@@ -336,8 +367,12 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
         thread_local = self._emitter_thread_local
         if not hasattr(thread_local, "emitter"):
             self.config.client_mode = ClientMode.INGESTION
+            # The sink reports rejected proposals per record itself, as warnings or
+            # failures, so it always has the emitter raise them.
             thread_local.emitter = DatahubRestSink._make_emitter(
-                self.config, auth=self._resolved_auth
+                self.config,
+                auth=self._resolved_auth,
+                fail_on_rejected_proposals=True,
             )
         return thread_local.emitter
 
@@ -365,37 +400,86 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
             )
         elif future.done():
             e = future.exception()
-            if not e:
+            # _emit_batch_wrapper returns the proposals GMS left out of the batch.
+            rejected = (
+                _rejected_for_record(record_envelope, future.result() or [])
+                if not e
+                else []
+            )
+            # A rejection the server did not name, or that matched no record, could be
+            # any record's of its request, so none of them is confirmed as written.
+            urn = _get_urn(record_envelope)
+            unmatched = not e and any(
+                r.urn is None and urn in r.request_urns for r in future.result() or []
+            )
+            if not e and not rejected and not unmatched:
                 self.report.report_record_written(record_envelope)
                 write_callback.on_success(record_envelope, {})
+            elif not e and not rejected:
+                # _emit_batch_wrapper reported the batch once; don't add an entry per record.
+                write_callback.on_failure(
+                    record_envelope,
+                    OperationalError(
+                        "Not confirmed as written: GMS rejected proposal(s) of this "
+                        "record's request that it did not name"
+                    ),
+                    {FAILURE_REPORTED_AS_WARNING: not self._fail_on_rejected_proposals},
+                )
+            elif not e:
+                self._report_failed_record(
+                    record_envelope,
+                    write_callback,
+                    RejectedProposalsError(
+                        f"GMS rejected {len(rejected)} proposal(s) of this record",
+                        rejected,
+                        [],
+                    ),
+                    as_warning=not self._fail_on_rejected_proposals,
+                )
             elif isinstance(e, OperationalError):
-                # only OperationalErrors should be ignored
-                # trim exception stacktraces in all cases when reporting
-                if "stackTrace" in e.info:
-                    with contextlib.suppress(Exception):
-                        e.info["stackTrace"] = "\n".join(
-                            e.info["stackTrace"].split("\n")[:3]
-                        )
-                        e.info["message"] = e.info.get("message", "").split("\n")[0][
-                            :200
-                        ]
-
-                # Include information about the entity that failed.
-                record_urn = _get_urn(record_envelope)
-                if record_urn:
-                    e.info["urn"] = record_urn
-                if workunit_id := record_envelope.metadata.get("workunit_id"):
-                    e.info["workunit_id"] = workunit_id
-
-                if not self.treat_errors_as_warnings:
-                    self.report.report_failure({"error": e.message, "info": e.info})
-                else:
-                    self.report.report_warning({"warning": e.message, "info": e.info})
-                write_callback.on_failure(record_envelope, e, e.info)
+                self._report_failed_record(
+                    record_envelope,
+                    write_callback,
+                    e,
+                    as_warning=isinstance(e, RejectedProposalsError)
+                    and not self._fail_on_rejected_proposals,
+                )
             else:
                 logger.exception(f"Failure: {e}", exc_info=e)
                 self.report.report_failure({"e": e})
                 write_callback.on_failure(record_envelope, Exception(e), {})
+
+    def _report_failed_record(
+        self,
+        record_envelope: RecordEnvelope,
+        write_callback: WriteCallback,
+        e: OperationalError,
+        as_warning: bool,
+    ) -> None:
+        # only OperationalErrors should be ignored
+        # trim exception stacktraces in all cases when reporting
+        if "stackTrace" in e.info:
+            with contextlib.suppress(Exception):
+                e.info["stackTrace"] = "\n".join(e.info["stackTrace"].split("\n")[:3])
+                e.info["message"] = e.info.get("message", "").split("\n")[0][:200]
+
+        # Include information about the entity that failed.
+        record_urn = _get_urn(record_envelope)
+        if record_urn:
+            e.info["urn"] = record_urn
+        if workunit_id := record_envelope.metadata.get("workunit_id"):
+            e.info["workunit_id"] = workunit_id
+
+        as_warning = as_warning or self.treat_errors_as_warnings
+        if as_warning:
+            self.report.report_warning({"warning": e.message, "info": e.info})
+        else:
+            self.report.report_failure({"error": e.message, "info": e.info})
+        write_callback.on_failure(
+            record_envelope,
+            e,
+            {**e.info, FAILURE_REPORTED_AS_WARNING: True} if as_warning else e.info,
+        )
 
     def _emit_wrapper(
         self,
@@ -423,7 +507,7 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 ],
             ]
         ],
-    ) -> None:
+    ) -> List[RejectedProposal]:
         events: List[Union[MetadataChangeProposal, MetadataChangeProposalWrapper]] = []
 
         for record in records:
@@ -434,7 +518,24 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
             else:
                 events.append(event)
 
-        trace_data = self.emitter.emit_mcps(events, emit_mode=self._gms_emit_mode)
+        rejected: List[RejectedProposal] = []
+        try:
+            trace_data = self.emitter.emit_mcps(events, emit_mode=self._gms_emit_mode)
+        except RejectedProposalsError as e:
+            trace_data, rejected = e.trace_data, e.rejected
+        # Rejections that can't be tied to a record leave the records of their request
+        # unconfirmed; report that once for the batch.
+        unmatched = [r for r in rejected if r.urn is None]
+        if unmatched:
+            message = (
+                "GMS rejected proposal(s) it did not name or that match no record; "
+                "the records sent in the same request are not counted as written"
+            )
+            info = {"message": message, "rejected": [str(r) for r in unmatched]}
+            if self._fail_on_rejected_proposals:
+                self.report.report_failure({"error": message, "info": info})
+            else:
+                self.report.report_warning({"warning": message, "info": info})
         num_chunks = len(trace_data)
         self.report.async_batches_prepared += 1
         if num_chunks > 1:
@@ -443,6 +544,7 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 f"In async_batch mode, the payload was split into {num_chunks} batches. "
                 "If there's many of these issues, consider decreasing `max_per_batch`."
             )
+        return rejected
 
     def write_record_async(
         self,
@@ -507,6 +609,13 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 try:
                     self._emit_wrapper(record, emit_mode=self._gms_emit_mode)
                     write_callback.on_success(record_envelope, success_metadata={})
+                except RejectedProposalsError as e:
+                    self._report_failed_record(
+                        record_envelope,
+                        write_callback,
+                        e,
+                        as_warning=not self._fail_on_rejected_proposals,
+                    )
                 except Exception as e:
                     write_callback.on_failure(record_envelope, e, failure_metadata={})
 
