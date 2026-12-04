@@ -24,6 +24,7 @@ query_entity_gql = (pathlib.Path(__file__).parent / "gql/query_entity.gql").read
 related_documents_gql = (
     pathlib.Path(__file__).parent / "gql/related_documents.gql"
 ).read_text()
+document_okf_gql = (pathlib.Path(__file__).parent / "gql/document_okf.gql").read_text()
 
 
 def get_entities(urns: List[str]) -> List[dict]:
@@ -35,6 +36,10 @@ def get_entities(urns: List[str]) -> List[dict]:
 
     Supports all entity types including datasets, assertions, incidents, dashboards,
     charts, users, groups, and more. Response fields vary by entity type.
+
+    A document with OKF (Open Knowledge Format) frontmatter returns `okfProperties`:
+    type, status, conceptId, declaredId, description, staleAfter (epoch ms), bundle
+    and the parsed frontmatter (left out, with `frontmatterOmitted`, when large).
 
     Args:
         urns: List of URN strings
@@ -89,6 +94,19 @@ def get_entities(urns: List[str]) -> List[dict]:
                     f"Entity {urn} exists but no data could be retrieved. "
                     f"This can happen if the entity has no aspects ingested yet, or if there's a permissions issue."
                 )
+
+            if urn.startswith("urn:li:document:"):
+                try:
+                    okf_result = execute_graphql(
+                        graph,
+                        query=document_okf_gql,
+                        variables=variables,
+                        operation_name="GetDocumentOkfProperties",
+                    )["entity"]
+                    if okf_result and okf_result.get("okfProperties"):
+                        result["okfProperties"] = okf_result["okfProperties"]
+                except Exception as e:
+                    logger.debug(f"Could not fetch OKF properties for {urn}: {e}")
 
             inject_urls_for_urns(graph, result, [""])
             truncate_descriptions(result)
