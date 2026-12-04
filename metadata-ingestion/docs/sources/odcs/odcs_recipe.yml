@@ -49,7 +49,7 @@ source:
     #     legacy_orders: ""
 
     # Put assertions and contracts on the physical table instead of a logical
-    # dataset (needs id-keyed contract urns):
+    # dataset (needs id-keyed contract urns and emit_logical_parent: true):
     # data_contract_urn: id
     # data_contract_urn_prefix: acme/data-contracts
     # bind_to_physical_dataset: true
