@@ -1,0 +1,186 @@
+package com.linkedin.metadata.connectionregistry;
+
+import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME;
+
+import com.google.common.annotations.VisibleForTesting;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
+import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.ListResult;
+import com.linkedin.metadata.query.ExtraInfo;
+import io.datahubproject.metadata.context.OperationContext;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+import lombok.Builder;
+import lombok.Value;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Every platform instance claim, held in memory on each GMS node. The snapshot endpoint and the
+ * claim lookup read it, so neither scans primary storage per request.
+ *
+ * <p>Refreshed on a fixed interval, like the policy cache. A stale copy is safe: a claim made since
+ * the last refresh resolves on a later read, and an edge that misses it is emitted as before.
+ */
+@Slf4j
+public class PlatformInstanceRegistryCache implements AutoCloseable {
+
+  private static final int PAGE_SIZE = 1000;
+
+  private final EntityService<?> entityService;
+  private final OperationContext systemOperationContext;
+  private final int refreshIntervalSeconds;
+  @Nullable private final ScheduledExecutorService refreshExecutor;
+
+  @Nullable private volatile List<Claim> claims;
+
+  /**
+   * @param refreshIntervalSeconds how often to reload; 0 or less reads primary storage on every
+   *     call instead of caching.
+   */
+  public PlatformInstanceRegistryCache(
+      @Nonnull EntityService<?> entityService,
+      @Nonnull OperationContext systemOperationContext,
+      int refreshIntervalSeconds) {
+    this.entityService = entityService;
+    this.systemOperationContext = systemOperationContext;
+    this.refreshIntervalSeconds = refreshIntervalSeconds;
+    if (refreshIntervalSeconds > 0) {
+      refreshExecutor =
+          Executors.newSingleThreadScheduledExecutor(
+              runnable -> {
+                Thread thread = new Thread(runnable, "platform-instance-registry-refresh");
+                thread.setDaemon(true);
+                return thread;
+              });
+      refreshExecutor.scheduleWithFixedDelay(
+          this::refreshQuietly, refreshIntervalSeconds, refreshIntervalSeconds, TimeUnit.SECONDS);
+    } else {
+      refreshExecutor = null;
+    }
+  }
+
+  /** The claims as of the last refresh. The first call loads them. */
+  @Nonnull
+  public List<Claim> getClaims() {
+    if (refreshIntervalSeconds <= 0) {
+      return load();
+    }
+    List<Claim> current = claims;
+    if (current == null) {
+      // Loaded on first use rather than at startup, so GMS starts even when storage is slow.
+      synchronized (this) {
+        current = claims;
+        if (current == null) {
+          current = load();
+          claims = current;
+        }
+      }
+    }
+    return current;
+  }
+
+  public void refresh() {
+    claims = load();
+  }
+
+  private void refreshQuietly() {
+    try {
+      refresh();
+    } catch (RuntimeException e) {
+      log.warn("Failed to refresh the platform instance registry; keeping the previous copy", e);
+    }
+  }
+
+  @VisibleForTesting
+  @Nonnull
+  List<Claim> load() {
+    List<Claim> loaded = new ArrayList<>();
+    int start = 0;
+    while (true) {
+      ListResult<RecordTemplate> page =
+          entityService.listLatestAspects(
+              systemOperationContext,
+              DATA_PLATFORM_CONNECTION_ENTITY_NAME,
+              DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME,
+              start,
+              PAGE_SIZE);
+      if (page.getValues() == null || page.getMetadata() == null) {
+        break;
+      }
+      List<ExtraInfo> infos = page.getMetadata().getExtraInfos();
+      // listLatestAspects reads rows as stored; a connection an operator soft-deleted must stop
+      // resolving. RETIRED claims stay: a retired alias still resolves by design.
+      Set<Urn> live =
+          entityService.exists(
+              systemOperationContext,
+              infos.stream().map(ExtraInfo::getUrn).collect(Collectors.toSet()),
+              false);
+      for (int i = 0; i < page.getValues().size() && i < infos.size(); i++) {
+        RecordTemplate value = page.getValues().get(i);
+        Urn urn = infos.get(i).getUrn();
+        if (value instanceof DataPlatformConnectionInfo info && live.contains(urn)) {
+          loaded.add(toClaim(urn, info));
+        }
+      }
+      if (!page.isHasNext() || page.getNextStart() <= start) {
+        break;
+      }
+      start = page.getNextStart();
+    }
+    return List.copyOf(loaded);
+  }
+
+  @VisibleForTesting
+  @Nonnull
+  static Claim toClaim(@Nonnull Urn connectionUrn, @Nonnull DataPlatformConnectionInfo info) {
+    String instance = null;
+    if (info.hasInstance()) {
+      // urn:li:dataPlatformInstance:(urn:li:dataPlatform:<platform>,<instance id>)
+      instance = info.getInstance().getEntityKey().get(1);
+    }
+    return Claim.builder()
+        .urn(connectionUrn)
+        .platform(info.getPlatform().getId())
+        .instance(instance)
+        .env(info.hasEnv() ? info.getEnv().name() : null)
+        .claimedBy(info.hasClaimedBy() ? List.copyOf(info.getClaimedBy()) : List.of())
+        .build();
+  }
+
+  @Override
+  public void close() {
+    if (refreshExecutor != null) {
+      refreshExecutor.shutdownNow();
+    }
+  }
+
+  @Value
+  @Builder
+  public static class Claim {
+    Urn urn;
+    String platform;
+
+    /** Instance id, or null when the connection is claimed with no instance. */
+    @Nullable String instance;
+
+    @Nullable String env;
+
+    /** Pipelines that presented this connection on their last run. */
+    List<String> claimedBy;
+
+    /** The connection entity id: sha256 of platform | namespace [| scope]. */
+    public String getKey() {
+      return urn.getId();
+    }
+  }
+}

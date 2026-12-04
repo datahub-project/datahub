@@ -1,4 +1,4 @@
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Type
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
 
 from datahub.configuration.common import OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -31,18 +31,19 @@ class _FakeGraph:
     ) -> Optional[Dict[str, Any]]:
         return {"entries": []} if self.has_registry else None
 
-    def get_urns_by_filter(
-        self,
-        entity_types: Sequence[str],
-        extraFilters: List[Dict[str, Any]],
-    ) -> Iterable[str]:
-        assert entity_types == ["dataPlatformConnection"]
-        [rule] = extraFilters
-        assert rule["field"] == "claimedBy"
+    def get_connections_claimed_by(
+        self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
+    ) -> Optional[List[str]]:
+        if not self.has_registry:
+            return None
         return [
             urn
             for urn, (aspect, _) in self.store.items()
-            if set(rule["values"]) & set(aspect.claimedBy)
+            if pipeline_name in aspect.claimedBy
+            and (
+                platforms is None
+                or aspect.platform.removeprefix("urn:li:dataPlatform:") in platforms
+            )
         ]
 
     def get_aspect_with_version(
