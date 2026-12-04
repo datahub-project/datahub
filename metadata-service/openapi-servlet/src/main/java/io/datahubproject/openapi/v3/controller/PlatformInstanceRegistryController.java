@@ -107,7 +107,8 @@ public class PlatformInstanceRegistryController {
 
     // Claims are read as the system: the caller is authorized for the entity type above, and the
     // snapshot exposes only hashed keys.
-    List<Entry> entries = loadEntries(systemOperationContext, parsePlatforms(platforms));
+    List<Entry> entries =
+        loadEntries(entityService, systemOperationContext, parsePlatforms(platforms));
     Snapshot snapshot = buildSnapshot(entries);
     String etag = "\"" + snapshot.getVersion() + "\"";
     if (etag.equals(ifNoneMatch)) {
@@ -127,8 +128,11 @@ public class PlatformInstanceRegistryController {
         .collect(Collectors.toSet());
   }
 
-  private List<Entry> loadEntries(
-      @Nonnull OperationContext opContext, @Nullable Set<String> platforms) {
+  @VisibleForTesting
+  static List<Entry> loadEntries(
+      @Nonnull EntityService<?> entityService,
+      @Nonnull OperationContext opContext,
+      @Nullable Set<String> platforms) {
     List<Entry> entries = new ArrayList<>();
     int start = 0;
     while (true) {
@@ -143,10 +147,16 @@ public class PlatformInstanceRegistryController {
         break;
       }
       List<ExtraInfo> infos = page.getMetadata().getExtraInfos();
+      // listLatestAspects reads rows as stored; a connection an operator soft-deleted must stop
+      // resolving. RETIRED claims stay: a retired alias still resolves by design.
+      Set<Urn> live =
+          entityService.exists(
+              opContext, infos.stream().map(ExtraInfo::getUrn).collect(Collectors.toSet()), false);
       for (int i = 0; i < page.getValues().size() && i < infos.size(); i++) {
         RecordTemplate value = page.getValues().get(i);
-        if (value instanceof DataPlatformConnectionInfo info) {
-          Entry entry = toEntry(infos.get(i).getUrn(), info);
+        Urn urn = infos.get(i).getUrn();
+        if (value instanceof DataPlatformConnectionInfo info && live.contains(urn)) {
+          Entry entry = toEntry(urn, info);
           if (platforms == null || platforms.contains(entry.getPlatform())) {
             entries.add(entry);
           }
