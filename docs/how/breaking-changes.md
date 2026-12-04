@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### ODCS: deprecated and retired contracts ([#21893](https://github.com/datahub-project/datahub/pull/21893))
+
+**Affected:** ODCS ingestion of contracts whose `status` is `deprecated` or `retired`. Contracts that are `active`, `draft` or `proposed` are unchanged.
+
+**Now:** a `deprecated` contract shows as active, because it stays in force until it is retired, and its logical `odcs` dataset is marked deprecated. A `retired` contract no longer gets a data contract, and the one an earlier run created is removed. Its logical dataset is marked deprecated too.
+
+**Action:** none. To keep a contract showing as in force without the deprecation, set its `status` back to `active`.
+
 ### Python SDK: Domain patches need a server from this release ([#17853](https://github.com/datahub-project/datahub/pull/17853))
 
 **Affected:** Python code that writes `DomainPatchBuilder` name, description or parent changes, or calls `Domain.generate_mcp(upsert=True)` without the stored `domainProperties`.
