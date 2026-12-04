@@ -120,15 +120,9 @@ query getDocument($urn: String!, $includeParentDocuments: Boolean = false) {
 
 fragment documentOkfPropertiesFields on OkfProperties {
     conceptId
-    declaredId
-    type
     description
     status
     staleAfter
-    generated {
-        by
-        at
-    }
     verified {
         by
         at
@@ -143,7 +137,6 @@ fragment documentOkfPropertiesFields on OkfProperties {
     revision {
         ref
         commit
-        blobSha
     }
 }
 

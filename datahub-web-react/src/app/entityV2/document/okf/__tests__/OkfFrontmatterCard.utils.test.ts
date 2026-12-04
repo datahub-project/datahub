@@ -87,6 +87,12 @@ describe('buildOkfSourceUrl', () => {
         ).toBe('https://gitlab.example.com/group/sub/repo/-/blob/main/docs/kb/guides/mau.md');
     });
 
+    it('does not double-encode an already encoded repository path', () => {
+        expect(
+            buildOkfSourceUrl({ ...BUNDLE, location: 'https://github.com/acme/my%20kb' }, 'a b', { commit: 'abc' }),
+        ).toBe('https://github.com/acme/my%20kb/blob/abc/a%20b.md');
+    });
+
     it('omits the link when it cannot be built safely', () => {
         expect(buildOkfSourceUrl(BUNDLE, 'guides/mau', null)).toBeUndefined();
         expect(buildOkfSourceUrl(BUNDLE, '../secrets', { commit: 'abc' })).toBeUndefined();

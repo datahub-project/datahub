@@ -17,7 +17,6 @@ const RAW = '---\nid: guide:mau\ntype: Guide\naudience: analysts\n---\n';
 function buildOkf(overrides: Partial<OkfProperties> = {}): OkfProperties {
     return {
         conceptId: 'guides/mau',
-        type: 'Guide',
         status: 'stable',
         description: 'How MAU is defined.',
         staleAfter: Date.now() - 1000,
@@ -104,5 +103,19 @@ describe('OkfFrontmatterCard', () => {
         expect(screen.queryByTestId('okf-frontmatter-table')).not.toBeInTheDocument();
         fireEvent.click(screen.getByText('Show 7 fields'));
         expect(screen.getByTestId('okf-frontmatter-table')).toHaveTextContent('value_6');
+    });
+
+    it('applies the collapsed default once data arrives after the first render', () => {
+        const frontmatter = Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`key_${i}`, `value_${i}`]));
+        const { rerender } = renderCard(null);
+        rerender(
+            <MockedProvider mocks={[]}>
+                <TestPageContainer>
+                    <OkfFrontmatterCard okfProperties={buildOkf({ frontmatter: JSON.stringify(frontmatter) })} />
+                </TestPageContainer>
+            </MockedProvider>,
+        );
+        expect(screen.getByTestId('okf-frontmatter-card')).toBeInTheDocument();
+        expect(screen.queryByTestId('okf-frontmatter-table')).not.toBeInTheDocument();
     });
 });

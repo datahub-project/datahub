@@ -170,6 +170,7 @@
     "document.okf.staleSince": "Stale since {{date}}",
     "document.okf.title": "OKF properties",
     "document.okf.verifiedBy": "Verified by {{actor}}",
+    "document.okf.verifiedByOn": "Verified by {{actor}} · {{date}}",
     "document.okf.version": "OKF {{version}}",
     "document.okf.viewRawYaml": "View raw YAML",
     "document.okf.viewSource": "View source",

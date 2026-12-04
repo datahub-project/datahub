@@ -57,7 +57,7 @@ export function isInlineOkfValue(value: OkfValue): boolean {
 }
 
 export function formatOkfScalar(value: OkfValue): string {
-    if (value === null) return '—';
+    if (value === null || (Array.isArray(value) && value.length === 0)) return '—';
     if (Array.isArray(value)) return value.map(formatOkfScalar).join(', ');
     if (isPlainObject(value)) return JSON.stringify(value);
     return String(value);
@@ -90,8 +90,16 @@ function detectGitHost(hostname: string): GitHost | undefined {
     return undefined;
 }
 
-function toPathSegments(path: string): string[] | undefined {
-    const segments = path.split('/').filter((segment) => segment !== '' && segment !== '.');
+function toPathSegments(path: string, decode = false): string[] | undefined {
+    let segments = path.split('/').filter((segment) => segment !== '' && segment !== '.');
+    if (decode) {
+        // URL.pathname is already percent-encoded; decode so the segments are not encoded twice.
+        try {
+            segments = segments.map(decodeURIComponent);
+        } catch {
+            return undefined;
+        }
+    }
     if (segments.some((segment) => segment === '..')) return undefined;
     return segments;
 }
@@ -118,7 +126,7 @@ export function buildOkfSourceUrl(
     if (location.protocol !== 'https:' || location.search || location.hash || location.username) return undefined;
 
     const host = detectGitHost(location.hostname);
-    const repoSegments = toPathSegments(location.pathname);
+    const repoSegments = toPathSegments(location.pathname, true);
     const rootSegments = toPathSegments(bundle.rootPath || '.');
     const conceptSegments = toPathSegments(conceptId);
     if (!host || !repoSegments || repoSegments.length < 2 || !rootSegments || !conceptSegments?.length) {

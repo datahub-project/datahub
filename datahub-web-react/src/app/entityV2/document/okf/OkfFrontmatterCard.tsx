@@ -118,7 +118,9 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
         () => getOkfTableEntries(parseOkfFrontmatter(okfProperties?.frontmatter)),
         [okfProperties?.frontmatter],
     );
-    const [expanded, setExpanded] = useState(entries.length <= OKF_COLLAPSE_THRESHOLD);
+    // Only the user's choice is state: the default follows the data, which may arrive after the first render.
+    const [userExpanded, setUserExpanded] = useState<boolean>();
+    const expanded = userExpanded ?? entries.length <= OKF_COLLAPSE_THRESHOLD;
     const [showRaw, setShowRaw] = useState(false);
 
     // An okfProperties aspect without `raw` means the document is not (or no longer) an OKF concept.
@@ -127,14 +129,12 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
     const { status, staleAfter, description, bundle, conceptId, revision } = okfProperties;
     const stale = isOkfStale(staleAfter);
     const verification = getLatestOkfVerification(okfProperties.verified);
-    const verifiedLabel = verification
-        ? [
-              t('document.okf.verifiedBy', { actor: verification.by }),
-              verification.at && toLocalDateString(verification.at),
-          ]
-              .filter(Boolean)
-              .join(' · ')
-        : undefined;
+    let verifiedLabel: string | undefined;
+    if (verification) {
+        verifiedLabel = verification.at
+            ? t('document.okf.verifiedByOn', { actor: verification.by, date: toLocalDateString(verification.at) })
+            : t('document.okf.verifiedBy', { actor: verification.by });
+    }
     const sourceUrl = buildOkfSourceUrl(bundle, conceptId, revision);
     const footerMeta = [
         getBundleLabel(okfProperties),
@@ -199,7 +199,7 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
                 <FooterMeta data-testid="okf-footer-meta">{footerMeta}</FooterMeta>
                 <FooterActions>
                     {entries.length > OKF_COLLAPSE_THRESHOLD && (
-                        <Button variant="text" size="sm" onClick={() => setExpanded((value) => !value)}>
+                        <Button variant="text" size="sm" onClick={() => setUserExpanded(!expanded)}>
                             {expanded
                                 ? t('document.okf.hideFields')
                                 : t('document.okf.showFields', { count: entries.length })}
