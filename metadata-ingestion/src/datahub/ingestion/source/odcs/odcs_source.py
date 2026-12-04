@@ -11,6 +11,7 @@ from functools import partial
 from typing import Dict, Generator, Iterable, List, Optional, Set, Type, Union
 from urllib.parse import urlparse
 
+import git
 import jsonschema
 import yaml
 from pydantic import BaseModel, ValidationError
@@ -149,6 +150,7 @@ from datahub.metadata.schema_classes import (
     OwnershipClass,
     SchemaMetadataClass,
     StatusClass,
+    SystemMetadataClass,
 )
 from datahub.metadata.urns import (
     DataPlatformUrn,
@@ -512,6 +514,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Id-keyed contract urn -> the file and schema entry that emitted it this
         # run, to warn when two entries collapse onto one contract.
         self._seen_contract_urns: Dict[str, str] = {}
+        # Contract file -> the configured root it was found under, the git
+        # checkout and its commit, and the locator of the contract being read.
+        self._path_roots: Dict[str, pathlib.Path] = {}
+        self._checkout_dir: Optional[pathlib.Path] = None
+        self._git_commit: Optional[str] = None
+        self._locator: Dict[str, str] = {}
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
         # Per-run cache for graph existence checks (one lookup per unique URN).
@@ -694,6 +702,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     if not self._accept_symlink_target(p, glob_root):
                         continue
                     seen.add(str(p))
+                    self._path_roots[str(p)] = glob_root
                     yield p
                 continue
             p = pathlib.Path(expanded)
@@ -707,6 +716,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             if p.is_file():
                 if str(p) not in seen:
                     seen.add(str(p))
+                    self._path_roots[str(p)] = p.parent
                     yield p
             elif p.is_dir():
                 root = p
@@ -718,6 +728,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     if not self._accept_symlink_target(child, root):
                         continue
                     seen.add(str(child))
+                    self._path_roots[str(child)] = root
                     yield child
             else:
                 self.report.warning(
@@ -1160,7 +1171,11 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
         raw_text, raw_dict = loaded
         yield from self._process_document(
-            raw_dict, raw_text, source_uri=str(file_path), source_file=file_path.name
+            raw_dict,
+            raw_text,
+            source_uri=str(file_path),
+            source_file=file_path.name,
+            locator_file=self._locator_file(file_path),
         )
 
     def _process_uri(self, uri: str) -> Iterable[MetadataWorkUnit]:
@@ -1172,11 +1187,52 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
         raw_text, raw_dict = loaded
         yield from self._process_document(
-            raw_dict, raw_text, source_uri=uri, source_file=_uri_basename(uri)
+            raw_dict,
+            raw_text,
+            source_uri=uri,
+            source_file=_uri_basename(uri),
+            locator_file=redact_url_credentials(uri),
         )
 
+    def _checkout_commit(self, checkout_dir: pathlib.Path) -> Optional[str]:
+        try:
+            return git.Repo(checkout_dir).head.commit.hexsha
+        except Exception as e:
+            self.report.warning(
+                title="Could not read the commit of the ODCS git checkout",
+                message="Contracts are recorded without their commit this run.",
+                context=str(checkout_dir),
+                exc=e,
+            )
+            return None
+
+    def _locator_file(self, file_path: pathlib.Path) -> str:
+        """The contract file as people know it: relative to the repository for a
+        git checkout, else to the configured path it was found under, never an
+        absolute path on the machine that ran ingestion."""
+        root = self._checkout_dir or self._path_roots.get(str(file_path))
+        if root is None:
+            return file_path.name
+        return pathlib.Path(os.path.relpath(file_path, root)).as_posix()
+
+    def _contract_locator(self, contract: ODCSContract, file: str) -> Dict[str, str]:
+        locator = {"odcs.file": file}
+        if contract.version:
+            locator["odcs.version"] = contract.version
+        if self.config.git_info is not None:
+            locator["odcs.repo"] = str(self.config.git_info.repo)
+            if self._git_commit:
+                locator["odcs.commit"] = self._git_commit
+        return locator
+
     def _process_document(
-        self, raw_dict: dict, raw_text: str, *, source_uri: str, source_file: str
+        self,
+        raw_dict: dict,
+        raw_text: str,
+        *,
+        source_uri: str,
+        source_file: str,
+        locator_file: str,
     ) -> Iterable[MetadataWorkUnit]:
         if not self._validate(raw_dict, source_uri):
             self.report.contracts_skipped += 1
@@ -1244,9 +1300,18 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
 
         self.report.contracts_parsed += 1
-        yield from self._emit_bindings(
+        self._locator = self._contract_locator(contract, locator_file)
+        for wu in self._emit_bindings(
             contract, bindings, raw_text, source_uri, source_file
-        )
+        ):
+            # Where the contract came from travels with everything it emits.
+            system_metadata = wu.metadata.systemMetadata or SystemMetadataClass()
+            system_metadata.properties = {
+                **(system_metadata.properties or {}),
+                **self._locator,
+            }
+            wu.metadata.systemMetadata = system_metadata
+            yield wu
 
     def _emit_bindings(
         self,
@@ -1777,9 +1842,7 @@ class ODCSSource(StatefulIngestionSourceBase):
     ) -> Iterable[MetadataWorkUnit]:
         # An empty list removes the terms this contract gave the entity before.
         self._warn_missing_terms(term_urns, entity_urn, source_uri)
-        detail = {"odcs.id": contract.id}
-        if contract.version:
-            detail["odcs.version"] = contract.version
+        detail = {"odcs.id": contract.id, **self._locator}
         self._term_state.record(
             TermTarget(entity_urn=entity_urn, attribution=attribution)
         )
@@ -2874,6 +2937,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                 tmp_dir = stack.enter_context(tempfile.TemporaryDirectory("odcs_git"))
                 checkout_dir = self.config.git_info.clone(tmp_path=tmp_dir)
                 self.report.git_checkout = str(checkout_dir)
+                self._checkout_dir = checkout_dir
+                self._git_commit = self._checkout_commit(checkout_dir)
 
             for file_path in self._resolve_paths(checkout_dir):
                 try:

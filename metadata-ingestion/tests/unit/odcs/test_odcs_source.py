@@ -6,6 +6,7 @@ from functools import partial
 from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import MagicMock
 
+import git
 import pytest
 from pydantic import ValidationError
 
@@ -4099,3 +4100,55 @@ def test_latency_sla_emits_freshness_only_contract(tmp_path: pathlib.Path) -> No
     assert titles.count("ODCS latency SLA not converted to a freshness assertion") == 1
     assert "latency: 2 d (element: orders.col_a)" in _messages(warnings)
     assert "classification:A+" in _messages(warnings)
+
+
+def _locators(workunits: List) -> List[Dict[str, str]]:
+    return [
+        dict(wu.metadata.systemMetadata.properties)
+        for wu in workunits
+        if wu.metadata.systemMetadata and wu.metadata.systemMetadata.properties
+    ]
+
+
+def test_everything_a_contract_emits_carries_its_file_relative_to_the_root(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write(tmp_path / "sales" / "orders.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(tmp_path)
+    workunits = list(src.get_workunits_internal())
+
+    locators = _locators(workunits)
+    assert len(locators) == len(workunits)
+    assert {frozenset(loc.items()) for loc in locators} == {
+        frozenset(
+            {"odcs.file": "sales/orders.odcs.yaml", "odcs.version": "1.0.0"}.items()
+        )
+    }
+
+
+def test_git_contracts_record_repo_file_and_commit(tmp_path: pathlib.Path) -> None:
+    repo = git.Repo.init(tmp_path / "repo")
+    contract = _write(
+        tmp_path / "repo" / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY
+    )
+    repo.index.add([str(contract)])
+    commit = repo.index.commit("add contract").hexsha
+    src = _make_source(
+        tmp_path,
+        path="contracts/",
+        git_info={"repo": "https://github.com/acme/contracts", "deploy_key": "k"},
+    )
+    src._checkout_dir = tmp_path / "repo"
+    src._git_commit = src._checkout_commit(tmp_path / "repo")
+    workunits = [
+        wu
+        for path in src._resolve_paths(tmp_path / "repo")
+        for wu in src._process_file(path)
+    ]
+
+    assert _locators(workunits)[0] == {
+        "odcs.file": "contracts/c.odcs.yaml",
+        "odcs.version": "1.0.0",
+        "odcs.repo": "https://github.com/acme/contracts",
+        "odcs.commit": commit,
+    }

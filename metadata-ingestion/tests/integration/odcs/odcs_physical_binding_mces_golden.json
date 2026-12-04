@@ -253,6 +253,7 @@
                                 "source": "urn:li:dataContract:acme/contracts/orders-contract/orders",
                                 "sourceDetail": {
                                     "odcs.id": "orders-contract",
+                                    "odcs.file": "odcs_physical_binding.odcs.yaml",
                                     "odcs.version": "2.0.0"
                                 }
                             }
@@ -265,7 +266,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_physical_binding_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_physical_binding.odcs.yaml",
+            "odcs.version": "2.0.0"
+        }
     }
 },
 {
