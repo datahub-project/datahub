@@ -349,18 +349,21 @@ public class GraphFiltersTest {
   }
 
   @Test
-  public void testValidateEntityTypes() {
+  public void testCanonicalEntityTypes() {
     EntityRegistry entityRegistry =
         TestOperationContexts.systemContextNoSearchAuthorization().getEntityRegistry();
 
-    GraphFilters.validateEntityTypes(entityRegistry, null);
-    GraphFilters.validateEntityTypes(entityRegistry, Set.of("dataset", "glossaryTerm"));
+    assertNull(GraphFilters.canonicalEntityTypes(entityRegistry, null));
+    assertNull(GraphFilters.canonicalEntityTypes(entityRegistry, Set.of()));
+    assertEquals(
+        GraphFilters.canonicalEntityTypes(entityRegistry, Set.of("GLOSSARYNODE", "dataset")),
+        Set.of("glossaryNode", "dataset"));
 
     IllegalArgumentException e =
         expectThrows(
             IllegalArgumentException.class,
             () ->
-                GraphFilters.validateEntityTypes(
+                GraphFilters.canonicalEntityTypes(
                     entityRegistry, Set.of("dataset", "notAnEntity", "alsoNotAnEntity")));
     assertTrue(e.getMessage().contains("notAnEntity"));
     assertTrue(e.getMessage().contains("alsoNotAnEntity"));

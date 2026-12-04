@@ -106,16 +106,18 @@ public abstract class GenericRelationshipController {
               + RELATIONSHIP);
     }
 
-    GraphFilters.validateEntityTypes(entityRegistry, sourceTypes);
-    GraphFilters.validateEntityTypes(entityRegistry, destinationTypes);
+    final Set<String> sourceTypeFilter =
+        GraphFilters.canonicalEntityTypes(entityRegistry, sourceTypes);
+    final Set<String> destinationTypeFilter =
+        GraphFilters.canonicalEntityTypes(entityRegistry, destinationTypes);
 
     // OUTGOING keeps sourceTypes on the edge's source; other directions swap the two sides.
     RelatedEntitiesScrollResult result =
         graphService.scrollRelatedEntities(
             opContext,
-            sourceTypes,
+            sourceTypeFilter,
             QueryUtils.EMPTY_FILTER,
-            destinationTypes,
+            destinationTypeFilter,
             QueryUtils.EMPTY_FILTER,
             Set.of(relationshipType),
             QueryUtils.newRelationshipFilter(

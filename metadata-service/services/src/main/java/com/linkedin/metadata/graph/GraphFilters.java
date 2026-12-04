@@ -57,29 +57,29 @@ public class GraphFilters {
       new GraphFilters(EMPTY_FILTER, EMPTY_FILTER, null, null, null, INCOMING_FILTER);
 
   /**
-   * Throws one {@link IllegalArgumentException} naming every entry in {@code entityTypes} that is
-   * not a registered entity type.
+   * Returns the registered names for {@code entityTypes}, matched case-insensitively. Null or empty
+   * input returns null, meaning no filter. Throws one {@link IllegalArgumentException} naming every
+   * entry that is not a registered entity type.
    */
-  public static void validateEntityTypes(
+  @Nullable
+  public static Set<String> canonicalEntityTypes(
       @Nonnull final EntityRegistry entityRegistry, @Nullable final Set<String> entityTypes) {
     if (entityTypes == null || entityTypes.isEmpty()) {
-      return;
+      return null;
     }
-    final Set<String> unknown =
-        entityTypes.stream()
-            .filter(
-                type -> {
-                  try {
-                    entityRegistry.getEntitySpec(type);
-                    return false;
-                  } catch (IllegalArgumentException e) {
-                    return true;
-                  }
-                })
-            .collect(Collectors.toCollection(TreeSet::new));
+    final Set<String> canonical = new HashSet<>();
+    final Set<String> unknown = new TreeSet<>();
+    for (String type : entityTypes) {
+      try {
+        canonical.add(entityRegistry.getEntitySpec(type).getName());
+      } catch (IllegalArgumentException e) {
+        unknown.add(type);
+      }
+    }
     if (!unknown.isEmpty()) {
       throw new IllegalArgumentException("Unknown entityTypes: " + unknown);
     }
+    return canonical;
   }
 
   /**
