@@ -9,6 +9,12 @@ from datahub.metadata.schema_classes import OkfStampClass
 
 # OKF timestamps are RFC 3339 date-times with an offset, or dates only.
 _DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
+# RFC 3339 date-time; fromisoformat alone also accepts other ISO 8601 forms,
+# and which ones depends on the Python version.
+_DATE_TIME = re.compile(
+    r"(?P<date>\d{4}-\d{2}-\d{2})[Tt ](?P<time>\d{2}:\d{2}:\d{2})"
+    r"(?:\.(?P<fraction>\d+))?(?P<offset>[Zz]|[+-]\d{2}:\d{2})"
+)
 
 
 def is_empty(value: object) -> bool:
@@ -46,12 +52,16 @@ def read_timestamp(value: object) -> Optional[int]:
                 datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp()
                 * 1000
             )
-        # Python 3.10 does not accept Z in fromisoformat.
-        if text[-1:] in ("Z", "z"):
-            text = text[:-1] + "+00:00"
-        timestamp = datetime.fromisoformat(text)
-        if timestamp.utcoffset() is not None:
-            return int(timestamp.timestamp() * 1000)
+        match = _DATE_TIME.fullmatch(text)
+        if match is None:
+            return None
+        offset = match["offset"].upper().replace("Z", "+00:00")
+        # Python 3.10's fromisoformat takes only 3 or 6 fractional digits.
+        fraction = (match["fraction"] or "").ljust(6, "0")[:6]
+        timestamp = datetime.fromisoformat(
+            f"{match['date']}T{match['time']}.{fraction}{offset}"
+        )
+        return int(timestamp.timestamp() * 1000)
     except (ValueError, OverflowError):
         pass
     return None
