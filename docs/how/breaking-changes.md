@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### OKF document descriptions are searchable (PR_LINK)
+### OKF document descriptions are searchable ([#21877](https://github.com/datahub-project/datahub/pull/21877))
 
 The `description` from an OKF document's frontmatter is now full-text searchable and part of the
 default search, on Search V2 and Search V3, like the description of other assets. On Search V2 it
