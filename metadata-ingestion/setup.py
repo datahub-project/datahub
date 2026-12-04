@@ -1104,6 +1104,9 @@ base_dev_requirements = {
     "jsonpickle<5.0.0",
     "build<2.0.0",
     "twine<7.0.0",
+    # CI lint runs mypy in the [dev] venv with ignore_missing_imports, so a plugin
+    # whose SDK is not installed here is type-checked as Any. Add a plugin here when
+    # its source or tests import its SDK.
     *list(
         dependency
         for plugin in [
@@ -1111,6 +1114,7 @@ base_dev_requirements = {
             "aerospike",
             "airbyte",
             "athena",
+            "azure-data-factory",
             "bigquery",
             "clickhouse",
             "clickhouse-usage",
@@ -1195,6 +1199,8 @@ base_dev_requirements = {
             "omni",
             "aws-secret-manager",
             "gcp-secret-manager",
+            "debug-recording",
+            "montecarlo",
         ]
         if plugin
         for dependency in plugins[plugin]

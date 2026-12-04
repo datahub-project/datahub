@@ -43,7 +43,9 @@ task installDev(type: Exec) {
         "touch ${venv_name}/.build_install_dev_sentinel"
 }
 
-task pythonLint(type: Exec, dependsOn: installDev) {
+// codegen: without the generated datahub.metadata.schema_classes, mypy (ignore_missing_imports)
+// treats every schema class as Any and misses type errors in tests that use them.
+task pythonLint(type: Exec, dependsOn: [installDev, ':metadata-ingestion:codegen']) {
     commandLine 'bash', '-c',
         "source ${venv_name}/bin/activate && set -x && " +
         "ruff check . && " +
@@ -51,7 +53,7 @@ task pythonLint(type: Exec, dependsOn: installDev) {
         "mypy ."
 }
 
-task pythonLintFix(type: Exec, dependsOn: installDev) {
+task pythonLintFix(type: Exec, dependsOn: [installDev, ':metadata-ingestion:codegen']) {
   commandLine 'bash', '-c',
         "source ${venv_name}/bin/activate && set -x && " +
         "ruff check --fix . && " +
