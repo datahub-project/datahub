@@ -2153,7 +2153,9 @@ def _three_table_report(with_field_references: bool = True) -> Report:
     report = _report_with_visuals(
         _dataset([policies, claims, unused]), with_visuals=False
     )
-    if not with_field_references:
+    if with_field_references:
+        report.pages[0].field_usage_complete = True
+    else:
         report.pages[0].field_references = []
     return report
 
@@ -2216,6 +2218,30 @@ def test_page_inputs_stay_the_whole_model_when_nothing_resolves() -> None:
     assert reporter.report_field_references_field_unresolved == 0
     assert reporter.report_pages_inputs_fallback == 1
     assert Constant.PAGE_INPUTS_FELL_BACK in [w.title for w in reporter.warnings]
+
+
+def test_page_with_partial_field_usage_keeps_the_whole_model() -> None:
+    """A page missing from the definition, or one with unparsed parts, has
+    only some of its field references; narrowing to them would drop edges
+    to tables it still reads, so the whole model stays and no fallback is
+    counted (the parse problem is already warned)."""
+    mapper = _mapper(_config(extract_report_field_usage=True, platform_instance="prod"))
+    report = _three_table_report()
+    report.pages[0].field_usage_complete = False
+    info, reporter = _page_chart_info(mapper, report)
+    assert report.dataset is not None
+    assert info.inputs == [_urn(mapper, t) for t in report.dataset.tables]
+    assert reporter.report_pages_inputs_fallback == 0
+
+    tile_mapper = _mapper(
+        _config(extract_report_field_usage=True, platform_instance="prod")
+    )
+    infos = _tile_chart_infos(
+        tile_mapper, [_tile("t1", report.dataset, report, "From report")]
+    )
+    assert infos["urn:li:chart:(powerbi,prod.charts.t1)"].inputs == [
+        _urn(tile_mapper, t) for t in report.dataset.tables
+    ]
 
 
 def test_page_inputs_keep_a_table_whose_field_is_missing_from_the_schema() -> None:

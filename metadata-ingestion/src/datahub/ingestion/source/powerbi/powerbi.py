@@ -2905,7 +2905,12 @@ class Mapper:
         reporter.report_field_references_resolved += resolved.resolved
         reporter.report_field_references_unresolved += resolved.unresolved
         reporter.report_field_references_field_unresolved += resolved.field_unresolved
-        if model_emitted and page.field_references and not resolved.dataset_urns:
+        if (
+            model_emitted
+            and page.field_usage_complete
+            and page.field_references
+            and not resolved.dataset_urns
+        ):
             reporter.report_pages_inputs_fallback += 1
             reporter.warning(
                 title=Constant.PAGE_INPUTS_FELL_BACK,
@@ -2925,6 +2930,11 @@ class Mapper:
         if cached is not None:
             return list(cached)
         dataset_urns: List[str] = []
+        if not all(page.field_usage_complete for page in report.pages):
+            # A tile may show a visual from any page, so one page with partial
+            # field usage leaves the report's tables unknown.
+            self.__report_used_dataset_urns[report.id] = dataset_urns
+            return []
         for page in report.pages:
             for dataset_urn in self._resolve_page_fields(page, report).dataset_urns:
                 if dataset_urn not in dataset_urns:
@@ -3196,7 +3206,10 @@ class Mapper:
             # visuals read, those narrow the emitted model; when nothing
             # resolved the whole model stays, and an empty `ds_input` means
             # the model was not emitted at all, so there is nothing to narrow.
-            if ds_input and resolved.dataset_urns:
+            # Only a page whose field usage is complete narrows: a page missing
+            # from the definition, or one with unparsed parts, lists a subset
+            # of what it reads, and narrowing would drop real edges.
+            if ds_input and page.field_usage_complete and resolved.dataset_urns:
                 ds_input = list(resolved.dataset_urns)
 
             chart_info_instance = ChartInfoClass(
