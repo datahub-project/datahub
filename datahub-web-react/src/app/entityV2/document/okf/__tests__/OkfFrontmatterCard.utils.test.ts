@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import {
     buildOkfSourceUrl,
-    getLatestOkfVerification,
+    getOkfStaleness,
     getOkfTableEntries,
+    getOkfVerification,
     isInlineOkfValue,
-    isOkfStale,
     parseOkfFrontmatter,
+    parseOkfTimestamp,
 } from '@app/entityV2/document/okf/OkfFrontmatterCard.utils';
 
 const BUNDLE = { location: 'https://github.com/acme/knowledge', rootPath: '.', okfVersion: '0.2' };
@@ -50,25 +51,63 @@ describe('isInlineOkfValue', () => {
     });
 });
 
-describe('isOkfStale', () => {
-    it('is stale only once staleAfter has passed', () => {
-        expect(isOkfStale(1000, 2000)).toBe(true);
-        expect(isOkfStale(3000, 2000)).toBe(false);
-        expect(isOkfStale(undefined, 2000)).toBe(false);
+describe('parseOkfTimestamp', () => {
+    it('reads date-only values as the start of that UTC day, and full date-times', () => {
+        expect(parseOkfTimestamp('2026-06-30')).toBe(Date.UTC(2026, 5, 30));
+        expect(parseOkfTimestamp('2026-06-30T12:00:00Z')).toBe(Date.UTC(2026, 5, 30, 12));
+    });
+
+    it('rejects values it cannot read', () => {
+        expect(parseOkfTimestamp('2026-02-30')).toBeUndefined();
+        expect(parseOkfTimestamp('next quarter')).toBeUndefined();
+        expect(parseOkfTimestamp('06/30/2026')).toBeUndefined();
+        expect(parseOkfTimestamp(20260630)).toBeUndefined();
     });
 });
 
-describe('getLatestOkfVerification', () => {
-    it('picks the stamp with the latest timestamp', () => {
-        const latest = getLatestOkfVerification([
+describe('getOkfStaleness', () => {
+    const NOW = Date.UTC(2026, 6, 1);
+
+    it('uses the stored staleAfter when there is one', () => {
+        expect(getOkfStaleness(NOW - 1, {}, NOW)).toEqual({ state: 'stale', staleAfter: NOW - 1 });
+        expect(getOkfStaleness(NOW + 1, {}, NOW)).toEqual({ state: 'fresh' });
+    });
+
+    it('falls back to a date-only stale_after from the frontmatter', () => {
+        expect(getOkfStaleness(null, { stale_after: '2026-06-30' }, NOW)).toEqual({
+            state: 'stale',
+            staleAfter: Date.UTC(2026, 5, 30),
+        });
+        expect(getOkfStaleness(null, { stale_after: '2026-07-02' }, NOW)).toEqual({ state: 'fresh' });
+    });
+
+    it('treats an unreadable stale_after as stale, never fresh', () => {
+        expect(getOkfStaleness(null, { stale_after: 'soon' }, NOW)).toEqual({ state: 'unreadable', rawValue: 'soon' });
+    });
+
+    it('is fresh when no stale_after is declared', () => {
+        expect(getOkfStaleness(null, {}, NOW)).toEqual({ state: 'fresh' });
+    });
+});
+
+describe('getOkfVerification', () => {
+    it('picks the latest verification that has both by and at, ignoring incomplete events', () => {
+        const result = getOkfVerification([
             { by: 'a', at: 10 },
             { by: 'b', at: 30 },
-            { by: 'c' },
-            { by: 'd', at: 20 },
+            { by: 'undated' },
+            { by: '', at: 99 },
+            { by: 'epoch', at: 0 },
         ]);
-        expect(latest?.by).toBe('b');
-        expect(getLatestOkfVerification([{ by: 'epoch', at: 0 }, { by: 'undated' }])?.by).toBe('epoch');
-        expect(getLatestOkfVerification([])).toBeUndefined();
+        expect(result).toEqual({ stamp: { by: 'b', at: 30 }, current: true });
+        expect(getOkfVerification([{ by: 'undated' }])).toBeUndefined();
+        expect(getOkfVerification([])).toBeUndefined();
+    });
+
+    it('is current only when it is not older than the last generation', () => {
+        expect(getOkfVerification([{ by: 'a', at: 20 }], 20)?.current).toBe(true);
+        expect(getOkfVerification([{ by: 'a', at: 20 }], 25)?.current).toBe(false);
+        expect(getOkfVerification([{ by: 'a', at: 20 }], null)?.current).toBe(true);
     });
 });
 

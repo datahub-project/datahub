@@ -8,8 +8,17 @@ import TestPageContainer from '@utils/test-utils/TestPageContainer';
 
 import { OkfProperties } from '@types';
 
+const codeBlockState = vi.hoisted(() => ({ fail: false }));
+
 vi.mock('@components/components/CodeBlock', () => ({
-    CodeBlock: ({ code }: { code: string }) => <pre data-testid="okf-raw-yaml">{code}</pre>,
+    CodeBlock: ({ code }: { code: string }) => {
+        if (codeBlockState.fail) throw new Error('chunk failed to load');
+        return (
+            <pre data-testid="okf-raw-yaml" data-highlighted="true">
+                {code}
+            </pre>
+        );
+    },
 }));
 
 const RAW = '---\nid: guide:mau\ntype: Guide\naudience: analysts\n---\n';
@@ -144,5 +153,42 @@ describe('OkfFrontmatterCard', () => {
             expect(table).toHaveTextContent(text),
         );
         expect(screen.getByText(/Line one\s+Line two/)).toHaveStyle({ whiteSpace: 'pre-wrap' });
+    });
+
+    it('shows the stale pill when stale_after cannot be read', () => {
+        renderCard(buildOkf({ staleAfter: null, frontmatter: JSON.stringify({ stale_after: 'not a date' }) }));
+        expect(screen.getByTestId('okf-stale-pill')).toHaveTextContent('Stale');
+    });
+
+    it('marks a verification older than the last generation as stale', () => {
+        renderCard(
+            buildOkf({
+                generated: { by: 'agent', at: Date.UTC(2026, 6, 1) },
+                verified: [{ by: 'human:alice', at: Date.UTC(2026, 5, 25) }],
+            }),
+        );
+        expect(screen.queryByTestId('okf-verified-pill')).not.toBeInTheDocument();
+        expect(screen.getByTestId('okf-verified-stale-pill')).toHaveTextContent('Verified (stale)');
+    });
+
+    it('shows no verification pill when no event has both by and at', () => {
+        renderCard(buildOkf({ verified: [{ by: 'human:alice' }] }));
+        expect(screen.queryByTestId('okf-verified-pill')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('okf-verified-stale-pill')).not.toBeInTheDocument();
+    });
+
+    it('falls back to plain text when the YAML highlighter fails to load', async () => {
+        codeBlockState.fail = true;
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            renderCard(buildOkf());
+            fireEvent.click(screen.getByText('View raw YAML'));
+            const fallback = await screen.findByTestId('okf-raw-yaml');
+            expect(fallback).not.toHaveAttribute('data-highlighted');
+            expect(fallback).toHaveTextContent('audience: analysts');
+        } finally {
+            codeBlockState.fail = false;
+            vi.restoreAllMocks();
+        }
     });
 });

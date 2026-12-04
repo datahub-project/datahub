@@ -123,6 +123,9 @@ fragment documentOkfPropertiesFields on OkfProperties {
     description
     status
     staleAfter
+    generated {
+        at
+    }
     verified {
         by
         at

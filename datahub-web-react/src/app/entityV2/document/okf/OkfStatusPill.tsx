@@ -4,15 +4,14 @@ import { useTranslation } from 'react-i18next';
 
 import type { ColorOptions } from '@components/theme/config';
 
+import { OKF_DEFAULT_STATUS } from '@app/entityV2/document/okf/OkfFrontmatterCard.utils';
+
 // Any other value is not a current status in OKF, so it gets the neutral colour.
 const STATUS_COLORS = new Map<string, ColorOptions>([
     ['stable', 'green'],
     ['draft', 'yellow'],
     ['deprecated', 'red'],
 ]);
-
-// OKF's default when the frontmatter declares no status.
-const DEFAULT_STATUS = 'stable';
 
 type Props = {
     status?: string | null;
@@ -25,7 +24,7 @@ type Props = {
 export default function OkfStatusPill({ status }: Props) {
     const { t } = useTranslation('entity.types');
     const declared = status?.trim();
-    const label = declared || DEFAULT_STATUS;
+    const label = declared || OKF_DEFAULT_STATUS;
     return (
         <Tooltip title={declared ? t('document.okf.statusTooltip') : t('document.okf.statusDefaultTooltip')}>
             <span>

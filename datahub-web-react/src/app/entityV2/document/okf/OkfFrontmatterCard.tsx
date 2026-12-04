@@ -10,9 +10,9 @@ import { OkfEntriesTable } from '@app/entityV2/document/okf/OkfFrontmatterCard.c
 import {
     OKF_COLLAPSE_THRESHOLD,
     buildOkfSourceUrl,
-    getLatestOkfVerification,
+    getOkfStaleness,
     getOkfTableEntries,
-    isOkfStale,
+    getOkfVerification,
     parseOkfFrontmatter,
     shortenCommit,
 } from '@app/entityV2/document/okf/OkfFrontmatterCard.utils';
@@ -63,6 +63,7 @@ const FooterActions = styled.div`
 // Frontmatter descriptions often come from YAML block scalars, so keep their line breaks.
 const PreservedLines = styled(Text)`
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
 `;
 
 // Concept ids and bundle paths have no spaces; let them break rather than overflow the card.
@@ -105,10 +106,8 @@ function getBundleName(okfProperties: OkfProperties): string | undefined {
 
 export default function OkfFrontmatterCard({ okfProperties, hideDescription }: Props) {
     const { t } = useTranslation('entity.types');
-    const entries = useMemo(
-        () => getOkfTableEntries(parseOkfFrontmatter(okfProperties?.frontmatter)),
-        [okfProperties?.frontmatter],
-    );
+    const frontmatter = useMemo(() => parseOkfFrontmatter(okfProperties?.frontmatter), [okfProperties?.frontmatter]);
+    const entries = useMemo(() => getOkfTableEntries(frontmatter), [frontmatter]);
     // Only the user's choice is state: the default follows the data, which may arrive after the first render.
     const [userExpanded, setUserExpanded] = useState<boolean>();
     const expanded = userExpanded ?? entries.length <= OKF_COLLAPSE_THRESHOLD;
@@ -117,15 +116,16 @@ export default function OkfFrontmatterCard({ okfProperties, hideDescription }: P
     // An okfProperties aspect without `raw` means the document is not (or no longer) an OKF concept.
     if (!okfProperties?.raw) return null;
 
-    const { staleAfter, description, bundle, conceptId, revision } = okfProperties;
-    const staleSince = staleAfter && isOkfStale(staleAfter) ? staleAfter : undefined;
-    const verification = getLatestOkfVerification(okfProperties.verified);
-    let verifiedLabel: string | undefined;
-    if (verification) {
-        verifiedLabel = verification.at
-            ? t('document.okf.verifiedByOn', { actor: verification.by, date: toLocalDateString(verification.at) })
-            : t('document.okf.verifiedBy', { actor: verification.by });
+    const { description, bundle, conceptId, revision } = okfProperties;
+    const staleness = getOkfStaleness(okfProperties.staleAfter, frontmatter);
+    let staleTooltip: string | undefined;
+    if (staleness.state === 'stale') {
+        staleTooltip = t('document.okf.staleSince', { date: toLocalDateString(staleness.staleAfter) });
+    } else if (staleness.state === 'unreadable') {
+        staleTooltip = t('document.okf.staleUnreadable', { value: staleness.rawValue });
     }
+    const generatedAt = okfProperties.generated?.at;
+    const verification = getOkfVerification(okfProperties.verified, generatedAt);
     const sourceUrl = buildOkfSourceUrl(bundle, conceptId, revision);
     const bundleName = getBundleName(okfProperties);
     const commit = shortenCommit(revision?.commit) || revision?.ref;
@@ -145,10 +145,10 @@ export default function OkfFrontmatterCard({ okfProperties, hideDescription }: P
                     {t('document.okf.title')}
                 </Text>
                 {/* The OKF status is shown next to the native Status in the summary properties row instead. */}
-                {(staleSince !== undefined || verifiedLabel) && (
+                {(staleTooltip || verification) && (
                     <Pills>
-                        {staleSince !== undefined && (
-                            <Tooltip title={t('document.okf.staleSince', { date: toLocalDateString(staleSince) })}>
+                        {staleTooltip && (
+                            <Tooltip title={staleTooltip}>
                                 <Pill
                                     label={t('document.okf.stale')}
                                     size="sm"
@@ -159,15 +159,36 @@ export default function OkfFrontmatterCard({ okfProperties, hideDescription }: P
                                 />
                             </Tooltip>
                         )}
-                        {verifiedLabel && (
+                        {verification?.current && (
                             <Pill
-                                label={verifiedLabel}
+                                label={t('document.okf.verifiedByOn', {
+                                    actor: verification.stamp.by,
+                                    date: toLocalDateString(verification.stamp.at),
+                                })}
                                 size="sm"
                                 variant="outline"
                                 color="blue"
                                 leftIcon={SealCheck}
                                 dataTestId="okf-verified-pill"
                             />
+                        )}
+                        {verification && !verification.current && generatedAt && (
+                            <Tooltip
+                                title={t('document.okf.verifiedStaleTooltip', {
+                                    actor: verification.stamp.by,
+                                    verifiedDate: toLocalDateString(verification.stamp.at),
+                                    generatedDate: toLocalDateString(generatedAt),
+                                })}
+                            >
+                                <Pill
+                                    label={t('document.okf.verifiedStale')}
+                                    size="sm"
+                                    variant="outline"
+                                    color="yellow"
+                                    leftIcon={SealCheck}
+                                    dataTestId="okf-verified-stale-pill"
+                                />
+                            </Tooltip>
                         )}
                     </Pills>
                 )}
