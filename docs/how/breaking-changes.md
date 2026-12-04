@@ -19,9 +19,13 @@ the one you are on and the one you are moving to, not just the target.
 
 **Affected:** ODCS ingestion of contracts whose `status` is `deprecated` or `retired`. Contracts that are `active`, `draft` or `proposed` are unchanged.
 
-**Now:** a `deprecated` contract shows as active, because it stays in force until it is retired, and its logical `odcs` dataset is marked deprecated. A `retired` contract no longer gets a data contract, and the one an earlier run created is removed. Its logical dataset is marked deprecated too.
+**Now:**
 
-**Action:** none. To keep a contract showing as in force without the deprecation, set its `status` back to `active`.
+- A `deprecated` contract shows as active, because it stays in force until it is retired.
+- A `retired` contract no longer gets a data contract. With a DataHub connection, the one an earlier run created is removed. A contract on a physical table that may be hand-written is reported instead of removed.
+- Both mark the contract's logical `odcs` dataset deprecated, when it has one. A one-server contract bound to its physical table has none, so its status is only reported.
+
+**Action:** none. When a contract is `active` again, ODCS clears the deprecation it set, with a DataHub connection; a deprecation set by hand in DataHub is left alone.
 
 ### PATCH writes are checked against `@UrnValidation` ([#21465](https://github.com/datahub-project/datahub/pull/21465))
 
