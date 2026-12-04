@@ -39,6 +39,7 @@ from datahub.ingestion.source.common.object_store_files import (
 )
 from datahub.ingestion.source.gcs.gcs_utils import is_gcs_uri
 from datahub.ingestion.source.odcs.odcs_config import (
+    LOWERCASE_BY_DEFAULT_PLATFORMS,
     ODCS_PLATFORM,
     DataContractUrnMode,
     ODCSSourceConfig,
@@ -64,6 +65,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_to_physical_bindings,
     odcs_to_schema_assertion_mcps,
     odcs_to_sla_freshness_assertion_mcps,
+    physical_column_paths,
     redact_url_credentials,
     substitute_object_placeholder,
     unconvertible_latency_slas,
@@ -132,9 +134,15 @@ from datahub.metadata.schema_classes import (
     SchemaMetadataClass,
     StatusClass,
 )
-from datahub.metadata.urns import DataProductUrn, DomainUrn
+from datahub.metadata.urns import (
+    DataPlatformUrn,
+    DataProductUrn,
+    DatasetUrn,
+    DomainUrn,
+)
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.urns.error import InvalidUrnError
+from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
@@ -308,6 +316,26 @@ MAX_URN_BYTES = 512
 MAX_RAW_CONTRACT_BYTES = 1_000_000
 
 
+class _PhysicalColumns:
+    """Finds a physical table's column for an ODCS physical column path."""
+
+    def __init__(self, field_paths: List[str]) -> None:
+        self._exact: Dict[str, List[str]] = {}
+        self._folded: Dict[str, List[str]] = {}
+        for field_path in field_paths:
+            simple = get_simple_field_path_from_v2_field_path(field_path)
+            self._exact.setdefault(simple, []).append(field_path)
+            self._folded.setdefault(simple.casefold(), []).append(field_path)
+
+    def match(self, path: str) -> Optional[str]:
+        """The one column with this path, else the one matching it ignoring
+        case. Several fields with one path (such as key and value fields), or
+        columns that differ only by case, are ambiguous, so none is used."""
+        exact = self._exact.get(path, [])
+        candidates = exact or self._folded.get(path.casefold(), [])
+        return candidates[0] if len(candidates) == 1 else None
+
+
 class _ContractAssertions(BaseModel):
     """The assertion urns a schema entry's data contract references."""
 
@@ -348,6 +376,7 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     schema_assertions_emitted: int = 0
     data_contracts_emitted: int = 0
     data_contracts_skipped_no_assertions: int = 0
+    physical_first_bindings: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
     data_products_resolved_by_name: int = 0
@@ -445,6 +474,10 @@ class ODCSSource(StatefulIngestionSourceBase):
         # logicalParent is single-valued, so a second contract binding the same
         # physical dataset silently overwrites the first (last-writer-wins).
         self._seen_physical_urns: Dict[str, str] = {}
+        # Physical URNs a logicalParent link was written to this run.
+        self._linked_physical_urns: Set[str] = set()
+        # Physical URN -> its columns as DataHub holds them, read once per run.
+        self._table_columns_cache: Dict[str, Optional[_PhysicalColumns]] = {}
         # Id-keyed contract urn -> the file and schema entry that emitted it this
         # run, to warn when two entries collapse onto one contract.
         self._seen_contract_urns: Dict[str, str] = {}
@@ -1196,9 +1229,6 @@ class ODCSSource(StatefulIngestionSourceBase):
             if not self.config.dataset_pattern.allowed(logical_name):
                 self.report.report_dropped(logical_name)
                 continue
-            yield from self._emit_logical_dataset(
-                contract, binding, source_uri, source_file
-            )
             # Checked once, before the assertions, so a table the run reports
             # as missing is not written into their SQL. True without a check
             # when verify_physical_urns_exist is off.
@@ -1206,25 +1236,73 @@ class ODCSSource(StatefulIngestionSourceBase):
                 not self.config.verify_physical_urns_exist
                 or self._physical_urn_exists(binding.physical_urn)
             )
+            bound_urn = (
+                binding.physical_urn
+                if self.config.bind_to_physical_dataset and physical_usable
+                else None
+            )
+            target_urn = bound_urn or binding.logical_urn
+            # A one-server contract describes exactly that table, so a logical
+            # copy of it would be a dataset nobody browses. A failed lookup keeps
+            # the assertions on the table, so their urns don't flip, but is not
+            # proof the table exists, so the logical dataset stays too.
+            emit_logical = (
+                bound_urn is None
+                or len(contract.servers or []) != 1
+                or bound_urn in self._urn_verify_failed
+            )
+            column_paths = (
+                self._physical_column_paths(binding, bound_urn, source_uri)
+                if bound_urn is not None
+                else None
+            )
+            if emit_logical:
+                yield from self._emit_logical_dataset(
+                    contract, binding, source_uri, source_file
+                )
+            if bound_urn is not None:
+                self.report.physical_first_bindings += 1
+                self._report_rules_without_id(contract, binding, source_uri)
             assertions = _ContractAssertions()
             if self.config.emit_assertions:
                 assertions.quality_urns = yield from self._emit_assertions(
-                    contract, binding, source_uri, physical_usable
+                    contract,
+                    binding,
+                    target_urn,
+                    source_uri,
+                    physical_usable,
+                    column_paths,
                 )
                 assertions.freshness_urns = yield from self._emit_freshness_assertions(
-                    contract, binding
+                    contract, binding, target_urn
                 )
             if self.config.emit_schema_assertion:
                 assertions.schema_urn = yield from self._emit_schema_assertion(
-                    contract, binding
+                    contract, binding, target_urn, column_paths
                 )
             physical_urn = yield from self._emit_logical_parent(
-                contract, binding, source_uri, physical_usable
+                contract, binding, source_uri, physical_usable, emit_link=emit_logical
             )
             yield from self._emit_contracts(
-                contract, binding, physical_urn, raw_text, source_uri, assertions
+                contract,
+                binding,
+                physical_urn,
+                bound_urn is not None,
+                raw_text,
+                source_uri,
+                assertions,
             )
             self._record_data_product_asset(contract, binding, source_uri)
+            if not emit_logical:
+                if self.config.emit_domain_association and contract.domain:
+                    self.report.info(
+                        title="ODCS domain not set for a physically bound contract",
+                        message="Domains are only set on logical datasets, and a "
+                        "one-server contract bound to its physical table has none.",
+                        context=f"file={source_uri} contract={contract.id}",
+                        log=False,
+                    )
+                continue
             # Best-effort, opt-in feature: a failure here must not drop the rest
             # of the file, whose skipped datasets stale-removal would then delete.
             try:
@@ -1240,6 +1318,25 @@ class ODCSSource(StatefulIngestionSourceBase):
                     f"dataset={binding.logical_urn}",
                     exc=e,
                 )
+
+    def _report_rules_without_id(
+        self, contract: ODCSContract, binding: PhysicalBinding, source_uri: str
+    ) -> None:
+        unnamed = [
+            rule.name or f"{scope}:{column or binding.schema_entry.name}"
+            for rule, column, scope in iter_schema_rules(binding.schema_entry)
+            if not rule.id
+        ]
+        if unnamed:
+            self.report.warning(
+                title="ODCS quality rules without an id on a physically bound contract",
+                message="Results posted to these assertions keep one history only "
+                "while the rule's name, kind and column stay the same, and an "
+                "unnamed rule also its position. Give each rule an `id` so "
+                "editing the rule keeps its history.",
+                context=f"file={source_uri} contract={contract.id} "
+                f"schema={binding.schema_entry.name} rules={', '.join(unnamed)}",
+            )
 
     def _emit_logical_dataset(
         self,
@@ -1529,13 +1626,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         self,
         contract: ODCSContract,
         binding: PhysicalBinding,
+        target_urn: str,
         source_uri: str,
         physical_usable: bool,
+        column_paths: Optional[Dict[str, str]],
     ) -> Generator[MetadataWorkUnit, None, List[str]]:
-        # Assertions target the LOGICAL dataset and are emitted whether or not a
-        # physical binding resolved. Propagation onto bound physical datasets is
-        # handled by a separate DataHub mechanism via the PhysicalInstanceOf link.
-        # The URNs are returned so a native contract can reference them.
+        # Emitted whether or not a physical binding resolved. The URNs are
+        # returned so a native contract can reference them.
         schema_entry = binding.schema_entry
         bound_table = binding.table_name if physical_usable else None
         if bound_table is None:
@@ -1552,8 +1649,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         assertion_urns, assertion_mcps, trace = odcs_to_assertion_mcps(
             contract=contract,
             schema_entry=schema_entry,
-            logical_urn=binding.logical_urn,
+            entity_urn=target_urn,
             bound_table=bound_table,
+            column_paths=column_paths,
         )
         self.report.rules_routed_to_custom.extend(trace.routed_to_custom)
         if trace.deprecated_rule_key:
@@ -1567,6 +1665,15 @@ class ODCSSource(StatefulIngestionSourceBase):
                     f"file={source_uri} schema={schema_entry.name} "
                     f"rules={', '.join(trace.deprecated_rule_key)}"
                 ),
+            )
+        if trace.skipped_no_column:
+            self.report.info(
+                title="ODCS quality rules on measures not bound to the physical table",
+                message="A measure is an aggregate, not a column of the table, so "
+                "its rules have no column to check there.",
+                context=f"file={source_uri} schema={schema_entry.name} "
+                f"rules={', '.join(trace.skipped_no_column)}",
+                log=False,
             )
         for skipped in trace.skipped_no_body:
             self.report.rules_skipped_no_threshold.append(skipped)
@@ -1587,10 +1694,10 @@ class ODCSSource(StatefulIngestionSourceBase):
         return assertion_urns
 
     def _emit_freshness_assertions(
-        self, contract: ODCSContract, binding: PhysicalBinding
+        self, contract: ODCSContract, binding: PhysicalBinding, target_urn: str
     ) -> Generator[MetadataWorkUnit, None, List[str]]:
         result = odcs_to_sla_freshness_assertion_mcps(
-            contract, binding.schema_entry, binding.logical_urn
+            contract, binding.schema_entry, target_urn
         )
         self.report.assertions_emitted += len(result.assertion_urns)
         for mcp in result.mcps:
@@ -1601,12 +1708,15 @@ class ODCSSource(StatefulIngestionSourceBase):
         self,
         contract: ODCSContract,
         binding: PhysicalBinding,
+        target_urn: str,
+        column_paths: Optional[Dict[str, str]],
     ) -> Generator[MetadataWorkUnit, None, Optional[str]]:
         schema_assertion_urn, schema_assertion_mcps = odcs_to_schema_assertion_mcps(
             contract=contract,
             schema_entry=binding.schema_entry,
-            logical_urn=binding.logical_urn,
+            entity_urn=target_urn,
             compatibility=self.config.schema_assertion_compatibility,
+            column_paths=column_paths,
         )
         if schema_assertion_urn is not None:
             self.report.schema_assertions_emitted += 1
@@ -1620,9 +1730,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         binding: PhysicalBinding,
         source_uri: str,
         physical_usable: bool,
+        emit_link: bool = True,
     ) -> Generator[MetadataWorkUnit, None, Optional[str]]:
         # Returns the bound physical URN (or None) so the caller can attach an
-        # optional native contract to the physical dataset.
+        # optional native contract to the physical dataset. Without `emit_link`
+        # (no logical dataset to point at), a link an earlier run wrote to this
+        # entry's logical dataset is cleared instead.
         schema_entry = binding.schema_entry
         if binding.physical_urn is None:
             # No binding costs only the logicalParent link — never the
@@ -1694,6 +1807,18 @@ class ODCSSource(StatefulIngestionSourceBase):
             )
         self._seen_physical_urns[physical_urn] = f"{contract.id}/{schema_entry.name}"
 
+        if not emit_link:
+            # Another contract may link this table in the same run, and its link wins.
+            if (
+                self.config.emit_logical_parent
+                and physical_urn not in self._linked_physical_urns
+                and self._existing_logical_parent(physical_urn) == binding.logical_urn
+            ):
+                yield MetadataChangeProposalWrapper(
+                    entityUrn=physical_urn, aspect=LogicalParentClass(parent=None)
+                ).as_workunit(is_primary_source=False)
+            return physical_urn
+
         if self.config.emit_logical_parent:
             # `logicalParent` is single-valued and physical URNs are kept out of
             # the stateful checkpoint, so an in-run collision (last-writer-wins)
@@ -1727,9 +1852,77 @@ class ODCSSource(StatefulIngestionSourceBase):
             yield odcs_to_logical_parent_mcp(
                 physical_urn, binding.logical_urn
             ).as_workunit(is_primary_source=False)
+            self._linked_physical_urns.add(physical_urn)
             self.report.logical_parents_emitted += 1
 
         return physical_urn
+
+    def _physical_column_paths(
+        self, binding: PhysicalBinding, physical_urn: str, source_uri: str
+    ) -> Dict[str, str]:
+        """Logical field path -> the table's own column for it. With a DataHub
+        connection, the table's columns are read and matched by physical name,
+        exactly or else ignoring case when only one column fits, so connector
+        settings such as Snowflake's `preserve_column_case` don't matter.
+        Otherwise, and for columns not found, the platform's casing rule."""
+        paths = physical_column_paths(
+            binding.schema_entry, self._lowercases_columns(physical_urn)
+        )
+        columns = self._table_columns(physical_urn, source_uri)
+        if columns is None:
+            return paths
+        unmatched = []
+        for logical, physical in physical_column_paths(
+            binding.schema_entry, lowercase=False
+        ).items():
+            field_path = columns.match(physical)
+            if field_path is None:
+                unmatched.append(physical)
+            else:
+                paths[logical] = get_simple_field_path_from_v2_field_path(field_path)
+        if unmatched:
+            self.report.info(
+                title="ODCS columns not matched on the physical table",
+                message="Their assertions use the platform's usual column casing, "
+                "since the table has no single column of that name.",
+                context=f"file={source_uri} urn={physical_urn} "
+                f"columns={', '.join(unmatched)}",
+                log=False,
+            )
+        return paths
+
+    def _table_columns(
+        self, physical_urn: str, source_uri: str
+    ) -> Optional["_PhysicalColumns"]:
+        if physical_urn in self._table_columns_cache:
+            return self._table_columns_cache[physical_urn]
+        columns: Optional[_PhysicalColumns] = None
+        graph = self.ctx.graph
+        if graph is not None:
+            try:
+                schema = graph.get_aspect(physical_urn, SchemaMetadataClass)
+                if schema is not None:
+                    columns = _PhysicalColumns([f.fieldPath for f in schema.fields])
+            except Exception as e:
+                self.report.warning(
+                    title="Could not read the physical table's columns",
+                    message="Its column assertions use the platform's usual column "
+                    "casing this run.",
+                    context=f"file={source_uri} urn={physical_urn}",
+                    exc=e,
+                )
+        self._table_columns_cache[physical_urn] = columns
+        return columns
+
+    def _lowercases_columns(self, physical_urn: str) -> bool:
+        """Whether the physical table's own connector lowercases its columns."""
+        return (
+            self.config.lowercase_physical_urns
+            and DataPlatformUrn.from_string(
+                DatasetUrn.from_string(physical_urn).platform
+            ).platform_name
+            in LOWERCASE_BY_DEFAULT_PLATFORMS
+        )
 
     @property
     def _physical_contract_enabled(self) -> bool:
@@ -1743,6 +1936,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract: ODCSContract,
         binding: PhysicalBinding,
         physical_urn: Optional[str],
+        on_physical: bool,
         raw_text: str,
         source_uri: str,
         assertions: _ContractAssertions,
@@ -1751,7 +1945,13 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
         if self.config.data_contract_urn is DataContractUrnMode.ID:
             yield from self._emit_id_keyed_contract(
-                contract, binding, physical_urn, raw_text, source_uri, assertions
+                contract,
+                binding,
+                physical_urn,
+                on_physical,
+                raw_text,
+                source_uri,
+                assertions,
             )
             return
         # The logical contract is ODCS's own (primary). The physical one shares
@@ -1770,6 +1970,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract: ODCSContract,
         binding: PhysicalBinding,
         physical_urn: Optional[str],
+        on_physical: bool,
         raw_text: str,
         source_uri: str,
         assertions: _ContractAssertions,
@@ -1824,7 +2025,9 @@ class ODCSSource(StatefulIngestionSourceBase):
             )
             raw_contract = None
         entity_urn = binding.logical_urn
-        if physical_urn is not None and self._physical_contract_enabled:
+        if physical_urn is not None and (
+            on_physical or self._physical_contract_enabled
+        ):
             entity_urn = physical_urn
         yield from self._emit_data_contract(
             contract,

@@ -148,7 +148,7 @@ def _route_single(
     return odcs_to_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
     )
 
 
@@ -1178,7 +1178,7 @@ def test_assertion_urn_differs_across_contracts_with_same_rule_id() -> None:
         contract_urns, _, _ = odcs_to_assertion_mcps(
             contract=contract,
             schema_entry=_first_schema(contract),
-            logical_urn=f"urn:li:dataset:(urn:li:dataPlatform:odcs,{cid}.t,PROD)",
+            entity_urn=f"urn:li:dataset:(urn:li:dataPlatform:odcs,{cid}.t,PROD)",
         )
         urns.extend(contract_urns)
     assert len(set(urns)) == 2
@@ -1246,7 +1246,7 @@ def test_schema_assertion_pins_contract_schema_on_logical_dataset() -> None:
     urn, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.SUPERSET,
     )
     assert urn is not None
@@ -1266,7 +1266,7 @@ def test_schema_assertion_skipped_without_properties() -> None:
     urn, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.EXACT_MATCH,
     )
     assert urn is None
@@ -1506,7 +1506,7 @@ def test_schema_assertion_excludes_measures() -> None:
     _, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.SUPERSET,
     )
     sa = _single_info(mcps).schemaAssertion
@@ -1744,7 +1744,7 @@ def test_measures_stay_in_logical_schema_and_nested_ones_leave_the_assertion() -
     _, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=schema_entry,
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.SUPERSET,
     )
     sa = _single_info(mcps).schemaAssertion
@@ -2107,7 +2107,7 @@ def _object_rule_infos(bound_table: Optional[str]) -> List[AssertionInfoClass]:
     _, mcps, _ = odcs_to_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         bound_table=bound_table,
     )
     return [m.aspect for m in mcps if isinstance(m.aspect, AssertionInfoClass)]
@@ -2589,7 +2589,7 @@ def _freshness(contract: ODCSContract, schema_name: str = "orders") -> Any:
     return odcs_to_sla_freshness_assertion_mcps(
         contract=contract,
         schema_entry=_schema_named(contract, schema_name),
-        logical_urn=ORDERS_URN,
+        entity_urn=ORDERS_URN,
     )
 
 
