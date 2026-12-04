@@ -470,7 +470,8 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
         if workunit_id := record_envelope.metadata.get("workunit_id"):
             e.info["workunit_id"] = workunit_id
 
-        if as_warning or self.treat_errors_as_warnings:
+        as_warning = as_warning or self.treat_errors_as_warnings
+        if as_warning:
             self.report.report_warning({"warning": e.message, "info": e.info})
         else:
             self.report.report_failure({"error": e.message, "info": e.info})

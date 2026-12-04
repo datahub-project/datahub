@@ -12,6 +12,7 @@ import requests_mock as requests_mock_module
 import time_machine
 
 import datahub.metadata.schema_classes as models
+from datahub.configuration.common import OperationalError
 from datahub.emitter import rest_emitter
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import DatahubRestEmitter, EmitMode
@@ -774,6 +775,22 @@ class TestRestSinkRejectedProposals:
 
         assert report.total_records_written == 0
         callback.on_failure.assert_called_once()
+
+    def test_errors_treated_as_warnings_are_logged_as_warnings(self, caplog):
+        sink = DatahubRestSink.__new__(DatahubRestSink)
+        sink.report = DataHubRestSinkReport()
+        sink.treat_errors_as_warnings = True
+        envelope: RecordEnvelope = RecordEnvelope(
+            self._mce(self.GOOD_URN), metadata={"workunit_id": "wu-1"}
+        )
+
+        with caplog.at_level(logging.WARNING):
+            sink._report_failed_record(
+                envelope, LoggingCallback(), OperationalError("bad"), as_warning=False
+            )
+
+        assert len(sink.report.warnings) == 1
+        assert [r.levelno for r in caplog.records] == [logging.WARNING]
 
     def test_record_matching(self):
         from datahub.emitter.response_helper import RejectedProposal
