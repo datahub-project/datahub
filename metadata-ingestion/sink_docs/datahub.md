@@ -96,7 +96,7 @@ This feature is supported only in specific configurations of DataHub Cloud and o
 
 #### Writes rejected by the server
 
-DataHub can save a batch of writes without the ones it cannot accept, for example a dataset whose environment is not a known value. It then lists the rejected writes in its response. The sink reports each rejected write against its workunit in the ingestion report, and does not count it as written.
+DataHub can save a batch of writes without the ones it cannot accept, for example a dataset whose environment is not a known value. It then lists the rejected writes in its response. The sink reports each rejected write against its workunit in the ingestion report, and does not count it as written. If the response reports a rejected write that the sink cannot match to one of the batch's records, none of that batch's records are counted as written, and the report has one entry for the batch.
 
 For now, a rejected write is reported as a warning, so it does not fail the run. Set the environment variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true` to report it as a failure instead. A later release will make failure the default.
 

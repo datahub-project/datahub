@@ -2,6 +2,7 @@ import contextlib
 import json
 import threading
 from datetime import datetime, timezone
+from typing import Callable, List, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -492,12 +493,17 @@ class TestRestSinkRejectedProposals:
     GOOD_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.good,PROD)"
     BAD_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.bad,NOT_A_FABRIC)"
 
-    def _run_batch(
+    def _send(
         self,
         requests_mock: requests_mock_module.Mocker,
         monkeypatch: pytest.MonkeyPatch,
-        fail_on_rejected: bool,
-    ) -> DataHubRestSinkReport:
+        urns: List[str],
+        response: Callable[[List[str]], str],
+        fail_on_rejected: bool = False,
+        max_per_batch: int = 2,
+    ) -> Tuple[DataHubRestSinkReport, MagicMock]:
+        """Sends one status record per urn; GMS answers each request with
+        response(urns of that request)."""
         from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
 
         if fail_on_rejected:
@@ -517,9 +523,8 @@ class TestRestSinkRejectedProposals:
         )
         requests_mock.post(
             f"{MOCK_GMS_ENDPOINT}/aspects?action=ingestProposalBatch",
-            json={
-                "value": f"success; skipped 1 invalid proposal(s): {self.BAD_URN} "
-                "status: Invalid urn: NOT_A_FABRIC is not an enum symbol"
+            json=lambda request, context: {
+                "value": response([p["entityUrn"] for p in request.json()["proposals"]])
             },
         )
 
@@ -527,13 +532,13 @@ class TestRestSinkRejectedProposals:
             {
                 "server": MOCK_GMS_ENDPOINT,
                 "mode": "ASYNC_BATCH",
-                "max_per_batch": 2,
+                "max_per_batch": max_per_batch,
                 "max_threads": 1,
             },
             PipelineContext(run_id="rejected-proposals-test"),
         )
         callback = MagicMock()
-        for urn in (self.GOOD_URN, self.BAD_URN):
+        for urn in urns:
             sink.write_record_async(
                 RecordEnvelope(
                     MetadataChangeProposalWrapper(
@@ -544,14 +549,41 @@ class TestRestSinkRejectedProposals:
                 callback,
             )
         sink.close()
+        return sink.report, callback
+
+    @staticmethod
+    def _skipped(rejected_urns: List[str]) -> str:
+        if not rejected_urns:
+            return "success"
+        return (
+            f"success; skipped {len(rejected_urns)} invalid proposal(s): "
+            + "; ".join(
+                f"{urn} status: Invalid urn: NOT_A_FABRIC is not an enum symbol"
+                for urn in rejected_urns
+            )
+        )
+
+    def _run_batch(
+        self,
+        requests_mock: requests_mock_module.Mocker,
+        monkeypatch: pytest.MonkeyPatch,
+        fail_on_rejected: bool,
+    ) -> DataHubRestSinkReport:
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: self._skipped([self.BAD_URN]),
+            fail_on_rejected=fail_on_rejected,
+        )
 
         # One request: both records went out in the same batch.
         assert requests_mock.call_count == 2
-        assert sink.report.total_records_written == 1
+        assert report.total_records_written == 1
         callback.on_success.assert_called_once()
         callback.on_failure.assert_called_once()
         assert callback.on_failure.call_args[0][0].record.entityUrn == self.BAD_URN
-        return sink.report
+        return report
 
     @staticmethod
     def _only_entry(entries: list) -> dict:
@@ -574,6 +606,64 @@ class TestRestSinkRejectedProposals:
         info = self._only_entry(report.failures)["info"]
         assert info["urn"] == self.BAD_URN
         assert info["workunit_id"] == f"wu-{self.BAD_URN}"
+
+    def test_every_named_rejection_is_matched_to_its_record(
+        self, requests_mock, monkeypatch
+    ):
+        good = [
+            f"urn:li:dataset:(urn:li:dataPlatform:hive,db.good{i},PROD)"
+            for i in range(60)
+        ]
+        bad = [
+            f"urn:li:dataset:(urn:li:dataPlatform:hive,db.bad{i},NOT_A_FABRIC)"
+            for i in range(40)
+        ]
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            good + bad,
+            lambda sent: self._skipped([u for u in sent if "NOT_A_FABRIC" in u]),
+            max_per_batch=100,
+        )
+
+        assert report.total_records_written == 60
+        assert callback.on_success.call_count == 60
+        assert callback.on_failure.call_count == 40
+        assert {
+            c.args[0].record.entityUrn for c in callback.on_failure.call_args_list
+        } == set(bad)
+
+    def test_unmatched_rejection_leaves_the_batch_unconfirmed(
+        self, requests_mock, monkeypatch
+    ):
+        # The server writes the urn differently from the client, so the sink can't
+        # tell which record it rejected.
+        written_differently = self.BAD_URN.replace("db.bad", "DB.BAD")
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: self._skipped([written_differently]),
+        )
+
+        assert report.total_records_written == 0
+        callback.on_success.assert_not_called()
+        assert callback.on_failure.call_count == 2
+        warning = self._only_entry(report.warnings)
+        assert written_differently in str(warning["info"]["rejected"])
+
+    def test_all_accepted_batch_is_written(self, requests_mock, monkeypatch):
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: "success",
+        )
+
+        assert report.total_records_written == 2
+        assert callback.on_success.call_count == 2
+        callback.on_failure.assert_not_called()
+        assert len(report.warnings) == 0
 
 
 def test_emit_wrapper_sends_mce_as_one_mcp_batch():

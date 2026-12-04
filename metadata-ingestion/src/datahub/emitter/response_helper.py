@@ -253,7 +253,8 @@ _RESTLI_SKIPPED_MORE = re.compile(r"; and \d+ more$")
 class RejectedProposal:
     """A proposal GMS left out of a write that it otherwise accepted."""
 
-    # None when the server did not name the proposal (it names at most ten).
+    # None when the response does not name the proposal, or names one that was not
+    # sent (older servers name at most ten).
     urn: Optional[str]
     aspect_name: Optional[str]
     reason: str
@@ -273,7 +274,8 @@ def parse_rejected_proposals(
     GMS answers "success" when it wrote every proposal; servers that predate
     rejected-proposal reporting always do. When it wrote the batch without some
     proposals it answers "success; skipped N invalid proposal(s): <urn> <aspect>:
-    <reason>; ...", naming at most ten and ending with "; and K more". Reasons are
+    <reason>; ...", naming every one; older servers name at most ten and end with
+    "; and K more". Reasons are
     free text that may contain "; ", so each named proposal is located by the urn
     and aspect of the proposals that were sent rather than by splitting.
     """

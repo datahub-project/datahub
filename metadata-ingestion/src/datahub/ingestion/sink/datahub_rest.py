@@ -395,9 +395,22 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 if not e
                 else []
             )
-            if not e and not rejected:
+            # A rejection the server did not name, or that matched no record, could be
+            # any record's, so no record of the batch is confirmed as written.
+            unmatched = not e and any(r.urn is None for r in future.result() or [])
+            if not e and not rejected and not unmatched:
                 self.report.report_record_written(record_envelope)
                 write_callback.on_success(record_envelope, {})
+            elif not e and not rejected:
+                # _emit_batch_wrapper reported the batch once; don't add an entry per record.
+                write_callback.on_failure(
+                    record_envelope,
+                    OperationalError(
+                        "Not confirmed as written: GMS rejected proposal(s) of this "
+                        "batch that it did not name"
+                    ),
+                    {},
+                )
             elif not e:
                 self._report_failed_record(
                     record_envelope,
@@ -487,13 +500,19 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
             trace_data = self.emitter.emit_mcps(events, emit_mode=self._gms_emit_mode)
         except RejectedProposalsError as e:
             trace_data, rejected = e.trace_data, e.rejected
-        # Proposals the server did not name can't be tied to a record; report them once.
-        for unnamed in (r for r in rejected if r.urn is None):
-            info = {"message": str(unnamed)}
+        # Rejections that can't be tied to a record leave the whole batch unconfirmed;
+        # report that once for the batch.
+        unmatched = [str(r) for r in rejected if r.urn is None]
+        if unmatched:
+            message = (
+                "GMS rejected proposal(s) it did not name or that match no record; "
+                f"none of this batch's {len(records)} record(s) are counted as written"
+            )
+            info = {"message": message, "rejected": unmatched}
             if self._fail_on_rejected_proposals:
-                self.report.report_failure({"error": str(unnamed), "info": info})
+                self.report.report_failure({"error": message, "info": info})
             else:
-                self.report.report_warning({"warning": str(unnamed), "info": info})
+                self.report.report_warning({"warning": message, "info": info})
         num_chunks = len(trace_data)
         self.report.async_batches_prepared += 1
         if num_chunks > 1:
