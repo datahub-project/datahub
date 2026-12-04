@@ -628,6 +628,12 @@ def test_dev_env_drops_inherited_job_dir_without_recorded_job(monkeypatch):
     assert "DATAHUB_ENV_JOB_DIR" not in datahub_dev._dev_env()
 
 
+def test_dev_env_rejects_missing_extension_dir(monkeypatch):
+    monkeypatch.setenv("DATAHUB_ENV_EXTENSION_DIR", "no-such-extension")
+    with pytest.raises(RuntimeError, match="DATAHUB_ENV_EXTENSION_DIR"):
+        datahub_dev._dev_env()
+
+
 def test_env_list_shows_layers_for_docker_instance_only(capsys):
     _register_docker_instance({"job": "smoke-test"})
     assert datahub_dev.cmd_env_list(argparse.Namespace()) == 0
