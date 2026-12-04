@@ -2365,7 +2365,7 @@ def odcs_data_contract_id_urn(
 
 def contract_urn_part(value: str) -> str:
     """An id or schema name as it appears in an id-keyed contract urn."""
-    return value.strip().replace("/", "%2F")
+    return value.strip().replace("%", "%25").replace("/", "%2F")
 
 
 def urn_encoded_length(urn: str) -> int:
@@ -2374,7 +2374,9 @@ def urn_encoded_length(urn: str) -> int:
     return len(urllib.parse.quote_plus(urn, safe="*"))
 
 
-_URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+@")
+# The password runs to the last `@` before whitespace, since unencoded `/` or
+# `@` in it would otherwise end the match early and leave part of it.
+_URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^\s/@:]+:\S*@")
 
 
 def redact_url_credentials(text: str) -> str:

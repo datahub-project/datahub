@@ -56,7 +56,8 @@ how to disable replication.
   `urn:li:dataContract:<id>/<schema name>`, with `data_contract_urn_prefix: <org>/<repo>` in
   front if ids are only unique within a repository. Characters DataHub reserves in URNs are
   percent-encoded, and so is a `/` inside the id or schema name. Each entry with at least one
-  assertion (and a urn within DataHub's 512-byte limit once URL-encoded) then has a single contract that ODCS owns and stale removal manages, holding the
+  assertion, and a URN within DataHub's 512-byte limit once URL-encoded, then has a single
+  contract that ODCS owns and stale removal manages, holding the
   full ODCS YAML in `rawContract`, with any `user:password@` in URLs redacted. It goes on the
   physical table when
   `emit_physical_data_contract` is on and the entry is bound, otherwise on the logical
