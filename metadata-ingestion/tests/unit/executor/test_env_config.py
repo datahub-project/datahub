@@ -4,16 +4,17 @@ from typing import Dict, Optional
 import pytest
 
 from datahub.executor.common.env_config import (
-    ReportedSetting,
+    RecordedSetting,
     env_to_bool,
     env_to_float,
     env_to_int,
-    reported_bool,
-    reported_float,
-    reported_int,
+    recorded_bool,
+    recorded_float,
+    recorded_int,
 )
 
 VAR = "DATAHUB_TEST_ENV_CONFIG_VAR"
+LOGGER = "datahub.executor.common.env_config"
 
 
 @pytest.fixture(autouse=True)
@@ -23,84 +24,130 @@ def _unset(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_env_to_bool_falls_back_when_unset() -> None:
     assert env_to_bool(VAR) is True
-    assert env_to_bool(VAR, "False") is False
+    assert env_to_bool(VAR, False) is False
 
 
 @pytest.mark.parametrize(
-    "raw, expected", [("TRUE", True), ("true", True), ("1", False), ("", False)]
+    "raw, expected",
+    [
+        ("true", True),
+        (" TRUE ", True),
+        ("1", True),
+        ("false", False),
+        ("False", False),
+        ("0", False),
+        ("", False),
+    ],
 )
-def test_env_to_bool_only_true_is_true(
-    monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool
+def test_env_to_bool_reads_true_and_false(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    raw: str,
+    expected: bool,
 ) -> None:
     monkeypatch.setenv(VAR, raw)
-    assert env_to_bool(VAR, "False") is expected
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert env_to_bool(VAR, not expected) is expected
+    assert not caplog.records
 
 
-def test_env_to_int_parses_digits(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(VAR, "25")
-    assert env_to_int(VAR, 4) == 25
+@pytest.mark.parametrize("raw", ["yes", "no", "on", "off", "ture"])
+@pytest.mark.parametrize("default", [True, False])
+def test_env_to_bool_warns_and_falls_back_on_other_values(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    raw: str,
+    default: bool,
+) -> None:
+    monkeypatch.setenv(VAR, raw)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert env_to_bool(VAR, default) is default
+    assert VAR in caplog.text
 
 
-@pytest.mark.parametrize("raw", [None, "-1", "abc", " 5", ""])
-def test_env_to_int_falls_back_on_unset_or_non_digits(
-    monkeypatch: pytest.MonkeyPatch, raw: Optional[str]
+@pytest.mark.parametrize("raw, expected", [("25", 25), (" 5 ", 5), ("0", 0)])
+def test_env_to_int_parses_digits(
+    monkeypatch: pytest.MonkeyPatch, raw: str, expected: int
+) -> None:
+    monkeypatch.setenv(VAR, raw)
+    assert env_to_int(VAR, 4) == expected
+
+
+@pytest.mark.parametrize("raw", [None, "", "  "])
+def test_env_to_int_falls_back_quietly_when_unset_or_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    raw: Optional[str],
 ) -> None:
     if raw is not None:
         monkeypatch.setenv(VAR, raw)
-    assert env_to_int(VAR, 4) == 4
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert env_to_int(VAR, 4) == 4
+    assert not caplog.records
 
 
-def test_env_to_float_parses_valid_value(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(VAR, "0.3")
-    assert env_to_float(VAR, 0.0) == 0.3
-
-
-def test_env_to_float_warns_and_falls_back_on_unparseable_value(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("raw", ["-1", "+5", "5_000", "abc", "5.0", "1e3", "²", "٥"])
+def test_env_to_int_warns_and_falls_back_on_other_values(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str
 ) -> None:
-    monkeypatch.setenv(VAR, "not-a-number")
-    with caplog.at_level(logging.WARNING, logger="datahub.executor.common.env_config"):
+    monkeypatch.setenv(VAR, raw)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert env_to_int(VAR, 4) == 4
+    assert VAR in caplog.text
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [(" 0.3 ", 0.3), ("-1.5", -1.5), ("1e-3", 0.001), ("1_000.5", 1000.5), (".5", 0.5)],
+)
+def test_env_to_float_parses_floats(
+    monkeypatch: pytest.MonkeyPatch, raw: str, expected: float
+) -> None:
+    monkeypatch.setenv(VAR, raw)
+    assert env_to_float(VAR, 0.0) == expected
+
+
+def test_env_to_float_falls_back_quietly_when_unset(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert env_to_float(VAR, 0.5) == 0.5
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("raw", ["", "  ", "not-a-number", "1,5", "nan", "inf", "-inf"])
+def test_env_to_float_warns_and_falls_back_on_other_values(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str
+) -> None:
+    monkeypatch.setenv(VAR, raw)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
         assert env_to_float(VAR, 0.25) == 0.25
     assert VAR in caplog.text
 
 
-def test_env_to_float_falls_back_when_unset() -> None:
-    assert env_to_float(VAR, 0.5) == 0.5
-
-
-def test_reported_helpers_record_into_the_given_registry(
+def test_recorded_helpers_record_the_parsed_value_into_the_given_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    first: Dict[str, ReportedSetting] = {}
-    second: Dict[str, ReportedSetting] = {}
-    monkeypatch.setenv("DATAHUB_TEST_REPORTED_INT", "-1")
-    monkeypatch.setenv("DATAHUB_TEST_REPORTED_BOOL", "1")
-    monkeypatch.setenv("DATAHUB_TEST_REPORTED_FLOAT", "2.5")
+    first: Dict[str, RecordedSetting] = {}
+    second: Dict[str, RecordedSetting] = {}
+    monkeypatch.setenv("DATAHUB_TEST_RECORDED_INT", "-1")
+    monkeypatch.setenv("DATAHUB_TEST_RECORDED_BOOL", "false")
+    monkeypatch.setenv("DATAHUB_TEST_RECORDED_FLOAT", "not-a-number")
 
-    assert reported_int(first, "DATAHUB_TEST_REPORTED_INT", 4) == 4
-    assert reported_bool(first, "DATAHUB_TEST_REPORTED_BOOL", True) is False
-    assert reported_float(second, "DATAHUB_TEST_REPORTED_FLOAT", 1800.0) == 2.5
+    assert recorded_int(first, "DATAHUB_TEST_RECORDED_INT", 4) == 4
+    assert recorded_bool(first, "DATAHUB_TEST_RECORDED_BOOL", True) is False
+    assert recorded_float(second, "DATAHUB_TEST_RECORDED_FLOAT", 1800.0) == 1800.0
 
     assert first == {
-        "DATAHUB_TEST_REPORTED_INT": ReportedSetting(
-            env_name="DATAHUB_TEST_REPORTED_INT", value=4, default=4
+        "DATAHUB_TEST_RECORDED_INT": RecordedSetting(
+            env_name="DATAHUB_TEST_RECORDED_INT", value=4, default=4
         ),
-        "DATAHUB_TEST_REPORTED_BOOL": ReportedSetting(
-            env_name="DATAHUB_TEST_REPORTED_BOOL", value=False, default=True
+        "DATAHUB_TEST_RECORDED_BOOL": RecordedSetting(
+            env_name="DATAHUB_TEST_RECORDED_BOOL", value=False, default=True
         ),
     }
     assert second == {
-        "DATAHUB_TEST_REPORTED_FLOAT": ReportedSetting(
-            env_name="DATAHUB_TEST_REPORTED_FLOAT", value=2.5, default=1800.0
+        "DATAHUB_TEST_RECORDED_FLOAT": RecordedSetting(
+            env_name="DATAHUB_TEST_RECORDED_FLOAT", value=1800.0, default=1800.0
         ),
     }
-
-
-def test_reported_float_raises_on_unparseable_value(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    registry: Dict[str, ReportedSetting] = {}
-    monkeypatch.setenv(VAR, "not-a-number")
-    with pytest.raises(ValueError):
-        reported_float(registry, VAR, 1.0)
-    assert registry == {}

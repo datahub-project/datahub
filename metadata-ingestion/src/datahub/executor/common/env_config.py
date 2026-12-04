@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import logging
+import math
 import os
 from dataclasses import dataclass
 from typing import Dict, Optional, Union
@@ -28,37 +29,60 @@ def string_to_bool(string: str) -> bool:
     return string.lower() == "true"
 
 
-def env_to_bool(varname: str, default: str = "True") -> bool:
-    val = os.getenv(varname)
+_TRUE_VALUES = frozenset({"true", "1"})
+_FALSE_VALUES = frozenset({"false", "0", ""})
+
+
+def _warn_invalid(varname: str, val: str, default: Union[bool, int, float]) -> None:
+    logger.warning(f"Invalid value for {varname}: {val!r}, using default {default}")
+
+
+def env_to_bool(varname: str, default: bool = True) -> bool:
+    """`true` or `1` is True; `false`, `0` or empty is False; any case, spaces
+    ignored. Anything else logs a warning and returns `default`."""
+    val = os.environ.get(varname)
     if val is None:
-        return string_to_bool(default)
-    return string_to_bool(val)
+        return default
+    normalized = val.strip().lower()
+    if normalized in _TRUE_VALUES:
+        return True
+    if normalized in _FALSE_VALUES:
+        return False
+    _warn_invalid(varname, val, default)
+    return default
 
 
 def env_to_int(varname: str, default_val: int) -> int:
+    """Digits 0-9 only, spaces ignored; empty is `default_val`. Anything else logs a
+    warning and returns `default_val`."""
     val = os.environ.get(varname)
-    if val is None:
+    if val is None or not val.strip():
         return default_val
-    if val.isdigit():
-        return int(val)
+    digits = val.strip()
+    if digits.isascii() and digits.isdigit():
+        return int(digits)
+    _warn_invalid(varname, val, default_val)
     return default_val
 
 
 def env_to_float(varname: str, default_val: float) -> float:
+    """A finite float, spaces ignored. Anything else, empty, `nan` and `inf`
+    included, logs a warning and returns `default_val`."""
     val = os.environ.get(varname)
     if val is None:
         return default_val
     try:
-        return float(val)
-    except (ValueError, TypeError):
-        logger.warning(
-            f"Invalid value for {varname}: {val}, using default {default_val}"
-        )
+        value = float(val)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        _warn_invalid(varname, val, default_val)
         return default_val
+    return value
 
 
 @dataclass(frozen=True)
-class ReportedSetting:
+class RecordedSetting:
     """A setting read from the environment, as this process parsed it."""
 
     env_name: str
@@ -66,38 +90,38 @@ class ReportedSetting:
     default: Union[bool, int, float]
 
 
-def _report(
-    registry: Dict[str, ReportedSetting],
+def _record(
+    registry: Dict[str, RecordedSetting],
     env_name: str,
     value: Union[bool, int, float],
     default: Union[bool, int, float],
 ) -> None:
-    registry[env_name] = ReportedSetting(
+    registry[env_name] = RecordedSetting(
         env_name=env_name, value=value, default=default
     )
 
 
-def reported_int(
-    registry: Dict[str, ReportedSetting], env_name: str, default: int
+def recorded_int(
+    registry: Dict[str, RecordedSetting], env_name: str, default: int
 ) -> int:
     value = env_to_int(env_name, default)
-    _report(registry, env_name, value, default)
+    _record(registry, env_name, value, default)
     return value
 
 
-def reported_float(
-    registry: Dict[str, ReportedSetting], env_name: str, default: float
+def recorded_float(
+    registry: Dict[str, RecordedSetting], env_name: str, default: float
 ) -> float:
-    value = float(os.getenv(env_name, str(default)))
-    _report(registry, env_name, value, default)
+    value = env_to_float(env_name, default)
+    _record(registry, env_name, value, default)
     return value
 
 
-def reported_bool(
-    registry: Dict[str, ReportedSetting], env_name: str, default: bool
+def recorded_bool(
+    registry: Dict[str, RecordedSetting], env_name: str, default: bool
 ) -> bool:
-    value = env_to_bool(env_name, str(default))
-    _report(registry, env_name, value, default)
+    value = env_to_bool(env_name, default)
+    _record(registry, env_name, value, default)
     return value
 
 
@@ -112,11 +136,11 @@ def get_bundled_venv_path() -> str:
 
 
 def get_dependency_resolution_enabled() -> bool:
-    return env_to_bool("INGESTION_DEPENDENCY_RESOLUTION_ENABLED", "true")
+    return env_to_bool("INGESTION_DEPENDENCY_RESOLUTION_ENABLED", True)
 
 
 def get_print_subprocess_logs() -> bool:
-    return env_to_bool("DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS", "true")
+    return env_to_bool("DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS", True)
 
 
 EXTRA_PIP_REQUIREMENTS_ENABLED_ENV = "INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED"
@@ -124,7 +148,7 @@ EXTRA_PIP_REQUIREMENTS_ALLOWLIST_ENV = "INGESTION_EXTRA_PIP_REQUIREMENTS_ALLOWLI
 
 
 def get_extra_pip_requirements_enabled() -> bool:
-    return env_to_bool(EXTRA_PIP_REQUIREMENTS_ENABLED_ENV, "true")
+    return env_to_bool(EXTRA_PIP_REQUIREMENTS_ENABLED_ENV, True)
 
 
 def get_extra_pip_requirements_allowlist() -> Optional[str]:
