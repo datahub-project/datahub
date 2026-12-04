@@ -2116,6 +2116,20 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         aspect = aspect_type.from_obj(post_json_transform(envelope["value"]))
         return aspect, version
 
+    def get_platform_instance_snapshot(
+        self, platforms: Optional[Sequence[str]] = None
+    ) -> Optional[Dict[str, Any]]:
+        """The platform instance registry snapshot: every claimed connection as hashed key
+        to (instance, env). Returns None when the server predates the registry.
+        """
+        url = f"{self._gms_server}/openapi/v3/platform-instances/snapshot"
+        params = {"platforms": ",".join(platforms)} if platforms else None
+        response = self._session.get(url, params=params)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()
+
     def _assertion_result_shared(self) -> str:
         fragment: str = """
              fragment assertionResult on AssertionResult {

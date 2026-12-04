@@ -1,0 +1,638 @@
+{
+  "normalizerVersion": 1,
+  "namespaces": [
+    {
+      "input": "snowflake://acme-prod",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "acme-prod.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "https://ACME-PROD.snowflakecomputing.com:443",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "acme-prod.privatelink.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "ACME_PROD",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "xy12345.us-east-1.aws.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.us-east-1.aws"
+    },
+    {
+      "input": "xy12345.us-east-1.aws",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.us-east-1.aws"
+    },
+    {
+      "input": "xy12345.us-east-1.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.us-east-1.aws"
+    },
+    {
+      "input": "snowflake://xy12345.us-east-1",
+      "expected": "snowflake://xy12345.us-east-1.aws"
+    },
+    {
+      "input": "xy12345.us-east-1.privatelink.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.us-east-1.aws"
+    },
+    {
+      "input": "snowflake://xy12345.europe-west3.gcp.europe-west3.gcp",
+      "expected": "snowflake://xy12345.europe-west3.gcp"
+    },
+    {
+      "input": "xy12345.east-us-2.azure.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.east-us-2.azure"
+    },
+    {
+      "input": "xy12345.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345"
+    },
+    {
+      "input": "snowflake://xy12345.us-west-2.aws",
+      "expected": "snowflake://xy12345"
+    },
+    {
+      "input": "snowflake://xy12345.us-west-1.aws",
+      "expected": "snowflake://xy12345.us-west-1.aws"
+    },
+    {
+      "input": "postgres://PG.internal:5432/",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "postgresql://pg.internal/app",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "jdbc:postgresql://etl_user@pg.internal:6432/app?ssl=true",
+      "expected": "postgres://pg.internal:6432"
+    },
+    {
+      "input": "pg.internal",
+      "platform": "postgres",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "sqlserver://db.corp:1433",
+      "expected": "mssql://db.corp:1433"
+    },
+    {
+      "input": "mysql-host",
+      "platform": "mysql",
+      "expected": "mysql://mysql-host:3306"
+    },
+    {
+      "input": "examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com:5439",
+      "platform": "redshift",
+      "expected": "redshift://examplecluster.us-west-2:5439"
+    },
+    {
+      "input": "redshift://examplecluster.us-west-2:5439",
+      "expected": "redshift://examplecluster.us-west-2:5439"
+    },
+    {
+      "input": "wg.123456789012.eu-west-1.redshift-serverless.amazonaws.com",
+      "platform": "redshift",
+      "expected": "redshift://wg.eu-west-1:5439"
+    },
+    {
+      "input": "arn:aws:glue:us-east-1:123456789012",
+      "expected": "glue://us-east-1:123456789012"
+    },
+    {
+      "input": "arn:aws:glue:US-EAST-1:123456789012:table/db/t",
+      "expected": "glue://us-east-1:123456789012"
+    },
+    {
+      "input": "awsathena://athena.us-east-1.amazonaws.com",
+      "expected": "athena://athena.us-east-1.amazonaws.com"
+    },
+    {
+      "input": "https://adb-123.4.azuredatabricks.net",
+      "platform": "databricks",
+      "expected": "databricks://adb-123.4.azuredatabricks.net"
+    },
+    {
+      "input": "unitycatalog://adb-123.4.azuredatabricks.net",
+      "expected": "databricks://adb-123.4.azuredatabricks.net"
+    },
+    {
+      "input": "kafka://Broker-1.corp:9092",
+      "expected": "kafka://broker-1.corp:9092"
+    },
+    {
+      "input": "s3://My-Bucket/path/to/data",
+      "expected": "s3://my-bucket"
+    },
+    {
+      "input": "gs://bucket/x",
+      "expected": "gcs://bucket"
+    },
+    {
+      "input": "bigquery",
+      "expected": null
+    },
+    {
+      "input": "my-project",
+      "platform": "bigquery",
+      "expected": null
+    },
+    {
+      "input": "pg.internal",
+      "expected": null
+    },
+    {
+      "input": "",
+      "platform": "postgres",
+      "expected": null
+    },
+    {
+      "input": "arn:aws:glue:eu-west-1:123456789012",
+      "expected": "glue://eu-west-1:123456789012"
+    },
+    {
+      "input": "azurecosmos://acme.documents.azure.com/dbs/sales",
+      "expected": "azurecosmos://acme.documents.azure.com"
+    },
+    {
+      "input": "azurekusto://acme.kusto.windows.net",
+      "expected": "azurekusto://acme.kusto.windows.net"
+    },
+    {
+      "input": "sqlserver://acme.sql.azuresynapse.net:1433",
+      "expected": "mssql://acme.sql.azuresynapse.net:1433"
+    },
+    {
+      "input": "cassandra://cass.internal:9042",
+      "expected": "cassandra://cass.internal:9042"
+    },
+    {
+      "input": "milvus://milvus.internal:19530",
+      "expected": "milvus://milvus.internal:19530"
+    },
+    {
+      "input": "fabric-warehouse://acme.datawarehouse.fabric.microsoft.com",
+      "expected": "fabric-warehouse://acme.datawarehouse.fabric.microsoft.com:1433"
+    },
+    {
+      "input": "fabric-warehouse://acme.datawarehouse.fabric.microsoft.com:1433",
+      "expected": "fabric-warehouse://acme.datawarehouse.fabric.microsoft.com:1433"
+    },
+    {
+      "input": "mysql://mysql.internal:3306",
+      "expected": "mysql://mysql.internal:3306"
+    },
+    {
+      "input": "crate://crate.internal:4200",
+      "expected": "crate://crate.internal:4200"
+    },
+    {
+      "input": "db2://db2.internal:50000",
+      "expected": "db2://db2.internal:50000"
+    },
+    {
+      "input": "hive://hive.internal:10000",
+      "expected": "hive://hive.internal:10000"
+    },
+    {
+      "input": "mssql://mssql.internal:1433",
+      "expected": "mssql://mssql.internal:1433"
+    },
+    {
+      "input": "oceanbase://ob.internal:2881",
+      "expected": "oceanbase://ob.internal:2881"
+    },
+    {
+      "input": "oracle://ora.internal:1521",
+      "expected": "oracle://ora.internal:1521"
+    },
+    {
+      "input": "postgres://pg.internal:5432",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "teradata://td.internal:1025",
+      "expected": "teradata://td.internal:1025"
+    },
+    {
+      "input": "redshift://examplecluster.eu-central-1:5439",
+      "expected": "redshift://examplecluster.eu-central-1:5439"
+    },
+    {
+      "input": "snowflake://xy12345.fhplus.us-gov-west-1.aws",
+      "expected": "snowflake://xy12345.fhplus.us-gov-west-1.aws"
+    },
+    {
+      "input": "xy12345.fhplus.us-gov-west-1.aws.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.fhplus.us-gov-west-1.aws"
+    },
+    {
+      "input": "spanner://my-project:my-instance",
+      "expected": "spanner://my-project:my-instance"
+    },
+    {
+      "input": "presto://presto.internal:8080",
+      "expected": "presto://presto.internal:8080"
+    },
+    {
+      "input": "trino://trino.internal:8080",
+      "expected": "trino://trino.internal:8080"
+    },
+    {
+      "input": "unitycatalog://adb-123.4.azuredatabricks.net:443",
+      "expected": "databricks://adb-123.4.azuredatabricks.net"
+    },
+    {
+      "input": "abfss://raw@acmelake.dfs.core.windows.net",
+      "expected": "abs://acmelake"
+    },
+    {
+      "input": "abfss://curated@acmelake.dfs.core.windows.net",
+      "expected": "abs://acmelake"
+    },
+    {
+      "input": "wasbs://raw@acmelake.blob.core.windows.net",
+      "expected": "abs://acmelake"
+    },
+    {
+      "input": "dbfs://acme-workspace",
+      "expected": "dbfs://acme-workspace"
+    },
+    {
+      "input": "gs://acme-bucket",
+      "expected": "gcs://acme-bucket"
+    },
+    {
+      "input": "hdfs://namenode.internal:8020",
+      "expected": "hdfs://namenode.internal:8020"
+    },
+    {
+      "input": "hdfs://namenode.internal",
+      "expected": "hdfs://namenode.internal:8020"
+    },
+    {
+      "input": "kafka://broker-1.internal:9092",
+      "expected": "kafka://broker-1.internal:9092"
+    },
+    {
+      "input": "file",
+      "expected": null
+    },
+    {
+      "input": "file://fileserver.internal",
+      "expected": "file://fileserver.internal"
+    },
+    {
+      "input": "box://box.example.com:443/12345",
+      "expected": null
+    },
+    {
+      "input": "filenet://filenet.internal:9443/repo1",
+      "expected": null
+    },
+    {
+      "input": "s3://acme-bucket",
+      "expected": "s3://acme-bucket"
+    },
+    {
+      "input": "mssharepoint://acme.sharepoint.com:443/sites/finance",
+      "expected": null
+    },
+    {
+      "input": "pubsub",
+      "expected": null
+    },
+    {
+      "input": "inmemory://",
+      "expected": null
+    },
+    {
+      "input": "ACME_PROD.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "snowflake://acme-emea",
+      "expected": "snowflake://acme-emea"
+    },
+    {
+      "input": "postgres://PG.internal",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "postgres://pg-replica.internal:5432",
+      "expected": "postgres://pg-replica.internal:5432"
+    },
+    {
+      "input": "pg-old.internal",
+      "platform": "postgres",
+      "expected": "postgres://pg-old.internal:5432"
+    },
+    {
+      "input": "awsathena://athena.US-EAST-1.amazonaws.com",
+      "expected": "athena://athena.us-east-1.amazonaws.com"
+    },
+    {
+      "input": "redshift://main.us-east-1:5439",
+      "expected": "redshift://main.us-east-1:5439"
+    },
+    {
+      "input": "main.abc123xyz789.us-east-1.redshift.amazonaws.com",
+      "platform": "redshift",
+      "expected": "redshift://main.us-east-1:5439"
+    },
+    {
+      "input": "databricks://w1.cloud.databricks.com",
+      "expected": "databricks://w1.cloud.databricks.com"
+    },
+    {
+      "input": "https://W2.cloud.databricks.com/",
+      "platform": "databricks",
+      "expected": "databricks://w2.cloud.databricks.com"
+    },
+    {
+      "input": "ora.internal",
+      "platform": "oracle",
+      "expected": "oracle://ora.internal:1521"
+    },
+    {
+      "input": "db.corp",
+      "platform": "mssql",
+      "expected": "mssql://db.corp:1433"
+    },
+    {
+      "input": "trino://trino.internal",
+      "expected": "trino://trino.internal:8080"
+    },
+    {
+      "input": "hive.internal",
+      "platform": "hive",
+      "expected": "hive://hive.internal:10000"
+    },
+    {
+      "input": "broker-2.corp",
+      "platform": "kafka",
+      "expected": "kafka://broker-2.corp:9092"
+    },
+    {
+      "input": "https://acmelake.blob.core.windows.net/raw/sales/orders.parquet",
+      "platform": "abs",
+      "expected": "abs://acmelake"
+    }
+  ],
+  "keys": [
+    {
+      "platform": "snowflake",
+      "namespace": "snowflake://acme-prod",
+      "id": "5cfd5de7c77611133564e1fdab6f726110ea2ea49a1ef201fd9c5f1e039aeaf6"
+    },
+    {
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "scope": "app",
+      "id": "93a98ab5b874fc87740e7a353c4514dc56f974ce7036cb6ff621f848131b32a7"
+    },
+    {
+      "platform": "snowflake",
+      "namespace": "snowflake://xy12345.us-east-1.aws",
+      "id": "ab9c329fdaedd8c79b8df948ee9642f0989a114f6e8991a18ddedad60d6cdc84"
+    },
+    {
+      "platform": "redshift",
+      "namespace": "redshift://main.us-east-1:5439",
+      "scope": "dev",
+      "id": "f5a20b5d11e03b308856c10193a91f4a82c39adfe09644702ef581b6459bbab5"
+    },
+    {
+      "platform": "redshift",
+      "namespace": "redshift://main.us-east-1:5439",
+      "scope": "sales",
+      "id": "26e68286e8e00cc5a40b7d7ba9a5fc8b094e3e40accdbcc719fd69d2ad083d3d"
+    },
+    {
+      "platform": "abs",
+      "namespace": "abs://acmelake",
+      "id": "bff67d1df983c28588ea2601d5b5915c8adafdafb62684961e64bea91059bc50",
+      "scope": "raw"
+    },
+    {
+      "platform": "kafka",
+      "namespace": "kafka://broker-1.internal:9092",
+      "id": "d3d6d58e76baf0b4ffa29a50840fe6c51fa6b1e2d632d9ad872207e43add8385"
+    },
+    {
+      "platform": "glue",
+      "namespace": "glue://us-east-1:123456789012",
+      "id": "8332a3787ed9d1f915c328dd9eb1475c5568d2982b0c7ff31437fbdfb8e33e9a"
+    },
+    {
+      "platform": "databricks",
+      "namespace": "databricks://w1.cloud.databricks.com",
+      "id": "22b947456826a97223a648a5959aa798244bf7d5c762af13a9674b553349250b"
+    },
+    {
+      "platform": "postgres",
+      "namespace": "postgres://datenbank-ü.internal:5432",
+      "scope": "bücher",
+      "id": "517c8b76ac62816a8307b8774804dc0cef792d285d573cf62f2d314845b37010"
+    }
+  ],
+  "accounts": [
+    {
+      "name": "aws-us-west-2-allowlist",
+      "platform": "snowflake",
+      "snowflake": {
+        "accountId": "xy12345",
+        "identity": {
+          "org": "ACME",
+          "accountName": "PROD",
+          "locator": "XY12345",
+          "region": "AWS_US_WEST_2"
+        },
+        "hosts": [
+          "xy12345.snowflakecomputing.com",
+          "acme-prod.snowflakecomputing.com"
+        ]
+      },
+      "claims": [
+        "snowflake://xy12345",
+        "snowflake://xy12345.us-west-1.aws",
+        "snowflake://acme-prod"
+      ],
+      "seen": [
+        "xy12345.snowflakecomputing.com",
+        "acme-prod.snowflakecomputing.com",
+        "https://ACME-PROD.privatelink.snowflakecomputing.com/",
+        "snowflake://acme-prod",
+        "snowflake://xy12345.us-west-1.aws",
+        "xy12345.us-west-2.aws",
+        "ACME_PROD",
+        "XY12345"
+      ]
+    },
+    {
+      "name": "aws-us-east-1-region-fallback",
+      "platform": "snowflake",
+      "snowflake": {
+        "accountId": "acme-prod",
+        "identity": {
+          "org": "ACME",
+          "accountName": "PROD",
+          "locator": "XY12345",
+          "region": "PUBLIC.AWS_US_EAST_1"
+        },
+        "hosts": null
+      },
+      "claims": [
+        "snowflake://acme-prod",
+        "snowflake://xy12345.us-east-1.aws"
+      ],
+      "seen": [
+        "xy12345.us-east-1.snowflakecomputing.com",
+        "snowflake://xy12345.us-east-1.aws",
+        "xy12345.us-east-1",
+        "acme-prod.snowflakecomputing.com"
+      ]
+    },
+    {
+      "name": "azure-allowlist",
+      "platform": "snowflake",
+      "snowflake": {
+        "accountId": "acme-prod",
+        "identity": {
+          "org": "ACME",
+          "accountName": "PROD",
+          "locator": "XY12345",
+          "region": "AZURE_EASTUS2"
+        },
+        "hosts": [
+          "xy12345.east-us-2.azure.snowflakecomputing.com",
+          "acme-prod.snowflakecomputing.com"
+        ]
+      },
+      "claims": [
+        "snowflake://acme-prod",
+        "snowflake://xy12345.east-us-2.azure"
+      ],
+      "seen": [
+        "xy12345.east-us-2.azure.snowflakecomputing.com",
+        "snowflake://xy12345.east-us-2.azure",
+        "acme-prod.snowflakecomputing.com"
+      ]
+    },
+    {
+      "name": "org-account-with-cloud-name",
+      "platform": "snowflake",
+      "snowflake": {
+        "accountId": "acme-aws-prod",
+        "identity": null,
+        "hosts": null
+      },
+      "claims": [
+        "snowflake://acme-aws-prod",
+        "snowflake://acme.prod.aws"
+      ],
+      "seen": [
+        "acme-aws-prod.snowflakecomputing.com",
+        "snowflake://acme.prod.aws"
+      ]
+    },
+    {
+      "name": "identity-not-readable",
+      "platform": "snowflake",
+      "snowflake": {
+        "accountId": "acme_prod",
+        "identity": null,
+        "hosts": null
+      },
+      "claims": [
+        "snowflake://acme-prod"
+      ],
+      "seen": [
+        "ACME_PROD",
+        "acme-prod.snowflakecomputing.com"
+      ]
+    },
+    {
+      "name": "postgres-host-renamed",
+      "platform": "postgres",
+      "claims": [
+        "postgres://pg.internal:5432",
+        "postgres://pg-old.internal:5432"
+      ],
+      "seen": [
+        "postgres://PG.internal",
+        "pg.internal",
+        "postgresql://pg-old.internal/app",
+        "jdbc:postgresql://etl_user@pg-old.internal:5432/app?ssl=true"
+      ]
+    },
+    {
+      "name": "redshift-cluster-endpoint",
+      "platform": "redshift",
+      "claims": [
+        "redshift://main.us-east-1:5439"
+      ],
+      "seen": [
+        "main.abc123xyz789.us-east-1.redshift.amazonaws.com",
+        "main.abc123xyz789.us-east-1.redshift.amazonaws.com:5439",
+        "redshift://main.us-east-1:5439"
+      ]
+    },
+    {
+      "name": "unity-two-workspaces",
+      "platform": "databricks",
+      "claims": [
+        "databricks://w1.cloud.databricks.com",
+        "databricks://w2.cloud.databricks.com"
+      ],
+      "seen": [
+        "https://w1.cloud.databricks.com",
+        "unitycatalog://w2.cloud.databricks.com:443",
+        "databricks://W2.cloud.databricks.com"
+      ]
+    },
+    {
+      "name": "glue-catalog",
+      "platform": "glue",
+      "claims": [
+        "glue://us-east-1:123456789012"
+      ],
+      "seen": [
+        "arn:aws:glue:us-east-1:123456789012",
+        "arn:aws:glue:US-EAST-1:123456789012:table/db/t",
+        "aws:glue:us-east-1:123456789012"
+      ]
+    },
+    {
+      "name": "azure-storage-account",
+      "platform": "abs",
+      "claims": [
+        "abs://acmelake"
+      ],
+      "seen": [
+        "abfss://raw@acmelake.dfs.core.windows.net",
+        "abfss://curated@acmelake.dfs.core.windows.net",
+        "wasbs://raw@acmelake.blob.core.windows.net",
+        "https://acmelake.blob.core.windows.net/raw/x"
+      ]
+    }
+  ]
+}

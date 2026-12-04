@@ -13,6 +13,12 @@ from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.git import GitInfo
 from datahub.configuration.source_common import EnvConfigMixin
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryConsumerConfigMixin,
+)
+from datahub.ingestion.connection_registry.resolver import (
+    PlatformInstanceRegistryReport,
+)
 from datahub.ingestion.source.looker.looker_config import (
     LookerCommonConfig,
     LookerConnectionDefinition,
@@ -47,6 +53,9 @@ DERIVED_VIEW_PATTERN: str = r"\$\{([^}]*)\}"
 
 @dataclass
 class LookMLSourceReport(StaleEntityRemovalSourceReport):
+    platform_instance_registry: PlatformInstanceRegistryReport = dataclass_field(
+        default_factory=PlatformInstanceRegistryReport
+    )
     git_clone_latency: Optional[timedelta] = None
     looker_query_api_latency_seconds: TopKDict[str, float] = dataclass_field(
         default_factory=float_top_k_dict
@@ -96,7 +105,10 @@ class LookMLSourceReport(StaleEntityRemovalSourceReport):
 
 
 class LookMLSourceConfig(
-    LookerCommonConfig, StatefulIngestionConfigBase, EnvConfigMixin
+    LookerCommonConfig,
+    StatefulIngestionConfigBase,
+    EnvConfigMixin,
+    PlatformInstanceRegistryConsumerConfigMixin,
 ):
     git_info: Optional[GitInfo] = Field(
         None,
