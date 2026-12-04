@@ -111,10 +111,19 @@ def _extension_text(value: object) -> Optional[str]:
         items = [_scalar_text(item) for item in value]
         if any(item is None for item in items):
             return None
-        text = EXTENSION_LIST_SEPARATOR.join(item for item in items if item)
+        text = EXTENSION_LIST_SEPARATOR.join(
+            item for item in items if item and item.strip()
+        )
     else:
         text = _scalar_text(value)
     return text if text and text.strip() else None
+
+
+def _has_value(value: object) -> bool:
+    """Whether a value too deep to index holds anything that would be indexed."""
+    if isinstance(value, dict):
+        return any(_has_value(child) for child in value.values())
+    return _extension_text(value) is not None
 
 
 def _flatten_extension(
@@ -129,7 +138,8 @@ def _flatten_extension(
     if isinstance(value, dict):
         for child_key, child in value.items():
             if depth >= MAX_EXTENSION_DEPTH:
-                dropped.append(f"{key}.{child_key}")
+                if _has_value(child):
+                    dropped.append(f"{key}.{child_key}")
             else:
                 _flatten_extension(
                     f"{key}.{child_key}", child, depth + 1, entries, dropped
@@ -166,7 +176,9 @@ def parse_extensions(
     extensions: Dict[str, str] = {}
     for key, text in entries:
         if key in extensions:
-            # A literal dotted key and a flattened one can coincide; the first wins.
+            # A literal dotted key and a flattened one can coincide; the first
+            # wins and the other is reported.
+            dropped.append(key)
             continue
         if (
             len(extensions) >= MAX_EXTENSION_KEYS
