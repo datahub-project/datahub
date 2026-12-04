@@ -2250,6 +2250,13 @@ public class ESIndexBuilder {
             config.getEntityIndex().getSemanticSearch(), entitySpecs);
   }
 
+  private boolean semanticSearchEnabled() {
+    if (config.getEntityIndex() == null || config.getEntityIndex().getSemanticSearch() == null) {
+      return false;
+    }
+    return config.getEntityIndex().getSemanticSearch().isEnabled();
+  }
+
   private int getReindexNoProgressRetryMinutes() {
     return Objects.requireNonNull(
         config.getBuildIndices().getReindexNoProgressRetryMinutes(),
