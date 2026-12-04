@@ -48,9 +48,9 @@ _MAX_HELD_WORKUNITS = 1000
 # 6th workunit loses the reordering, so raise this if one appears.
 _MAX_HELD_PER_ENTITY = 6
 
-# Bounds the URNs remembered as released. A URN dropped from it only means a
-# later workunit for that entity is held again until a release point; the
-# output order is unchanged.
+# Bounds the URNs remembered as released. When a URN is dropped from it, the
+# entity's later workunits are held again and can be delayed until a release
+# point (at worst the end of the stream); its instance still comes first.
 _MAX_RELEASED_URNS = 10_000
 
 
@@ -69,7 +69,8 @@ class AutoPlatformInstanceFirstProcessorReport(WorkunitProcessorReport):
     num_reordered: int = 0  # Entities whose dataPlatformInstance was moved up
     # Instances that arrived after their entity was released without one, so the
     # entity was written first. Expected to stay 0: if not, an emitter writes the
-    # instance later than _MAX_HELD_PER_ENTITY allows.
+    # instance later than _MAX_HELD_PER_ENTITY allows. Best effort: an entity
+    # dropped from the bounded released set is not counted.
     num_instance_after_release: int = 0
 
 
