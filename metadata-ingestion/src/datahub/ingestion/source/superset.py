@@ -19,6 +19,7 @@ from datahub._codegen.aspect import _Aspect
 from datahub.configuration.common import AllowDenyPattern, TransparentSecretStr
 from datahub.configuration.source_common import (
     EnvConfigMixin,
+    PlatformDetail,
     PlatformInstanceConfigMixin,
 )
 from datahub.emitter.mce_builder import (
@@ -92,6 +93,7 @@ from datahub.metadata.schema_classes import (
     UpstreamClass,
     UpstreamLineageClass,
 )
+from datahub.metadata.urns import DatasetUrn
 from datahub.sql_parsing.sqlglot_lineage import (
     SqlParsingResult,
     create_lineage_sql_parsed_result,
@@ -296,6 +298,15 @@ class SupersetDataset(BaseModel):
         return None
 
 
+class SupersetDatabaseDetail(PlatformDetail):
+    include_database_name: bool = Field(
+        default=True,
+        description="Whether the name of an upstream table starts with the Superset database name "
+        "(after `database_alias`). Set it to false when the table URNs of the warehouse have no "
+        "database part, as in ClickHouse or MySQL (`schema.table`).",
+    )
+
+
 class SupersetConfig(
     StatefulIngestionConfigBase, EnvConfigMixin, PlatformInstanceConfigMixin
 ):
@@ -362,6 +373,13 @@ class SupersetConfig(
     database_alias: Dict[str, str] = Field(
         default={},
         description="Can be used to change mapping for database names in superset to what you have in datahub",
+    )
+    database_to_platform_instance: Dict[str, SupersetDatabaseDetail] = Field(
+        default={},
+        description="Platform instance and env of the warehouse behind a Superset database, keyed by the "
+        "Superset database name. Set it when the warehouse was ingested with a `platform_instance`, so "
+        "that the upstream lineage of Superset datasets points at the URNs of that ingestion. "
+        "For a database listed here `env` defaults to PROD, not to the `env` of this source.",
     )
 
     model_config = ConfigDict(
@@ -869,12 +887,18 @@ class SupersetSource(StatefulIngestionSourceBase):
         return payload
 
     def get_datasource_urn_from_id(
-        self, dataset_response: dict, platform: str, *, with_instance: bool = False
+        self,
+        dataset_response: dict,
+        platform: str,
+        *,
+        with_instance: bool = False,
+        upstream_detail: Optional[SupersetDatabaseDetail] = None,
     ) -> str:
         """Build the dataset URN on ``platform``.
 
         ``with_instance`` applies the configured ``platform_instance``; only this
-        source's own datasets set it, never the upstream warehouse tables.
+        source's own datasets set it. ``upstream_detail`` is the
+        ``database_to_platform_instance`` entry of an upstream warehouse table.
         """
         result = dataset_response.get("result", {})
         if not result:
@@ -895,6 +919,9 @@ class SupersetSource(StatefulIngestionSourceBase):
         if platform in platform_without_databases:
             database_name = None
 
+        if upstream_detail and not upstream_detail.include_database_name:
+            database_name = None
+
         if platform == "druid" and schema_name == "druid":
             # Follow DataHub's druid source convention.
             schema_name = None
@@ -911,6 +938,13 @@ class SupersetSource(StatefulIngestionSourceBase):
                     name=dataset_name,
                     platform_instance=self.config.platform_instance,
                     env=self.config.env,
+                )
+            if upstream_detail:
+                return make_dataset_urn_with_platform_instance(
+                    platform=platform,
+                    name=dataset_name,
+                    platform_instance=upstream_detail.platform_instance,
+                    env=upstream_detail.env,
                 )
             return make_dataset_urn(
                 platform=platform,
@@ -1958,10 +1992,31 @@ class SupersetSource(StatefulIngestionSourceBase):
             urn = urn.replace(f",{source_name_lower}.", f",{alias_name}.")
         return urn
 
+    def _upstream_urn_from_parsed_urn(
+        self, urn: str, upstream_detail: Optional[SupersetDatabaseDetail]
+    ) -> str:
+        # Without a database name in the URN there is nothing to alias, and the
+        # rewrite would take a schema named like the Superset database for it.
+        if upstream_detail is None or upstream_detail.include_database_name:
+            urn = self._apply_database_alias_to_urn(urn)
+        if upstream_detail is None:
+            return urn
+
+        # The SQL parser lowercases a platform instance that it is given, so the SQL
+        # is parsed without one and the instance is added here as the recipe has it.
+        parsed_urn = DatasetUrn.from_string(urn)
+        return make_dataset_urn_with_platform_instance(
+            platform=parsed_urn.platform,
+            name=parsed_urn.name,
+            platform_instance=upstream_detail.platform_instance,
+            env=upstream_detail.env,
+        )
+
     def generate_virtual_dataset_lineage(
         self,
         parsed_query_object: SqlParsingResult,
         datasource_urn: str,
+        upstream_detail: Optional[SupersetDatabaseDetail] = None,
     ) -> UpstreamLineageClass:
         cll = (
             parsed_query_object.column_lineage
@@ -1979,7 +2034,9 @@ class SupersetSource(StatefulIngestionSourceBase):
             )
             upstreams = [
                 make_schema_field_urn(
-                    self._apply_database_alias_to_urn(column_ref.table),
+                    self._upstream_urn_from_parsed_urn(
+                        column_ref.table, upstream_detail
+                    ),
                     column_ref.column,
                 )
                 for column_ref in cll_info.upstreams
@@ -1993,9 +2050,8 @@ class SupersetSource(StatefulIngestionSourceBase):
                 )
             )
 
-        # Apply database_alias to transform database names in URNs
         transformed_in_tables = [
-            self._apply_database_alias_to_urn(urn)
+            self._upstream_urn_from_parsed_urn(urn, upstream_detail)
             for urn in parsed_query_object.in_tables
         ]
 
@@ -2098,10 +2154,15 @@ class SupersetSource(StatefulIngestionSourceBase):
         upstream_warehouse_db_name = (
             dataset_response.get("result", {}).get("database", {}).get("database_name")
         )
+        upstream_detail = self.config.database_to_platform_instance.get(
+            upstream_warehouse_db_name
+        )
         # Apply database_alias mapping to match URNs constructed elsewhere
         upstream_warehouse_db_name = self.config.database_alias.get(
             upstream_warehouse_db_name, upstream_warehouse_db_name
         )
+        if upstream_detail and not upstream_detail.include_database_name:
+            upstream_warehouse_db_name = None
 
         # if we have rendered sql, we always use that and defualt back to regular sql
         sql = dataset_response.get("result", {}).get(
@@ -2120,7 +2181,9 @@ class SupersetSource(StatefulIngestionSourceBase):
             upstream_warehouse_platform = warehouse_naming[upstream_warehouse_platform]
 
         upstream_dataset = self.get_datasource_urn_from_id(
-            dataset_response, upstream_warehouse_platform
+            dataset_response,
+            upstream_warehouse_platform,
+            upstream_detail=upstream_detail,
         )
 
         # Sometimes the field will be null instead of not existing
@@ -2139,7 +2202,7 @@ class SupersetSource(StatefulIngestionSourceBase):
                 env=self.config.env,
             )
             upstream_lineage = self.generate_virtual_dataset_lineage(
-                parsed_query_object, datasource_urn
+                parsed_query_object, datasource_urn, upstream_detail
             )
 
         dataset_info = DatasetPropertiesClass(
