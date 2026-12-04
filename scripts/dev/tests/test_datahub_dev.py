@@ -610,8 +610,8 @@ def test_dev_env_exports_env_mode_without_job(monkeypatch):
 
 def test_dev_env_uses_recorded_job_as_absolute_dir(monkeypatch, tmp_path):
     monkeypatch.delenv("CI", raising=False)
-    for name in ("common/gms.env", "docker/gms.env"):
-        (tmp_path / name).parent.mkdir(exist_ok=True)
+    for name in ("common/gms.env", "docker/gms.env", "docker/variants/debug/gms.env"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).touch()
     monkeypatch.setenv("DATAHUB_ENV_EXTENSION_DIR", str(tmp_path))
     extension = os.path.relpath(tmp_path, datahub_dev.REPO_ROOT)
@@ -628,6 +628,7 @@ def test_dev_env_uses_recorded_job_as_absolute_dir(monkeypatch, tmp_path):
         "env/docker/variants/debug/gms.env",
         f"{extension}/common/gms.env",
         f"{extension}/docker/gms.env",
+        f"{extension}/docker/variants/debug/gms.env",
         "smoke-test/env/gms.env",
         "smoke-test/env/docker/all.env",
         "smoke-test/env/docker/gms.env",
