@@ -1,0 +1,52 @@
+package io.datahubproject.openapi.openlineage.config;
+
+import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
+import io.datahubproject.openlineage.registry.SnapshotPlatformInstanceRegistry;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+
+/**
+ * The registry for OpenLineage events GMS receives: read from the in-process claim cache, so a
+ * lookup costs no storage call. The index is rebuilt only when the cache refreshes.
+ */
+public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry {
+
+  private final PlatformInstanceRegistryCache cache;
+  private volatile Index index = new Index(List.of(), Map.of());
+
+  public CachedPlatformInstanceRegistry(@Nonnull PlatformInstanceRegistryCache cache) {
+    this.cache = cache;
+  }
+
+  @Nullable
+  @Override
+  public Claim get(@Nonnull String platform, @Nonnull String connectionId) {
+    return currentIndex()
+        .claims
+        .get(SnapshotPlatformInstanceRegistry.index(platform, connectionId));
+  }
+
+  private Index currentIndex() {
+    List<PlatformInstanceRegistryCache.Claim> claims = cache.getClaims();
+    Index current = index;
+    // The cache swaps in a new list on every refresh, so identity says whether it changed.
+    if (current.source != claims) {
+      Map<String, Claim> byKey = new HashMap<>();
+      for (PlatformInstanceRegistryCache.Claim claim : claims) {
+        byKey.put(
+            SnapshotPlatformInstanceRegistry.index(claim.getPlatform(), claim.getKey()),
+            new Claim(claim.getInstance(), claim.getEnv()));
+      }
+      current = new Index(claims, byKey);
+      index = current;
+    }
+    return current;
+  }
+
+  private record Index(
+      List<PlatformInstanceRegistryCache.Claim> source, Map<String, Claim> claims) {}
+}
