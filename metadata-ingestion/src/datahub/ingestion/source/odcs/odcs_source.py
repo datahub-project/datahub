@@ -1898,7 +1898,10 @@ class ODCSSource(StatefulIngestionSourceBase):
             # A contract without schema entries gives no terms, so it is no reason
             # to keep earlier ones.
             or self.report.contracts_skipped > self.report.contracts_without_schema
-            or not self.report.contracts_parsed
+            # Only a run that read no contract at all is suspect.
+            or not (
+                self.report.contracts_parsed or self.report.contracts_without_schema
+            )
         ):
             # A contract this run skipped or could not read may still give
             # these terms, and a run that read none is more likely misconfigured.
