@@ -380,7 +380,7 @@ class KafkaSourceConfig(
     )
     external_url_base: Optional[str] = Field(
         default=None,
-        description="Base URL for external platform (e.g. Aiven) where topics can be viewed. The topic name will be appended to this base URL.",
+        description="Base URL for external platform (e.g. Aiven) where topics can be viewed. The topic name will be appended to this base URL. Schema Registry subjects ingested with `ingest_schemas_as_entities` get no external URL.",
     )
     profiling: ProfilerConfig = Field(
         default_factory=ProfilerConfig,
