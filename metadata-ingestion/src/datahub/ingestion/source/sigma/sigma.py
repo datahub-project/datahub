@@ -2295,6 +2295,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 title="Sigma DM customSQL reads other Sigma elements",
                 message="Lineage from elements referenced with sigma_element() is not emitted.",
                 context=f"urn={element_dataset_urn!r}",
+                log=False,
             )
         if not parsed.in_tables:
             # Reading only sigma_element() is already reported above.

@@ -107,7 +107,13 @@ def _make_source(with_graph: bool = True, **config: object) -> SigmaSource:
         )
         return SigmaSource(
             config=SigmaSourceConfig.model_validate(
-                {"client_id": "id", "client_secret": "secret", **config}
+                {
+                    "client_id": "id",
+                    "client_secret": "secret",
+                    # Unit tests must not reach the Sigma API's /spec endpoint.
+                    "extract_data_model_spec_lineage": False,
+                    **config,
+                }
             ),
             ctx=ctx,
         )
@@ -578,18 +584,22 @@ def test_sigma_element_in_a_comment_or_string_is_not_a_source(sql: str) -> None:
     )
 
 
-def test_sql_reading_only_sigma_element_on_synapse_gets_no_lineage() -> None:
+@pytest.mark.parametrize("conn", [_CONN, _SYNAPSE_CONN], ids=lambda c: c.sigma_type)
+def test_sql_reading_only_sigma_element_gets_no_lineage(
+    conn: SigmaConnectionRecord,
+) -> None:
     source = _make_source()
     _, lineage = _lineage(
         source,
         _data_model(
             "SELECT ORDER_ID, AMOUNT FROM sigma_element('Orders raw')",
             [("Order Id", "[Custom SQL/ORDER_ID]")],
-            connection_id=_SYNAPSE_CONN.connection_id,
+            connection_id=conn.connection_id,
         ),
     )
     assert lineage is None
     assert source.reporter.dm_customsql_upstream_emitted == 0
+    assert source.reporter.dm_customsql_skipped == 0
 
 
 def test_sql_reading_no_warehouse_table_is_counted_as_skipped() -> None:
