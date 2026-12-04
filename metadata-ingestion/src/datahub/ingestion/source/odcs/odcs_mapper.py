@@ -1464,13 +1464,9 @@ def odcs_to_logical_parent_mcp(
     )
 
 
-# Assertions are emitted against the LOGICAL dataset: ODCS quality rules are the
-# producer's published expectations for the dataset the contract describes, so
-# the Assertion entities target the logical `odcs` dataset (the assertion's
-# `entity` is the logical URN). Propagation of those expectations onto bound
-# physical datasets is handled by a separate DataHub mechanism via the
-# PhysicalInstanceOf relationship — this source never writes assertions against
-# physical URNs.
+# Assertions target the logical `odcs` dataset by default; propagation onto
+# bound physical datasets is left to DataHub's PhysicalInstanceOf relationship.
+# With `bind_to_physical_dataset` they target the bound physical table instead.
 
 
 @dataclass
@@ -1480,7 +1476,7 @@ class _RuleContext:
     rule: ODCSQualityRule
     column: Optional[str]
     scope: str
-    entity_urn: str  # the logical `odcs` dataset URN
+    entity_urn: str  # the dataset the assertion targets
     contract_id: str
     index: int
 
@@ -2123,13 +2119,13 @@ def substitute_object_placeholder(query: str, table: str) -> str:
 def odcs_to_assertion_mcps(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
-    logical_urn: str,
+    entity_urn: str,
     bound_table: Optional[str] = None,
 ) -> Tuple[List[str], List[MetadataChangeProposalWrapper], AssertionRoutingTrace]:
     """Emit Assertion entities for every rule on one schema entry.
 
-    Assertions target the logical dataset and are emitted whether or not a
-    physical binding resolved. Each assertion also gets a dataPlatformInstance
+    Assertions target `entity_urn`: the logical dataset, or the bound physical
+    table under `bind_to_physical_dataset`. Each assertion also gets a dataPlatformInstance
     aspect attributing it to the `odcs` platform. Returns the assertion URNs,
     the MCPs, and a routing trace.
     """
@@ -2149,7 +2145,7 @@ def odcs_to_assertion_mcps(
             rule=rule,
             column=column,
             scope=scope,
-            entity_urn=logical_urn,
+            entity_urn=entity_urn,
             contract_id=contract.id,
             index=index,
         )
@@ -2186,14 +2182,13 @@ def _without_measures(schema_entry: ODCSSchemaObject) -> ODCSSchemaObject:
 def odcs_to_schema_assertion_mcps(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
-    logical_urn: str,
+    entity_urn: str,
     compatibility: SchemaAssertionCompatibility,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit one DATA_SCHEMA assertion pinning the contract's schema.
 
-    The assertion carries the ODCS-derived SchemaMetadata and targets the
-    logical dataset: "an instance of this model must present (at least) this
-    schema". This is what makes schema drift an evaluable contract violation
+    The assertion carries the ODCS-derived SchemaMetadata and targets
+    `entity_urn`: "this dataset must present (at least) this schema". This is what makes schema drift an evaluable contract violation
     rather than an implied one. Returns (None, []) when the entry declares no
     properties — there is no schema to assert.
     """
@@ -2204,7 +2199,7 @@ def odcs_to_schema_assertion_mcps(
         datahub_guid(
             {
                 "contract": contract.id,
-                "dataset": logical_urn,
+                "dataset": entity_urn,
                 "kind": "schema_compliance",
                 "schema": schema_entry.name,
             }
@@ -2223,7 +2218,7 @@ def odcs_to_schema_assertion_mcps(
             PROP_ASSERTION: ASSERTION_SCHEMA_COMPLIANCE,
         },
         schemaAssertion=SchemaAssertionInfoClass(
-            entity=logical_urn,
+            entity=entity_urn,
             schema=schema_result.schema_metadata,
             compatibility=compatibility.value,
         ),
@@ -2287,12 +2282,12 @@ def _sla_assertion_urn(
 def odcs_to_sla_freshness_assertion_mcps(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
-    logical_urn: str,
+    entity_urn: str,
 ) -> SlaFreshnessResult:
     """One FRESHNESS assertion per `latency` SLA that applies to the entry.
 
-    Like the quality-rule assertions, it records the contract's promise on the
-    logical dataset. A latency without a whole positive value and an
+    Like the quality-rule assertions, it records the contract's promise on
+    `entity_urn`. A latency without a whole positive value and an
     unambiguous unit, or one repeating an earlier entry, produces none; see
     `unconvertible_latency_slas` and `duplicate_latency_slas`.
     """
@@ -2304,7 +2299,7 @@ def odcs_to_sla_freshness_assertion_mcps(
         interval = _sla_interval(sla)
         if interval is None:
             continue
-        urn = _sla_assertion_urn(contract, sla, element, logical_urn)
+        urn = _sla_assertion_urn(contract, sla, element, entity_urn)
         if urn in result.assertion_urns:
             continue
         props = {
@@ -2326,7 +2321,7 @@ def odcs_to_sla_freshness_assertion_mcps(
             customProperties=props,
             freshnessAssertion=FreshnessAssertionInfoClass(
                 type=FreshnessAssertionTypeClass.DATASET_CHANGE,
-                entity=logical_urn,
+                entity=entity_urn,
                 schedule=FreshnessAssertionScheduleClass(
                     type=FreshnessAssertionScheduleTypeClass.FIXED_INTERVAL,
                     fixedInterval=interval,

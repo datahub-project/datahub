@@ -169,7 +169,7 @@ class ODCSSourceConfig(
         description="Optional per-server overrides for physical binding. The physical platform "
         "is derived from the contract's spec-required `servers[].type`; an override refines "
         "env / platform_instance / platform for a named `servers[].server` value. Binding only "
-        "affects the `logicalParent` link — assertions always attach to the logical dataset.",
+        "affects the `logicalParent` link, and which table `bind_to_physical_dataset` targets.",
     )
     # Deliberately NOT named `convert_urns_to_lowercase`: the pipeline-level
     # AutoLowercaseUrnsProcessor duck-types on that attribute name and would
@@ -238,7 +238,8 @@ class ODCSSourceConfig(
         default=True,
         description="Whether to emit Assertion entities derived from the ODCS `quality[]` rules "
         "and from `latency` SLAs (`slaProperties[]`, as freshness assertions). Assertions "
-        "target the logical `odcs` dataset and are emitted whether or not a physical binding "
+        "target the logical `odcs` dataset (or the physical table with "
+        "`bind_to_physical_dataset`) and are emitted whether or not a physical binding "
         "resolves.",
     )
     emit_schema_assertion: bool = Field(
@@ -313,6 +314,22 @@ class ODCSSourceConfig(
             )
         return self
 
+    @model_validator(mode="after")
+    def physical_binding_needs_id_keyed_contract(self) -> "ODCSSourceConfig":
+        # An entity-keyed contract on a physical table shares its urn with a
+        # hand-written one and would overwrite it.
+        if (
+            self.bind_to_physical_dataset
+            and self.emit_data_contract
+            and self.data_contract_urn is DataContractUrn.ENTITY
+        ):
+            raise ValueError(
+                "bind_to_physical_dataset puts the data contract on the physical "
+                "table, so it needs data_contract_urn set to ID or PREFIXED (or "
+                "emit_data_contract disabled)."
+            )
+        return self
+
     @field_validator("data_contract_urn_prefix")
     @classmethod
     def data_contract_urn_prefix_is_urn_safe(cls, v: Optional[str]) -> Optional[str]:
@@ -355,6 +372,16 @@ class ODCSSourceConfig(
         "with limited detail on the physical table until assertions can target it directly. "
         "With `data_contract_urn` set to `ID` or `PREFIXED`, the one contract per schema entry "
         "goes on the physical table instead of the logical one.",
+    )
+    bind_to_physical_dataset: bool = Field(
+        default=False,
+        description="Put the assertions and the data contract of each bound schema entry on "
+        "its physical table instead of the logical `odcs` dataset, so results land where "
+        "people and agents look. A contract with exactly one server gets no logical dataset "
+        "at all; with several servers or none, the logical dataset and its `logicalParent` "
+        "link are still emitted. Nothing else is written onto the physical table. Entries "
+        "that are not bound, or whose table is not in DataHub, keep today's mapping. "
+        "Requires `data_contract_urn` set to `ID` or `PREFIXED`.",
     )
     data_contract_urn: DataContractUrn = Field(
         default=DataContractUrn.ENTITY,

@@ -35,11 +35,23 @@ how to disable replication.
   assertions and `logicalParent` link, and recorded under `report.filtered`. Deny takes
   precedence over allow. This is orthogonal to `path` globs, which filter by file location
   rather than contract content.
-- **Assertions always attach to the logical dataset.** Quality rules and the
+- **Assertions attach to the logical dataset by default.** Quality rules and the
   schema-compliance assertion are emitted whether or not a physical table exists yet, so
   contract-first workflows keep their expectations. Propagation of those expectations onto
   bound physical datasets is handled by DataHub via the `PhysicalInstanceOf` relationship —
   not by this source.
+- **`bind_to_physical_dataset: true` puts them on the physical table.** For each bound
+  `schema[]` entry whose table exists in DataHub, the quality, freshness and schema
+  assertions and the data contract target the physical dataset, so results teams post build
+  one history on the table people use. A contract with exactly one server gets no logical
+  `odcs` dataset at all; with several servers, the logical dataset and its `logicalParent`
+  link are still emitted. Nothing else is written onto the physical table: its schema,
+  description, owners and tags stay as its own source ingested them, and the declared schema
+  lives in the schema assertion and `rawContract`. Entries that are unbound or whose table is
+  not in DataHub keep the logical mapping. Give every quality rule an `id`, since that keeps
+  an assertion's history when rules are renamed or reordered. This requires
+  `data_contract_urn` set to `id` or `prefixed`, so the contract cannot replace a
+  hand-written one on the same table.
 - **A native `dataContract` is emitted per `schema[]` entry** (`emit_data_contract`, default
   on) so contracts surface on the **Contract tab**. By default it is written only on the
   logical `odcs` dataset — the self-consistent home, since the referenced assertions target

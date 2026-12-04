@@ -323,6 +323,7 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     data_contracts_emitted: int = 0
     data_contracts_skipped_no_assertions: int = 0
     data_contracts_skipped_invalid_urn: int = 0
+    physical_first_bindings: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
     data_products_resolved_by_name: int = 0
@@ -1172,9 +1173,6 @@ class ODCSSource(StatefulIngestionSourceBase):
             if not self.config.dataset_pattern.allowed(logical_name):
                 self.report.report_dropped(logical_name)
                 continue
-            yield from self._emit_logical_dataset(
-                contract, binding, source_uri, source_file
-            )
             # Checked once, before the assertions, so a table the run reports
             # as missing is not written into their SQL. True without a check
             # when verify_physical_urns_exist is off.
@@ -1182,19 +1180,39 @@ class ODCSSource(StatefulIngestionSourceBase):
                 not self.config.verify_physical_urns_exist
                 or self._physical_urn_exists(binding.physical_urn)
             )
+            on_physical = (
+                self.config.bind_to_physical_dataset
+                and physical_usable
+                and binding.physical_urn is not None
+            )
+            # A one-server contract describes exactly that table, so a logical
+            # copy of it would be a dataset nobody browses.
+            without_logical = on_physical and len(contract.servers or []) == 1
+            target_urn = (
+                binding.physical_urn
+                if on_physical and binding.physical_urn is not None
+                else binding.logical_urn
+            )
+            if not without_logical:
+                yield from self._emit_logical_dataset(
+                    contract, binding, source_uri, source_file
+                )
+            if on_physical:
+                self.report.physical_first_bindings += 1
+                self._report_rules_without_id(contract, binding, source_uri)
             assertion_urns: List[str] = []
             freshness_urns: List[str] = []
             schema_assertion_urn: Optional[str] = None
             if self.config.emit_assertions:
                 assertion_urns = yield from self._emit_assertions(
-                    contract, binding, source_uri, physical_usable
+                    contract, binding, target_urn, source_uri, physical_usable
                 )
                 freshness_urns = yield from self._emit_freshness_assertions(
-                    contract, binding
+                    contract, binding, target_urn
                 )
             if self.config.emit_schema_assertion:
                 schema_assertion_urn = yield from self._emit_schema_assertion(
-                    contract, binding
+                    contract, binding, target_urn
                 )
             entity_keyed = self.config.data_contract_urn is DataContractUrn.ENTITY
             if entity_keyed:
@@ -1205,9 +1223,13 @@ class ODCSSource(StatefulIngestionSourceBase):
                     assertion_urns,
                     freshness_urns,
                 )
-            physical_urn = yield from self._emit_logical_parent(
-                contract, binding, source_uri, physical_usable
-            )
+            if without_logical:
+                physical_urn = binding.physical_urn
+                self.report.physical_bindings_resolved += 1
+            else:
+                physical_urn = yield from self._emit_logical_parent(
+                    contract, binding, source_uri, physical_usable
+                )
             if entity_keyed and physical_urn is not None:
                 yield from self._emit_physical_contract(
                     contract,
@@ -1221,6 +1243,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     contract,
                     binding,
                     physical_urn,
+                    on_physical,
                     raw_text,
                     source_uri,
                     schema_assertion_urn,
@@ -1228,6 +1251,16 @@ class ODCSSource(StatefulIngestionSourceBase):
                     freshness_urns,
                 )
             self._record_data_product_asset(contract, binding, source_uri)
+            if without_logical:
+                # Domains are only set on logical datasets, never physical ones.
+                if self.config.emit_domain_association and contract.domain:
+                    self.report.info(
+                        title="ODCS domain not set for a physically bound contract",
+                        message="Domains are only set on logical datasets, and a "
+                        "one-server contract bound to its physical table has none.",
+                        context=f"file={source_uri} contract={contract.id}",
+                    )
+                continue
             # Best-effort, opt-in feature: a failure here must not drop the rest
             # of the file, whose skipped datasets stale-removal would then delete.
             try:
@@ -1243,6 +1276,24 @@ class ODCSSource(StatefulIngestionSourceBase):
                     f"dataset={binding.logical_urn}",
                     exc=e,
                 )
+
+    def _report_rules_without_id(
+        self, contract: ODCSContract, binding: PhysicalBinding, source_uri: str
+    ) -> None:
+        unnamed = [
+            rule.name or f"{scope}:{column or binding.schema_entry.name}"
+            for rule, column, scope in iter_schema_rules(binding.schema_entry)
+            if not rule.id
+        ]
+        if unnamed:
+            self.report.warning(
+                title="ODCS quality rules without an id on a physically bound contract",
+                message="Results posted to these assertions keep one history only "
+                "while the rule's name and position stay the same. Give each rule "
+                "an `id` so renaming or reordering rules keeps their history.",
+                context=f"file={source_uri} contract={contract.id} "
+                f"schema={binding.schema_entry.name} rules={', '.join(unnamed)}",
+            )
 
     def _emit_logical_dataset(
         self,
@@ -1532,13 +1583,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         self,
         contract: ODCSContract,
         binding: PhysicalBinding,
+        target_urn: str,
         source_uri: str,
         physical_usable: bool,
     ) -> Generator[MetadataWorkUnit, None, List[str]]:
-        # Assertions target the LOGICAL dataset and are emitted whether or not a
-        # physical binding resolved. Propagation onto bound physical datasets is
-        # handled by a separate DataHub mechanism via the PhysicalInstanceOf link.
-        # The URNs are returned so a native contract can reference them.
+        # Emitted whether or not a physical binding resolved. The URNs are
+        # returned so a native contract can reference them.
         schema_entry = binding.schema_entry
         bound_table = binding.table_name if physical_usable else None
         if bound_table is None:
@@ -1555,7 +1605,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         assertion_urns, assertion_mcps, trace = odcs_to_assertion_mcps(
             contract=contract,
             schema_entry=schema_entry,
-            logical_urn=binding.logical_urn,
+            entity_urn=target_urn,
             bound_table=bound_table,
         )
         self.report.rules_routed_to_custom.extend(trace.routed_to_custom)
@@ -1590,10 +1640,10 @@ class ODCSSource(StatefulIngestionSourceBase):
         return assertion_urns
 
     def _emit_freshness_assertions(
-        self, contract: ODCSContract, binding: PhysicalBinding
+        self, contract: ODCSContract, binding: PhysicalBinding, target_urn: str
     ) -> Generator[MetadataWorkUnit, None, List[str]]:
         result = odcs_to_sla_freshness_assertion_mcps(
-            contract, binding.schema_entry, binding.logical_urn
+            contract, binding.schema_entry, target_urn
         )
         self.report.assertions_emitted += len(result.assertion_urns)
         for mcp in result.mcps:
@@ -1604,11 +1654,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         self,
         contract: ODCSContract,
         binding: PhysicalBinding,
+        target_urn: str,
     ) -> Generator[MetadataWorkUnit, None, Optional[str]]:
         schema_assertion_urn, schema_assertion_mcps = odcs_to_schema_assertion_mcps(
             contract=contract,
             schema_entry=binding.schema_entry,
-            logical_urn=binding.logical_urn,
+            entity_urn=target_urn,
             compatibility=self.config.schema_assertion_compatibility,
         )
         if schema_assertion_urn is not None:
@@ -1800,6 +1851,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract: ODCSContract,
         binding: PhysicalBinding,
         physical_urn: Optional[str],
+        on_physical: bool,
         raw_text: str,
         source_uri: str,
         schema_assertion_urn: Optional[str],
@@ -1839,8 +1891,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         entity_urn = (
             physical_urn
             if physical_urn is not None
-            and self.config.emit_physical_data_contract
-            and self.config.emit_logical_parent
+            and (
+                on_physical
+                or (
+                    self.config.emit_physical_data_contract
+                    and self.config.emit_logical_parent
+                )
+            )
             else binding.logical_urn
         )
         yield from self._emit_data_contract(
