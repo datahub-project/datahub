@@ -717,6 +717,35 @@ class TestRestSinkRejectedProposals:
         assert entry["info"]["workunit_id"] == f"wu-{self.GOOD_URN}"
         assert "bad" in str(entry["info"]["rejected"])
 
+    def test_record_matching(self):
+        from datahub.emitter.response_helper import RejectedProposal
+        from datahub.ingestion.sink.datahub_rest import _rejected_for_record
+
+        properties = RejectedProposal(
+            urn=self.GOOD_URN, aspect_name="datasetProperties", reason="bad"
+        )
+        unnamed = RejectedProposal(urn=None, aspect_name=None, reason="bad")
+        key_only = models.MetadataChangeProposalClass(
+            entityType="dataset", changeType="UPSERT", entityUrn=self.GOOD_URN
+        )
+        no_urn = models.MetadataChangeProposalClass(
+            entityType="dataset", changeType="UPSERT", aspectName="status"
+        )
+
+        # An MCE matches a rejection of any of its aspects.
+        assert _rejected_for_record(
+            RecordEnvelope(self._mce(self.GOOD_URN), metadata={}), [properties]
+        ) == [properties]
+        # An MCP matches only its own aspect, even without one.
+        assert (
+            _rejected_for_record(RecordEnvelope(key_only, metadata={}), [properties])
+            == []
+        )
+        # A record without a urn is never matched to an unnamed rejection.
+        assert (
+            _rejected_for_record(RecordEnvelope(no_urn, metadata={}), [unnamed]) == []
+        )
+
     def test_all_accepted_batch_is_written(self, requests_mock, monkeypatch):
         report, callback = self._send(
             requests_mock,

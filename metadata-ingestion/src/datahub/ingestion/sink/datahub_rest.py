@@ -139,12 +139,14 @@ def _rejected_for_record(
 ) -> List[RejectedProposal]:
     record = record_envelope.record
     urn = _get_urn(record_envelope)
+    if urn is None:
+        return []
     # An MCE is sent as one proposal per aspect, so any of its aspects counts.
-    aspect_name = getattr(record, "aspectName", None)
+    is_mce = isinstance(record, MetadataChangeEvent)
     return [
         r
         for r in rejected
-        if r.urn == urn and (aspect_name is None or r.aspect_name == aspect_name)
+        if r.urn == urn and (is_mce or r.aspect_name == record.aspectName)
     ]
 
 

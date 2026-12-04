@@ -96,11 +96,11 @@ This feature is supported only in specific configurations of DataHub Cloud and o
 
 #### Writes rejected by the server
 
-DataHub can save a batch of writes without the ones it cannot accept, for example a dataset whose environment is not a known value. It then lists the rejected writes in its response. The sink reports each rejected write against its workunit in the ingestion report, and does not count it as written. If the response reports a rejected write that the sink cannot match to one of the batch's records, none of that batch's records are counted as written, and the report has one entry for the batch.
+DataHub can save a batch of writes without the ones it cannot accept, for example a dataset whose environment is not a known value. It then lists the rejected writes in its response. The sink reports each rejected write against its workunit in the ingestion report, and does not count it as written. If the response reports a rejected write that the sink cannot match to one of its records, none of the records sent in that request are counted as written, and the report has one entry for the batch.
 
 For now, a rejected write is reported as a warning, so it does not fail the run. Set the environment variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true` to report it as a failure instead. A later release will make failure the default.
 
-The same setting applies to the Python SDK: `DataHubRestEmitter.emit_mcps` logs a warning that names the rejected writes, or, with the setting on, raises `RejectedProposalsError` after sending the whole batch. The emitter also takes `fail_on_rejected_proposals` as a constructor argument. A write sent on its own, or a batch in which every write is rejected, already fails with an error.
+The same setting applies to the Python SDK: `DataHubRestEmitter.emit_mcps` logs a warning that lists the rejected writes (by urn and aspect where the server names them), or, with the setting on, raises `RejectedProposalsError` after sending the whole batch. The emitter also takes `fail_on_rejected_proposals` as a constructor argument. A write sent on its own, or a batch in which every write is rejected, already fails with an error.
 
 This applies to the default Rest.li endpoint, on DataHub servers that list rejected writes. Older servers do not list them, so nothing changes there. With `endpoint: OPENAPI`, a request that contains a rejected write fails as a whole, and none of its writes are saved. A large batch is sent as several requests, and the requests sent before the failing one stay saved.
 

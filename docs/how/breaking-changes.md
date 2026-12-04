@@ -522,8 +522,11 @@ in the ingestion report.
 They are now reported:
 
 - The `datahub-rest` sink adds each rejected write to the ingestion report, against its workunit,
-  and no longer counts it as written.
-- `DataHubRestEmitter.emit_mcps` logs a warning that names each rejected write.
+  and no longer counts it as written. A rejection it cannot match to a record (for example one the
+  server does not name) gets one report entry for its batch, and no record of the request it came
+  from is counted as written.
+- `DataHubRestEmitter.emit_mcps` logs a warning that lists the rejected writes, naming each one the
+  server named.
 
 For this release they are reported as warnings, so a run that succeeded before still succeeds. To
 report them as failures, and have `emit_mcps` raise `RejectedProposalsError`, set the environment
