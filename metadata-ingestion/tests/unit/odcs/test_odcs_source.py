@@ -6,6 +6,7 @@ from functools import partial
 from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import MagicMock
 
+import git
 import pytest
 from pydantic import ValidationError
 
@@ -742,6 +743,37 @@ def test_active_contract_wins_a_logical_dataset_shared_with_a_deprecated_one(
     assert [d.deprecated for d in deprecations] == [True, False]
 
 
+@pytest.mark.parametrize(
+    "active_flag, expected",
+    [
+        ("", [True, False]),
+        ("    deprecated: true\n", [True, True]),
+        ("    deprecated: false\n", [False, True, False]),
+    ],
+)
+def test_active_contract_deprecation_flag_decides_a_shared_dataset(
+    tmp_path: pathlib.Path, active_flag: str, expected: List[bool]
+) -> None:
+    """An active contract's own schema flag stands; without one, or with an
+    explicit `false`, it wins over a deprecated contract read later."""
+    active = _VALID_CONTRACT_BODY.replace(
+        "    physicalName: t\n", "    physicalName: t\n" + active_flag
+    )
+    _write(tmp_path / "a.odcs.yaml", active)
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated"),
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.return_value = {}
+    src = _make_source(tmp_path, graph=graph)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert [d.deprecated for d in deprecations] == expected
+
+
 def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
     src, workunits = _status_run(tmp_path, "retired")
 
@@ -1279,6 +1311,69 @@ def test_physically_bound_assertions_use_physical_column_names(
         if info.schemaAssertion is not None:
             paths.update(f.fieldPath for f in info.schemaAssertion.schema.fields)
     assert paths == {"customer_id"}
+
+
+def _field_assertion_paths(workunits: List) -> Set[str]:
+    paths = set()
+    for info in _aspects_of(workunits, AssertionInfoClass):
+        if info.fieldAssertion is not None:
+            sub = info.fieldAssertion
+            paths.add((sub.fieldValuesAssertion or sub.fieldMetricAssertion).field.path)
+    return paths
+
+
+def test_bound_columns_follow_the_tables_own_casing(tmp_path: pathlib.Path) -> None:
+    """With a DataHub connection the table's columns decide the casing, so a
+    Snowflake table ingested with `preserve_column_case` still matches."""
+    body = _VALID_CONTRACT_BODY.replace(
+        "      - name: id\n",
+        "      - name: customerId\n        physicalName: CUSTOMER_ID\n",
+    ).replace("type: postgres", "type: snowflake\n    account: acme")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    schema = SchemaMetadataClass(
+        schemaName="t",
+        platform="urn:li:dataPlatform:snowflake",
+        version=0,
+        hash="",
+        platformSchema=OtherSchemaClass(rawSchema=""),
+        fields=[
+            SchemaFieldClass(
+                fieldPath="CUSTOMER_ID",
+                type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
+                nativeDataType="NUMBER",
+            )
+        ],
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
+        schema if aspect_cls is SchemaMetadataClass else None
+    )
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+    )
+
+    assert _field_assertion_paths(list(src.get_workunits_internal())) == {"CUSTOMER_ID"}
+
+
+def test_measure_rules_are_not_bound_to_the_physical_table(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "        logicalType: number\n",
+        "        logicalType: number\n        semanticType: measure\n",
+    ).replace("apiVersion: v3.1.0", "apiVersion: v3.2.0")
+    src = _physical_first_source(tmp_path, body)
+
+    assert not _field_assertion_paths(list(src.get_workunits_internal()))
+    assert any(
+        i.title == "ODCS quality rules on measures not bound to the physical table"
+        for i in src.report.infos
+    )
 
 
 def test_two_contracts_bound_to_one_table_are_reported(tmp_path: pathlib.Path) -> None:
@@ -4099,3 +4194,130 @@ def test_latency_sla_emits_freshness_only_contract(tmp_path: pathlib.Path) -> No
     assert titles.count("ODCS latency SLA not converted to a freshness assertion") == 1
     assert "latency: 2 d (element: orders.col_a)" in _messages(warnings)
     assert "classification:A+" in _messages(warnings)
+
+
+def _locators(workunits: List) -> List[Dict[str, str]]:
+    return [
+        dict(wu.metadata.systemMetadata.properties)
+        for wu in workunits
+        if wu.metadata.systemMetadata and wu.metadata.systemMetadata.properties
+    ]
+
+
+def test_everything_a_contract_emits_carries_its_file_relative_to_the_root(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write(tmp_path / "sales" / "orders.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(tmp_path)
+    workunits = list(src.get_workunits_internal())
+
+    locators = _locators(workunits)
+    assert len(locators) == len(workunits)
+    assert {frozenset(loc.items()) for loc in locators} == {
+        frozenset(
+            {"odcs.file": "sales/orders.odcs.yaml", "odcs.version": "1.0.0"}.items()
+        )
+    }
+
+
+def test_git_contracts_record_repo_file_and_commit(tmp_path: pathlib.Path) -> None:
+    repo = git.Repo.init(tmp_path / "repo")
+    contract = _write(
+        tmp_path / "repo" / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY
+    )
+    repo.index.add([str(contract)])
+    commit = repo.index.commit("add contract").hexsha
+    src = _make_source(
+        tmp_path,
+        path="contracts/",
+        git_info={"repo": "https://github.com/acme/contracts", "deploy_key": "k"},
+    )
+    src._checkout_dir = tmp_path / "repo"
+    src._git_commit = src._checkout_commit(tmp_path / "repo")
+    workunits = [
+        wu
+        for path in src._resolve_paths(tmp_path / "repo")
+        for wu in src._process_file(path)
+    ]
+
+    assert _locators(workunits)[0] == {
+        "odcs.file": "contracts/c.odcs.yaml",
+        "odcs.version": "1.0.0",
+        "odcs.repo": "https://github.com/acme/contracts",
+        "odcs.commit": commit,
+    }
+
+
+def _bound_assertion_urns(tmp_path: pathlib.Path, rule_yaml: str) -> Set[str]:
+    body = _VALID_CONTRACT_BODY.replace(
+        "          - id: t_id_no_nulls\n            metric: nullValues\n            mustBe: 0\n",
+        rule_yaml,
+    )
+    src = _physical_first_source(tmp_path, body)
+    return {
+        wu.metadata.entityUrn or ""
+        for wu in src.get_workunits_internal()
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(info := wu.metadata.aspect, AssertionInfoClass)
+        and info.fieldAssertion is not None
+    }
+
+
+def test_bound_rule_without_id_keeps_its_urn_through_a_rename(
+    tmp_path: pathlib.Path,
+) -> None:
+    first = _bound_assertion_urns(
+        tmp_path / "a",
+        "          - name: no nulls\n            metric: nullValues\n            mustBe: 0\n",
+    )
+    renamed = _bound_assertion_urns(
+        tmp_path / "b",
+        "          - name: id is always set\n            description: renamed\n"
+        "            metric: nullValues\n            mustBe: 0\n",
+    )
+    changed = _bound_assertion_urns(
+        tmp_path / "c",
+        "          - name: no nulls\n            metric: nullValues\n            mustBeLessThan: 5\n",
+    )
+
+    assert first and first == renamed
+    assert changed != first
+
+
+def _documentation_ops(workunits: List) -> List[Dict[str, Any]]:
+    ops = []
+    for wu in workunits:
+        raw = wu.metadata
+        if isinstance(raw, MetadataChangeProposalWrapper) or (
+            getattr(raw, "aspectName", None) != "documentation"
+        ):
+            continue
+        ops.extend(json.loads(raw.aspect.value)["patch"])
+    return ops
+
+
+def test_bound_table_gets_the_contract_description_attributed(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "    physicalName: t\n",
+        "    physicalName: t\n    description: One row per order.\n",
+    )
+    src = _physical_first_source(tmp_path, body)
+    [op] = _documentation_ops(list(src.get_workunits_internal()))
+
+    assert op["op"] == "add"
+    assert op["value"]["documentation"].startswith("One row per order.")
+    assert (
+        op["value"]["attribution"]["source"] == "urn:li:dataContract:test-contract-1/t"
+    )
+
+
+def test_bound_table_without_a_description_clears_the_contracts_entry(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _physical_first_source(tmp_path, _VALID_CONTRACT_BODY)
+    [op] = _documentation_ops(list(src.get_workunits_internal()))
+
+    assert op["op"] == "remove"
+    assert "urn:li:dataContract:test-contract-1~1t" in op["path"]

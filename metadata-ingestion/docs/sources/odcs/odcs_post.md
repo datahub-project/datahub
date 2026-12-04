@@ -41,24 +41,34 @@ source:
 
 With physical binding, a bound `schema[]` entry whose table is in DataHub gets its quality,
 freshness and schema assertions and its data contract on the physical table, so results
-posted to them build one history on the table people use. Nothing else is written onto the
-physical dataset: its schema, description, owners and tags stay as its own source ingested
-them, and the declared schema lives in the schema assertion and `rawContract`. Glossary terms
-are the one addition (see [Glossary terms](#glossary-terms)).
+posted to them build one history on the table people use. Its schema, description, owners
+and tags stay as its own source ingested them, and the declared schema lives in the schema
+assertion and `rawContract`. Two additions are attributed to the contract, so each run
+replaces only what the contract gave and other sources' entries stay:
+
+- the contract's description (table description, grain and contract description) as an
+  entry in the table's `documentation`, removed when the contract has none, the table is
+  unbound, or the contract is retired or deleted (with stateful ingestion);
+- glossary terms (see [Glossary terms](#glossary-terms)).
 
 - Entries that are unbound, or whose table isn't in DataHub, keep the logical mapping. The
   table is only checked with a DataHub connection and `verify_physical_urns_exist` on; without
   them it's assumed to exist. If the lookup fails, the assertions still go on the table so
   their urns don't change, and the logical dataset is kept for that run.
-- Column assertions use each property's `physicalName` (else `name`), lowercased for
-  Snowflake and Glue while `lowercase_physical_urns` is on.
+- Column assertions use each property's `physicalName` (else `name`), matched against the
+  table's columns in DataHub: exactly, or ignoring case when only one column fits. Without a
+  DataHub connection, or for a column not found, it's lowercased for Snowflake and Glue while
+  `lowercase_physical_urns` is on. Rules on a `semanticType: measure` property aren't bound,
+  since a measure isn't a column.
 - Turning binding on for an existing source moves the assertions from the logical dataset to
   the table: stale removal soft-deletes the logical-keyed assertions, and their result history
   stays with them.
 - A contract with exactly one server gets no logical dataset. When an entry stops having one,
   a `logicalParent` link an earlier run wrote from the table to it is cleared.
-- Give every quality rule an `id`. Rules without one are reported, because their assertion
-  history only survives while the rule's name and position stay the same.
+- A rule without an `id` is keyed on what it checks (its schema entry, column and check,
+  without its name, description or annotations), so renaming or reordering it keeps its
+  history, but changing the check starts a new one. These rules are reported; give each an
+  `id` to keep one history through any edit.
 - `bind_to_physical_dataset` requires `data_contract_urn: id`, so the contract can't replace a
   hand-written one on the table, and `emit_logical_parent`, the switch for writing onto
   physical datasets.
@@ -101,19 +111,32 @@ With `id`:
 
 DataHub has no deprecated contract state, so ODCS `status` maps like this:
 
-| ODCS `status`              | Contract state | Logical dataset | Notes                                                                                                                                                                                                                                                                                                            |
-| -------------------------- | -------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `active`                   | `ACTIVE`       | —               |                                                                                                                                                                                                                                                                                                                  |
-| `deprecated`               | `ACTIVE`       | Deprecated      | Still in force until retired.                                                                                                                                                                                                                                                                                    |
-| `retired`                  | Not emitted    | Deprecated      | No assertions either. The contract an earlier run emitted is soft-deleted at the end of the run (with a DataHub connection, or by stale removal), unless another contract in this run emits the same data contract urn. A dataset-keyed contract on a physical table may be hand-written, so it's only reported. |
-| `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                                                                                                                                  |
+| ODCS `status`              | Contract state | Logical dataset | Notes                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------- | -------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `active`                   | `ACTIVE`       | —               |                                                                                                                                                                                                                                                                                                                                                |
+| `deprecated`               | `ACTIVE`       | Deprecated      | Still in force until retired.                                                                                                                                                                                                                                                                                                                  |
+| `retired`                  | Not emitted    | Deprecated      | No assertions either. With `emit_data_contract` on, the contract an earlier run emitted is soft-deleted at the end of the run (with a DataHub connection, or by stale removal), unless another contract in this run emits the same data contract urn. A dataset-keyed contract on a physical table may be hand-written, so it's only reported. |
+| `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                                                                                                                                                                |
 
-Once a contract is `active` again, or an active contract shares the logical dataset in the
-same run, the deprecation ODCS set is cleared; a `draft`, unknown or
-missing status keeps it. Clearing needs a DataHub
-connection, and its absence is reported. A deprecation set by hand in DataHub stays. A
+An active contract sharing the logical dataset with a deprecated or retired one in the same
+run wins without reading DataHub, unless its own schema entry sets `deprecated: true`. Once a
+contract is `active` again, the deprecation an earlier run set is cleared; a `draft`, unknown
+or missing status keeps it. That clear needs a DataHub connection, and its absence is
+reported. A deprecation set by hand in DataHub stays. A
 one-server contract bound to its table has no logical dataset to deprecate, so its status is
 only reported, never written onto the table. The status itself is kept in `odcs.status`.
+
+#### Where a contract came from
+
+Everything a contract emits carries its location in its system metadata properties, and its
+glossary-term attributions carry the same details:
+
+| Property       | Value                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------- |
+| `odcs.file`    | The file, relative to the git repository or to the configured `path` it was found under, or the URL |
+| `odcs.version` | The contract's `version`, when set                                                                  |
+| `odcs.repo`    | The `git_info` repository, when contracts are read from git                                         |
+| `odcs.commit`  | The commit that was checked out, when contracts are read from git                                   |
 
 #### Physical table resolution
 
@@ -204,7 +227,8 @@ whether or not a physical table resolves.
   rule's `authoritativeDefinitions`.
 - Assertion urns come from the contract id, the rule's `id` and the target dataset, so
   renaming or reordering rules keeps them. A rule without an `id` is keyed on its name and
-  position instead, so renaming or reordering it gives it a new urn.
+  position instead on the logical dataset, so renaming or reordering it gives it a new urn;
+  with physical binding it is keyed on what it checks (see [Choosing a mapping](#choosing-a-mapping)).
 - Uniqueness is only checked through a rule (`metric: duplicateValues` with `mustBe: 0`);
   property `unique: true` isn't mapped.
 

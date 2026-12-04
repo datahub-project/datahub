@@ -786,13 +786,18 @@ def physical_column_paths(
     schema_entry: ODCSSchemaObject, lowercase: bool
 ) -> Dict[str, str]:
     """Logical field path -> the column path on the physical table: physical
-    names, lowercased for platforms whose connectors lowercase them."""
-    logical = [path for path, _ in _walk_properties(schema_entry.properties)]
+    names, lowercased for platforms whose connectors lowercase them. Measures
+    are aggregates, not columns, so they have no physical path."""
+    logical = list(_walk_properties(schema_entry.properties))
     physical = [
         path.lower() if lowercase else path
         for path, _ in _walk_properties(schema_entry.properties, physical=True)
     ]
-    return dict(zip(logical, physical, strict=True))
+    return {
+        logical_path: physical_path
+        for (logical_path, prop), physical_path in zip(logical, physical, strict=True)
+        if (prop.semanticType or "").strip().lower() != SEMANTIC_TYPE_MEASURE
+    }
 
 
 def _map_field_type(prop: ODCSProperty) -> Tuple[SchemaFieldDataTypeClass, bool]:
@@ -1281,7 +1286,7 @@ def _field_aspect_mcps(
     return mcps
 
 
-def _dataset_description(
+def dataset_description(
     contract: ODCSContract, schema_entry: ODCSSchemaObject
 ) -> Optional[str]:
     """Table description, then its grain, then the contract description.
@@ -1560,7 +1565,7 @@ def odcs_to_logical_dataset_mcps(
     """
     mcps: List[MetadataChangeProposalWrapper] = []
 
-    description = _dataset_description(contract, schema_entry)
+    description = dataset_description(contract, schema_entry)
     custom_props: Dict[str, str] = {
         PROP_ID: contract.id,
         PROP_SCHEMA_NAME: schema_entry.name,
@@ -1678,6 +1683,9 @@ class _RuleContext:
     entity_urn: str
     contract_id: str
     index: int
+    # For a rule without an `id` on a physically bound entry: what it checks,
+    # so the urn survives a rename or reorder (see `rule_content_key`).
+    content_key: Optional[str] = None
 
     @property
     def label(self) -> str:
@@ -1817,6 +1825,8 @@ def _stable_assertion_urn(ctx: _RuleContext, rule_kind: str) -> str:
             "odcs_rule_id": ctx.rule.id,
             "dataset": ctx.entity_urn,
         }
+    elif ctx.content_key is not None:
+        guid_dict = {"contract": ctx.contract_id, "rule_content": ctx.content_key}
     else:
         guid_dict = {
             "contract": ctx.contract_id,
@@ -1826,6 +1836,37 @@ def _stable_assertion_urn(ctx: _RuleContext, rule_kind: str) -> str:
             "field": ctx.column or "",
         }
     return make_assertion_urn(datahub_guid(guid_dict))
+
+
+# Wording and annotations that do not change what a rule checks.
+_RULE_TEXT_FIELDS = frozenset(
+    (
+        "name",
+        "description",
+        "businessImpact",
+        "dimension",
+        "severity",
+        "schedule",
+        "scheduler",
+        "tags",
+        "customProperties",
+        "authoritativeDefinitions",
+    )
+)
+
+
+def rule_content_key(
+    rule: ODCSQualityRule, schema_name: str, column: Optional[str]
+) -> str:
+    """A stable key for what a rule checks: the schema entry, the column as the
+    contract names it, and the rule without its wording. Renaming or
+    reordering the rule keeps the key; changing its check gives a new one."""
+    body = rule.model_dump(
+        mode="json", exclude_none=True, exclude=set(_RULE_TEXT_FIELDS)
+    )
+    return json.dumps(
+        {"schema": schema_name, "column": column or "", "rule": body}, sort_keys=True
+    )
 
 
 def _render_thresholds(rule: ODCSQualityRule) -> List[str]:
@@ -2132,6 +2173,7 @@ class AssertionRoutingTrace:
     """Per-rule routing decisions for SourceReport telemetry."""
 
     skipped_no_body: List[str] = field(default_factory=list)
+    skipped_no_column: List[str] = field(default_factory=list)
     routed_to_custom: List[str] = field(default_factory=list)
     deprecated_rule_key: List[str] = field(default_factory=list)
 
@@ -2335,12 +2377,23 @@ def odcs_to_assertion_mcps(
     api_version = (contract.apiVersion or "").lstrip("v")
 
     for index, (rule, column, scope) in enumerate(iter_schema_rules(schema_entry)):
+        # Keyed before the table is substituted into the query, so the key
+        # does not move with the table.
+        content_key = (
+            rule_content_key(rule, schema_entry.name, column)
+            if column_paths is not None and not rule.id
+            else None
+        )
         if bound_table and rule.query:
             # Before routing, so the SQL assertion and the custom-assertion
             # fallback show the same query.
             rule = rule.model_copy(
                 update={"query": substitute_object_placeholder(rule.query, bound_table)}
             )
+        if column and column_paths is not None and column not in column_paths:
+            # A measure has no column on the physical table to check.
+            trace.skipped_no_column.append(rule.name or rule.id or column)
+            continue
         ctx = _RuleContext(
             rule=rule,
             column=(column_paths or {}).get(column, column) if column else column,
@@ -2348,6 +2401,7 @@ def odcs_to_assertion_mcps(
             entity_urn=entity_urn,
             contract_id=contract.id,
             index=index,
+            content_key=content_key,
         )
         built = _route_and_build(ctx, trace, api_version)
         if built is None:

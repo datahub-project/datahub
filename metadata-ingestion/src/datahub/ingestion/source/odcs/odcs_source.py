@@ -11,12 +11,14 @@ from functools import partial
 from typing import Dict, Generator, Iterable, List, Optional, Set, Type, Union
 from urllib.parse import urlparse
 
+import git
 import jsonschema
 import yaml
 from pydantic import BaseModel, ValidationError
 
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp_patch_builder import MetadataPatchProposal
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SupportStatus,
@@ -51,6 +53,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     RefusalKind,
     contract_urn_part,
     dataset_deprecation,
+    dataset_description,
     duplicate_latency_slas,
     has_object_placeholder,
     has_object_reference,
@@ -142,13 +145,17 @@ from datahub.metadata.schema_classes import (
     AiContextClass,
     DataProductPropertiesClass,
     DeprecationClass,
+    DocumentationAssociationClass,
+    DocumentationClass,
     DomainPropertiesClass,
     DomainsClass,
     GlossaryTermKeyClass,
     LogicalParentClass,
+    MetadataAttributionClass,
     OwnershipClass,
     SchemaMetadataClass,
     StatusClass,
+    SystemMetadataClass,
 )
 from datahub.metadata.urns import (
     DataPlatformUrn,
@@ -156,6 +163,7 @@ from datahub.metadata.urns import (
     DatasetUrn,
     DomainUrn,
 )
+from datahub.specific.aspect_helpers.documentation import HasDocumentationPatch
 from datahub.specific.aspect_helpers.terms import HasTermsPatch
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.urns.error import InvalidUrnError
@@ -399,6 +407,7 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     physical_first_bindings: int = 0
     governance_terms_entities_patched: int = 0
     governance_terms_removed: int = 0
+    physical_descriptions_written: int = 0
     contracts_without_schema: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
@@ -509,9 +518,17 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._seen_physical_urns: Dict[str, str] = {}
         # Physical URNs a logicalParent link was written to this run.
         self._linked_physical_urns: Set[str] = set()
+        # Physical URN -> its columns as DataHub holds them, read once per run.
+        self._table_columns_cache: Dict[str, Optional[_PhysicalColumns]] = {}
         # Id-keyed contract urn -> the file and schema entry that emitted it this
         # run, to warn when two entries collapse onto one contract.
         self._seen_contract_urns: Dict[str, str] = {}
+        # Contract file -> the configured root it was found under, the git
+        # checkout and its commit, and the locator of the contract being read.
+        self._path_roots: Dict[str, pathlib.Path] = {}
+        self._checkout_dir: Optional[pathlib.Path] = None
+        self._git_commit: Optional[str] = None
+        self._locator: Dict[str, str] = {}
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
         # Per-run cache for graph existence checks (one lookup per unique URN).
@@ -694,6 +711,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     if not self._accept_symlink_target(p, glob_root):
                         continue
                     seen.add(str(p))
+                    self._path_roots[str(p)] = glob_root
                     yield p
                 continue
             p = pathlib.Path(expanded)
@@ -707,6 +725,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             if p.is_file():
                 if str(p) not in seen:
                     seen.add(str(p))
+                    self._path_roots[str(p)] = p.parent
                     yield p
             elif p.is_dir():
                 root = p
@@ -718,6 +737,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     if not self._accept_symlink_target(child, root):
                         continue
                     seen.add(str(child))
+                    self._path_roots[str(child)] = root
                     yield child
             else:
                 self.report.warning(
@@ -1160,7 +1180,11 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
         raw_text, raw_dict = loaded
         yield from self._process_document(
-            raw_dict, raw_text, source_uri=str(file_path), source_file=file_path.name
+            raw_dict,
+            raw_text,
+            source_uri=str(file_path),
+            source_file=file_path.name,
+            locator_file=self._locator_file(file_path),
         )
 
     def _process_uri(self, uri: str) -> Iterable[MetadataWorkUnit]:
@@ -1172,11 +1196,52 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
         raw_text, raw_dict = loaded
         yield from self._process_document(
-            raw_dict, raw_text, source_uri=uri, source_file=_uri_basename(uri)
+            raw_dict,
+            raw_text,
+            source_uri=uri,
+            source_file=_uri_basename(uri),
+            locator_file=redact_url_credentials(uri),
         )
 
+    def _checkout_commit(self, checkout_dir: pathlib.Path) -> Optional[str]:
+        try:
+            return git.Repo(checkout_dir).head.commit.hexsha
+        except Exception as e:
+            self.report.warning(
+                title="Could not read the commit of the ODCS git checkout",
+                message="Contracts are recorded without their commit this run.",
+                context=str(checkout_dir),
+                exc=e,
+            )
+            return None
+
+    def _locator_file(self, file_path: pathlib.Path) -> str:
+        """The contract file as people know it: relative to the repository for a
+        git checkout, else to the configured path it was found under, never an
+        absolute path on the machine that ran ingestion."""
+        root = self._checkout_dir or self._path_roots.get(str(file_path))
+        if root is None:
+            return file_path.name
+        return pathlib.Path(os.path.relpath(file_path, root)).as_posix()
+
+    def _contract_locator(self, contract: ODCSContract, file: str) -> Dict[str, str]:
+        locator = {"odcs.file": file}
+        if contract.version:
+            locator["odcs.version"] = contract.version
+        if self.config.git_info is not None:
+            locator["odcs.repo"] = str(self.config.git_info.repo)
+            if self._git_commit:
+                locator["odcs.commit"] = self._git_commit
+        return locator
+
     def _process_document(
-        self, raw_dict: dict, raw_text: str, *, source_uri: str, source_file: str
+        self,
+        raw_dict: dict,
+        raw_text: str,
+        *,
+        source_uri: str,
+        source_file: str,
+        locator_file: str,
     ) -> Iterable[MetadataWorkUnit]:
         if not self._validate(raw_dict, source_uri):
             self.report.contracts_skipped += 1
@@ -1244,9 +1309,18 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
 
         self.report.contracts_parsed += 1
-        yield from self._emit_bindings(
+        self._locator = self._contract_locator(contract, locator_file)
+        for wu in self._emit_bindings(
             contract, bindings, raw_text, source_uri, source_file
-        )
+        ):
+            # Where the contract came from travels with everything it emits.
+            system_metadata = wu.metadata.systemMetadata or SystemMetadataClass()
+            system_metadata.properties = {
+                **(system_metadata.properties or {}),
+                **self._locator,
+            }
+            wu.metadata.systemMetadata = system_metadata
+            yield wu
 
     def _emit_bindings(
         self,
@@ -1287,9 +1361,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 or bound_urn in self._urn_verify_failed
             )
             column_paths = (
-                physical_column_paths(
-                    binding.schema_entry, self._lowercases_columns(bound_urn)
-                )
+                self._physical_column_paths(binding, bound_urn, source_uri)
                 if bound_urn is not None
                 else None
             )
@@ -1326,6 +1398,10 @@ class ODCSSource(StatefulIngestionSourceBase):
                 yield from self._emit_governance_terms(
                     contract, binding, target_urn, bound_urn is not None, source_uri
                 )
+                if bound_urn is not None:
+                    yield from self._emit_physical_description(
+                        contract, binding, bound_urn
+                    )
                 if (
                     self.config.bind_to_physical_dataset
                     and binding.physical_urn in self._urn_verify_failed
@@ -1397,9 +1473,10 @@ class ODCSSource(StatefulIngestionSourceBase):
         if unnamed:
             self.report.warning(
                 title="ODCS quality rules without an id on a physically bound contract",
-                message="Results posted to these assertions keep one history only "
-                "while the rule's name and position stay the same. Give each rule "
-                "an `id` so renaming or reordering rules keeps their history.",
+                message="These assertions are keyed on what each rule checks, so a "
+                "rename or reorder keeps their history but changing the check "
+                "starts a new one. Give each rule an `id` to keep one history "
+                "through any edit.",
                 context=f"file={source_uri} contract={contract.id} "
                 f"schema={binding.schema_entry.name} rules={', '.join(unnamed)}",
             )
@@ -1444,9 +1521,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Only an active contract lifts the deprecation an earlier deprecated or
         # retired version set; a draft, a typo or no status at all does not.
         deprecation = dataset_deprecation(contract, schema_entry)
-        if deprecation is not None and deprecation.deprecated:
+        # Only a deprecated or retired contract's deprecation can be lifted by
+        # an active one; an active contract's own `deprecated: true` stands.
+        if is_contract_deprecated_or_retired(contract):
             self._deprecated_this_run.add(logical_urn)
-        if deprecation is None and is_contract_active(contract):
+        if is_contract_active(contract) and (
+            deprecation is None or not deprecation.deprecated
+        ):
             self._deprecations_to_check.setdefault(logical_urn, []).append(contract)
         for mcp in logical_mcps:
             is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"
@@ -1767,6 +1848,50 @@ class ODCSSource(StatefulIngestionSourceBase):
                 contract, binding, target_urn, attribution, source_uri
             )
 
+    def _emit_physical_description(
+        self, contract: ODCSContract, binding: PhysicalBinding, physical_urn: str
+    ) -> Iterable[MetadataWorkUnit]:
+        """The contract's description on the table it binds, as an entry
+        attributed to the contract in `documentation`: descriptions from people
+        or other sources, and the table's own, stay as they are."""
+        attribution = self._terms_attribution_urn(contract, binding)
+        description = dataset_description(contract, binding.schema_entry)
+        patch = HasDocumentationPatch(physical_urn)
+        if description:
+            patch.add_documentation(
+                DocumentationAssociationClass(
+                    documentation=description,
+                    attribution=MetadataAttributionClass(
+                        time=0,
+                        actor=ODCS_ACTOR,
+                        source=attribution,
+                        sourceDetail={"odcs.id": contract.id, **self._locator},
+                    ),
+                )
+            )
+            self._term_state.record(
+                TermTarget(
+                    entity_urn=physical_urn,
+                    attribution=attribution,
+                    aspect=DocumentationClass.ASPECT_NAME,
+                )
+            )
+            self.report.physical_descriptions_written += 1
+        else:
+            # Removing an entry that is not there is a no-op on the server.
+            patch.remove_documentation(attribution)
+        yield from self._patch_workunits(patch)
+
+    @staticmethod
+    def _patch_workunits(patch: MetadataPatchProposal) -> Iterable[MetadataWorkUnit]:
+        # Non-primary: these are patches onto entities other sources own.
+        for mcp in patch.build():
+            yield MetadataWorkUnit(
+                id=MetadataWorkUnit.generate_workunit_id(mcp),
+                mcp_raw=mcp,
+                is_primary_source=False,
+            )
+
     def _term_workunits(
         self,
         entity_urn: str,
@@ -1777,9 +1902,7 @@ class ODCSSource(StatefulIngestionSourceBase):
     ) -> Iterable[MetadataWorkUnit]:
         # An empty list removes the terms this contract gave the entity before.
         self._warn_missing_terms(term_urns, entity_urn, source_uri)
-        detail = {"odcs.id": contract.id}
-        if contract.version:
-            detail["odcs.version"] = contract.version
+        detail = {"odcs.id": contract.id, **self._locator}
         self._term_state.record(
             TermTarget(entity_urn=entity_urn, attribution=attribution)
         )
@@ -1920,7 +2043,10 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
             return
         previous = self._term_state.previous_targets()
-        if not previous and not self.report.governance_terms_entities_patched:
+        if not previous and not (
+            self.report.governance_terms_entities_patched
+            or self.report.physical_descriptions_written
+        ):
             # Nothing to track, so no checkpoint is written for this job.
             return
         if not self._term_state.saves_state():
@@ -1946,9 +2072,16 @@ class ODCSSource(StatefulIngestionSourceBase):
         for target in previous:
             if target not in current:
                 self.report.governance_terms_removed += 1
-                yield from self._term_patch_workunits(
-                    target.entity_urn, [], target.attribution
-                )
+                if target.aspect == DocumentationClass.ASPECT_NAME:
+                    yield from self._patch_workunits(
+                        HasDocumentationPatch(target.entity_urn).remove_documentation(
+                            target.attribution
+                        )
+                    )
+                else:
+                    yield from self._term_patch_workunits(
+                        target.entity_urn, [], target.attribution
+                    )
 
     def _clear_odcs_deprecations(self) -> Iterable[MetadataWorkUnit]:
         """Un-deprecates the logical datasets an earlier run deprecated from a
@@ -2050,6 +2183,15 @@ class ODCSSource(StatefulIngestionSourceBase):
                     f"file={source_uri} schema={schema_entry.name} "
                     f"rules={', '.join(trace.deprecated_rule_key)}"
                 ),
+            )
+        if trace.skipped_no_column:
+            self.report.info(
+                title="ODCS quality rules on measures not bound to the physical table",
+                message="A measure is an aggregate, not a column of the table, so "
+                "its rules have no column to check there.",
+                context=f"file={source_uri} schema={schema_entry.name} "
+                f"rules={', '.join(trace.skipped_no_column)}",
+                log=False,
             )
         for skipped in trace.skipped_no_body:
             self.report.rules_skipped_no_threshold.append(skipped)
@@ -2233,6 +2375,63 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.logical_parents_emitted += 1
 
         return physical_urn
+
+    def _physical_column_paths(
+        self, binding: PhysicalBinding, physical_urn: str, source_uri: str
+    ) -> Dict[str, str]:
+        """Logical field path -> the table's own column for it. With a DataHub
+        connection, the table's columns are read and matched by physical name,
+        exactly or else ignoring case when only one column fits, so connector
+        settings such as Snowflake's `preserve_column_case` don't matter.
+        Otherwise, and for columns not found, the platform's casing rule."""
+        paths = physical_column_paths(
+            binding.schema_entry, self._lowercases_columns(physical_urn)
+        )
+        columns = self._table_columns(physical_urn, source_uri)
+        if columns is None:
+            return paths
+        unmatched = []
+        for logical, physical in physical_column_paths(
+            binding.schema_entry, lowercase=False
+        ).items():
+            field_path = columns.match(physical)
+            if field_path is None:
+                unmatched.append(physical)
+            else:
+                paths[logical] = get_simple_field_path_from_v2_field_path(field_path)
+        if unmatched:
+            self.report.info(
+                title="ODCS columns not matched on the physical table",
+                message="Their assertions use the platform's usual column casing, "
+                "since the table has no single column of that name.",
+                context=f"file={source_uri} urn={physical_urn} "
+                f"columns={', '.join(unmatched)}",
+                log=False,
+            )
+        return paths
+
+    def _table_columns(
+        self, physical_urn: str, source_uri: str
+    ) -> Optional["_PhysicalColumns"]:
+        if physical_urn in self._table_columns_cache:
+            return self._table_columns_cache[physical_urn]
+        columns: Optional[_PhysicalColumns] = None
+        graph = self.ctx.graph
+        if graph is not None:
+            try:
+                schema = graph.get_aspect(physical_urn, SchemaMetadataClass)
+                if schema is not None:
+                    columns = _PhysicalColumns([f.fieldPath for f in schema.fields])
+            except Exception as e:
+                self.report.warning(
+                    title="Could not read the physical table's columns",
+                    message="Its column assertions use the platform's usual column "
+                    "casing this run.",
+                    context=f"file={source_uri} urn={physical_urn}",
+                    exc=e,
+                )
+        self._table_columns_cache[physical_urn] = columns
+        return columns
 
     def _lowercases_columns(self, physical_urn: str) -> bool:
         """Whether the physical table's own connector lowercases its columns."""
@@ -2874,6 +3073,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                 tmp_dir = stack.enter_context(tempfile.TemporaryDirectory("odcs_git"))
                 checkout_dir = self.config.git_info.clone(tmp_path=tmp_dir)
                 self.report.git_checkout = str(checkout_dir)
+                self._checkout_dir = checkout_dir
+                self._git_commit = self._checkout_commit(checkout_dir)
 
             for file_path in self._resolve_paths(checkout_dir):
                 try:
