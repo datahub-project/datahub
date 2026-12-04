@@ -679,7 +679,7 @@ class TestMetricNamesFollowTheColumnRule:
                 schema_name="SCH",
                 db_name="DB",
                 logical_table=None,
-                parsed=mapper._parse_metric_expression(occurrence, view),
+                refs=mapper._metric_column_refs(occurrence, view),
             )
         )
 
