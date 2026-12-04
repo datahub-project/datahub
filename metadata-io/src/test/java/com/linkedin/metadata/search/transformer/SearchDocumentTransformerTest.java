@@ -575,6 +575,36 @@ public class SearchDocumentTransformerTest {
         .setStatus(AssertionRunStatus.COMPLETE);
   }
 
+  @Test
+  public void testOkfExtensionsIndexAsKeyValuePairs() throws Exception {
+    String entityUrn = "urn:li:document:okf-guide";
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    com.linkedin.okf.OkfProperties properties =
+        new com.linkedin.okf.OkfProperties()
+            .setConceptId("guides/close")
+            .setType("Guide")
+            .setExtensions(
+                new com.linkedin.data.template.StringMap(
+                    Map.of("domain", "finance", "audience", "analysts, engineers")))
+            .setRaw("---\ntype: Guide\n---\n");
+
+    Optional<ObjectNode> transformed =
+        transformer.transformAspect(
+            opContext,
+            UrnUtils.getUrn(entityUrn),
+            properties,
+            ENTITY_REGISTRY.getEntitySpec("document").getAspectSpec("okfProperties"),
+            false,
+            AuditStampUtils.createDefaultAuditStamp());
+
+    assertTrue(transformed.isPresent());
+    Set<String> extensions = new HashSet<>();
+    transformed.get().get("okfExtensions").forEach(value -> extensions.add(value.asText()));
+    assertEquals(extensions, Set.of("domain=finance", "audience=analysts, engineers"));
+  }
+
   private static SearchableRefFieldSpec businessAttributeRefSpec() {
     return ENTITY_REGISTRY
         .getEntitySpec("schemaField")
