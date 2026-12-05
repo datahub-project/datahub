@@ -3,7 +3,7 @@
  *
  * Covers bounding-box membership, canonical Metric → SMD → physical chains,
  * derived metrics, standalone metrics, multi-input metrics, a BI boundary hop,
- * column -> metric lineage highlighting, and Metric-as-home downstream consumers
+ * column -> metric and metric -> column lineage highlighting, and Metric-as-home downstream consumers
  * (chart / dashboard via upstreamMetrics).
  *
  * Prerequisites: fixtures/data.json (featureName: 'metrics')
@@ -23,6 +23,7 @@ import {
   PHYS_ORDERS_URN,
   PHYS_STANDALONE_URN,
   REVENUE_PER_CUSTOMER_URN,
+  REVENUE_REPORT_URN,
   SEMANTIC_MODEL_ORDERS_URN,
   STANDALONE_EVENT_COUNT_URN,
   TOTAL_REVENUE_URN,
@@ -139,6 +140,32 @@ test.describe('Metrics lineage topologies', () => {
       await expect(lineagePage.lineageSidebar).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
       await expect(columnToMetricEdge).toBeAttached();
       await expect(amountColumn).toHaveAttribute('data-highlighted', 'true');
+      await lineagePage.checkNodeHighlighted(TOTAL_REVENUE_URN, true);
+    },
+  );
+
+  test(
+    'hovering a metric highlights the columns computed from it and draws arrows from it',
+    { tag: [DomainTag.Catalog] },
+    async ({ page }) => {
+      // revenue_report.revenue holds total_revenue (upstreamMetrics.fieldMetrics). Hovering the metric
+      // must surface that column and draw a metric -> column arrow.
+      await loadLineageGraph('metric', TOTAL_REVENUE_URN);
+      await lineagePage.checkNodeExists(REVENUE_REPORT_URN);
+      await lineagePage.checkEdgeExists(TOTAL_REVENUE_URN, REVENUE_REPORT_URN);
+      // The minimap floats over the bottom-right of the canvas and can intercept pointer events
+      await page.addStyleTag({ content: '.react-flow__minimap { pointer-events: none !important; }' });
+      await lineagePage.waitForViewportToSettle();
+
+      const reportNode = lineagePage.getReactFlowNodeByUrn(REVENUE_REPORT_URN);
+      const revenueColumn = reportNode.getByTestId('column-revenue');
+      const metricToColumnEdge = lineagePage.getEntityToColumnEdge(TOTAL_REVENUE_URN, REVENUE_REPORT_URN, 'revenue');
+      await expect(revenueColumn).not.toBeAttached();
+
+      await lineagePage.hoverNode(TOTAL_REVENUE_URN);
+      await expect(revenueColumn).toHaveAttribute('data-highlighted', 'true', { timeout: TIMEOUTS.MEDIUM });
+      await expect(metricToColumnEdge).toBeAttached({ timeout: TIMEOUTS.MEDIUM });
+      await lineagePage.checkEdgeHasArrowMarker(metricToColumnEdge);
       await lineagePage.checkNodeHighlighted(TOTAL_REVENUE_URN, true);
     },
   );

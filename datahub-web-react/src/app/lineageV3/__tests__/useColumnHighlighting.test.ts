@@ -402,6 +402,44 @@ describe('entity-level column lineage', () => {
     });
 });
 
+// The reverse direction: a column computed from an entity with no columns of its own, e.g. a
+// dataset column holding a metric's value
+describe('entity-level column lineage into a column', () => {
+    const METRIC = 'urn:li:metric:(urn:li:dataPlatform:snowflake,db,total)';
+    const metricRef = createEntityRef(METRIC);
+
+    function runFromMetric(overrides: Overrides = {}) {
+        return run(new Map(), {
+            fineGrainedLineage: lineageFromEdges([[metricRef, downstreamRef]]),
+            nodes: new Map([
+                [METRIC, { id: METRIC, urn: METRIC, type: EntityType.Metric, entity: {} } as any],
+                [DOWNSTREAM, node(DOWNSTREAM, LineageDirection.Downstream, { lineageCountsFetched: false })],
+            ]),
+            displayedNodeIds: new Set([METRIC, DOWNSTREAM]),
+            source: downstreamRef,
+            ...overrides,
+        });
+    }
+
+    it('draws the edge from the entity node itself to the column when the column is highlighted', () => {
+        const { columnEdges, highlightedColumns } = runFromMetric();
+
+        const edges = Array.from(columnEdges.values());
+        expect(edges).toHaveLength(1);
+        expect(edges[0]).toMatchObject({ source: METRIC, target: DOWNSTREAM, targetHandle: downstreamRef });
+        // No handle: the edge leaves the node's own handle rather than a column's
+        expect(edges[0].sourceHandle).toBeUndefined();
+        expect(highlightedColumns.get(METRIC)).toEqual(new Set([ENTITY_LEVEL_FIELD]));
+    });
+
+    it('highlights the column computed from the entity when the entity is highlighted', () => {
+        const { columnEdges, highlightedColumns } = runFromMetric({ source: metricRef });
+
+        expect(Array.from(columnEdges.values())).toHaveLength(1);
+        expect(highlightedColumns.get(DOWNSTREAM)).toEqual(new Set([FIELD]));
+    });
+});
+
 describe('entity lineage between column-like entities', () => {
     const METRIC = 'urn:li:metric:(urn:li:dataPlatform:snowflake,db,total)';
     const DERIVED = 'urn:li:metric:(urn:li:dataPlatform:snowflake,db,derived)';

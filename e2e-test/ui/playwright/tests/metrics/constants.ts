@@ -30,6 +30,7 @@ export const PHYS_ORDERS_URN = `urn:li:dataset:(urn:li:dataPlatform:snowflake,${
 export const PHYS_CUSTOMERS_URN = `urn:li:dataset:(urn:li:dataPlatform:snowflake,${PREFIX}.raw.customers,PROD)`;
 export const PHYS_PAYMENTS_URN = `urn:li:dataset:(urn:li:dataPlatform:bigquery,${PREFIX}.raw.payments,PROD)`;
 export const PHYS_STANDALONE_URN = `urn:li:dataset:(urn:li:dataPlatform:snowflake,${PREFIX}.raw.standalone_events,PROD)`;
+export const REVENUE_REPORT_URN = `urn:li:dataset:(urn:li:dataPlatform:snowflake,${PREFIX}.reports.revenue_report,PROD)`;
 
 export const TOTAL_REVENUE_URN = `urn:li:metric:(urn:li:dataPlatform:snowflake,${PREFIX}.analytics,total_revenue)`;
 export const DOUBLE_REVENUE_URN = `urn:li:metric:(urn:li:dataPlatform:snowflake,${PREFIX}.analytics,double_revenue)`;

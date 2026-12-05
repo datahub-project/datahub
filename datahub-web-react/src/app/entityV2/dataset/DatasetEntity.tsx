@@ -59,6 +59,7 @@ import {
     isOutputPort,
 } from '@app/entityV2/shared/utils';
 import { useShowDatasetSummaryPage } from '@app/entityV2/summary/useShowDatasetSummaryPage';
+import { downgradeV2FieldPath } from '@app/lineageV3/utils/downgradeV2FieldPath';
 import { MatchedFieldList } from '@app/searchV2/matches/MatchedFieldList';
 import { matchedFieldPathsRenderer } from '@app/searchV2/matches/matchedFieldPathsRenderer';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
@@ -541,6 +542,12 @@ export class DatasetEntity implements Entity<Dataset> {
             platform: entity?.platform,
             health: entity?.health || undefined,
             deprecation: entity?.deprecation,
+            fieldMetricUpstreams: entity?.upstreamMetrics?.fieldMetrics?.flatMap((fieldMetric) =>
+                (fieldMetric.metrics ?? []).map((edge) => ({
+                    fieldPath: downgradeV2FieldPath(fieldMetric.field.path),
+                    metricUrn: edge.destination.urn,
+                })),
+            ),
         };
     };
 
