@@ -3,6 +3,7 @@ import unittest
 from typing import List
 from unittest.mock import patch
 
+import avro.schema
 from confluent_kafka.schema_registry.schema_registry_client import (
     RegisteredSchema,
     Schema,
@@ -11,6 +12,7 @@ from confluent_kafka.schema_registry.schema_registry_client import (
 
 from datahub.ingestion.source.confluent_schema_registry import ConfluentSchemaRegistry
 from datahub.ingestion.source.kafka.kafka import KafkaSourceConfig, KafkaSourceReport
+from datahub.metadata.schema_classes import KafkaSchemaClass
 
 
 class ConfluentSchemaRegistryTest(unittest.TestCase):
@@ -128,6 +130,175 @@ class ConfluentSchemaRegistryTest(unittest.TestCase):
             assert schema_str == ConfluentSchemaRegistry._compact_schema(
                 schema_str_final
             )
+
+    def _inline_avro_reference(self, fields: list) -> str:
+        """Inline a registry reference to a named type into a record using it."""
+        amount_type = {
+            "type": "fixed",
+            "name": "Amount",
+            "namespace": "io.acryl.common",
+            "size": 10,
+            "logicalType": "decimal",
+            "precision": 22,
+            "scale": 10,
+        }
+        referencing_schema = {
+            "type": "record",
+            "name": "Payment",
+            "namespace": "io.acryl.payments",
+            "fields": fields,
+        }
+        registry = ConfluentSchemaRegistry.create(
+            KafkaSourceConfig.model_validate(
+                {
+                    "connection": {
+                        "bootstrap": "localhost:9092",
+                        "schema_registry_url": "http://localhost:8081",
+                    },
+                }
+            ),
+            KafkaSourceReport(),
+        )
+
+        def get_latest_version(subject_name: str) -> RegisteredSchema:
+            return RegisteredSchema(
+                schema_id=1,
+                guid=None,
+                schema=Schema(schema_str=json.dumps(amount_type), schema_type="AVRO"),
+                subject=subject_name,
+                version=1,
+            )
+
+        with patch.object(
+            registry.schema_registry_client, "get_latest_version", get_latest_version
+        ):
+            return registry.get_schema_str_replace_confluent_ref_avro(
+                Schema(
+                    schema_str=json.dumps(referencing_schema),
+                    schema_type="AVRO",
+                    references=[
+                        SchemaReference(
+                            name="io.acryl.common.Amount",
+                            subject="common.amount",
+                            version=1,
+                        )
+                    ],
+                )
+            )
+
+    @staticmethod
+    def _parsed_field_count(schema_str: str) -> int:
+        parsed = avro.schema.parse(schema_str)
+        assert isinstance(parsed, avro.schema.RecordSchema)
+        return len(parsed.fields)
+
+    def test_avro_reference_used_by_several_fields_is_defined_once(self):
+        # Avro rejects a named type defined twice, so only the first use may carry
+        # the definition.
+        schema_str = self._inline_avro_reference(
+            [
+                {"name": "total", "type": "io.acryl.common.Amount"},
+                {"name": "requested", "type": "io.acryl.common.Amount"},
+                {"name": "tax", "type": ["null", "io.acryl.common.Amount"]},
+            ]
+        )
+
+        assert schema_str.count('"fixed"') == 1
+        assert self._parsed_field_count(schema_str) == 3
+
+    def test_avro_reference_first_used_in_a_union_is_inlined(self):
+        # The definition must land on the first use even when that use is a union
+        # member, otherwise the later plain uses reference an undefined name.
+        schema_str = self._inline_avro_reference(
+            [
+                {"name": "tax", "type": ["null", "io.acryl.common.Amount"]},
+                {"name": "total", "type": "io.acryl.common.Amount"},
+                {
+                    "name": "all",
+                    "type": {"type": "array", "items": "io.acryl.common.Amount"},
+                },
+            ]
+        )
+
+        assert schema_str.count('"fixed"') == 1
+        assert self._parsed_field_count(schema_str) == 3
+
+    def test_referenced_avro_schema_is_stored_self_contained(self):
+        # The Kafka source re-parses documentSchema for the description and tags, so
+        # it must not name a type that only exists in another registry subject.
+        amount_type = {
+            "type": "fixed",
+            "name": "Amount",
+            "namespace": "io.acryl.common",
+            "size": 10,
+            "logicalType": "decimal",
+            "precision": 22,
+            "scale": 10,
+        }
+        payment_type = {
+            "type": "record",
+            "name": "Payment",
+            "namespace": "io.acryl.payments",
+            "doc": "A completed payment.",
+            "fields": [
+                {"name": "total", "type": "io.acryl.common.Amount"},
+                {"name": "tax", "type": ["null", "io.acryl.common.Amount"]},
+            ],
+        }
+        schemas = {
+            "payments-value": Schema(
+                schema_str=json.dumps(payment_type),
+                schema_type="AVRO",
+                references=[
+                    SchemaReference(
+                        name="io.acryl.common.Amount",
+                        subject="common.amount",
+                        version=1,
+                    )
+                ],
+            ),
+            "common.amount": Schema(
+                schema_str=json.dumps(amount_type), schema_type="AVRO"
+            ),
+        }
+        with patch(
+            "datahub.ingestion.source.confluent_schema_registry.SchemaRegistryClient"
+        ) as mock_client_cls:
+            client = mock_client_cls.return_value
+            client.get_subjects.return_value = list(schemas)
+            client.get_latest_version.side_effect = lambda subject_name: (
+                RegisteredSchema(
+                    schema_id=1,
+                    guid=None,
+                    schema=schemas[subject_name],
+                    subject=subject_name,
+                    version=1,
+                )
+            )
+            registry = ConfluentSchemaRegistry.create(
+                KafkaSourceConfig.model_validate(
+                    {
+                        "connection": {
+                            "bootstrap": "localhost:9092",
+                            "schema_registry_url": "http://localhost:8081",
+                        },
+                    }
+                ),
+                KafkaSourceReport(),
+            )
+            metadata = registry.get_schema_metadata(
+                "payments", "urn:li:dataPlatform:kafka", is_subject=False
+            )
+
+        assert metadata is not None
+        assert isinstance(metadata.platformSchema, KafkaSchemaClass)
+        parsed = avro.schema.parse(metadata.platformSchema.documentSchema)
+        assert isinstance(parsed, avro.schema.RecordSchema)
+        assert parsed.doc == "A completed payment."
+        assert {f.fieldPath.rsplit(".", 1)[-1] for f in metadata.fields} == {
+            "total",
+            "tax",
+        }
 
     def test_get_schema_fields_with_hyphenated_namespace(self):
         """Test that schemas with hyphens in namespace (e.g., from Debezium CDC)
