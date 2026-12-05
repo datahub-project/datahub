@@ -2,6 +2,7 @@ import json
 import pathlib
 import random
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple, TypeVar
 from unittest.mock import patch
@@ -48,6 +49,7 @@ from datahub.metadata.schema_classes import (
     CorpUserCredentialsClass,
     CorpUserInfoClass,
     CorpUserSettingsClass,
+    DataHubRoleInfoClass,
     DataPlatformInfoClass,
     DatasetProfileClass,
     DatasetPropertiesClass,
@@ -923,3 +925,61 @@ def test_time_shift_paths_go_to_the_index_and_count_for_the_reference() -> None:
     index = build_index(result.files, "1", 5, time_shift_paths=result.time_shift_paths)
     assert index["time_shift_paths"] == {"exampleRunEvent": ["result.example.atMs"]}
     assert "time_shift_paths" not in build_index(result.files, "1", 5)
+
+
+def test_bootstrapped_roles_are_not_missing_but_unknown_roles_are() -> None:
+    admin = "urn:li:dataHubRole:Admin"
+    unknown = "urn:li:dataHubRole:pk.unknown"
+    graph = FakeGraph()
+    graph.entities[admin] = [
+        _mcp(
+            admin,
+            DataHubRoleInfoClass(name="Admin", description="a"),
+            "bootstrap-roles-v1",
+        )
+    ]
+    graph.raw_extras[DS] = {"datasetProperties": {"exampleRoles": [admin, unknown]}}
+
+    result = build_pack(graph, ExportOptions(explicit_urns=[DS, TAG, PROP, USER]))
+
+    assert result.missing_refs == {unknown: {DS}}
+    assert not any(r["entityUrn"] == admin for r in _records(result))
+
+
+def _recent_reference_warnings(result: ExportResult) -> List[str]:
+    return [w for w in result.report.warnings if "--reference-timestamp" in w]
+
+
+def test_reference_stamped_near_the_export_is_reported_with_its_path() -> None:
+    recent = int(time.time() * 1000) - 60 * 60 * 1000
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {
+        "ownership": {
+            # An equal number in a field the time shift does not move comes
+            # first; the warning must still name the timestamp field.
+            "owners": [
+                {
+                    "owner": USER,
+                    "type": "CUSTOM",
+                    "typeUrn": OTYPE_SYSTEM,
+                    "exampleSequence": recent,
+                }
+            ],
+            "lastModified": {"time": recent, "actor": USER},
+        }
+    }
+
+    result = build_pack(graph, ExportOptions(explicit_urns=[DS]))
+
+    assert result.reference_timestamp == recent
+    [warning] = _recent_reference_warnings(result)
+    assert DS in warning
+    assert "ownership" in warning
+    assert "lastModified.time" in warning
+    assert "exampleSequence" not in warning
+
+
+def test_old_reference_is_not_reported() -> None:
+    result = build_pack(FakeGraph(), ExportOptions(explicit_urns=[DS]))
+    assert result.reference_timestamp == STAMP_TIME
+    assert _recent_reference_warnings(result) == []
