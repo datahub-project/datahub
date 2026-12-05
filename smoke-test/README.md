@@ -314,10 +314,11 @@ SMOKE_BATCH_PLAN=/tmp/plan.json BATCH_NUMBER=0 \
 
 ### Env parity with the Docker-free stack
 
-The Docker quickstart reads `smoke.common.env`, the compose and GMS image env, and the inline flags
-in `run-quickstart.sh`. The Docker-free stack (`datahub-dev.sh start --local --job smoke-test`)
-reads a copy of them in `smoke-test/env/` and `env/common/` (see [env/README.md](../env/README.md)).
-When you change a smoke value, change it in both places, then run:
+Both stacks read the smoke job layer in `smoke-test/env/` and the shared values in `env/common/`
+(see [env/README.md](../env/README.md)): the Docker quickstart through the job slot that
+`run-quickstart.sh` selects, the Docker-free stack (`datahub-dev.sh start --local --job smoke-test`)
+directly. Values only Docker reads are in `smoke-test/env/docker/`; `run-quickstart.sh` still sets
+a few inline and says why. After changing a smoke value, run:
 
 ```shell
 python3 smoke-test/check_env_parity.py

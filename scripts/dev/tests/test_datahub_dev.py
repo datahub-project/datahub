@@ -617,6 +617,8 @@ def test_dev_env_uses_recorded_job_as_absolute_dir(monkeypatch):
         "env/common/gms.env",
         "env/docker/gms.env",
         "smoke-test/env/gms.env",
+        "smoke-test/env/docker/all.env",
+        "smoke-test/env/docker/gms.env",
         datahub_dev.DEV_ENV_FILE.relative_to(datahub_dev.REPO_ROOT).as_posix(),
     ]
 
