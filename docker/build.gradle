@@ -818,9 +818,9 @@ tasks.getByName("quickstartDebugBuiltinEmbeddingComposeUp").dependsOn(
     ':datahub-upgrade:onnxBootJar')
 
 
-tasks.register('minDockerCompose2.20', Exec) {
+tasks.register('minDockerCompose2.24', Exec) {
     executable 'bash'
-    args '-c', 'echo -e "$(docker compose version | sed -E \'s/.*v([0-9.]+).*/\\1/\')\n2.20"|sort --version-sort --check=quiet --reverse'
+    args '-c', 'echo -e "$(docker compose version | sed -E \'s/.*v([0-9.]+).*/\\1/\')\n2.24"|sort --version-sort --check=quiet --reverse'
 }
 
 // Create nuke tasks for all configurations
@@ -911,7 +911,7 @@ tasks.register('quickstartLocked') {
 
 tasks.withType(ComposeUp).configureEach {
     shouldRunAfter('quickstartNuke')
-    dependsOn tasks.named("minDockerCompose2.20")
+    dependsOn tasks.named("minDockerCompose2.24")
 
     // Capture profile information to a file based on compose file name when ComposeUp runs
     doFirst {

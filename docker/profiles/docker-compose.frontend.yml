@@ -6,8 +6,31 @@ x-datahub-frontend-service: &datahub-frontend-service
     - ${DATAHUB_MAPPED_FRONTEND_PORT:-9002}:9002
   expose:
     - 4319
+  # Layer order and variables: env/README.md, section "Docker stack".
   env_file:
+    - path: ../../env/docker/all.env
+      required: false
     - ../../env/docker/frontend.env
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/frontend.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/frontend.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/frontend.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/frontend.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/frontend.env
+      required: false
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_FRONTEND_ENV:-empty2.env}
   environment: &datahub-frontend-service-env

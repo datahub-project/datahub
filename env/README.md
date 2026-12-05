@@ -39,6 +39,24 @@ For one service, from lowest to highest:
 Service files: `system-update` reads `gms.env` and then `system-update.env`. `restore-indices` reads
 only `gms.env`, so it never gets `EBEAN_AUTOCREATE=true`, which drops every table.
 
+## Docker stack
+
+Each DataHub service in `docker/profiles/` lists these `env_file` entries, lowest first. Service
+names are `gms`, `system-update`, `mae-consumer`, `mce-consumer`, `frontend`, `actions`, `ai-service`.
+
+1. `env/docker/all.env`, `env/docker/<service>.env`, then the same names in
+   `env/docker/${DATAHUB_ENV_MODE:-local}/`.
+2. Extension: `${DATAHUB_ENV_EXTENSION_DIR}/docker/{all,<service>}.env`.
+3. Job: `${DATAHUB_ENV_JOB_DIR}/{all,<service>}.env`, then the same names in its
+   `${DATAHUB_ENV_MODE}/` subfolder, then in its `docker/` subfolder (values only compose reads).
+4. Ad-hoc: `DATAHUB_LOCAL_COMMON_ENV`, then `DATAHUB_LOCAL_<SERVICE>_ENV`.
+
+Compose's `environment:` blocks beat every file. Every entry except the existing service files and
+the ad-hoc slots is optional and skipped when the file is missing. An unset directory variable
+resolves to `.unset`, a folder that does not exist under `docker/profiles/`, so its entries are
+skipped. Set the directory variables to absolute paths: a relative path is resolved from
+`docker/profiles/`. Needs Docker Compose 2.24.0 or later.
+
 ## Values
 
 - Plain values are literal: `KEY=value`. Comments go on their own line.

@@ -28,6 +28,14 @@ so a stored reference to a deleted entity does not block unrelated edits. A PATC
 asynchronous ingestion path that fails this check goes to the failed-MCP topic, like other
 pre-commit validation failures, rather than being rejected when it is submitted.
 
+### Docker Compose 2.24 or later for local Docker stacks ([#21821](https://github.com/datahub-project/datahub/pull/21821))
+
+**Affected:** building or running DataHub from a repository checkout with the compose files in `docker/profiles/` (Gradle `quickstart*` tasks, `scripts/dev/datahub-dev.sh`, plain `docker compose`).
+
+**Now:** those compose files use optional `env_file` entries, which need Docker Compose 2.24.0 or later (was 2.20). The Gradle check `:docker:minDockerCompose2.24` fails on older versions. `datahub docker quickstart` is not affected: its compose file has no `env_file` entries.
+
+**Action:** upgrade Docker Compose to 2.24.0 or later if `docker compose version` reports an older version.
+
 ### Python SDK: Domain patches need a server from this release ([#17853](https://github.com/datahub-project/datahub/pull/17853))
 
 **Affected:** Python code that writes `DomainPatchBuilder` name, description or parent changes, or calls `Domain.generate_mcp(upsert=True)` without the stored `domainProperties`.
