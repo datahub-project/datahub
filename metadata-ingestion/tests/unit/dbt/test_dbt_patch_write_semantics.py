@@ -254,6 +254,8 @@ def test_patch_output_order() -> None:
         (urn, "glossaryTerms"),
         (urn, "institutionalMemory"),
         (urn, "schemaMetadata"),
+        # Empty: the model has no upstreams, which clears earlier lineage.
+        (urn, "upstreamLineage"),
         (urn, "viewProperties"),
         (field_urn, "structuredProperties"),
         (run_urn, "dataProcessInstanceProperties"),
