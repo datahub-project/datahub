@@ -68,6 +68,7 @@ KEY_PAYLOAD = "payload"
 KEY_FORMAT = "format"
 KEY_PROPERTIES = "properties"
 KEY_SQL_ENDPOINT_PROPERTIES = "sqlEndpointProperties"
+KEY_CONNECTION_STRING = "connectionString"
 KEY_WORKSPACE_ID = "workspaceId"
 KEY_ERROR = "error"
 KEY_ERROR_CODE = "errorCode"
@@ -105,6 +106,15 @@ def is_unsupported_item_error(e: Exception) -> bool:
             and body.get(KEY_ERROR_CODE) == ERROR_OPERATION_NOT_SUPPORTED
         )
     return False
+
+
+@dataclass
+class LakehouseSqlEndpoint:
+    """A lakehouse's SQL analytics endpoint: its id and the host clients
+    connect to (shared by every endpoint of the workspace)."""
+
+    id: str
+    connection_string: Optional[str] = None
 
 
 @dataclass
@@ -273,18 +283,41 @@ class FabricDefinitionResolver:
             )
         return items
 
-    def get_lakehouse_sql_endpoint_id(
+    def get_lakehouse_sql_endpoint(
         self, workspace_id: str, lakehouse_id: str
-    ) -> Optional[str]:
-        """The SQL analytics endpoint id a DirectLake model's shared expression
-        points at (``Sql.Database(server, <endpoint id>)``)."""
+    ) -> Optional[LakehouseSqlEndpoint]:
+        """The SQL analytics endpoint a DirectLake model's shared expression
+        points at (``Sql.Database(server, <endpoint id>)``); None when the
+        lakehouse reports none yet."""
         body = self._get(
             f"{self._base_url}/workspaces/{workspace_id}/lakehouses/{lakehouse_id}"
         )
         properties = body.get(KEY_PROPERTIES) or {}
         endpoint = properties.get(KEY_SQL_ENDPOINT_PROPERTIES) or {}
         endpoint_id = endpoint.get(Constant.ID)
-        return endpoint_id if isinstance(endpoint_id, str) and endpoint_id else None
+        if not isinstance(endpoint_id, str) or not endpoint_id:
+            return None
+        connection_string = endpoint.get(KEY_CONNECTION_STRING)
+        return LakehouseSqlEndpoint(
+            id=endpoint_id,
+            connection_string=connection_string
+            if isinstance(connection_string, str) and connection_string
+            else None,
+        )
+
+    def get_warehouse_connection_string(
+        self, workspace_id: str, warehouse_id: str
+    ) -> Optional[str]:
+        """The SQL endpoint host of a warehouse's workspace (every endpoint of
+        a workspace shares it); None when the properties name none."""
+        body = self._get(
+            f"{self._base_url}/workspaces/{workspace_id}/warehouses/{warehouse_id}"
+        )
+        properties = body.get(KEY_PROPERTIES) or {}
+        connection_string = properties.get(KEY_CONNECTION_STRING)
+        if isinstance(connection_string, str) and connection_string:
+            return connection_string
+        return None
 
     def get_item_definition(
         self,
