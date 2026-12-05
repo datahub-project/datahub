@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { ThemeProvider } from 'styled-components';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,6 +15,11 @@ vi.mock('@components/components/Editor/Editor', async () => vi.importActual('@co
 
 vi.mock('../EditorImpl', () => ({
     Editor: () => React.createElement('div', { 'data-testid': 'editor-impl' }),
+}));
+
+const { mermaidParse, mermaidRender } = vi.hoisted(() => ({ mermaidParse: vi.fn(), mermaidRender: vi.fn() }));
+vi.mock('mermaid', () => ({
+    default: { initialize: vi.fn(), parse: mermaidParse, render: mermaidRender },
 }));
 
 const MARKDOWN = [
@@ -387,5 +392,46 @@ describe('read-only task lists', () => {
             </ThemeProvider>,
         );
         expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+    });
+});
+
+describe('read-only mermaid diagrams', () => {
+    const DIAGRAM = ['Flow:', '', '```mermaid', 'graph TD; Orders-->Revenue', '```'].join('\n');
+
+    function renderReadOnly(markdown: string) {
+        return render(
+            <ThemeProvider theme={themeV2}>
+                <Editor content={markdown} readOnly />
+            </ThemeProvider>,
+        );
+    }
+
+    it('renders a mermaid fence as a diagram', async () => {
+        mermaidParse.mockResolvedValue(true);
+        mermaidRender.mockResolvedValue({ svg: '<svg data-testid="diagram"><text>Orders</text></svg>' });
+
+        renderReadOnly(DIAGRAM);
+
+        expect(await screen.findByTestId('diagram')).toBeInTheDocument();
+        expect(mermaidRender).toHaveBeenCalledWith(expect.any(String), 'graph TD; Orders-->Revenue\n');
+        expect(screen.queryByText(/graph TD/, { selector: 'code' })).not.toBeInTheDocument();
+    });
+
+    it('keeps the code block when the diagram does not parse', async () => {
+        mermaidParse.mockRejectedValue(new Error('invalid'));
+
+        renderReadOnly(DIAGRAM);
+
+        await waitFor(() => expect(mermaidParse).toHaveBeenCalled());
+        expect(screen.getByText(/graph TD; Orders-->Revenue/, { selector: 'code' })).toBeInTheDocument();
+    });
+
+    it('leaves other code blocks as code', () => {
+        mermaidParse.mockClear();
+
+        renderReadOnly('```sql\nselect 1\n```');
+
+        expect(screen.getByText(/select 1/, { selector: 'code' })).toBeInTheDocument();
+        expect(mermaidParse).not.toHaveBeenCalled();
     });
 });
