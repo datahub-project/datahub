@@ -406,7 +406,9 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport):
     ) -> bool:
         """Count a DAX reference outcome once per (table, field, reference),
         however many times its dataset is mapped. True on the first sighting,
-        so the caller warns only once."""
+        so the caller warns only once. DAX names are case-insensitive, so
+        the key is case-folded."""
+        key = (key[0].casefold(), key[1].casefold(), key[2].casefold())
         if key in self._dax_references_seen:
             return False
         self._dax_references_seen.add(key)
