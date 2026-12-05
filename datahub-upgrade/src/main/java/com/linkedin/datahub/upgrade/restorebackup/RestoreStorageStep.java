@@ -21,12 +21,13 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.EntityUtils;
 import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
+import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.UnknownSchemaValues;
 import com.linkedin.upgrade.DataHubUpgradeState;
-import com.linkedin.util.Pair;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
@@ -195,14 +196,26 @@ public class RestoreStorageStep implements UpgradeStep {
 
   @VisibleForTesting
   void readerExecutable(ReaderWrapper reader, UpgradeContext context) {
-    EbeanAspectV2 aspect;
-    int numRows = 0;
-    final List<PendingWrite> pendingWrites = new ArrayList<>();
     final NewerVersionRows restoredFromNewerVersion = new NewerVersionRows();
     final NewerVersionRows notRestoredFromNewerVersion = new NewerVersionRows();
-    while ((aspect = reader.next()) != null) {
-      numRows++;
+    try {
+      restoreRows(reader, context, restoredFromNewerVersion, notRestoredFromNewerVersion);
+    } finally {
+      // Also when a write fails, so the rows already written are reported.
+      reportNewerVersionRows(
+          reader, context, restoredFromNewerVersion, notRestoredFromNewerVersion);
+    }
+  }
 
+  private void restoreRows(
+      final ReaderWrapper reader,
+      final UpgradeContext context,
+      final NewerVersionRows restoredFromNewerVersion,
+      final NewerVersionRows notRestoredFromNewerVersion) {
+    EbeanAspectV2 aspect;
+    int written = 0;
+    final List<PendingWrite> pendingWrites = new ArrayList<>();
+    while ((aspect = reader.next()) != null) {
       // 1. Extract an Entity type from the entity Urn
       final Urn urn;
       try {
@@ -289,24 +302,41 @@ public class RestoreStorageStep implements UpgradeStep {
               aspectName,
               isFromNewerVersion,
               // No result when the value is already stored (a write that changes nothing), which
-              // is still restored.
+              // is still restored. A write that validation or the size limit rejects throws
+              // instead, as for an API request, since the batch fails on rejection.
               _gmsThreadPool.submit(
                   () ->
                       _entityService.ingestAspects(
                           context.opContext(),
-                          urn,
-                          List.of(Pair.of(aspectName, aspectRecord)),
-                          auditStamp,
-                          null))));
+                          AspectsBatchImpl.builder()
+                              .one(
+                                  ChangeItemImpl.builder()
+                                      .urn(urn)
+                                      .aspectName(aspectName)
+                                      .recordTemplate(aspectRecord)
+                                      .auditStamp(auditStamp)
+                                      .build(context.opContext().getAspectRetriever()),
+                                  context.opContext().getRetrieverContext())
+                              .failsOnRejection(true)
+                              .build(context.opContext()),
+                          true,
+                          true))));
       // Counted in writes, not rows read: a skipped row must not move the wait.
       if (pendingWrites.size() >= REPORT_BATCH_SIZE) {
-        awaitWrites(pendingWrites, restoredFromNewerVersion, context);
-        context.report().addLine(String.format("Successfully inserted %d rows", numRows));
+        written += awaitWrites(pendingWrites, restoredFromNewerVersion, context);
+        context.report().addLine(String.format("Successfully inserted %d rows", written));
       }
     }
     // The rows after the last full batch: without this wait the step can finish, and the process
     // exit, before they are written.
     awaitWrites(pendingWrites, restoredFromNewerVersion, context);
+  }
+
+  private static void reportNewerVersionRows(
+      final ReaderWrapper reader,
+      final UpgradeContext context,
+      final NewerVersionRows restoredFromNewerVersion,
+      final NewerVersionRows notRestoredFromNewerVersion) {
     if (!restoredFromNewerVersion.isEmpty()) {
       context
           .report()
@@ -334,42 +364,57 @@ public class RestoreStorageStep implements UpgradeStep {
   }
 
   /**
-   * Waits for every pending write, so a failed one doesn't leave the others unwritten. A failed
-   * write fails the reader, as before, once the batch is done.
+   * Waits for every pending write, so a failed one doesn't leave the others unwritten, and an
+   * interrupt doesn't leave them landing after the step has failed. A failed write fails the
+   * reader, as before, once the batch is done.
+   *
+   * @return the number of writes that succeeded
    */
-  private static void awaitWrites(
+  private static int awaitWrites(
       final List<PendingWrite> pendingWrites,
       final NewerVersionRows restoredFromNewerVersion,
       final UpgradeContext context) {
     ExecutionException firstFailure = null;
     int failed = 0;
+    int written = 0;
+    boolean interrupted = false;
     for (PendingWrite write : pendingWrites) {
-      try {
-        write.future().get();
-        if (write.isFromNewerVersion()) {
-          // Read for this version (after a rollback), the row drops what only the newer version
-          // knows, and the table was cleared before the restore, so nothing keeps it.
-          restoredFromNewerVersion.add(
-              write.aspectName(), write.aspectName() + " of " + write.urn());
+      while (true) {
+        try {
+          write.future().get();
+          written++;
+          if (write.isFromNewerVersion()) {
+            // Read for this version (after a rollback), the row drops what only the newer version
+            // knows, and the table was cleared before the restore, so nothing keeps it.
+            restoredFromNewerVersion.add(
+                write.aspectName(), write.aspectName() + " of " + write.urn());
+          }
+          break;
+        } catch (InterruptedException e) {
+          // Keep waiting: the write is already running, and cancelling it would interrupt its
+          // transaction.
+          interrupted = true;
+        } catch (ExecutionException e) {
+          failed++;
+          if (firstFailure == null) {
+            firstFailure = e;
+          }
+          context
+              .report()
+              .addLine(
+                  String.format(
+                      "Failed to restore aspect %s of %s: %s",
+                      write.aspectName(), write.urn(), e.getCause()));
+          break;
         }
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        context.report().addLine("Reading interrupted, not able to finish processing.");
-        throw new RuntimeException(e);
-      } catch (ExecutionException e) {
-        failed++;
-        if (firstFailure == null) {
-          firstFailure = e;
-        }
-        context
-            .report()
-            .addLine(
-                String.format(
-                    "Failed to restore aspect %s of %s: %s",
-                    write.aspectName(), write.urn(), e.getCause()));
       }
     }
     pendingWrites.clear();
+    if (interrupted) {
+      Thread.currentThread().interrupt();
+      context.report().addLine("Reading interrupted, not able to finish processing.");
+      throw new RuntimeException(new InterruptedException("Interrupted while restoring rows"));
+    }
     if (firstFailure != null) {
       context
           .report()
@@ -377,6 +422,7 @@ public class RestoreStorageStep implements UpgradeStep {
               String.format("%d rows failed to restore, not able to finish processing.", failed));
       throw new RuntimeException(firstFailure);
     }
+    return written;
   }
 
   private record PendingWrite(

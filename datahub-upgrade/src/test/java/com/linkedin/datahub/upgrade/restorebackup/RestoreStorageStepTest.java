@@ -1,7 +1,7 @@
 package com.linkedin.datahub.upgrade.restorebackup;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -10,16 +10,16 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
-import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Ownership;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
-import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeReport;
 import com.linkedin.datahub.upgrade.restorebackup.backupreader.ReaderWrapper;
+import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.UpdateAspectResult;
 import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
@@ -27,7 +27,6 @@ import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
-import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.sql.Timestamp;
@@ -39,7 +38,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatcher;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -89,11 +91,11 @@ public class RestoreStorageStepTest {
     writeGate = new CountDownLatch(0);
     entityService = mock(EntityService.class);
     when(entityService.ingestAspects(
-            any(OperationContext.class), any(Urn.class), anyList(), any(AuditStamp.class), any()))
+            any(OperationContext.class), any(AspectsBatch.class), anyBoolean(), anyBoolean()))
         .thenAnswer(
             invocation -> {
               writeGate.await(10, TimeUnit.SECONDS);
-              written.add(invocation.getArgument(1));
+              written.add(urnOf(invocation.getArgument(1)));
               return List.of(mock(UpdateAspectResult.class));
             });
     report = mock(UpgradeReport.class);
@@ -147,24 +149,28 @@ public class RestoreStorageStepTest {
     verify(entityService, never())
         .ingestAspects(
             any(OperationContext.class),
-            eq(OTHER_DATASET),
-            anyList(),
-            any(AuditStamp.class),
-            any());
+            argThat(writes(OTHER_DATASET)),
+            anyBoolean(),
+            anyBoolean());
     assertEquals(written, Set.of(DATASET));
   }
 
   @Test
-  public void testWithoutEnumToleranceARowWithANewerEnumSymbolIsWritten() {
+  public void testWithoutEnumToleranceARowWithANewerEnumSymbolFailsTheRestore() {
     // Entity types tolerated, enum symbols not: the row is from a newer version (its reference),
-    // but its enum symbol is written as before, and this version's write validation decides.
+    // but its enum symbol is written as before, and this version's write validation rejects it.
     UnknownDataHandlingsForTests.use(TolerantHandling.of(true, false, entityType -> true));
 
-    step.readerExecutable(
-        readerOf(row(DATASET, OWNERSHIP_WITH_NEWER_OWNER_TYPE_AND_REFERENCE)), context);
+    final RuntimeException failure =
+        expectThrows(
+            RuntimeException.class,
+            () ->
+                step.readerExecutable(
+                    readerOf(row(DATASET, OWNERSHIP_WITH_NEWER_OWNER_TYPE_AND_REFERENCE)),
+                    context));
 
+    assertTrue(failure.getCause().getCause() instanceof ValidationException);
     verify(report, never()).addLine(argThat((String line) -> line.contains(NOT_RESTORED)));
-    assertEquals(written, Set.of(DATASET));
   }
 
   @Test
@@ -186,10 +192,9 @@ public class RestoreStorageStepTest {
     UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
     when(entityService.ingestAspects(
             any(OperationContext.class),
-            eq(OTHER_DATASET),
-            anyList(),
-            any(AuditStamp.class),
-            any()))
+            argThat(writes(OTHER_DATASET)),
+            anyBoolean(),
+            anyBoolean()))
         .thenThrow(new IllegalStateException("database unavailable"));
 
     final CompletableFuture<Void> reader =
@@ -210,7 +215,7 @@ public class RestoreStorageStepTest {
   public void testANewerVersionRowInvalidInAnotherWayFailsTheReader() {
     // Not only values the newer version defines: written, and this version's validation rejects it.
     when(entityService.ingestAspects(
-            any(OperationContext.class), eq(DATASET), anyList(), any(AuditStamp.class), any()))
+            any(OperationContext.class), argThat(writes(DATASET)), anyBoolean(), anyBoolean()))
         .thenThrow(
             new ValidationException(
                 "Invalid format for aspect: dataset\n Cause: ERROR :: /owners/0/type :: 5 is not a"
@@ -239,10 +244,9 @@ public class RestoreStorageStepTest {
     }
     when(entityService.ingestAspects(
             any(OperationContext.class),
-            eq(OTHER_DATASET),
-            anyList(),
-            any(AuditStamp.class),
-            any()))
+            argThat(writes(OTHER_DATASET)),
+            anyBoolean(),
+            anyBoolean()))
         .thenThrow(new IllegalStateException("database unavailable"));
 
     expectThrows(
@@ -257,14 +261,14 @@ public class RestoreStorageStepTest {
     assertEquals(written.size(), 999);
     verify(entityService, never())
         .ingestAspects(
-            any(OperationContext.class), eq(filler(1002)), anyList(), any(AuditStamp.class), any());
+            any(OperationContext.class), argThat(writes(filler(1002))), anyBoolean(), anyBoolean());
   }
 
   @Test
   public void testAWriteThatChangesNothingCountsAsRestored() {
     // The value is already stored, so the write returns no result.
     when(entityService.ingestAspects(
-            any(OperationContext.class), eq(DATASET), anyList(), any(AuditStamp.class), any()))
+            any(OperationContext.class), argThat(writes(DATASET)), anyBoolean(), anyBoolean()))
         .thenReturn(List.of());
 
     step.readerExecutable(readerOf(row(DATASET, OWNERSHIP_FROM_NEWER_VERSION)), context);
@@ -285,14 +289,107 @@ public class RestoreStorageStepTest {
   }
 
   @Test
-  public void testStrictHandlingReportsNothing() {
+  public void testStrictHandlingFailsOnAReferenceToAnUnknownEntityType() {
     UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
 
-    step.readerExecutable(readerOf(row(DATASET, OWNERSHIP_FROM_NEWER_VERSION)), context);
+    // As before the tolerance: the row is written as read, and this version's write validation
+    // rejects the reference to an entity type it doesn't know.
+    final RuntimeException failure =
+        expectThrows(
+            RuntimeException.class,
+            () ->
+                step.readerExecutable(
+                    readerOf(row(DATASET, OWNERSHIP_FROM_NEWER_VERSION)), context));
 
-    // Restored as before the tolerance: the row is written as read, with nothing reported.
+    assertTrue(failure.getCause().getCause() instanceof ValidationException);
     verify(report, never()).addLine(argThat((String line) -> line.contains("newer version")));
-    assertEquals(writtenOwnership(DATASET).getOwners().size(), 2);
+  }
+
+  @Test
+  public void testWritesFailOnRejection() {
+    step.readerExecutable(readerOf(row(DATASET, KNOWN_OWNERSHIP)), context);
+
+    // As for an API request: a write that validation or the size limit rejects fails, and isn't
+    // counted as restored.
+    final ArgumentCaptor<AspectsBatch> batch = ArgumentCaptor.forClass(AspectsBatch.class);
+    verify(entityService)
+        .ingestAspects(any(OperationContext.class), batch.capture(), eq(true), eq(true));
+    assertTrue(batch.getValue().failsOnRejection());
+  }
+
+  @Test
+  public void testAnInterruptWaitsForThePendingWritesThenFailsTheReader() throws Exception {
+    writeGate = new CountDownLatch(1);
+    final AtomicReference<Throwable> failure = new AtomicReference<>();
+    final AtomicBoolean interruptFlag = new AtomicBoolean();
+    final Thread reader =
+        new Thread(
+            () -> {
+              try {
+                step.readerExecutable(
+                    readerOf(row(DATASET, KNOWN_OWNERSHIP), row(OTHER_DATASET, KNOWN_OWNERSHIP)),
+                    context);
+              } catch (Throwable t) {
+                failure.set(t);
+                interruptFlag.set(Thread.currentThread().isInterrupted());
+              }
+            });
+    reader.start();
+    Thread.sleep(300);
+    reader.interrupt();
+    Thread.sleep(300);
+    assertTrue(reader.isAlive(), "the reader returned before its writes finished");
+
+    writeGate.countDown();
+    reader.join(10_000);
+
+    assertEquals(written, Set.of(DATASET, OTHER_DATASET));
+    assertTrue(failure.get().getCause() instanceof InterruptedException);
+    assertTrue(interruptFlag.get());
+  }
+
+  @Test
+  public void testAFailedWriteStillReportsTheRowsRestored() {
+    when(entityService.ingestAspects(
+            any(OperationContext.class),
+            argThat(writes(OTHER_DATASET)),
+            anyBoolean(),
+            anyBoolean()))
+        .thenThrow(new IllegalStateException("database unavailable"));
+
+    expectThrows(
+        RuntimeException.class,
+        () ->
+            step.readerExecutable(
+                readerOf(
+                    row(DATASET, OWNERSHIP_FROM_NEWER_VERSION),
+                    row(OTHER_DATASET, KNOWN_OWNERSHIP)),
+                context));
+
+    verify(report)
+        .addLine(
+            argThat(
+                (String line) ->
+                    line.startsWith("backup.parquet: " + RESTORED)
+                        && line.contains("ownership of " + DATASET)));
+  }
+
+  @Test
+  public void testCountsTheRowsWrittenNotTheRowsRead() {
+    // 2,001 rows read, one of them not written: two batches.
+    final List<EbeanAspectV2> rows = new ArrayList<>();
+    rows.add(row(OTHER_DATASET, OWNERSHIP_WITH_NEWER_OWNER_TYPE));
+    for (int i = 1; i <= 2000; i++) {
+      rows.add(row(filler(i), KNOWN_OWNERSHIP));
+    }
+
+    step.readerExecutable(
+        readerOf(rows.get(0), rows.subList(1, rows.size()).toArray(new EbeanAspectV2[0])), context);
+
+    verify(report).addLine("Successfully inserted 1000 rows");
+    verify(report).addLine("Successfully inserted 2000 rows");
+    verify(report, never()).addLine("Successfully inserted 1001 rows");
+    verify(report, never()).addLine("Successfully inserted 2001 rows");
   }
 
   /**
@@ -311,13 +408,19 @@ public class RestoreStorageStepTest {
   }
 
   private Ownership writtenOwnership(final Urn urn) {
-    @SuppressWarnings("unchecked")
-    ArgumentCaptor<List<Pair<String, RecordTemplate>>> aspects =
-        ArgumentCaptor.forClass((Class) List.class);
+    final ArgumentCaptor<AspectsBatch> batch = ArgumentCaptor.forClass(AspectsBatch.class);
     verify(entityService)
-        .ingestAspects(
-            any(OperationContext.class), eq(urn), aspects.capture(), any(AuditStamp.class), any());
-    return new Ownership(aspects.getValue().get(0).getSecond().data());
+        .ingestAspects(any(OperationContext.class), batch.capture(), anyBoolean(), anyBoolean());
+    assertEquals(urnOf(batch.getValue()), urn);
+    return new Ownership(batch.getValue().getMCPItems().get(0).getRecordTemplate().data());
+  }
+
+  private static Urn urnOf(final AspectsBatch batch) {
+    return batch.getMCPItems().get(0).getUrn();
+  }
+
+  private static ArgumentMatcher<AspectsBatch> writes(final Urn urn) {
+    return batch -> batch != null && urnOf(batch).equals(urn);
   }
 
   private static Urn filler(final int i) {

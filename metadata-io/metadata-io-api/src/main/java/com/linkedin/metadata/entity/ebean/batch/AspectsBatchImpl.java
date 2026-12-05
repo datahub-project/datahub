@@ -56,6 +56,13 @@ public class AspectsBatchImpl implements AspectsBatch {
    */
   @Nullable private final List<Pair<MetadataChangeProposal, Exception>> rejectedProposals;
 
+  private final boolean failsOnRejection;
+
+  @Override
+  public boolean failsOnRejection() {
+    return failsOnRejection;
+  }
+
   @Nonnull
   public List<Pair<MetadataChangeProposal, Exception>> getRejectedProposals() {
     return rejectedProposals == null ? List.of() : rejectedProposals;
@@ -430,7 +437,11 @@ public class AspectsBatchImpl implements AspectsBatch {
       }
 
       return new AspectsBatchImpl(
-          this.items, this.nonRepeatedItems, this.retrieverContext, this.rejectedProposals);
+          this.items,
+          this.nonRepeatedItems,
+          this.retrieverContext,
+          this.rejectedProposals,
+          this.failsOnRejection);
     }
 
     private AspectsBatchImpl build() {
@@ -448,7 +459,11 @@ public class AspectsBatchImpl implements AspectsBatch {
       }
       this.nonRepeatedItems = filterRepeats(this.items);
       return new AspectsBatchImpl(
-          this.items, this.nonRepeatedItems, this.retrieverContext, this.rejectedProposals);
+          this.items,
+          this.nonRepeatedItems,
+          this.retrieverContext,
+          this.rejectedProposals,
+          this.failsOnRejection);
     }
   }
 

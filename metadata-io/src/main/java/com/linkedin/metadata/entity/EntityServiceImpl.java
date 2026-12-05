@@ -1582,7 +1582,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                               // hooks -> CAS persist, collecting a per-MCP BatchWriteResult.
                               ScopedComputeResult attempt =
                                   computeAndPersistWithinTransaction(
-                                      opContext, txContext, batchWithDefaults, overwrite, Set.of());
+                                      opContext,
+                                      txContext,
+                                      batchWithDefaults,
+                                      overwrite,
+                                      Set.of(),
+                                      inputBatch.failsOnRejection());
 
                               // No changes, return (all no-ops / filtered) — unchanged fast path.
                               if (attempt.changeMCPs.isEmpty()) {
@@ -1715,7 +1720,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
                                   ScopedComputeResult retry =
                                       computeAndPersistWithinTransaction(
-                                          opContext, txContext, subBatch, overwrite, committedKeys);
+                                          opContext,
+                                          txContext,
+                                          subBatch,
+                                          overwrite,
+                                          committedKeys,
+                                          inputBatch.failsOnRejection());
 
                                   // Committed URNs stay committed (they are not in the sub-batch);
                                   // only
@@ -2024,10 +2034,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                               List<Pair<ChangeMCP, Set<AspectValidationException>>>
                                   failedUpsertResults = new ArrayList<>();
                               if (exceptions.hasFatalExceptions()) {
-                                // IF this is a client request/API request we fail the
-                                // `transaction
-                                // batch`
-                                if (opContext.getRequestContext() != null) {
+                                // IF this is a client request/API request, or a batch that fails
+                                // on rejection, we fail the `transaction batch`
+                                if (opContext.getRequestContext() != null
+                                    || inputBatch.failsOnRejection()) {
                                   opContext
                                       .getMetricUtils()
                                       .ifPresent(
@@ -2139,9 +2149,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                                                             e.getThreshold()),
                                                         e);
 
-                                                // API requests: fail entire batch immediately
+                                                // API requests and batches that fail on
+                                                // rejection: fail entire batch immediately
                                                 // Kafka consumers: collect exception and continue
-                                                if (opContext.getRequestContext() != null) {
+                                                if (opContext.getRequestContext() != null
+                                                    || inputBatch.failsOnRejection()) {
                                                   ValidationExceptionCollection sizeExceptions =
                                                       ValidationExceptionCollection.newCollection();
                                                   sizeExceptions.addException(validationException);
@@ -4986,13 +4998,17 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * retry. Under optimistic locking a re-read here (same {@code READ_COMMITTED} txn) is expected to
    * observe the committed row of whichever writer won the CAS — this cross-transaction visibility
    * is the correctness assumption the concurrency IT must confirm on MySQL and PostgreSQL.
+   *
+   * <p>{@code failsOnRejection} comes from the input batch: {@code batch} is rebuilt from it and
+   * doesn't carry it.
    */
   private ScopedComputeResult computeAndPersistWithinTransaction(
       @Nonnull OperationContext opContext,
       @Nullable TransactionContext txContext,
       @Nonnull AspectsBatch batch,
       boolean overwrite,
-      @Nonnull Set<Pair<Urn, String>> committedKeys) {
+      @Nonnull Set<Pair<Urn, String>> committedKeys,
+      boolean failsOnRejection) {
 
     final Map<String, Set<String>> urnAspects = batch.getUrnAspectsMap();
 
@@ -5104,8 +5120,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
     List<Pair<ChangeMCP, Set<AspectValidationException>>> failedUpsertResults = new ArrayList<>();
     if (exceptions.hasFatalExceptions()) {
-      // IF this is a client request/API request we fail the `transaction batch`
-      if (opContext.getRequestContext() != null) {
+      // IF this is a client request/API request, or a batch that fails on rejection, we fail the
+      // `transaction batch`
+      if (opContext.getRequestContext() != null || failsOnRejection) {
         opContext
             .getMetricUtils()
             .ifPresent(
@@ -5277,9 +5294,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                       e.getValidationPoint(), e.getActualSize(), e.getThreshold()),
                   e);
 
-          // API requests: fail entire batch immediately
+          // API requests and batches that fail on rejection: fail entire batch immediately
           // Kafka consumers: collect exception and continue
-          if (opContext.getRequestContext() != null) {
+          if (opContext.getRequestContext() != null || failsOnRejection) {
             ValidationExceptionCollection sizeExceptions =
                 ValidationExceptionCollection.newCollection();
             sizeExceptions.addException(validationException);
