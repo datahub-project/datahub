@@ -16,7 +16,10 @@ from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.object_store_files import FileSizeExceededError
 from datahub.ingestion.source.odcs import odcs_source
 from datahub.ingestion.source.odcs.odcs_config import ODCSSourceConfig
-from datahub.ingestion.source.odcs.odcs_mapper import odcs_data_contract_urn
+from datahub.ingestion.source.odcs.odcs_mapper import (
+    odcs_data_contract_urn,
+    redact_url_credentials,
+)
 from datahub.ingestion.source.odcs.odcs_source import ODCSSource
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     auto_stale_entity_removal,
@@ -590,6 +593,231 @@ def test_unstorable_authoritative_definition_urls_skipped_and_warned(
     assert len(warnings[0].context) == 1
     assert "../docs/orders.md" in str(warnings[0].context)
     assert "jdbc:postgresql://db.example/orders" in str(warnings[0].context)
+
+
+def _contract_workunits(workunits: List) -> List:
+    return [
+        wu
+        for wu in workunits
+        if isinstance(getattr(wu.metadata, "aspect", None), DataContractPropertiesClass)
+    ]
+
+
+def test_id_keyed_contract_holds_the_odcs_document(tmp_path: pathlib.Path) -> None:
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    [contract_wu] = _contract_workunits(workunits)
+    assert _mcp(contract_wu).entityUrn == "urn:li:dataContract:test-contract-1/t"
+    assert contract_wu.is_primary_source is True
+    props = _mcp(contract_wu).aspect
+    assert isinstance(props, DataContractPropertiesClass)
+    assert "urn:li:dataPlatform:odcs" in props.entity
+    assert props.rawContract == _VALID_CONTRACT_BODY
+
+
+def test_prefixed_contract_goes_on_the_physical_table_only(
+    tmp_path: pathlib.Path,
+) -> None:
+    """One ODCS-owned contract per schema entry: on the physical table when
+    opted in, never a second entity-keyed copy beside it."""
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        data_contract_urn="id",
+        data_contract_urn_prefix="acme/contracts/",
+        emit_physical_data_contract=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    [contract_wu] = _contract_workunits(workunits)
+    assert _mcp(contract_wu).entityUrn == (
+        "urn:li:dataContract:acme/contracts/test-contract-1/t"
+    )
+    assert contract_wu.is_primary_source is True
+    props = _mcp(contract_wu).aspect
+    assert isinstance(props, DataContractPropertiesClass)
+    assert props.entity == _physical_urn_of(workunits)
+
+
+def test_id_keyed_contract_per_schema_entry(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY + (
+        "  - name: u\n"
+        "    physicalName: u\n"
+        "    properties:\n"
+        "      - name: id\n"
+        "        logicalType: number\n"
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert {_mcp(wu).entityUrn for wu in _contract_workunits(workunits)} == {
+        "urn:li:dataContract:test-contract-1/t",
+        "urn:li:dataContract:test-contract-1/u",
+    }
+
+
+def test_contract_id_with_urn_reserved_characters_is_encoded(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: orders(v2)")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    [contract_wu] = _contract_workunits(workunits)
+    assert _mcp(contract_wu).entityUrn == "urn:li:dataContract:orders%28v2%29/t"
+
+
+def test_contract_urn_keeps_id_and_schema_name_apart(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: a/b")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        data_contract_urn="id",
+        data_contract_urn_prefix="acme/contracts",
+    )
+
+    [contract_wu] = _contract_workunits(list(src.get_workunits_internal()))
+    assert _mcp(contract_wu).entityUrn == "urn:li:dataContract:acme/contracts/a%2Fb/t"
+
+
+def test_contract_urn_over_the_length_limit_skips_only_the_contract(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Under 512 characters, but over 512 once its `:` are URL-encoded.
+    body = _VALID_CONTRACT_BODY.replace("id: test-contract-1", f"id: '{'a:' * 150}'")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert not _contract_workunits(workunits)
+    assert _aspects_of(workunits, AssertionInfoClass)
+    assert any(
+        w.title == "ODCS data contract urn too long" for w in src.report.warnings
+    )
+
+
+def test_raw_contract_has_url_credentials_redacted(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "    port: 5432\n",
+        "    port: 5432\n    endpointUrl: https://svc:hunter2@api.example.internal/v1\n",
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+
+    [props] = _aspects_of(
+        list(src.get_workunits_internal()), DataContractPropertiesClass
+    )
+    assert props.rawContract is not None
+    assert "hunter2" not in props.rawContract
+    assert "https://<redacted>@api.example.internal/v1" in props.rawContract
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("https://u:p@ss@host/x", "https://<redacted>@host/x"),
+        ("http://host:8080/a@b", "http://host:8080/a@b"),
+        ("http://h:1/path?q=a@b", "http://h:1/path?q=a@b"),
+    ],
+)
+def test_url_credentials_are_redacted_without_touching_paths(
+    text: str, expected: str
+) -> None:
+    assert redact_url_credentials(text) == expected
+
+
+def test_schema_entries_with_the_same_name_in_one_file_are_reported(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY + (
+        "  - name: t\n"
+        "    physicalName: t2\n"
+        "    properties:\n"
+        "      - name: id\n"
+        "        logicalType: number\n"
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    list(src.get_workunits_internal())
+
+    assert any(
+        w.title == "ODCS schema entries share a data contract urn"
+        for w in src.report.warnings
+    )
+
+
+def test_contract_id_reused_across_files_is_reported(tmp_path: pathlib.Path) -> None:
+    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(tmp_path, data_contract_urn="id")
+    list(src.get_workunits_internal())
+
+    assert any(
+        w.title == "ODCS schema entries share a data contract urn"
+        for w in src.report.warnings
+    )
+
+
+def test_ids_differing_only_by_encoding_get_separate_contracts(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write(
+        tmp_path / "a.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: a/b"),
+    )
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: a%2Fb"),
+    )
+    src = _make_source(tmp_path, data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert {_mcp(wu).entityUrn for wu in _contract_workunits(workunits)} == {
+        "urn:li:dataContract:a%2Fb/t",
+        "urn:li:dataContract:a%252Fb/t",
+    }
+    assert not any(
+        w.title == "ODCS schema entries share a data contract urn"
+        for w in src.report.warnings
+    )
+
+
+def test_oversized_contract_is_emitted_without_its_raw_text(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(odcs_source, "MAX_RAW_CONTRACT_BYTES", 10)
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+
+    [props] = _aspects_of(
+        list(src.get_workunits_internal()), DataContractPropertiesClass
+    )
+    assert props.rawContract is None
+    assert any(
+        w.title == "ODCS contract too large to store in full"
+        for w in src.report.warnings
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"data_contract_urn_prefix": "acme/contracts"},
+        {"data_contract_urn": "entity", "data_contract_urn_prefix": "acme/contracts"},
+        {"data_contract_urn": "id", "data_contract_urn_prefix": "//"},
+    ],
+)
+def test_data_contract_urn_prefix_needs_id_mode(
+    tmp_path: pathlib.Path, overrides: Dict[str, str]
+) -> None:
+    with pytest.raises(ValidationError):
+        _make_source(tmp_path, **overrides)
 
 
 def test_data_contract_skipped_when_no_assertions(tmp_path: pathlib.Path) -> None:
@@ -2023,10 +2251,10 @@ def test_bad_file_is_skipped_and_run_continues(
 
     original = src._emit_bindings
 
-    def emit_or_raise(contract, bindings, file_path, source_file):  # type: ignore[no-untyped-def]
-        if source_file == first.name:
+    def emit_or_raise(contract, bindings, *rest):  # type: ignore[no-untyped-def]
+        if rest[-1] == first.name:
             raise RuntimeError("boom in first file")
-        yield from original(contract, bindings, file_path, source_file)
+        yield from original(contract, bindings, *rest)
 
     monkeypatch.setattr(src, "_emit_bindings", emit_or_raise)
     workunits = list(src.get_workunits_internal())
