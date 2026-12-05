@@ -164,13 +164,16 @@ These privileges are only relevant to DataHub Cloud.
 
 ##### Platform Privileges
 
-| Privilege                       | Admin              | Editor             | Reader | Description                                                                                         |
-| ------------------------------- | ------------------ | ------------------ | ------ | --------------------------------------------------------------------------------------------------- |
-| Manage Tests                    | :heavy_check_mark: | :heavy_check_mark: | :x:    | Create and remove Asset Tests.                                                                      |
-| View Metadata Proposals         | :heavy_check_mark: | :heavy_check_mark: | :x:    | View the requests tab for viewing metadata proposals.                                               |
-| Create metadata constraints[^1] | :heavy_check_mark: | :heavy_check_mark: | :x:    | Create metadata constraints.                                                                        |
-| Manage Platform Settings        | :heavy_check_mark: | :x:                | :x:    | View and change platform-level settings, like integrations & notifications.                         |
-| Manage Monitors                 | :heavy_check_mark: | :x:                | :x:    | Create, update, and delete any data asset monitors, including Custom SQL monitors. Grant with care. |
+| Privilege                       | Admin              | Editor             | Reader             | Description                                                                                         |
+| ------------------------------- | ------------------ | ------------------ | ------------------ | --------------------------------------------------------------------------------------------------- |
+| Manage Tests                    | :heavy_check_mark: | :heavy_check_mark: | :x:                | Create and remove Asset Tests.                                                                      |
+| View Metadata Proposals         | :heavy_check_mark: | :heavy_check_mark: | :x:                | View the requests tab for viewing metadata proposals.                                               |
+| Propose Create Glossary Term    | :heavy_check_mark: | :heavy_check_mark: | :heavy_check_mark: | Propose the creation of a new Glossary Term.                                                        |
+| Propose Create Glossary Node    | :heavy_check_mark: | :heavy_check_mark: | :heavy_check_mark: | Propose the creation of a new Glossary Term Group.                                                  |
+| Propose Create Data Product     | :heavy_check_mark: | :heavy_check_mark: | :heavy_check_mark: | Propose the creation of a new Data Product.                                                         |
+| Create metadata constraints[^1] | :heavy_check_mark: | :heavy_check_mark: | :x:                | Create metadata constraints.                                                                        |
+| Manage Platform Settings        | :heavy_check_mark: | :x:                | :x:                | View and change platform-level settings, like integrations & notifications.                         |
+| Manage Monitors                 | :heavy_check_mark: | :x:                | :x:                | Create, update, and delete any data asset monitors, including Custom SQL monitors. Grant with care. |
 
 [^1]: Deprecated feature
 
@@ -193,6 +196,8 @@ These privileges are only relevant to DataHub Cloud.
 | Manage Group Subscriptions                    | :heavy_check_mark: | :heavy_check_mark: | :x:                | The ability to manage subscriptions for a group.                                               |
 | Manage User Subscriptions                     | :heavy_check_mark: | :x:                | :x:                | The ability to manage subscriptions for another user.                                          |
 | Manage Data Contract Proposals                | :heavy_check_mark: | :heavy_check_mark: | :x:                | The ability to manage a proposal for a Data Contract                                           |
+| Edit Data Contract                            | :heavy_check_mark: | :heavy_check_mark: | :x:                | The ability to create and edit the Data Contract for an entity.                                |
+| Propose Data Contract                         | :heavy_check_mark: | :heavy_check_mark: | :heavy_check_mark: | The ability to propose a Data Contract for an entity.                                          |
 | Share Entity                                  | :heavy_check_mark: | :heavy_check_mark: | :x:                | The ability to share an entity with another DataHub Cloud instance.                            |
 
 ## Additional Resources
