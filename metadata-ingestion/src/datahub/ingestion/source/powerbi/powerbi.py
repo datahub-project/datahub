@@ -50,6 +50,7 @@ from datahub.ingestion.source.identity.corp_user_status import (
 from datahub.ingestion.source.powerbi.config import (
     POWERBI_TYPE_TO_DATA_PLATFORM_PAIR,
     Constant,
+    DaxReferenceOutcome,
     PowerBiAppUrlPattern,
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
@@ -302,10 +303,10 @@ class _ModelReferenceResolver:
         """A bare `[Column]` inside a table iterator: it exists, but on the
         iterated table, so it is counted rather than reported as missing.
         Always None, typed like the resolve methods that return it."""
-        key = (self.table.full_name, field_name, _reference_text(reference))
-        if key not in self.reporter._dax_references_seen:
-            self.reporter._dax_references_seen.add(key)
-            self.reporter.dax_references_unattributed += 1
+        self.reporter.report_dax_reference(
+            (self.table.full_name, field_name, _reference_text(reference)),
+            DaxReferenceOutcome.UNATTRIBUTED,
+        )
         return None
 
     def _record(
@@ -313,15 +314,15 @@ class _ModelReferenceResolver:
     ) -> Optional[str]:
         """Count the outcome once per (table, field, reference) and warn on
         the first unresolved sighting."""
-        key = (self.table.full_name, field_name, reference_text)
-        first_sighting = key not in self.reporter._dax_references_seen
-        self.reporter._dax_references_seen.add(key)
+        first_sighting = self.reporter.report_dax_reference(
+            (self.table.full_name, field_name, reference_text),
+            DaxReferenceOutcome.RESOLVED
+            if resolved is not None
+            else DaxReferenceOutcome.UNRESOLVED,
+        )
         if resolved is not None:
-            if first_sighting:
-                self.reporter.dax_references_resolved += 1
             return resolved
         if first_sighting:
-            self.reporter.dax_references_unresolved += 1
             self.reporter.warning(
                 title=Constant.DAX_REFERENCE_NOT_RESOLVED,
                 message="A DAX expression references a table or field that is not in the semantic model's parsed schema, or a bare column that cannot be attributed to a table; no lineage is emitted for that reference.",
