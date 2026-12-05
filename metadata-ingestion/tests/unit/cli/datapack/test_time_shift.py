@@ -225,11 +225,14 @@ class TestAspectTimestampPaths:
         def start(body: Dict) -> int:
             return body["partitionSpec"]["timePartition"]["startTimeMillis"]
 
+        def length(body: Dict) -> Dict:
+            return body["partitionSpec"]["timePartition"]["length"]
+
         assert start(shifted[0]["aspect"]["json"]) == 1500
-        assert shifted[0]["aspect"]["json"]["partitionSpec"]["timePartition"][
-            "length"
-        ] == {"multiple": 1, "unit": "DAY"}
-        assert start(json.loads(shifted[4]["aspect"]["value"])) == 1500
+        assert length(shifted[0]["aspect"]["json"]) == {"multiple": 1, "unit": "DAY"}
+        serialized = json.loads(shifted[4]["aspect"]["value"])
+        assert start(serialized) == 1500
+        assert length(serialized) == {"multiple": 1, "unit": "DAY"}
         assert start(shifted[1]["aspect"]["json"]) == 1500
         assert start(shifted[2]["aspect"]["json"]) == 1000
         snapshot = shifted[3]["proposedSnapshot"][
