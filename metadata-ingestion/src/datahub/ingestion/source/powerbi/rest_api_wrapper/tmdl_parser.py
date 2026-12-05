@@ -196,6 +196,9 @@ class ParsedTable:
     # refresh splits a table into one partition per period).
     partition: Optional[ParsedPartition]
     partition_count: int = 0
+    # The distinct modes of every partition, in order: a hybrid table mixes
+    # import and directQuery partitions.
+    partition_modes: List[str] = field(default_factory=list)
     refresh_policy: Optional[RefreshPolicy] = None
 
 
@@ -495,8 +498,14 @@ def parse_table(
 
     columns = [_parse_column(child) for child in node.child_values(KEYWORD_COLUMN)]
     measures = [_parse_measure(child) for child in node.child_values(KEYWORD_MEASURE)]
-    partitions = node.child_values(KEYWORD_PARTITION)
-    partition = _parse_partition(partitions[0]) if partitions else None
+    partitions = [
+        _parse_partition(child) for child in node.child_values(KEYWORD_PARTITION)
+    ]
+    partition = partitions[0] if partitions else None
+    partition_modes: List[str] = []
+    for parsed in partitions:
+        if parsed.mode is not None and parsed.mode not in partition_modes:
+            partition_modes.append(parsed.mode)
 
     return ParsedTable(
         name=node.name,
@@ -505,6 +514,7 @@ def parse_table(
         measures=[measure for measure in measures if measure is not None],
         partition=partition,
         partition_count=len(partitions),
+        partition_modes=partition_modes,
         refresh_policy=_parse_refresh_policy(node),
     )
 
