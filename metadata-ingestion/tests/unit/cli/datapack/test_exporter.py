@@ -1006,6 +1006,25 @@ def test_type_order_matches_entity_types_case_insensitively() -> None:
     assert ordered == [user, dataset]
 
 
+def test_unlisted_types_sort_after_a_type_order_with_case_variants() -> None:
+    def record(entity_type: str, urn: str) -> JsonDict:
+        return {
+            "entityType": entity_type,
+            "entityUrn": urn,
+            "aspectName": "status",
+            "aspect": {"json": {"removed": False}},
+        }
+
+    dataset = record("dataset", DS)
+    chart = record("chart", "urn:li:chart:(looker,pk.c)")
+
+    ordered = order_records(
+        [chart, dataset], type_order=("corpuser", "corpUser", "dataset")
+    )
+
+    assert ordered == [dataset, chart]
+
+
 def test_cloud_entity_types_match_case_insensitively() -> None:
     # GMS resolves entity types regardless of case, so a pack may spell them
     # either way.

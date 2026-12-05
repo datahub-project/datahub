@@ -820,7 +820,9 @@ def order_records(
     """
     depths = _hierarchy_depths(records)
     # Entity types match case-insensitively, as GMS resolves them, so a
-    # corpUser record keeps the rank given to corpuser.
+    # corpUser record keeps the rank given to corpuser. Unlisted types rank
+    # by the full order's length, which stays after every listed index even
+    # when two spellings of one type collapse into one key.
     type_rank: Dict[str, int] = {}
     for i, t in enumerate(type_order):
         type_rank.setdefault(t.lower(), i)
@@ -831,7 +833,7 @@ def order_records(
         payload = _aspect_json(record) if timeseries else {}
         timestamp = payload.get("timestampMillis")
         return _SortKey(
-            rank=type_rank.get(entity_type.lower(), len(type_rank)),
+            rank=type_rank.get(entity_type.lower(), len(type_order)),
             entity_type=entity_type,
             depth=depths.get(urn, 0),
             urn=urn,
