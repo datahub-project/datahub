@@ -328,7 +328,7 @@ Server bookkeeping in each record's `systemMetadata` (run IDs, versions, telemet
 
 ### Reloading Structured Properties
 
-A search index cannot drop a field. When a structured property is deleted, for example by `datahub datapack unload` (soft or `--hard`), its field stays in the entity-index mapping, and DataHub rejects creating a property with that field again until the entity indices are rebuilt.
+A search index cannot drop a field. When a structured property is deleted, for example by `datahub datapack unload` (soft or `--hard`), its field stays in the entity-index mapping, and DataHub rejects creating a property with that field again until the entity indices are rebuilt. A soft-deleted property cannot be loaded over at all, because DataHub rejects every write to its definition; the loader loads it under a new URN as described below, or fails with `--no-rename-colliding-properties`.
 
 The loader creates every structured property definition of the pack that is not on the server yet before ingesting the files, with the load's run ID, so `unload` removes it. When DataHub rejects one because its search field already exists, the loader renames it only if that field is left over from a deleted property:
 

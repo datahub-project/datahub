@@ -2520,6 +2520,15 @@ class FakePropertyServer:
         assert isinstance(mcp.aspect, StructuredPropertyDefinitionClass)
         assert mcp.entityUrn is not None
         qualified_name = mcp.aspect.qualifiedName
+        if mcp.entityUrn in self.soft_deleted:
+            raise OperationalError(
+                "Unable to emit metadata to DataHub GMS",
+                {
+                    "status": 422,
+                    "message": "Cannot mutate a soft deleted Structured "
+                    "Property Definition",
+                },
+            )
         es_field = qualified_name.replace(".", "_")
         live_fields = {
             d.qualifiedName.replace(".", "_") for d in self.definitions.values()
@@ -2801,6 +2810,43 @@ class TestStructuredPropertyReload:
 
         assert PROP in excinfo.value.message
         assert "SystemUpdate" in excinfo.value.message
+        assert server.emitted == []
+        mock_run.assert_not_called()
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_soft_deleted_property_is_loaded_under_a_new_urn(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # The definition is still stored, but GMS rejects any write to it, and
+        # the rejection names no search field.
+        server.definitions[PROP] = _definition(PROP, "demo.retention")
+        server.soft_deleted.add(PROP)
+        renamed: Dict[str, str] = {}
+
+        self._ingest(_property_pack(tmp_path), renamed)
+
+        assert renamed == {PROP: PROP_COPY}
+        assert [m.entityUrn for m in server.emitted] == [PROP_COPY]
+        assert "soft-deleted earlier" in capsys.readouterr().out
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_soft_deleted_property_without_rename_fails_with_guidance(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        server.keys.add(PROP)
+        server.soft_deleted.add(PROP)
+
+        with pytest.raises(click.ClickException) as excinfo:
+            self._ingest(_property_pack(tmp_path), rename=False)
+
+        assert "soft-deleted" in excinfo.value.message
         assert server.emitted == []
         mock_run.assert_not_called()
 

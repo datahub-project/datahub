@@ -399,6 +399,8 @@ class TestStructuredPropertyReload:
             result = run_datahub_cmd(load_args, env=cli_env)
             assert result.exit_code == 0, f"CLI failed: {result.output}"
             assert f"{property_id}_reload1" in result.output, result.output
+            # 03-data.json is not waited, so its assignment may still be queued.
+            wait_for_writes_to_sync()
 
             definition = openapi_graph_client.get_aspect(
                 renamed_urn, StructuredPropertyDefinitionClass

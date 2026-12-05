@@ -423,7 +423,10 @@ class PropertyRenameResolver:
         """
         plan = PlannedRenames()
         for definition in self.definitions:
-            if self._server_definition(definition.urn) is not None:
+            if (
+                not self._traces(definition.urn).soft_deleted
+                and self._server_definition(definition.urn) is not None
+            ):
                 continue
             existing = self.find_existing_copy(definition)
             if existing is not None:
@@ -498,7 +501,10 @@ class PropertyRenameResolver:
         self, definition: PackPropertyDefinition
     ) -> Optional[PropertyRename]:
         try:
-            if self._server_definition(definition.urn) is not None:
+            # GMS rejects every write to the definition of a soft-deleted
+            # property, so a default unload's leftover cannot be loaded over.
+            soft_deleted = self._traces(definition.urn).soft_deleted
+            if not soft_deleted and self._server_definition(definition.urn) is not None:
                 # An update: GMS does not check the field of an existing property.
                 return None
         except Exception as e:
@@ -508,6 +514,14 @@ class PropertyRenameResolver:
                 f"before loading ({e}). It is loaded as it is."
             )
             return None
+        if soft_deleted and not self.allow_rename:
+            raise click.ClickException(
+                f"Cannot load structured property {definition.urn}: it was "
+                "soft-deleted earlier, and DataHub does not change a soft-deleted "
+                "property. Without --no-rename-colliding-properties it is loaded "
+                "under a new URN. To load it under its own URN, hard-delete it "
+                f"(datahub datapack unload --hard), then {_REINDEX_REMEDY}."
+            )
 
         if self.allow_rename:
             existing = self._read(definition, self.find_existing_copy)
@@ -520,6 +534,8 @@ class PropertyRenameResolver:
             return None
         for number in range(0, _MAX_RENAME_NUMBER + 1):
             candidate = _candidate(definition, number)
+            if number == 0 and soft_deleted:
+                continue
             if number > 0:
                 if candidate.new_urn in self._pack_urns:
                     continue
@@ -539,7 +555,7 @@ class PropertyRenameResolver:
             if rejection is None:
                 if number == 0:
                     return None
-                self._announce_rename(definition, candidate)
+                self._announce_rename(definition, candidate, soft_deleted)
                 return candidate
             if rejection.es_field is None:
                 if number == 0:
@@ -668,8 +684,20 @@ class PropertyRenameResolver:
         )
 
     def _announce_rename(
-        self, definition: PackPropertyDefinition, candidate: PropertyRename
+        self,
+        definition: PackPropertyDefinition,
+        candidate: PropertyRename,
+        soft_deleted: bool,
     ) -> None:
+        if soft_deleted:
+            click.echo(
+                f"Structured property {definition.urn} is loaded as "
+                f"{candidate.new_urn}: it was soft-deleted earlier, and DataHub "
+                "does not change a soft-deleted property. References in the pack "
+                "now point to the new URN. To keep the original URN, hard-delete "
+                f"it (datahub datapack unload --hard), then {_REINDEX_REMEDY}."
+            )
+            return
         click.echo(
             f"Structured property {definition.urn} is loaded as "
             f"{candidate.new_urn}: its search field is still in the index because "
