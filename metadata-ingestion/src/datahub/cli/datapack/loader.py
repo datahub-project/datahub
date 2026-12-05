@@ -1672,6 +1672,14 @@ def _report_property_plan(
     allow_rename: bool,
 ) -> None:
     """Report, from reads only, which structured properties a load would rename."""
+    if probe.specs is not None:
+        # The load drops these before creating them, so it renames none of them.
+        specs = probe.specs
+        definitions = [
+            d
+            for d in definitions
+            if not _split_by_schema([d.record], specs).skipped_counts
+        ]
     if not definitions or probe.graph is None:
         return
     try:

@@ -59,7 +59,11 @@ from datahub.cli.datapack.loader import (
     unload_pack,
 )
 from datahub.cli.datapack.models import DataPackInfo, LoadStatus, TrustTier
-from datahub.cli.datapack.property_renames import PropertyRename, UrnRemapper
+from datahub.cli.datapack.property_renames import (
+    PropertyRename,
+    UrnRemapper,
+    _field_matches,
+)
 from datahub.configuration.common import OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.config import DatahubClientConfig
@@ -2950,6 +2954,80 @@ class TestStructuredPropertyDryRun:
         assert [e.path.read_text() for e in entries] == before
         assert get_load_record("demo") is None
 
+    @patch("datahub.cli.datapack.loader._resolve_refs_on_server")
+    def test_skips_properties_the_server_cannot_accept(
+        self,
+        mock_refs: MagicMock,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        server = FakePropertyServer()
+        server.keys.add(PROP)
+        server.soft_deleted.add(PROP)
+        # The load drops definitions this server has no aspect for.
+        specs = EntityAspectSpecs(entity_aspects={"structuredProperty": {"status"}})
+
+        with (
+            patch(
+                "datahub.cli.datapack.loader._probe_server",
+                return_value=_ServerProbe(
+                    reachable=True, specs=specs, graph=MagicMock(wraps=server)
+                ),
+            ),
+            patch("datahub.cli.datapack.loader._run_pipeline_for_file"),
+        ):
+            load_pack_into_datahub(
+                DataPackInfo(
+                    name="demo", description="t", url="https://example.com/index.json"
+                ),
+                _property_pack(tmp_path),
+                dry_run=True,
+            )
+
+        output = capsys.readouterr().out
+        assert "was removed from this server earlier" not in output
+        assert "would be loaded as" not in output
+
+
+@pytest.mark.parametrize(
+    "version, value_type, es_field, expected",
+    [
+        pytest.param(None, None, "demo_retention", True, id="unversioned"),
+        pytest.param(
+            "1",
+            "urn:li:dataType:datahub.string",
+            "_versioned.demo_retention.1.string",
+            True,
+            id="same-type",
+        ),
+        pytest.param(
+            "1",
+            "urn:li:dataType:datahub.number",
+            "_versioned.demo_retention.1.string",
+            False,
+            id="other-type",
+        ),
+        pytest.param(
+            "1",
+            None,
+            "_versioned.demo_retention.1.string",
+            True,
+            id="type-unknown",
+        ),
+        pytest.param(
+            "2",
+            "urn:li:dataType:datahub.string",
+            "_versioned.demo_retention.1.string",
+            False,
+            id="other-version",
+        ),
+    ],
+)
+def test_field_matches_versioned_fields_by_type(
+    version: Optional[str], value_type: Optional[str], es_field: str, expected: bool
+) -> None:
+    assert _field_matches("demo.retention", version, value_type, es_field) is expected
+
 
 class TestUrnRemapper:
     @staticmethod
@@ -2999,6 +3077,25 @@ class TestUrnRemapper:
     )
     def test_leaves_near_misses_alone(self, value: object) -> None:
         assert self._remap(value) == value
+
+    def test_rewrites_versioned_filter_field(self) -> None:
+        rename = PropertyRename(
+            old_urn=PROP,
+            new_urn=PROP_COPY,
+            old_qualified_name="demo.retention",
+            new_qualified_name="demo.retention_reload1",
+            version="1",
+            value_type="urn:li:dataType:datahub.string",
+        )
+        old = "structuredProperties._versioned.demo_retention.1.string.keyword"
+        record = _mcp("urn:li:dataHubView:v", "dataHubViewInfo", {"field": old})
+
+        updated = UrnRemapper([rename]).remap_record(record)
+
+        assert isinstance(updated, dict)
+        assert updated["aspect"]["json"]["field"] == (
+            "structuredProperties._versioned.demo_retention_reload1.1.string.keyword"
+        )
 
     def test_rewrites_json_string_aspect_and_identity(self) -> None:
         rename = PropertyRename(
