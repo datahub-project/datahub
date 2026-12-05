@@ -272,6 +272,17 @@ class DataProcessInstance:
     ) -> Iterable[MetadataChangeProposalWrapper]:
         """Generates mcps from the object"""
 
+        # Instance first: instance-scoped write policies read the stored
+        # instance, and these aspects may be sent as separate requests.
+        assert self._platform
+        if self.data_platform_instance:
+            yield MetadataChangeProposalWrapper(
+                entityUrn=str(self.urn),
+                aspect=DataPlatformInstanceClass(
+                    platform=self._platform, instance=self.data_platform_instance
+                ),
+            )
+
         mcp = MetadataChangeProposalWrapper(
             entityUrn=str(self.urn),
             aspect=DataProcessInstanceProperties(
@@ -300,16 +311,6 @@ class DataProcessInstance:
             ),
         )
         yield mcp
-
-        assert self._platform
-        if self.data_platform_instance:
-            mcp = MetadataChangeProposalWrapper(
-                entityUrn=str(self.urn),
-                aspect=DataPlatformInstanceClass(
-                    platform=self._platform, instance=self.data_platform_instance
-                ),
-            )
-            yield mcp
 
         if self.subtype:
             mcp = MetadataChangeProposalWrapper(
