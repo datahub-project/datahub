@@ -36,6 +36,7 @@ import static org.testng.Assert.fail;
 
 import com.codahale.metrics.Counter;
 import com.datahub.authorization.config.ViewAuthorizationConfiguration;
+import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Owner;
@@ -44,8 +45,10 @@ import com.linkedin.common.Ownership;
 import com.linkedin.common.OwnershipType;
 import com.linkedin.common.Status;
 import com.linkedin.common.UrnArray;
+import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataMap;
 import com.linkedin.data.template.DataTemplateUtil;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.dataset.DatasetProfile;
@@ -59,9 +62,11 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.batch.PatchMCP;
 import com.linkedin.metadata.aspect.patch.builder.OwnershipPatchBuilder;
+import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.datahubusage.DataHubUsageEventType;
@@ -81,6 +86,9 @@ import com.linkedin.metadata.key.CorpUserKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.ListUrnsResult;
 import com.linkedin.metadata.run.AspectRowSummary;
+import com.linkedin.metadata.schemafields.sideeffects.SchemaFieldSideEffect;
+import com.linkedin.metadata.timeline.eventgenerator.EntityChangeEventGeneratorRegistry;
+import com.linkedin.metadata.timeline.eventgenerator.SchemaMetadataChangeEventGenerator;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.PegasusUtils;
 import com.linkedin.metadata.utils.StrictHandling;
@@ -91,6 +99,12 @@ import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.schema.OtherSchema;
+import com.linkedin.schema.SchemaField;
+import com.linkedin.schema.SchemaFieldArray;
+import com.linkedin.schema.SchemaFieldDataType;
+import com.linkedin.schema.SchemaMetadata;
+import com.linkedin.schema.StringType;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertyKey;
 import com.linkedin.util.Pair;
@@ -817,16 +831,102 @@ public class EntityServiceImplTest {
   @Test
   public void testSideEffectsGetThePreviousValueFromANewerVersionSoTheySeeRemovals() {
     // Side effects diff old against new: without the previous value they would see only
-    // additions. They get it unvalidated, so the owner the save removed is still there.
-    Ownership previous =
-        EntityServiceImpl.sideEffectItem(
-                opContext, ownershipChangeAwayFromNewerOwnerType("postcommit.previous"))
-            .getPreviousAspect(Ownership.class);
+    // additions. They get it unvalidated, so the owner the save removed is still there, without
+    // the owner of an entity type this version doesn't know, and with its system metadata.
+    MetadataChangeLog mcl = ownershipChangeAwayFromNewerOwnerType("postcommit.previous");
+    MCLItem item = EntityServiceImpl.sideEffectItem(opContext, mcl);
+    Ownership previous = item.getPreviousAspect(Ownership.class);
 
     assertNotNull(previous);
     assertEquals(previous.getOwners().size(), 1);
     assertEquals(previous.getOwners().get(0).getOwner().toString(), "urn:li:corpuser:alice");
     assertEquals(previous.getOwners().get(0).data().get("type"), "OWNER_TYPE_FROM_NEWER_BUILD");
+    assertEquals(item.getPreviousSystemMetadata(), mcl.getPreviousSystemMetadata());
+  }
+
+  @Test
+  public void testSideEffectsMarkAFieldRemovedFromASchemaWhosePreviousValueIsFromANewerVersion() {
+    // The post-commit path end to end: the stored schema holds a field type only a newer version
+    // defines, and the save removes that field. The schema field side effect, run on the item
+    // sideEffectItem builds, still marks the field removed.
+    Urn dataset =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,postcommit.schema,PROD)");
+    SchemaField keptField = stringField("user_id");
+    SchemaField removedField = stringField("user_name");
+    removedField
+        .getType()
+        .data()
+        .put("type", new DataMap(Map.of("com.linkedin.schema.TypeFromNewerBuild", new DataMap())));
+    SchemaMetadata previous = schemaWith(keptField, removedField);
+    SchemaMetadata current = schemaWith(stringField("user_id"));
+    MetadataChangeLog mcl =
+        PegasusUtils.constructMCL(
+            new MetadataChangeProposal()
+                .setEntityUrn(dataset)
+                .setEntityType(DATASET_ENTITY_NAME)
+                .setAspectName(SCHEMA_METADATA_ASPECT_NAME)
+                .setChangeType(ChangeType.UPSERT)
+                .setAspect(GenericRecordUtils.serializeAspect(current)),
+            DATASET_ENTITY_NAME,
+            dataset,
+            SCHEMA_METADATA_ASPECT_NAME,
+            TEST_AUDIT_STAMP,
+            current,
+            SystemMetadataUtils.createDefaultSystemMetadata(),
+            previous,
+            SystemMetadataUtils.createDefaultSystemMetadata());
+    SchemaFieldSideEffect sideEffect = new SchemaFieldSideEffect();
+    sideEffect.setConfig(
+        AspectPluginConfig.builder()
+            .className(SchemaFieldSideEffect.class.getName())
+            .enabled(true)
+            .supportedOperations(List.of(ChangeType.UPSERT.toString()))
+            .supportedEntityAspectNames(
+                List.of(
+                    AspectPluginConfig.EntityAspectName.builder()
+                        .entityName(DATASET_ENTITY_NAME)
+                        .aspectName(SCHEMA_METADATA_ASPECT_NAME)
+                        .build()))
+            .build());
+    EntityChangeEventGeneratorRegistry generators = new EntityChangeEventGeneratorRegistry();
+    generators.register(SCHEMA_METADATA_ASPECT_NAME, new SchemaMetadataChangeEventGenerator());
+    sideEffect.setEntityChangeEventGeneratorRegistry(generators);
+
+    List<MCPItem> produced =
+        sideEffect
+            .postApply(
+                OperationFingerprint.EMPTY,
+                List.of(EntityServiceImpl.sideEffectItem(opContext, mcl)),
+                opContext.getRetrieverContext())
+            .toList();
+
+    Urn removedFieldUrn = UrnUtils.getUrn("urn:li:schemaField:(" + dataset + ",user_name)");
+    assertTrue(
+        produced.stream()
+            .anyMatch(
+                item ->
+                    item.getUrn().equals(removedFieldUrn)
+                        && STATUS_ASPECT_NAME.equals(item.getAspectName())
+                        && new Status().setRemoved(true).equals(item.getRecordTemplate())),
+        "The field the save removed is not marked removed");
+  }
+
+  private static SchemaField stringField(String fieldPath) {
+    return new SchemaField()
+        .setFieldPath(fieldPath)
+        .setNativeDataType("varchar(100)")
+        .setType(
+            new SchemaFieldDataType().setType(SchemaFieldDataType.Type.create(new StringType())));
+  }
+
+  private static SchemaMetadata schemaWith(SchemaField... fields) {
+    return new SchemaMetadata()
+        .setSchemaName("postcommit_schema")
+        .setPlatform(new DataPlatformUrn("hive"))
+        .setVersion(0)
+        .setHash("")
+        .setPlatformSchema(SchemaMetadata.PlatformSchema.create(new OtherSchema().setRawSchema("")))
+        .setFields(new SchemaFieldArray(List.of(fields)));
   }
 
   @Test
@@ -844,6 +944,11 @@ public class EntityServiceImplTest {
         new Owner().setOwner(UrnUtils.getUrn("urn:li:corpuser:alice")).setType(OwnershipType.NONE);
     // An owner type this build doesn't define, as a newer version wrote it.
     previousOwner.data().put("type", "OWNER_TYPE_FROM_NEWER_BUILD");
+    // An owner of an entity type only the newer version registered.
+    Owner newerEntityOwner =
+        new Owner()
+            .setOwner(UrnUtils.getUrn("urn:li:entityTypeFromNewerBuild:carol"))
+            .setType(OwnershipType.TECHNICAL_OWNER);
     Ownership current =
         new Ownership()
             .setOwners(
@@ -864,8 +969,8 @@ public class EntityServiceImplTest {
         TEST_AUDIT_STAMP,
         current,
         SystemMetadataUtils.createDefaultSystemMetadata(),
-        new Ownership().setOwners(new OwnerArray(previousOwner)),
-        SystemMetadataUtils.createDefaultSystemMetadata());
+        new Ownership().setOwners(new OwnerArray(previousOwner, newerEntityOwner)),
+        SystemMetadataUtils.createDefaultSystemMetadata().setVersion("7"));
   }
 
   @Test

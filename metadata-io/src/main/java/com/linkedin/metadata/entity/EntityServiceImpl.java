@@ -1492,7 +1492,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * so a previous value that fails validation here because a newer version wrote it (an enum symbol
    * only that version defines, for example) must not report an error for the save. As indexing
    * does, the side effects get that value unvalidated, with its references to entity types this
-   * version doesn't know removed, so they still see what the save removed.
+   * version doesn't know removed, so they still see what the save removed. They also get the
+   * previous system metadata, as for any other save.
    */
   @VisibleForTesting
   static MCLItem sideEffectItem(
@@ -1512,6 +1513,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
               mcl.getPreviousAspectValue().getContentType(),
               withoutPrevious.getAspectSpec());
       handling().stripUnknownReferences(previous, opContext.getEntityRegistry());
+      // The item holds a copy of the MCL without the previous value, which also dropped the
+      // previous system metadata; side effects read it from there.
+      withoutPrevious
+          .getMetadataChangeLog()
+          .setPreviousSystemMetadata(mcl.getPreviousSystemMetadata(), SetMode.IGNORE_NULL);
       UNKNOWN_MCL.invalid(
           "previous:" + mcl.getEntityType() + "/" + mcl.getAspectName(),
           mcl.getAspectName()
