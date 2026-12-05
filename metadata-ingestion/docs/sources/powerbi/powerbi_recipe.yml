@@ -32,6 +32,9 @@ source:
     # (workspace_apis or enrich_from_item_definitions)
     # extract_model_relationships: true
     # extract_report_field_usage: true
+    # One Chart entity per named, non-group report visual (groups, unnamed and
+    # duplicate-named visuals are skipped); requires extract_report_field_usage
+    # extract_report_visuals: true
     # Lineage from the rest of the DAX: calculated columns and measure-to-measure
     # references (calculated tables are always covered). workspace_apis only, and
     # requires extract_column_level_lineage: true, or the recipe is rejected.
