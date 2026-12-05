@@ -170,15 +170,15 @@ class _PartitionFields:
 
 
 def _partition_fields(
-    partition: Optional[ParsedPartition],
-    table_name: str,
+    parsed_table: ParsedTable,
     analysis_services: Dict[str, Optional[RemoteModelReference]],
 ) -> _PartitionFields:
+    partition = parsed_table.partition
     if partition is None:
         return _PartitionFields()
     if partition.kind == PARTITION_KIND_ENTITY:
         entity = PowerBiAPI._entity_partition_source(
-            table_name, partition, analysis_services
+            parsed_table.name, partition, analysis_services
         )
         return _PartitionFields(
             source_schema=entity.source_schema,
@@ -188,6 +188,19 @@ def _partition_fields(
             remote_table_name=entity.remote_table_name,
         )
     storage_mode = _storage_mode_from_partition(partition)
+    if (
+        len(
+            {
+                mode
+                for mode in parsed_table.partition_modes
+                if mode != PARTITION_MODE_DIRECT_LAKE
+            }
+        )
+        > 1
+    ):
+        # Partitions in different modes, e.g. an incremental-refresh table
+        # with import history and a directQuery real-time tail.
+        storage_mode = Constant.STORAGE_MODE_HYBRID
     if partition.kind == PARTITION_KIND_M:
         return _PartitionFields(expression=partition.source, storage_mode=storage_mode)
     if partition.kind == PARTITION_KIND_CALCULATED:
@@ -1689,9 +1702,7 @@ class PowerBiAPI:
         parsed_table: ParsedTable,
         analysis_services: Dict[str, Optional[RemoteModelReference]],
     ) -> Table:
-        partition = _partition_fields(
-            parsed_table.partition, parsed_table.name, analysis_services
-        )
+        partition = _partition_fields(parsed_table, analysis_services)
         columns = [self._column_from_parsed(column) for column in parsed_table.columns]
         measures = [
             self._measure_from_parsed(measure) for measure in parsed_table.measures
@@ -2042,9 +2053,7 @@ class PowerBiAPI:
             table.description = parsed_table.description
         table.partition_count = parsed_table.partition_count
         table.refresh_policy = parsed_table.refresh_policy
-        partition = _partition_fields(
-            parsed_table.partition, parsed_table.name, analysis_services
-        )
+        partition = _partition_fields(parsed_table, analysis_services)
         table.calculated_expression = partition.calculated_expression
         if table.expression is None:
             table.expression = partition.expression
