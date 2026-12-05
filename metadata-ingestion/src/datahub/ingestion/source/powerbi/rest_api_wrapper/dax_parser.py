@@ -18,6 +18,27 @@ DAX_FIELD_REFERENCE_RE = re.compile(
 # the opening quote of the next reference.
 DAX_QUOTED_TABLE_RE = re.compile(r"'((?:[^']|'')+)'")
 
+# Aggregation iterators: each takes a table first and evaluates its other
+# arguments in that table's row context. Dotted names are escaped below.
+ITERATOR_AGGREGATION_FUNCTIONS = (
+    "SUMX",
+    "AVERAGEX",
+    "MAXX",
+    "MINX",
+    "COUNTX",
+    "COUNTAX",
+    "RANKX",
+    "CONCATENATEX",
+    "MEDIANX",
+    "PRODUCTX",
+    "GEOMEANX",
+    "PERCENTILEX.INC",
+    "PERCENTILEX.EXC",
+    "STDEVX.P",
+    "STDEVX.S",
+    "VARX.P",
+    "VARX.S",
+)
 # Functions whose first argument is a table. An unquoted first argument is a
 # bare table name only when it is not followed by `[` (then it is a column
 # reference, handled above) and the caller still has to check it is a model
@@ -39,13 +60,8 @@ TABLE_ARGUMENT_FUNCTIONS = (
     "COUNTROWS",
     "ADDCOLUMNS",
     "SELECTCOLUMNS",
-    "SUMX",
-    "AVERAGEX",
-    "MAXX",
-    "MINX",
-    "COUNTX",
-    "RANKX",
     "TREATAS",
+    *ITERATOR_AGGREGATION_FUNCTIONS,
 )
 # Set, join and GENERATE functions: every argument is a table.
 ALL_TABLE_ARGUMENT_FUNCTIONS = (
@@ -62,12 +78,7 @@ ALL_TABLE_ARGUMENT_FUNCTIONS = (
 # the table they are given: inside them a bare `[Column]` is a column of that
 # table, not of the table that owns the expression.
 ROW_CONTEXT_ITERATOR_FUNCTIONS = (
-    "SUMX",
-    "AVERAGEX",
-    "MAXX",
-    "MINX",
-    "COUNTX",
-    "RANKX",
+    *ITERATOR_AGGREGATION_FUNCTIONS,
     "TOPN",
     "GENERATE",
     "GENERATEALL",
@@ -79,7 +90,7 @@ ROW_CONTEXT_ITERATOR_FUNCTIONS = (
 )
 DAX_TABLE_ARGUMENT_RE = re.compile(
     r"\b(?:"
-    + "|".join(TABLE_ARGUMENT_FUNCTIONS)
+    + "|".join(map(re.escape, TABLE_ARGUMENT_FUNCTIONS))
     + r")\s*\(\s*(?P<bare>[A-Za-z_]\w*)\s*(?=[,)])",
     re.IGNORECASE,
 )
@@ -90,12 +101,12 @@ DAX_TOPN_TABLE_ARGUMENT_RE = re.compile(
     re.IGNORECASE,
 )
 DAX_ALL_TABLE_ARGUMENTS_CALL_RE = re.compile(
-    r"\b(?:" + "|".join(ALL_TABLE_ARGUMENT_FUNCTIONS) + r")\s*\(",
+    r"\b(?:" + "|".join(map(re.escape, ALL_TABLE_ARGUMENT_FUNCTIONS)) + r")\s*\(",
     re.IGNORECASE,
 )
 DAX_BARE_TABLE_NAME_RE = re.compile(r"[A-Za-z_]\w*")
 DAX_ROW_CONTEXT_ITERATOR_RE = re.compile(
-    r"\b(?:" + "|".join(ROW_CONTEXT_ITERATOR_FUNCTIONS) + r")\s*\(",
+    r"\b(?:" + "|".join(map(re.escape, ROW_CONTEXT_ITERATOR_FUNCTIONS)) + r")\s*\(",
     re.IGNORECASE,
 )
 # `VAR Name =`: a variable, which may hold a table and be passed to a table
@@ -301,12 +312,9 @@ def extract_dax_references(expression: Optional[str]) -> DaxReferences:
     # A bare reference is in row context only when every occurrence is
     # inside an iterator; one occurrence outside reads this table's row.
     in_row_context: Dict[DaxFieldReference, bool] = {}
-    seen_tables: Set[str] = set()
-
-    def add_table(name: str) -> None:
-        if name not in seen_tables:
-            seen_tables.add(name)
-            references.tables.append(name)
+    # Every table mention with its offset, so tables come out in source
+    # order whichever pattern found them.
+    table_mentions: List[Tuple[int, str]] = []
 
     for match in DAX_FIELD_REFERENCE_RE.finditer(text):
         field_name = match.group("field").replace("]]", "]").strip()
@@ -321,7 +329,7 @@ def extract_dax_references(expression: Optional[str]) -> DaxReferences:
         iterated = table is None and inside_iterator(match.start())
         in_row_context[reference] = in_row_context.get(reference, True) and iterated
         if table is not None:
-            add_table(table)
+            table_mentions.append((match.start(), table))
     references.fields = [
         DaxFieldReference(
             table=reference.table,
@@ -334,7 +342,7 @@ def extract_dax_references(expression: Optional[str]) -> DaxReferences:
     for match in DAX_QUOTED_TABLE_RE.finditer(masked):
         if masked[match.end() : match.end() + 1] == BRACKET_OPEN:
             continue
-        add_table(_unescape_table(match.group(1)))
+        table_mentions.append((match.start(), _unescape_table(match.group(1))))
 
     variables = {
         match.group("name").casefold() for match in DAX_VARIABLE_RE.finditer(masked)
@@ -364,11 +372,17 @@ def extract_dax_references(expression: Optional[str]) -> DaxReferences:
             *DAX_BARE_RETURN_VALUE_RE.finditer(masked),
         )
     )
-    for _, name in sorted(table_arguments):
-        if name.casefold() not in variables and name.casefold() not in (
-            DAX_BARE_LITERALS
-        ):
-            add_table(name)
+    table_mentions.extend(
+        (start, name)
+        for start, name in table_arguments
+        if name.casefold() not in variables and name.casefold() not in DAX_BARE_LITERALS
+    )
+    # DAX table names are case-insensitive; keep the first spelling.
+    seen_tables: Set[str] = set()
+    for _, name in sorted(table_mentions, key=lambda mention: mention[0]):
+        if name.casefold() not in seen_tables:
+            seen_tables.add(name.casefold())
+            references.tables.append(name)
 
     references.has_row_context_iterators = bool(iterator_spans)
     return references

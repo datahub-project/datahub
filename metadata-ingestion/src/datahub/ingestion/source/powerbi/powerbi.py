@@ -6,6 +6,7 @@
 import functools
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
@@ -56,6 +57,7 @@ from datahub.ingestion.source.powerbi.config import (
     SECRET_PARAMETER_MARKERS,
     SECRET_PARAMETER_WORD,
     Constant,
+    DaxReferenceOutcome,
     PowerBiAppUrlPattern,
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
@@ -204,14 +206,16 @@ def _is_secret_parameter(name: str) -> bool:
     return SECRET_PARAMETER_WORD in _name_words(name)
 
 
+# An acronym (`PAT` in `PATToken`), a capitalised or lower-case word, or a
+# run of digits; anything else separates words.
+NAME_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
 def _name_words(name: str) -> List[str]:
-    """Lower-cased words of a parameter name split on case changes and
-    non-alphanumerics: `GitHubPAT` -> git, hub, pat; `my_pat` -> my, pat."""
-    spaced = "".join(
-        f" {ch}" if ch.isupper() and index and name[index - 1].islower() else ch
-        for index, ch in enumerate(name)
-    )
-    return "".join(ch if ch.isalnum() else " " for ch in spaced).lower().split()
+    """Lower-cased words of a parameter name split on case changes, digits
+    and non-alphanumerics: `GitHubPAT2` -> git, hub, pat, 2; `my_pat` -> my,
+    pat; `PATToken` -> pat, token."""
+    return [word.lower() for word in NAME_WORD_RE.findall(name)]
 
 
 def _add_upstream(upstream: List[UpstreamClass], urn: str) -> None:
@@ -384,10 +388,10 @@ class _ModelReferenceResolver:
         """A bare `[Column]` inside a table iterator: it exists, but on the
         iterated table, so it is counted rather than reported as missing.
         Always None, typed like the resolve methods that return it."""
-        key = (self.table.full_name, field_name, _reference_text(reference))
-        if key not in self.reporter._dax_references_seen:
-            self.reporter._dax_references_seen.add(key)
-            self.reporter.dax_references_unattributed += 1
+        self.reporter.report_dax_reference(
+            (self.table.full_name, field_name, _reference_text(reference)),
+            DaxReferenceOutcome.UNATTRIBUTED,
+        )
         return None
 
     def _record(
@@ -395,15 +399,15 @@ class _ModelReferenceResolver:
     ) -> Optional[str]:
         """Count the outcome once per (table, field, reference) and warn on
         the first unresolved sighting."""
-        key = (self.table.full_name, field_name, reference_text)
-        first_sighting = key not in self.reporter._dax_references_seen
-        self.reporter._dax_references_seen.add(key)
+        first_sighting = self.reporter.report_dax_reference(
+            (self.table.full_name, field_name, reference_text),
+            DaxReferenceOutcome.RESOLVED
+            if resolved is not None
+            else DaxReferenceOutcome.UNRESOLVED,
+        )
         if resolved is not None:
-            if first_sighting:
-                self.reporter.dax_references_resolved += 1
             return resolved
         if first_sighting:
-            self.reporter.dax_references_unresolved += 1
             self.reporter.warning(
                 title=Constant.DAX_REFERENCE_NOT_RESOLVED,
                 message="A DAX expression references a table or field that is not in the semantic model's parsed schema, or a bare column that cannot be attributed to a table; no lineage is emitted for that reference.",
