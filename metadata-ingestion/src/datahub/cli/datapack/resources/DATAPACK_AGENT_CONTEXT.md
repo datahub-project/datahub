@@ -122,6 +122,7 @@ source:
     trust_community: false
     trust_custom: false
     no_cache: false
+    rename_colliding_properties: true # false fails the load instead of renaming
 ```
 
 With no config, `demo-data` loads the `bootstrap` pack (backward compatible).

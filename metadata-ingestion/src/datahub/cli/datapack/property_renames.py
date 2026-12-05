@@ -70,6 +70,8 @@ _EXISTING_FIELD_PATTERN = re.compile(
 )
 _UNVERIFIED_FIELD_MARKER = "Unable to verify Elasticsearch field"
 _VERSIONED_FIELD_PREFIX = "_versioned."
+# The logical value types StructuredPropertyUtils names a versioned field by.
+_LOGICAL_VALUE_TYPES = frozenset({"string", "date", "number", "urn", "rich_text"})
 
 # URNs per batched definition read when listing the server's properties.
 _LIVE_READ_BATCH_SIZE = 100
@@ -100,6 +102,9 @@ class PropertyRename:
     new_urn: str
     old_qualified_name: str
     new_qualified_name: str
+    # With both set, the property has a versioned search field to rewrite too.
+    version: Optional[str] = None
+    value_type: Optional[str] = None
 
     @property
     def old_id(self) -> str:
@@ -163,10 +168,41 @@ def pack_property_definition(record: object) -> Optional[PackPropertyDefinition]
     )
 
 
-def _field_matches(qualified_name: str, version: Optional[str], es_field: str) -> bool:
+def _logical_value_type(value_type: str) -> str:
+    """The type segment of a versioned field (StructuredPropertyUtils)."""
+    type_id = value_type.rsplit(":", 1)[-1]
+    if type_id.startswith("datahub."):
+        type_id = type_id.split(".")[1]
+    type_id = type_id.lower()
+    return type_id if type_id in _LOGICAL_VALUE_TYPES else "unknown"
+
+
+def _versioned_field(
+    qualified_name: str, version: Optional[str], value_type: Optional[str]
+) -> Optional[str]:
+    """The versioned search field of a definition, if it has one we can name."""
+    if not version or value_type is None:
+        return None
+    normalized = qualified_name.replace(".", "_")
+    return (
+        f"{_VERSIONED_FIELD_PREFIX}{normalized}.{version}."
+        f"{_logical_value_type(value_type)}"
+    )
+
+
+def _field_matches(
+    qualified_name: str,
+    version: Optional[str],
+    value_type: Optional[str],
+    es_field: str,
+) -> bool:
     """Whether a definition maps to es_field (StructuredPropertyUtils)."""
     normalized = qualified_name.replace(".", "_")
     if version:
+        versioned = _versioned_field(qualified_name, version, value_type)
+        if versioned is not None:
+            return es_field == versioned
+        # Without a value type, any type of this name and version may own it.
         return es_field.startswith(f"{_VERSIONED_FIELD_PREFIX}{normalized}.{version}.")
     return es_field == normalized
 
@@ -177,9 +213,10 @@ class UrnRemapper:
     Rewritten are string values and map keys that equal a renamed URN, a URN
     embedded as a whole component of another URN (``(...,<urn>,...)``), and
     string values naming the property's search field
-    (``structuredProperties.<id>``). JSON-string aspects are parsed and
-    rewritten the same way. Free text, and URNs that only share a prefix with
-    a renamed one, are left alone.
+    (``structuredProperties.<id>``, or the versioned field path
+    ``structuredProperties._versioned.<name>.<version>.<type>``). JSON-string
+    aspects are parsed and rewritten the same way. Free text, and URNs that
+    only share a prefix with a renamed one, are left alone.
     """
 
     def __init__(self, renames: Sequence[PropertyRename]) -> None:
@@ -191,6 +228,15 @@ class UrnRemapper:
             for r in renames
             for suffix in _FILTER_SUBFIELD_SUFFIXES
         }
+        for r in renames:
+            old_field = _versioned_field(r.old_qualified_name, r.version, r.value_type)
+            new_field = _versioned_field(r.new_qualified_name, r.version, r.value_type)
+            if old_field is None or new_field is None:
+                continue
+            for suffix in _FILTER_SUBFIELD_SUFFIXES:
+                self._filter_fields[f"{_FILTER_FIELD_PREFIX}{old_field}{suffix}"] = (
+                    f"{_FILTER_FIELD_PREFIX}{new_field}{suffix}"
+                )
         self._renamed = {r.new_urn: r for r in renames}
         alternatives = "|".join(
             re.escape(urn) for urn in sorted(self._urns, key=len, reverse=True)
@@ -262,19 +308,14 @@ class UrnRemapper:
 
 
 def _candidate(definition: PackPropertyDefinition, number: int) -> PropertyRename:
-    if number == 0:
-        return PropertyRename(
-            old_urn=definition.urn,
-            new_urn=definition.urn,
-            old_qualified_name=definition.qualified_name,
-            new_qualified_name=definition.qualified_name,
-        )
-    suffix = f"{RENAME_SUFFIX}{number}"
+    suffix = f"{RENAME_SUFFIX}{number}" if number else ""
     return PropertyRename(
         old_urn=definition.urn,
         new_urn=f"{definition.urn}{suffix}",
         old_qualified_name=definition.qualified_name,
         new_qualified_name=f"{definition.qualified_name}{suffix}",
+        version=definition.version,
+        value_type=definition.value_type,
     )
 
 
@@ -628,12 +669,15 @@ class PropertyRenameResolver:
     def _live_owner(self, candidate: PropertyRename, es_field: str) -> Optional[str]:
         for other in self.definitions:
             if other.urn != candidate.old_urn and _field_matches(
-                other.qualified_name, other.version, es_field
+                other.qualified_name, other.version, other.value_type, es_field
             ):
                 return f"{other.urn} in this pack"
         for urn, server_definition in self._live().items():
             if urn != candidate.new_urn and _field_matches(
-                server_definition.qualifiedName, server_definition.version, es_field
+                server_definition.qualifiedName,
+                server_definition.version,
+                server_definition.valueType,
+                es_field,
             ):
                 return urn
         return None
