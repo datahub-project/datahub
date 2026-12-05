@@ -417,6 +417,7 @@ import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.metadata.utils.objectstorage.ObjectStorageClient;
 import com.linkedin.metadata.version.GitVersion;
+import com.linkedin.r2.RemoteInvocationException;
 import graphql.execution.DataFetcherResult;
 import graphql.language.InterfaceTypeDefinition;
 import graphql.language.ObjectTypeExtensionDefinition;
@@ -910,6 +911,12 @@ public class GmsGraphQLEngine {
     configureIncidentResolvers(builder);
     configureRestrictedResolvers(builder);
     configureRoleResolvers(builder);
+    builder.type(
+        "GenericEntity",
+        typeWiring ->
+            typeWiring
+                .dataFetcher("relationships", new EntityRelationshipsResultResolver(graphClient))
+                .dataFetcher("aspects", new WeaklyTypedAspectsResolver()));
     configureBusinessAttributeResolver(builder);
     configureBusinessAttributeAssociationResolver(builder);
     configureConnectionResolvers(builder);
@@ -1268,7 +1275,8 @@ public class GmsGraphQLEngine {
                 .dataFetcher("autoComplete", new AutoCompleteResolver(searchableTypes))
                 .dataFetcher(
                     "autoCompleteForMultiple",
-                    new AutoCompleteForMultipleResolver(searchableTypes, this.viewService))
+                    new AutoCompleteForMultipleResolver(
+                        searchableTypes, this.viewService, this.entityClient))
                 .dataFetcher("browse", new BrowseResolver(browsableTypes))
                 .dataFetcher("browsePaths", new BrowsePathsResolver(browsableTypes))
                 .dataFetcher("dataset", getResolver(datasetType))
@@ -1468,11 +1476,28 @@ public class GmsGraphQLEngine {
           try {
             final QueryContext context = env.getContext();
             Urn urn = Urn.createFromString(env.getArgument(URN_FIELD_NAME));
-            return UrnToEntityMapper.map(context, urn);
+            return mapRootEntity(context, urn, entityClient);
           } catch (Exception e) {
             throw new RuntimeException("Failed to get entity", e);
           }
         });
+  }
+
+  /**
+   * The root {@code entity(urn)} placeholder. A generic entity has no loader to answer a missing
+   * entity with null, so its existence is checked here.
+   */
+  @Nullable
+  static Entity mapRootEntity(
+      @Nonnull final QueryContext context,
+      @Nonnull final Urn urn,
+      @Nonnull final EntityClient entityClient)
+      throws RemoteInvocationException {
+    final Entity entity = UrnToEntityMapper.map(context, urn);
+    if (!(entity instanceof GenericEntity)) {
+      return entity;
+    }
+    return entityClient.exists(context.getOperationContext(), urn) ? entity : null;
   }
 
   private static DataFetcher getResolver(LoadableType<?, String> loadableType) {

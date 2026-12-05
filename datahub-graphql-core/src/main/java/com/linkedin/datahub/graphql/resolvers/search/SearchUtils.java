@@ -6,6 +6,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
+import com.linkedin.datahub.graphql.exception.ValidationException;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.FacetFilterInput;
 import com.linkedin.datahub.graphql.generated.ScrollResults;
@@ -32,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -137,23 +139,46 @@ public class SearchUtils {
    * Maps GraphQL entity types to registry names. When {@code inputTypes} is null/empty, returns the
    * configured default search entity types from the operation context (resolved from {@code
    * elasticsearch.search.defaultEntityTypes}). Explicit non-empty {@code inputTypes} always win.
+   * {@code entityTypeNames} adds registry entity names to them; when either is given, the defaults
+   * are not used.
    *
    * <p>An empty returned list means <em>search no entity types</em>. Callers must short-circuit to
    * empty results and must not pass an empty list into SearchService APIs that treat empty as "all
    * non-empty indices" (Rest.li omit-entities semantics).
    */
   public static List<String> getSearchEntityNames(@Nonnull OperationContext opContext) {
-    return getSearchEntityNames(opContext, null);
+    return getSearchEntityNames(opContext, null, null);
   }
 
   public static List<String> getSearchEntityNames(@Nullable List<EntityType> inputTypes) {
-    return getSearchEntityNames(null, inputTypes);
+    return getSearchEntityNames(null, inputTypes, null);
   }
 
   public static List<String> getSearchEntityNames(
-      @Nullable OperationContext opContext, @Nullable List<EntityType> inputTypes) {
-    if (inputTypes != null && !inputTypes.isEmpty()) {
-      return inputTypes.stream().map(EntityTypeMapper::getName).collect(Collectors.toList());
+      @Nullable OperationContext opContext,
+      @Nullable List<EntityType> inputTypes,
+      @Nullable List<String> entityTypeNames) {
+    final List<String> names = new ArrayList<>();
+    if (inputTypes != null) {
+      inputTypes.stream().map(EntityTypeMapper::getName).forEach(names::add);
+    }
+    // entityTypeNames reaches registry types that have no GraphQL enum value, such as ones a model
+    // plugin defines.
+    if (entityTypeNames != null) {
+      for (final String name : entityTypeNames) {
+        final String registered =
+            Objects.requireNonNull(opContext)
+                .getEntityRegistry()
+                .findEntitySpec(name)
+                .orElseThrow(() -> new ValidationException("Unknown entity type name: " + name))
+                .getName();
+        if (!names.contains(registered)) {
+          names.add(registered);
+        }
+      }
+    }
+    if (!names.isEmpty()) {
+      return names;
     }
     return cachedEntityTypeList(opContext, resolvedCachedList(opContext, CachedList.SEARCH));
   }
@@ -288,7 +313,7 @@ public class SearchUtils {
       String className) {
 
     final List<String> entityNames =
-        getSearchEntityNames(inputContext.getOperationContext(), inputEntityTypes);
+        getSearchEntityNames(inputContext.getOperationContext(), inputEntityTypes, null);
 
     // escape forward slash since it is a reserved character in Elasticsearch, default to * if
     // blank/empty
@@ -387,7 +412,7 @@ public class SearchUtils {
       String className) {
 
     final List<String> entityNames =
-        getSearchEntityNames(inputContext.getOperationContext(), inputEntityTypes);
+        getSearchEntityNames(inputContext.getOperationContext(), inputEntityTypes, null);
 
     // escape forward slash since it is a reserved character in Elasticsearch, default to * if
     // blank/empty

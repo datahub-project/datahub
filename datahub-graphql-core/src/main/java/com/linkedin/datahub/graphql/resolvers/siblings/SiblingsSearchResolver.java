@@ -148,7 +148,7 @@ public class SiblingsSearchResolver implements DataFetcher<CompletableFuture<Scr
 
     return new SiblingsSearchBatchLoader.Key(
         entity.getUrn(),
-        SearchUtils.getSearchEntityNames(context.getOperationContext(), entityTypes),
+        SearchUtils.getSearchEntityNames(context.getOperationContext(), entityTypes, null),
         query,
         ResolverUtils.buildFilter(null, input.getOrFilters()),
         input.getSearchFlags() == null
