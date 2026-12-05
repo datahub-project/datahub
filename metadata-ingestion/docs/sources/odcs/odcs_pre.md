@@ -35,11 +35,35 @@ how to disable replication.
   assertions and `logicalParent` link, and recorded under `report.filtered`. Deny takes
   precedence over allow. This is orthogonal to `path` globs, which filter by file location
   rather than contract content.
-- **Assertions always attach to the logical dataset.** Quality rules and the
+- **Assertions attach to the logical dataset by default.** Quality rules and the
   schema-compliance assertion are emitted whether or not a physical table exists yet, so
   contract-first workflows keep their expectations. Propagation of those expectations onto
   bound physical datasets is handled by DataHub via the `PhysicalInstanceOf` relationship —
   not by this source.
+- **`bind_to_physical_dataset: true` puts them on the physical table.** For each bound
+  `schema[]` entry whose table exists in DataHub, the quality, freshness and schema
+  assertions and the data contract target the physical dataset, so results teams post build
+  one history on the table people use. A contract with exactly one server gets no logical
+  `odcs` dataset at all; with several servers, the logical dataset and its `logicalParent`
+  link are still emitted. Nothing else is written onto the physical table: its schema,
+  description, owners and tags stay as its own source ingested them, and the declared schema
+  lives in the schema assertion and `rawContract`. Entries that are unbound, or whose table
+  is not in DataHub, keep the logical mapping; the table is only checked with a DataHub
+  connection and `verify_physical_urns_exist` on, and is otherwise assumed to exist. Give every quality rule an `id`, since that keeps
+  an assertion's history when rules are renamed or reordered. This requires
+  `data_contract_urn: id`, so the contract cannot replace a
+  hand-written one on the same table, and `emit_logical_parent`, the switch for writing onto
+  physical tables. When a one-server entry stops having a logical dataset, the
+  `logicalParent` link an earlier run wrote from the table to it is cleared.
+  Column assertions on the table use each property's `physicalName`, matched against the
+  table's columns in DataHub (exactly, or ignoring case when only one column fits). Without a
+  DataHub connection, or for a column not found, it is lowercased for platforms whose
+  connectors lowercase columns (Snowflake, Glue) while `lowercase_physical_urns` is on. Rules
+  on a `semanticType: measure` property are not bound, since a measure is not a column.
+  If the table lookup fails, the assertions still go on the table so their urns stay the
+  same, and the logical dataset is kept for that run. Turning this on for an existing source
+  moves the assertions from the logical dataset to the table: stale removal soft-deletes the
+  logical-keyed assertions and their result history stays with them.
 - **A native `dataContract` is emitted per `schema[]` entry** (`emit_data_contract`, default
   on) so contracts surface on the **Contract tab**. By default it is written only on the
   logical `odcs` dataset — the self-consistent home, since the referenced assertions target
@@ -59,7 +83,7 @@ how to disable replication.
   assertion, and a URN within DataHub's 512-byte limit once URL-encoded, then has a single
   contract that ODCS owns and stale removal manages, holding the
   full ODCS YAML in `rawContract`, with any `user:password@` in URLs redacted. It goes on the
-  physical table when
+  physical table with `bind_to_physical_dataset`, or when
   `emit_physical_data_contract` is on and the entry is bound, otherwise on the logical
   dataset. Switching an existing source to `id` replaces the dataset-keyed contracts on its
   logical datasets, which stale removal soft-deletes on the next run. A dataset-keyed
@@ -69,8 +93,8 @@ how to disable replication.
   redshift, databricks, sqlserver, trino, glue, iceberg) to DataHub platforms and composes fully-qualified
   dataset names from the server's own fields (e.g. `database.schema.table`). Use
   `server_overrides` to refine `env` / `platform_instance`, or `physical_urn_overrides`
-  (keyed by contract id, then `schema[]` entry name) for explicit URNs. Binding affects only
-  the `logicalParent` link.
+  (keyed by contract id, then `schema[]` entry name) for explicit URNs. Binding sets the `logicalParent` link and, with `bind_to_physical_dataset`, where the
+  assertions and contract go.
 - **Derived physical URNs are verified by default.** With a DataHub graph available
   (datahub-rest sink), a derived URN that does not exist in DataHub is left unbound with a
   warning instead of creating a stub dataset (`verify_physical_urns_exist: false` opts out).

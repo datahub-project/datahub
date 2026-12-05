@@ -3,7 +3,7 @@
 import json
 import pathlib
 from functools import partial
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -18,8 +18,10 @@ from datahub.ingestion.source.odcs import odcs_source
 from datahub.ingestion.source.odcs.odcs_config import ODCSSourceConfig
 from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_data_contract_urn,
+    physical_column_paths,
     redact_url_credentials,
 )
+from datahub.ingestion.source.odcs.odcs_models import ODCSSchemaObject
 from datahub.ingestion.source.odcs.odcs_source import ODCSSource
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     auto_stale_entity_removal,
@@ -41,7 +43,11 @@ from datahub.metadata.schema_classes import (
     GlossaryTermKeyClass,
     InstitutionalMemoryClass,
     LogicalParentClass,
+    NumberTypeClass,
+    OtherSchemaClass,
     OwnershipClass,
+    SchemaFieldClass,
+    SchemaFieldDataTypeClass,
     SchemaMetadataClass,
     StatusClass,
 )
@@ -818,6 +824,374 @@ def test_data_contract_urn_prefix_needs_id_mode(
 ) -> None:
     with pytest.raises(ValidationError):
         _make_source(tmp_path, **overrides)
+
+
+def _physical_first_source(tmp_path: pathlib.Path, body: str) -> ODCSSource:
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    return _make_source(
+        tmp_path,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+    )
+
+
+def _assertion_entities(workunits: List) -> Set[str]:
+    entities = set()
+    for info in _aspects_of(workunits, AssertionInfoClass):
+        sub = (
+            info.fieldAssertion
+            or info.schemaAssertion
+            or info.freshnessAssertion
+            or info.customAssertion
+        )
+        entities.add(sub.entity)
+    return entities
+
+
+def _assertion_urns(workunits: List) -> Set[str]:
+    return {
+        str(_mcp(wu).entityUrn)
+        for wu in workunits
+        if isinstance(getattr(wu.metadata, "aspect", None), AssertionInfoClass)
+    }
+
+
+_PHYSICAL_URN = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.t,PROD)"
+
+
+def test_one_server_contract_binds_to_its_physical_table(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _physical_first_source(tmp_path, _VALID_CONTRACT_BODY)
+    workunits = list(src.get_workunits_internal())
+
+    assert not _aspects_of(workunits, DatasetPropertiesClass)
+    assert not _aspects_of(workunits, LogicalParentClass)
+    assert _assertion_entities(workunits) == {_PHYSICAL_URN}
+    [props] = _aspects_of(workunits, DataContractPropertiesClass)
+    assert props.entity == _PHYSICAL_URN
+    assert src.report.physical_first_bindings == 1
+
+
+def test_several_servers_keep_the_logical_dataset(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "schema:\n",
+        "  - server: events\n    type: kafka\n    host: kafka.example.internal\nschema:\n",
+        1,
+    )
+    src = _physical_first_source(tmp_path, body)
+    workunits = list(src.get_workunits_internal())
+
+    assert _aspects_of(workunits, DatasetPropertiesClass)
+    [link] = _aspects_of(workunits, LogicalParentClass)
+    assert "urn:li:dataPlatform:odcs" in link.parent.destinationUrn
+    assert _assertion_entities(workunits) == {_PHYSICAL_URN}
+
+
+def test_unbound_entry_keeps_the_logical_mapping(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY.replace("type: postgres", "type: kafka")
+    src = _physical_first_source(tmp_path, body)
+    workunits = list(src.get_workunits_internal())
+
+    [entity] = _assertion_entities(workunits)
+    assert "urn:li:dataPlatform:odcs" in entity
+    assert src.report.physical_first_bindings == 0
+
+
+def test_missing_physical_table_keeps_the_logical_mapping(
+    tmp_path: pathlib.Path,
+) -> None:
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph = MagicMock()
+    graph.exists.return_value = False
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    [entity] = _assertion_entities(workunits)
+    assert "urn:li:dataPlatform:odcs" in entity
+    assert src.report.physical_urns_unverified == 1
+
+
+def test_physical_first_rules_without_id_are_reported(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "- id: t_id_no_nulls\n            metric:", "- metric:"
+    )
+    src = _physical_first_source(tmp_path, body)
+    list(src.get_workunits_internal())
+
+    assert any(
+        w.title == "ODCS quality rules without an id on a physically bound contract"
+        for w in src.report.warnings
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"bind_to_physical_dataset": True},
+        {"bind_to_physical_dataset": True, "emit_data_contract": False},
+        {
+            "bind_to_physical_dataset": True,
+            "data_contract_urn": "id",
+            "emit_logical_parent": False,
+        },
+    ],
+)
+def test_physical_binding_needs_id_keyed_urns_and_physical_writes(
+    tmp_path: pathlib.Path, overrides: Dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError):
+        _make_source(tmp_path, **overrides)
+
+
+def test_physically_bound_one_server_contract_sets_no_domain(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "status: active", "status: active\ndomain: sales"
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+        emit_domain_association=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert not _aspects_of(workunits, DomainsClass)
+    assert any(
+        i.title == "ODCS domain not set for a physically bound contract"
+        for i in src.report.infos
+    )
+
+
+def test_failed_table_lookup_keeps_the_logical_dataset(tmp_path: pathlib.Path) -> None:
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph = MagicMock()
+    graph.exists.side_effect = RuntimeError("gms hiccup")
+    graph.get_aspect.return_value = None
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    # The assertions stay on the table, so their urns don't change with the
+    # lookup, and the logical dataset is kept as well.
+    assert _aspects_of(workunits, DatasetPropertiesClass)
+    assert _assertion_entities(workunits) == {_PHYSICAL_URN}
+
+
+def test_link_written_this_run_is_not_cleared(tmp_path: pathlib.Path) -> None:
+    """A one-server entry does not clear a link another contract wrote to the
+    same table earlier in the run."""
+    two_servers = _VALID_CONTRACT_BODY.replace(
+        "id: test-contract-1", "id: other-contract"
+    ).replace(
+        "schema:\n",
+        "  - server: events\n    type: kafka\n    host: kafka.example.internal\nschema:\n",
+        1,
+    )
+    _write(tmp_path / "a.odcs.yaml", two_servers)
+    _write(tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY)
+    own_logical = "urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)"
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
+        LogicalParentClass(parent=EdgeClass(destinationUrn=own_logical))
+        if aspect_cls is LogicalParentClass
+        else None
+    )
+    src = _make_source(
+        tmp_path, graph=graph, data_contract_urn="id", bind_to_physical_dataset=True
+    )
+
+    links = _aspects_of(list(src.get_workunits_internal()), LogicalParentClass)
+    assert [link.parent.destinationUrn for link in links if link.parent] == [
+        "urn:li:dataset:(urn:li:dataPlatform:odcs,other-contract.t,PROD)"
+    ]
+    assert all(link.parent is not None for link in links)
+
+
+def test_physically_bound_assertions_use_physical_column_names(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "      - name: id\n",
+        "      - name: customerId\n        physicalName: CUSTOMER_ID\n",
+    ).replace("type: postgres", "type: snowflake\n    account: acme")
+    src = _physical_first_source(tmp_path, body)
+    workunits = list(src.get_workunits_internal())
+
+    paths = set()
+    for info in _aspects_of(workunits, AssertionInfoClass):
+        if info.fieldAssertion is not None:
+            sub = info.fieldAssertion
+            paths.add((sub.fieldValuesAssertion or sub.fieldMetricAssertion).field.path)
+        if info.schemaAssertion is not None:
+            paths.update(f.fieldPath for f in info.schemaAssertion.schema.fields)
+    assert paths == {"customer_id"}
+
+
+def _field_assertion_paths(workunits: List) -> Set[str]:
+    paths = set()
+    for info in _aspects_of(workunits, AssertionInfoClass):
+        if info.fieldAssertion is not None:
+            sub = info.fieldAssertion
+            paths.add((sub.fieldValuesAssertion or sub.fieldMetricAssertion).field.path)
+    return paths
+
+
+def _bound_to_cased_table(
+    tmp_path: pathlib.Path, body: str, table_schema: bool
+) -> List:
+    """Workunits for a Snowflake-bound contract whose table has a
+    `CUSTOMER_ID` column, read from DataHub when `table_schema` is set."""
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    schema = SchemaMetadataClass(
+        schemaName="t",
+        platform="urn:li:dataPlatform:snowflake",
+        version=0,
+        hash="",
+        platformSchema=OtherSchemaClass(rawSchema=""),
+        fields=[
+            SchemaFieldClass(
+                fieldPath="CUSTOMER_ID",
+                type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
+                nativeDataType="NUMBER",
+            )
+        ],
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
+        schema if table_schema and aspect_cls is SchemaMetadataClass else None
+    )
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+    )
+    return list(src.get_workunits_internal())
+
+
+_CASED_COLUMN_BODY = _VALID_CONTRACT_BODY.replace(
+    "      - name: id\n",
+    "      - name: customerId\n        physicalName: CUSTOMER_ID\n",
+).replace("type: postgres", "type: snowflake\n    account: acme")
+
+
+def test_bound_columns_follow_the_tables_own_casing(tmp_path: pathlib.Path) -> None:
+    """With a DataHub connection the table's columns decide the casing, so a
+    Snowflake table ingested with `preserve_column_case` still matches."""
+    workunits = _bound_to_cased_table(tmp_path, _CASED_COLUMN_BODY, table_schema=True)
+    assert _field_assertion_paths(workunits) == {"CUSTOMER_ID"}
+
+
+def test_rule_without_id_keeps_its_urn_whether_the_table_is_read(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _CASED_COLUMN_BODY.replace(
+        "- id: t_id_no_nulls\n            metric", "- metric"
+    )
+    read = _bound_to_cased_table(tmp_path / "read", body, table_schema=True)
+    unread = _bound_to_cased_table(tmp_path / "unread", body, table_schema=False)
+
+    assert _field_assertion_paths(read) != _field_assertion_paths(unread)
+    assert _assertion_urns(read) == _assertion_urns(unread)
+
+
+def test_measure_rules_are_not_bound_to_the_physical_table(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "        logicalType: number\n",
+        "        logicalType: number\n        semanticType: measure\n",
+    ).replace("apiVersion: v3.1.0", "apiVersion: v3.2.0")
+    src = _physical_first_source(tmp_path, body)
+
+    assert not _field_assertion_paths(list(src.get_workunits_internal()))
+    assert any(
+        i.title == "ODCS quality rules on measures not bound to the physical table"
+        for i in src.report.infos
+    )
+
+
+def test_columns_nested_under_a_measure_have_no_physical_path() -> None:
+    entry = ODCSSchemaObject.model_validate(
+        {
+            "name": "t",
+            "properties": [
+                {"name": "id", "physicalName": "ID"},
+                {
+                    "name": "total",
+                    "semanticType": "measure",
+                    "properties": [{"name": "x"}],
+                },
+            ],
+        }
+    )
+    assert physical_column_paths(entry, lowercase=True) == {"id": "id"}
+
+
+def test_two_contracts_bound_to_one_table_are_reported(tmp_path: pathlib.Path) -> None:
+    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: test-contract-2"),
+    )
+    src = _make_source(tmp_path, data_contract_urn="id", bind_to_physical_dataset=True)
+    list(src.get_workunits_internal())
+
+    assert any(
+        w.title == "Physical dataset bound by multiple ODCS schema entries"
+        for w in src.report.warnings
+    )
+
+
+@pytest.mark.parametrize(
+    "existing_parent, cleared",
+    [
+        ("urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)", True),
+        ("urn:li:dataset:(urn:li:dataPlatform:odcs,other-contract.t,PROD)", False),
+    ],
+)
+def test_physical_binding_clears_only_its_own_earlier_link(
+    tmp_path: pathlib.Path, existing_parent: str, cleared: bool
+) -> None:
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
+        LogicalParentClass(parent=EdgeClass(destinationUrn=existing_parent))
+        if aspect_cls is LogicalParentClass
+        else None
+    )
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    links = _aspects_of(workunits, LogicalParentClass)
+    assert links == ([LogicalParentClass(parent=None)] if cleared else [])
 
 
 def test_data_contract_skipped_when_no_assertions(tmp_path: pathlib.Path) -> None:

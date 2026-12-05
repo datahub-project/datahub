@@ -220,3 +220,23 @@ def test_switching_to_id_keyed_contracts_soft_deletes_the_logical_ones(
             "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
         )
     ]
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_physical_binding_never_soft_deletes_the_physical_table(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    config = {"data_contract_urn": "id", "bind_to_physical_dataset": True}
+    outputs = _two_runs(
+        tmp_path,
+        mock_datahub_graph,
+        [
+            (_contract_body(_SCHEMA_ORDERS + _SCHEMA_SHIPMENTS), config),
+            (_contract_body(_SCHEMA_ORDERS), config),
+        ],
+    )
+
+    removed = _status_removed_urns(outputs[1])
+    assert not any(_PHYSICAL_PLATFORM_FRAGMENT in urn for urn in removed)
+    assert "urn:li:dataContract:stateful-contract/shipments" in removed
