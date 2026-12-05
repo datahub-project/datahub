@@ -3406,3 +3406,41 @@ def test_mce_deprecation_logged_once_per_process(
         mce_emitter.emit(mce)
 
     assert caplog.text.count(MCE_DEPRECATION_MESSAGE) == 1
+
+
+@pytest.mark.parametrize(
+    "aspect_status, expected",
+    [
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            True,
+            id="search_lag",
+        ),
+        pytest.param(
+            {"primaryStorage": {"writeStatus": "ACTIVE_STATE"}},
+            False,
+            id="no_search_status",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ERROR"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            False,
+            id="primary_failed",
+        ),
+    ],
+)
+def test_is_search_visibility_lag(
+    aspect_status: Dict[str, object], expected: bool
+) -> None:
+    assert rest_emitter._is_search_visibility_lag(aspect_status) == expected
