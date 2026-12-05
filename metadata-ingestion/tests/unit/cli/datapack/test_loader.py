@@ -2345,6 +2345,40 @@ class TestFailedLoadRecord:
         assert record is not None
         assert [run.run_id for run in record.all_runs] == ["run-b"]
 
+    def test_unload_keeps_a_reload_recorded_during_the_rollback(self) -> None:
+        save_load_record(
+            self._pack(), "run-1", server=SERVER_A, loaded_at="2026-01-01T00:00:00"
+        )
+
+        def _rollback_while_the_pack_reloads(*args: object) -> object:
+            # A reload of the same server reuses the run ID.
+            save_load_record(
+                self._pack(),
+                "run-1",
+                status=LoadStatus.IN_PROGRESS,
+                server=SERVER_A,
+                loaded_at="2026-01-02T00:00:00",
+            )
+            return ([], 1, 1, 1, 0, [])
+
+        with (
+            patch(
+                "datahub.cli.datapack.loader.DataHubGraph",
+                return_value=self._graph(SERVER_A),
+            ),
+            patch(
+                "datahub.cli.cli_utils.post_rollback_endpoint",
+                side_effect=_rollback_while_the_pack_reloads,
+            ),
+        ):
+            unload_pack("demo", hard=True)
+
+        record = get_load_record("demo")
+        assert record is not None
+        [run] = record.all_runs
+        assert run.run_id == "run-1"
+        assert run.status == LoadStatus.IN_PROGRESS
+
     def test_concurrent_saves_keep_every_run(self) -> None:
         run_ids = [f"run-{i}" for i in range(20)]
         with ThreadPoolExecutor(max_workers=8) as pool:
