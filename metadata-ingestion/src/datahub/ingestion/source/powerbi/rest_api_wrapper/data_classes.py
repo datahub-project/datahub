@@ -630,6 +630,10 @@ class Page:
     order: int
     # Populated only when extract_report_field_usage is enabled.
     field_references: List[PageFieldReference] = field(default_factory=list)
+    # True only when the page was found in a fully parsed report definition,
+    # so `field_references` lists every field its visuals and filters read.
+    # Chart inputs are only narrowed to those tables when this holds.
+    field_usage_complete: bool = False
     visual_count: Optional[int] = None
     visual_types: List[str] = field(default_factory=list)
     filters: List[ReportFilter] = field(default_factory=list)
