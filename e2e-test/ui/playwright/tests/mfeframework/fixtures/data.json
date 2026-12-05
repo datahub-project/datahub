@@ -1,0 +1,70 @@
+[
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,mfe_slot_test_dataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "description": "Dataset used by the MFE framework slot tests",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,mfe_slot_test_dataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+      "json": {
+        "schemaName": "mfe_slot_test_dataset",
+        "platform": "urn:li:dataPlatform:hive",
+        "version": 0,
+        "created": {
+          "time": 1581407189000,
+          "actor": "urn:li:corpuser:jdoe"
+        },
+        "lastModified": {
+          "time": 0,
+          "actor": "urn:li:corpuser:unknown"
+        },
+        "hash": "",
+        "platformSchema": {
+          "com.linkedin.schema.OtherSchema": {
+            "rawSchema": ""
+          }
+        },
+        "fields": [
+          {
+            "fieldPath": "col_a",
+            "nullable": false,
+            "description": "First column",
+            "type": {
+              "type": {
+                "com.linkedin.schema.StringType": {}
+              }
+            },
+            "nativeDataType": "string",
+            "recursive": false,
+            "isPartOfKey": false
+          },
+          {
+            "fieldPath": "col_b",
+            "nullable": true,
+            "description": "Second column",
+            "type": {
+              "type": {
+                "com.linkedin.schema.NumberType": {}
+              }
+            },
+            "nativeDataType": "bigint",
+            "recursive": false,
+            "isPartOfKey": false
+          }
+        ]
+      }
+    }
+  }
+]
