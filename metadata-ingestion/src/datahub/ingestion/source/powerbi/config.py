@@ -289,6 +289,14 @@ class SupportedDataPlatform(Enum):
     )
 
 
+class DaxReferenceOutcome(Enum):
+    RESOLVED = "resolved"
+    UNRESOLVED = "unresolved"
+    # A bare `[Column]` inside a table iterator, which belongs to the
+    # iterated table rather than the expression's own.
+    UNATTRIBUTED = "unattributed"
+
+
 @dataclass
 class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport):
     all_workspace_count: int = 0
@@ -392,6 +400,23 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport):
 
     def report_athena_overrides_matched(self, indexes: Iterable[int]) -> None:
         self._athena_table_platform_overrides_matched.update(indexes)
+
+    def report_dax_reference(
+        self, key: Tuple[str, str, str], outcome: DaxReferenceOutcome
+    ) -> bool:
+        """Count a DAX reference outcome once per (table, field, reference),
+        however many times its dataset is mapped. True on the first sighting,
+        so the caller warns only once."""
+        if key in self._dax_references_seen:
+            return False
+        self._dax_references_seen.add(key)
+        if outcome is DaxReferenceOutcome.RESOLVED:
+            self.dax_references_resolved += 1
+        elif outcome is DaxReferenceOutcome.UNRESOLVED:
+            self.dax_references_unresolved += 1
+        else:
+            self.dax_references_unattributed += 1
+        return True
 
     def unmatched_athena_overrides(
         self, overrides: Sequence["AthenaPlatformOverride"]

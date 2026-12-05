@@ -433,10 +433,23 @@ def test_workspace_apis_enrichment_flags_off(
         "urn:li:dataset:(urn:li:dataPlatform:powerbi,Insurance_Model.Insurance_KPIs,DEV)",
         "Loss Ratio",
     )
+    # Calculated columns get no edge from anywhere, including native-SQL
+    # lineage from an external table.
+    calculated_columns = {
+        make_schema_field_urn(
+            "urn:li:dataset:(urn:li:dataPlatform:powerbi,Insurance_Model.Claims,DEV)",
+            "PolicyState",
+        ),
+        make_schema_field_urn(
+            "urn:li:dataset:(urn:li:dataPlatform:powerbi,Insurance_Model.Policies,DEV)",
+            "PremiumBand",
+        ),
+    }
     for entity_urn, lineage in lineages:
         for edge in lineage.get("fineGrainedLineages") or []:
             assert not any(entity_urn in upstream for upstream in edge["upstreams"])
             assert loss_ratio not in edge["downstreams"]
+            assert not calculated_columns.intersection(edge["downstreams"])
     # Without the report definition no report getDefinition call is made.
     assert not any(
         request.url.endswith(f"/reports/{REPORT_ID}/getDefinition")
