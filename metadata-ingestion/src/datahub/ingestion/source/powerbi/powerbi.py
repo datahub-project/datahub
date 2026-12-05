@@ -512,10 +512,12 @@ class Mapper:
         # (table urn, dataflow id, entity) references already counted, so a
         # model mapped several times (report + tile) is reported once.
         self.__counted_dataflow_references: Set[Tuple[str, str, str]] = set()
-        # (table urn, endpoint, schema, source table) Sql.Database references
-        # over Fabric endpoints already counted, for the same reason.
+        # (table urn, endpoint host, endpoint, schema, source table) Sql.Database
+        # references over Fabric endpoints already counted, for the same reason.
+        # The host is part of the key: the same name on another workspace's
+        # host is a different endpoint and is resolved and reported on its own.
         self.__counted_fabric_endpoint_references: Set[
-            Tuple[str, str, Optional[str], str]
+            Tuple[str, str, str, Optional[str], str]
         ] = set()
         self.workspace_key: Optional[ContainerKey] = None
         # Refresh Operations are decided once per dataset and emitted on each
@@ -943,6 +945,7 @@ class Mapper:
             for reference in lineage.fabric_endpoint_references:
                 reference_key = (
                     ds_urn,
+                    reference.server.strip().lower(),
                     reference.database.lower(),
                     reference.schema_name,
                     reference.table_name,

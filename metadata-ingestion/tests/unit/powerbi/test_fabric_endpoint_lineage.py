@@ -357,6 +357,27 @@ def test_endpoint_outside_workspace_patterns_keeps_mssql_edge_and_warns() -> Non
     assert report.fabric_endpoint_references_unresolved == 1
 
 
+def test_same_name_on_another_host_is_counted_separately() -> None:
+    """A reference is counted once per endpoint host: the same database,
+    schema and table read through another workspace's host is a different
+    endpoint, so its unresolved warning and counter are not swallowed."""
+    mapper = _mapper()
+    workspace = _workspace(_lakehouse_with_endpoint())
+    workspace.fabric_sql_endpoint_hosts = {ENDPOINT_HOST}
+    other_host = f"other-workspace{FABRIC_SQL_ENDPOINT_HOST_SUFFIX}"
+
+    _lineage(mapper, workspace, _m_query(ENDPOINT_HOST, "Claims_Lakehouse"))
+    lineage = _lineage(mapper, workspace, _m_query(other_host, "Claims_Lakehouse"))
+
+    assert lineage["upstreams"] == [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,claims_lakehouse.dbo.claims,PROD)"
+    ]
+    report = _report(mapper)
+    assert report.fabric_endpoint_references_resolved == 1
+    assert report.fabric_endpoint_references_unresolved == 1
+    assert "Fabric Endpoint Not Resolved" in {w.title for w in report.warnings}
+
+
 def test_display_name_shared_by_lakehouse_and_warehouse_is_ambiguous() -> None:
     mapper = _mapper()
     artifacts = _lakehouse_with_endpoint(name="Sales") + [_warehouse(name="Sales")]
