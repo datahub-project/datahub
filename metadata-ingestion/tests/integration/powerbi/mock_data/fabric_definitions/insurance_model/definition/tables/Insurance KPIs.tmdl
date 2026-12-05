@@ -21,7 +21,7 @@ table 'Insurance KPIs'
 
 		kpi
 			statusGraphic: Traffic Light - Single
-			targetExpression: 0.65
+			targetExpression = 0.65
 			statusExpression =
 					VAR Ratio = [Loss Ratio]
 					RETURN IF(Ratio < 0.6, 1, IF(Ratio < 0.8, 0, -1))
