@@ -177,6 +177,7 @@ Commands:
   dataset       A group of commands to interact with the Dataset entity in DataHub.
   delete        Delete metadata from DataHub.
   docker        Helper commands for setting up and interacting with a local DataHub instance using Docker.
+  domain        A group of commands to interact with the Domain entity in DataHub.
   exists        A group of commands to check existence of entities in DataHub.
   forms         A group of commands to interact with forms in DataHub.
   get           A group of commands to get metadata from DataHub.
@@ -642,6 +643,20 @@ database sees it. A query the database rejects as the caller's mistake (SQLSTATE
 as a misspelled column) also exits 2. The check narrows what a query can reach; the credential
 decides what each relation shows, so point the recipe at a read-only role.
 
+Snowflake also admits its two tag table functions, which read one object's tags without the up to
+two-hour lag of `ACCOUNT_USAGE.TAG_REFERENCES`. Unlike that view, they also return tags inherited
+from the schema or database; the `LEVEL` and `APPLY_METHOD` columns tell those apart. Call them as
+a table function, qualified with `<database>.information_schema` and given string literals only:
+the probe session may have no current database, so name one. The schema and function name stay
+unquoted; the database may be quoted, as a mixed-case one must be. `'table'` returns the table's tags,
+`'column'` one column's (`'my_db.my_schema.my_table.my_column'`), and
+`tag_references_all_columns` every column's:
+
+```shell
+datahub recipe probe run sql --recipe my_recipe.yml \
+  --query "SELECT tag_name, tag_value, column_name FROM TABLE(my_db.information_schema.tag_references_all_columns('my_db.my_schema.my_table', 'table'))"
+```
+
 **Checking what your filters would do.** `probe filter` judges names you already have, with no
 connection:
 
@@ -780,6 +795,7 @@ in [Selection order](#selection-order).
 - `DATAHUB_TELEMETRY_ENABLED` (default `true`) - Set to `false` to disable telemetry. If CLI is being run in an environment with no access to public internet then this should be disabled.
 - `DATAHUB_TELEMETRY_TIMEOUT` (default `10`) - Set to a custom integer value to specify timeout in secs when sending telemetry.
 - `DATAHUB_DEBUG` (default `false`) - Set to `true` to enable debug logging for CLI. Can also be achieved through `--debug` option of the CLI. This exposes sensitive information in logs, enabling on production instances should be avoided especially if UI ingestion is in use as logs can be made available for runs through the UI.
+- `DATAHUB_LOG_CONFIG_FILE` (default unset) - Path to a Python [`logging.config.fileConfig`](https://docs.python.org/3/library/logging.config.html#logging.config.fileConfig) file. When set, it replaces the CLI's default logging setup, for example to emit JSON logs. Secret masking is only supported for some configurations; see [Custom logging configuration](#custom-logging-configuration).
 - `DATAHUB_VERSION` (default `quickstart`) - Set to a specific version to run quickstart with the particular version of docker images (`quickstart`, a release `v*`, or a commit pin `sha-<short_sha>`).
 - `DATAHUB_MAX_TRANSFORM_OPERATION_LENGTH` (default unset) - Only for cases where column-level lineage aspects grow too large. Set it to N (at least `1`) to cut `transformOperation` in fine-grained lineage to its first N characters followed by `...`; values of at most N + 3 characters are kept unchanged. With `incremental_lineage`, changing the value leaves entries stored under the old value until a run with `incremental_lineage: false`.
 - `ACTIONS_VERSION` (default `quickstart`) - Set to a specific version to run quickstart with that image tag of `datahub-actions` container.
@@ -800,6 +816,43 @@ DATAHUB_DEBUG=false
 DATAHUB_REPORT_FAILURE_SAMPLE_SIZE=10
 DATAHUB_REPORT_WARNING_SAMPLE_SIZE=10
 ```
+
+### Custom logging configuration
+
+Set `DATAHUB_LOG_CONFIG_FILE` to the path of a `fileConfig` file to replace the CLI's default logging setup. The example below writes JSON logs to stderr using `python-json-logger`, which is installed with the CLI:
+
+```ini
+[loggers]
+keys = root
+
+[handlers]
+keys = console
+
+[formatters]
+keys = json
+
+[logger_root]
+level = INFO
+handlers = console
+
+[handler_console]
+class = StreamHandler
+formatter = json
+args = (sys.stderr,)
+
+[formatter_json]
+class = pythonjsonlogger.jsonlogger.JsonFormatter
+format = %(asctime)s %(name)s %(levelname)s %(message)s
+```
+
+#### Secret masking with a custom configuration
+
+DataHub masks registered secrets (recipe secrets and every `${VAR}` a recipe references) in log output. With a custom configuration, masking is supported only for:
+
+- **Handlers** that write formatted text: `StreamHandler`, `FileHandler` and the rotating file handlers from the Python standard library.
+- **Formatters**: the standard `logging.Formatter` and `python-json-logger`.
+
+Other handler classes, such as ones that send log records over a socket, HTTP or to a third-party service, are not supported. They may work, but DataHub does not guarantee that secrets are masked in what they send.
 
 ### container
 
@@ -1290,6 +1343,84 @@ Use this to delete a Data Product from DataHub. Default to `--soft` which preser
 > datahub dataproduct delete --urn "urn:li:dataProduct:pet_of_the_week"
 # For Hard Delete see below:
 # > datahub dataproduct delete --urn "urn:li:dataProduct:pet_of_the_week" --hard
+```
+
+### domain (Domain Entity)
+
+The domain group of commands manages Domains and their hierarchy from YAML files or the command line.
+See the [Domains](./domains.md#managing-domains-as-yaml) page for the YAML format.
+
+```shell
+datahub domain --help
+Commands:
+  upsert*          Create a Domain, or change only the fields the YAML sets
+  update           Create a Domain, or replace its properties with the YAML's
+  add_owner        Add an owner to a Domain
+  delete           Delete a Domain and remove references to it.
+  get              Print a Domain from DataHub as JSON; optionally write a YAML copy.
+  remove_owner     Remove an owner from a Domain
+  set_description  Set the description of a Domain.
+  set_parent       Re-parent a Domain (or promote it to a top-level Domain).
+```
+
+`upsert`, `update` and `set_parent` refuse a parent that does not exist, a parent that is the domain itself or one of its descendants, and a name that another domain already uses under the same parent.
+
+#### upsert
+
+Creates the domain if it doesn't exist. On an existing domain, only the `display_name`, `description` and `parent_domain` the YAML sets are changed; the ones it leaves out are kept. `owners` and `institutional_memory`, when set, replace the domain's owners and links rather than being merged with them, and an empty list clears them.
+
+```shell
+> datahub domain upsert -f marketing.domain.yaml
+```
+
+#### update
+
+Creates the domain if it doesn't exist, or replaces its properties with the YAML's: a `description` or `parent_domain` the YAML leaves out is cleared. The name is kept unless the YAML sets `display_name`, and the domain's custom properties and creation time are kept. Owners and links are handled as in `upsert`.
+
+```shell
+> datahub domain update -f marketing.domain.yaml
+```
+
+#### get
+
+Prints a domain as JSON and, with `--to-file`, writes it as YAML.
+
+```shell
+> datahub domain get --urn urn:li:domain:marketing --to-file marketing.domain.yaml
+```
+
+#### set_description
+
+```shell
+> datahub domain set_description --urn marketing --description "Owns brand and campaign data"
+# Or read the description from a markdown file
+> datahub domain set_description --urn marketing --md-file ./marketing.md
+```
+
+#### set_parent
+
+Moves a domain under another one. Without `--parent`, the domain becomes a top-level domain.
+
+```shell
+> datahub domain set_parent --urn campaigns --parent marketing
+> datahub domain set_parent --urn campaigns
+```
+
+#### add_owner / remove_owner
+
+```shell
+> datahub domain add_owner --urn marketing --owner jdoe --owner-type BUSINESS_OWNER
+> datahub domain remove_owner --urn marketing urn:li:corpuser:jdoe
+```
+
+#### delete
+
+Hard-deletes a domain and removes references to it. Domains can't be soft-deleted. As in the UI, a domain that still has child domains is refused: move or delete them first. If removing the references fails after the domain is deleted, run the same command again to finish removing them.
+
+```shell
+> datahub domain delete --urn marketing
+# Or by the id in a YAML file
+> datahub domain delete -f marketing.domain.yaml
 ```
 
 ## Miscellaneous Admin Commands
