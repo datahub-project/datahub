@@ -132,6 +132,7 @@ skills-lock.json
 !/env/**/*.env
 !/smoke-test/env/**/*.env
 !/e2e-test/ui/playwright/env/**/*.env
+!/metadata-integration/java/acryl-spark-lineage/spark-smoke-test/env/**/*.env
 # Exception: ZDU test compose override (no secrets — only authz bypass flags)
 !docker/profiles/zdu-test.env
 

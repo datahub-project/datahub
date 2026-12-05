@@ -4,7 +4,8 @@ Env files for GMS, system-update and optional services in DataHub's local stacks
 (`metadata-service/gms-lite/bin/gms-lite-stack.py`, started by `scripts/dev/datahub-dev.sh start --local`)
 reads `common/` and `docker-free/`. The Docker compose profiles read `common/` for GMS, the files in
 `docker/`, and the job folder that `DATAHUB_ENV_JOB_DIR` selects (`smoke-test/run-quickstart.sh`
-selects `smoke-test/env`); the rest of their env still lives in `docker/profiles/*`.
+selects `smoke-test/env`, Gradle `quickstartSpark` the spark smoke folder); the rest of their env still
+lives in `docker/profiles/*`.
 
 ## Layout
 
@@ -19,6 +20,9 @@ env/
 smoke-test/env/              job layer for the pytest smoke tests (--job smoke-test)
 smoke-test/env/gen-ai/       job layer for the AI embedding smoke leg (docker-unified.yml), compose only
 e2e-test/ui/playwright/env/  job layer for Playwright (--job playwright)
+metadata-integration/java/acryl-spark-lineage/spark-smoke-test/env/
+                             job layer for the spark lineage smoke test (Docker only,
+                             selected by Gradle `quickstartSpark`)
 ```
 
 Each layer folder can hold `all.env` (every service) and one file per service: `gms.env`,
