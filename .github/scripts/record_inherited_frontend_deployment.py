@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Record a Meticulous base deployment for a master commit that did not rebuild.
+"""Record a Meticulous base deployment for a default-branch commit that did not rebuild.
 
 Meticulous compares a pull request with a test run on the merge-base commit. On
 this repo those runs are created from ``datahub-project-web-react (Preview)``
 deployments. Frontend Preview publishes, and records a deployment, only when the
-frontend changed. A backend-only master commit therefore has nothing Meticulous
+frontend changed. A backend-only master or acryl-main commit therefore has nothing Meticulous
 can use, and a pull request branched from it is skipped with "no base test run
 was found".
 
-The frontend bundle is unchanged, so the new Preview deployment reuses the last
-non-transient Pages URL (a master publish, not a pull-request preview). It is
+The frontend bundle is unchanged, so the new Preview deployment reuses the Pages
+URL of a non-transient publish this commit descends from with the same frontend
+files: in practice a master publish, since pull-request previews are transient
+and release tags are usually not ancestors of master. It is
 non-transient so GitHub keeps it, and ``auto_inactive`` stays false so the
 commit that actually built the bundle keeps its deployment.
 """
@@ -23,8 +25,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Protocol
 
 # Preview is the environment Meticulous actually records base runs from.
 # Production is where master publishes are recorded today; either can hold the
@@ -43,6 +46,10 @@ _FRONTEND_PREFIXES = (
 DEPLOYMENT_DESCRIPTION = "Cloudflare Pages"
 
 _MAX_DEPLOYMENTS = 100
+# Publishes to compare before giving up. Each compare spends the repo's shared
+# GITHUB_TOKEN budget, and a release or two between master publishes is the
+# usual reason to look past the newest one.
+_MAX_COMPARED_PUBLISHES = 10
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 _RETRY_DELAYS_SECONDS = (1, 2, 4)
 
@@ -78,6 +85,16 @@ class DeploymentClient(Protocol):
 
 def frontend_paths_changed(paths: Sequence[str]) -> bool:
     return any(path.startswith(_FRONTEND_PREFIXES) for path in paths)
+
+
+@dataclass(frozen=True)
+class _Source:
+    """A published deployment this commit descends from, and what changed since."""
+
+    deployment_id: int
+    url: str
+    log_url: str | None
+    changed: list[str]
 
 
 @dataclass(frozen=True)
@@ -147,7 +164,7 @@ def record_inherited_deployment(
     source_environments: Sequence[str],
     log_url: str | None,
 ) -> RecordResult:
-    """Create a Preview deployment for ``sha`` pointing at the last master Pages URL.
+    """Create a Preview deployment for ``sha`` pointing at an ancestor's Pages URL.
 
     A successful deployment already on ``sha`` is left alone. A deployment that
     exists but never reached success gets a success status instead of a second
@@ -156,32 +173,76 @@ def record_inherited_deployment(
     sha = sha.lower()
     existing = client.list_deployments(repo, environment=environment, sha=sha)
 
-    candidates: list[Mapping[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     for source_environment in source_environments:
         for deployment in client.list_deployments(repo, environment=source_environment, sha=None):
             if _long_lived(deployment, sha):
                 candidates.append(deployment)
     candidates.sort(key=lambda deployment: str(deployment.get("created_at") or ""), reverse=True)
 
-    source_id: int | None = None
-    source_url: str | None = None
-    source_sha: str | None = None
-    source_log: str | None = None
+    newest_published: tuple[int, str] | None = None
+    source: _Source | None = None
+    stale_source: _Source | None = None
+    compared_shas: set[str] = set()
     for deployment in candidates:
+        if len(compared_shas) >= _MAX_COMPARED_PUBLISHES:
+            break
+        if _sha(deployment) in compared_shas:
+            continue
         deployment_id = _deployment_id(deployment)
         status = latest_success_status(client.list_statuses(repo, deployment_id))
         url = success_environment_url([status] if status is not None else [])
-        if status is not None and url:
-            source_id = deployment_id
-            source_url = url
-            source_sha = _sha(deployment)
-            source_log = cloudflare_log_url(status)
-            break
+        if status is None or not url:
+            continue
+        if newest_published is None:
+            newest_published = (deployment_id, url)
+        # Release publishes are long-lived too, but their tags are usually not
+        # ancestors of this commit. Only a publish this commit descends from can
+        # stand in for it, so keep looking past ones the compare cannot follow.
+        compared_shas.add(_sha(deployment))
+        try:
+            paths = client.changed_paths(repo, _sha(deployment), sha)
+        except GitHubAPIError as error:
+            print(f"::warning::Skipping deployment {deployment_id}: {error}", file=sys.stderr)
+            continue
+        if paths is None:
+            continue
+        candidate = _Source(deployment_id, url, cloudflare_log_url(status), paths)
+        # The newest publish is not always the closest ancestor: a rerun or a
+        # release tag on an older master commit can publish later. Any ancestor
+        # whose frontend files match this commit built the same bundle.
+        if frontend_paths_changed(paths):
+            if stale_source is None:
+                stale_source = candidate
+            continue
+        source = candidate
+        break
 
-    if source_id is None or source_url is None or source_sha is None:
+    if newest_published is None:
         raise NoPublishedDeploymentError(
             f"No long-lived Pages deployment with an https URL to reuse for {sha}"
         )
+    if source is None:
+        source = stale_source
+    if source is None:
+        for deployment in existing:
+            deployment_id = _deployment_id(deployment)
+            status = latest_success_status(client.list_statuses(repo, deployment_id))
+            if status is not None:
+                return RecordResult(
+                    action="already_recorded",
+                    deployment_id=deployment_id,
+                    environment_url=str(status.get("environment_url") or "").strip(),
+                )
+        return RecordResult(
+            action="skipped_no_ancestor_publish",
+            environment_url=newest_published[1],
+            source_deployment_id=newest_published[0],
+        )
+    source_id = source.deployment_id
+    source_url = source.url
+    source_log = source.log_url
+    changed = source.changed
 
     # A success whose log URL is the Actions run, not the Pages deployment, is
     # the shape Meticulous started and then failed to execute. Record a new
@@ -207,8 +268,7 @@ def record_inherited_deployment(
     # the previous bundle would make Meticulous compare against a stale UI
     # instead of skipping. Record nothing unless every commit since that
     # publish stayed outside the frontend.
-    changed = client.changed_paths(repo, source_sha, sha)
-    if changed is None or frontend_paths_changed(changed):
+    if frontend_paths_changed(changed):
         return RecordResult(
             action="skipped_stale_frontend",
             environment_url=source_url,
@@ -407,6 +467,14 @@ def main() -> int:
         print(f"::error::{error}", file=sys.stderr)
         return 1
 
+    if result.action == "skipped_no_ancestor_publish":
+        print(
+            f"Not recording a base for {sha}: no published Pages deployment is a "
+            f"comparable ancestor (diverged, e.g. a release tag, or a compare too large "
+            f"to list). Newest publish: {result.source_deployment_id}. Leaving Meticulous "
+            f"to skip rather than compare against {result.environment_url}"
+        )
+        return 0
     if result.action == "skipped_stale_frontend":
         print(
             f"Not recording a base for {sha}: frontend changed since deployment "

@@ -259,11 +259,14 @@ import com.linkedin.datahub.graphql.resolvers.settings.asset.UpdateAssetSettings
 import com.linkedin.datahub.graphql.resolvers.settings.docPropagation.DocPropagationSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.docPropagation.UpdateDocPropagationSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.homePage.GlobalHomePageSettingsResolver;
+import com.linkedin.datahub.graphql.resolvers.settings.mcp.McpSettingsResolver;
+import com.linkedin.datahub.graphql.resolvers.settings.mcp.UpdateMcpSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.user.UpdateCorpUserLocaleSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.user.UpdateCorpUserViewsSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.user.UpdateUserHomePageSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.view.GlobalViewsSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.view.UpdateGlobalViewsSettingsResolver;
+import com.linkedin.datahub.graphql.resolvers.siblings.SiblingGroupsResolver;
 import com.linkedin.datahub.graphql.resolvers.siblings.SiblingsSearchResolver;
 import com.linkedin.datahub.graphql.resolvers.step.BatchGetStepStatesResolver;
 import com.linkedin.datahub.graphql.resolvers.step.BatchUpdateStepStatesResolver;
@@ -916,6 +919,7 @@ public class GmsGraphQLEngine {
     configureVersionSetResolvers(builder);
     configureGenericRelationshipsResolvers(builder);
     configureGlobalHomePageSettingsResolvers(builder);
+    configureMcpSettingsResolvers(builder);
     configurePageTemplateResolvers(builder);
     configureDataHubFileResolvers(builder);
     configureAssetSettingsResolver(builder);
@@ -969,6 +973,7 @@ public class GmsGraphQLEngine {
         .addSchema(fileBasedSchema(TESTS_SCHEMA_FILE))
         .addSchema(fileBasedSchema(STEPS_SCHEMA_FILE))
         .addSchema(fileBasedSchema(LINEAGE_SCHEMA_FILE))
+        .addSchema(fileBasedSchema(SIBLINGS_SCHEMA_FILE))
         .addSchema(fileBasedSchema(PROPERTIES_SCHEMA_FILE))
         .addSchema(fileBasedSchema(FORMS_SCHEMA_FILE))
         .addSchema(fileBasedSchema(COMMON_SCHEMA_FILE))
@@ -985,6 +990,7 @@ public class GmsGraphQLEngine {
         .addSchema(fileBasedSchema(MODULE_SCHEMA_FILE))
         .addSchema(fileBasedSchema(PATCH_SCHEMA_FILE))
         .addSchema(fileBasedSchema(SETTINGS_SCHEMA_FILE))
+        .addSchema(fileBasedSchema(MCP_SCHEMA_FILE))
         .addSchema(fileBasedSchema(FILES_SCHEMA_FILE))
         .addSchema(fileBasedSchema(DOCUMENTS_SCHEMA_FILE))
         .addSchema(fileBasedSchema(METRICS_SCHEMA_FILE))
@@ -1238,6 +1244,7 @@ public class GmsGraphQLEngine {
                     new ProductUpdateResolver(
                         this.productUpdateService, this.featureFlags, this.entityService))
                 .dataFetcher("me", new MeResolver(this.entityClient, featureFlags))
+                .dataFetcher("siblingGroups", new SiblingGroupsResolver(this.siblingGraphService))
                 .dataFetcher("search", new SearchResolver(this.entityClient))
                 .dataFetcher(
                     "searchAcrossEntities",
@@ -1406,6 +1413,7 @@ public class GmsGraphQLEngine {
                 .dataFetcher(
                     "globalHomePageSettings",
                     new GlobalHomePageSettingsResolver(this.settingsService))
+                .dataFetcher("mcpSettings", new McpSettingsResolver(this.settingsService))
                 .dataFetcher(
                     "getPresignedUploadUrl",
                     new GetPresignedUploadUrlResolver(
@@ -1810,6 +1818,9 @@ public class GmsGraphQLEngine {
                   "updateDocPropagationSettings",
                   new UpdateDocPropagationSettingsResolver(this.settingsService))
               .dataFetcher(
+                  "updateMcpSettings",
+                  new UpdateMcpSettingsResolver(this.settingsService, this.featureFlags))
+              .dataFetcher(
                   "updateApplicationsSettings",
                   new UpdateApplicationsSettingsResolver(this.settingsService))
               .dataFetcher(
@@ -1870,6 +1881,13 @@ public class GmsGraphQLEngine {
                     "entity",
                     new EntityTypeResolver(
                         entityTypes, (env) -> ((SearchResult) env.getSource()).getEntity())))
+        .type(
+            "SiblingMember",
+            typeWiring ->
+                typeWiring.dataFetcher(
+                    "entity",
+                    new EntityTypeResolver(
+                        entityTypes, (env) -> ((SiblingMember) env.getSource()).getEntity())))
         .type(
             "MatchedField",
             typeWiring ->
@@ -2506,7 +2524,10 @@ public class GmsGraphQLEngine {
                 "manager",
                 new LoadableTypeResolver<>(
                     corpUserType,
-                    (env) -> ((CorpUserInfo) env.getSource()).getManager().getUrn())));
+                    (env) -> {
+                      final CorpUser manager = ((CorpUserInfo) env.getSource()).getManager();
+                      return manager != null ? manager.getUrn() : null;
+                    })));
     builder.type(
         "CorpUserHomePageSettings",
         typeWiring ->
@@ -3737,6 +3758,26 @@ public class GmsGraphQLEngine {
                     new EntityRelationshipsResultResolver(graphClient, entityService))
                 .dataFetcher("exists", new EntityExistsResolver(entityService, featureFlags))
                 .dataFetcher(
+                    "platform",
+                    new LoadableTypeResolver<>(
+                        this.dataPlatformType,
+                        (env) -> {
+                          final com.linkedin.datahub.graphql.generated.Api api = env.getSource();
+                          return api.getPlatform() != null ? api.getPlatform().getUrn() : null;
+                        }))
+                // The mapper only sets the instance stub when the aspect has an instance; this
+                // hydrates its non-null fields (instanceId) and resolves to null when absent.
+                .dataFetcher(
+                    "dataPlatformInstance",
+                    new LoadableTypeResolver<>(
+                        this.dataPlatformInstanceType,
+                        (env) -> {
+                          final com.linkedin.datahub.graphql.generated.Api api = env.getSource();
+                          return api.getDataPlatformInstance() != null
+                              ? api.getDataPlatformInstance().getUrn()
+                              : null;
+                        }))
+                .dataFetcher(
                     "lineage",
                     new EntityLineageResultResolver(
                         siblingGraphService,
@@ -4539,6 +4580,19 @@ public class GmsGraphQLEngine {
                 .dataFetcher(
                     "versionsSearch",
                     new VersionsSearchResolver(this.entityClient, this.viewService)));
+  }
+
+  private void configureMcpSettingsResolvers(final RuntimeWiring.Builder builder) {
+    builder.type(
+        "McpServerConfig",
+        typeWiring ->
+            typeWiring.dataFetcher(
+                "view",
+                new LoadableTypeResolver<>(
+                    dataHubViewType,
+                    (env) ->
+                        ((com.linkedin.datahub.graphql.generated.McpServerConfig) env.getSource())
+                            .getViewUrn())));
   }
 
   private void configureGlobalHomePageSettingsResolvers(final RuntimeWiring.Builder builder) {
