@@ -35,3 +35,17 @@ GIT_HOST_ALIASES = {
     "ssh.github.com": "github.com",
     "altssh.gitlab.com": "gitlab.com",
 }
+
+# `metric_tag` value that promotes every non-hidden measure to a metric entity.
+METRIC_TAG_ALL = "*"
+# A LookML reference such as ${TABLE}, ${amount} or ${orders.amount}.
+LOOKML_REFERENCE_PATTERN = re.compile(r"\$\{\s*([^}]+?)\s*\}")
+# One conjunct of a join's sql_on that equates two fields: ${a.x} = ${b.y}.
+LOOKML_JOIN_EQUALITY_PATTERN = re.compile(
+    r"^\(?\s*\$\{\s*(\w+)\.(\w+)\s*\}\s*=\s*\$\{\s*(\w+)\.(\w+)\s*\}\s*\)?$"
+)
+LOOKML_AND_PATTERN = re.compile(r"\s+AND\s+", re.IGNORECASE)
+# SQL that is a bare (optionally qualified) column, safe to inline without parentheses.
+SQL_COLUMN_REFERENCE_PATTERN = re.compile(r"^[\w.]+$")
+# Liquid renders at query time, so SQL containing it cannot be resolved statically.
+LOOKML_TEMPLATE_MARKERS = ("{{", "{%")
