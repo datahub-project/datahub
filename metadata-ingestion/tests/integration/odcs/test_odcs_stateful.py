@@ -9,11 +9,12 @@
 
 import json
 import pathlib
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 import time_machine
 
+from datahub.ingestion.source.odcs.odcs_mapper import odcs_data_contract_urn
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from tests.test_helpers.state_helpers import (
     get_current_checkpoint_from_pipeline,
@@ -74,7 +75,9 @@ _SCHEMA_SHIPMENTS = """\
 
 
 def _pipeline_config(
-    contract_dir: pathlib.Path, output_path: pathlib.Path
+    contract_dir: pathlib.Path,
+    output_path: pathlib.Path,
+    extra_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     return {
         "run_id": "odcs-stateful-run",
@@ -83,6 +86,7 @@ def _pipeline_config(
             "type": "odcs",
             "config": {
                 "path": str(contract_dir),
+                **(extra_config or {}),
                 "stateful_ingestion": {
                     "enabled": True,
                     "remove_stale_metadata": True,
@@ -173,3 +177,46 @@ def test_stateful_two_run_soft_deletes_dropped_logical_dataset_only(
     removed = _status_removed_urns(out2)
     assert any(_ODCS_PLATFORM_FRAGMENT in urn and "shipments" in urn for urn in removed)
     assert not any(_PHYSICAL_PLATFORM_FRAGMENT in urn for urn in removed)
+
+
+def _two_runs(
+    tmp_path: pathlib.Path,
+    graph: MagicMock,
+    runs: List[Tuple[str, Dict[str, Any]]],
+) -> List[pathlib.Path]:
+    """Runs the pipeline once per (contract body, extra config) and returns
+    each run's output file."""
+    contract_dir = tmp_path / "contracts"
+    contract_dir.mkdir()
+    outputs = []
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = graph
+        for index, (body, extra_config) in enumerate(runs):
+            (contract_dir / "c.odcs.yaml").write_text(body, encoding="utf-8")
+            output = tmp_path / f"run{index}.json"
+            run_and_get_pipeline(_pipeline_config(contract_dir, output, extra_config))
+            outputs.append(output)
+    return outputs
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_switching_to_id_keyed_contracts_soft_deletes_the_logical_ones(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    body = _contract_body(_SCHEMA_ORDERS)
+    _, out2 = _two_runs(
+        tmp_path,
+        mock_datahub_graph,
+        [(body, {}), (body, {"data_contract_urn": "id"})],
+    )
+
+    removed = _status_removed_urns(out2)
+    assert [urn for urn in removed if urn.startswith("urn:li:dataContract:")] == [
+        odcs_data_contract_urn(
+            "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
+        )
+    ]

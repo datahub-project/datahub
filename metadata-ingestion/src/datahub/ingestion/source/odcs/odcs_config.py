@@ -108,6 +108,13 @@ class SchemaAssertionCompatibility(ConfigEnum):
     SUBSET = auto()
 
 
+class DataContractUrnMode(ConfigEnum):
+    """How the native `dataContract` urn is keyed."""
+
+    ENTITY = auto()
+    ID = auto()
+
+
 class ODCSSourceConfig(
     StatefulIngestionConfigBase[StatefulStaleMetadataRemovalConfig], EnvConfigMixin
 ):
@@ -288,6 +295,29 @@ class ODCSSourceConfig(
             )
         return self
 
+    @model_validator(mode="after")
+    def data_contract_urn_prefix_needs_id_mode(self) -> "ODCSSourceConfig":
+        if (
+            self.data_contract_urn_prefix
+            and self.data_contract_urn is not DataContractUrnMode.ID
+        ):
+            raise ValueError(
+                "data_contract_urn_prefix is only used when data_contract_urn is ID."
+            )
+        return self
+
+    @field_validator("data_contract_urn_prefix")
+    @classmethod
+    def data_contract_urn_prefix_without_slashes(
+        cls, v: Optional[str]
+    ) -> Optional[str]:
+        if v is None:
+            return None
+        prefix = v.strip().strip("/")
+        if not prefix:
+            raise ValueError("data_contract_urn_prefix needs a non-slash character")
+        return prefix
+
     emit_logical_parent: bool = Field(
         default=True,
         description="Whether to emit a `logicalParent` link from each resolved physical dataset to "
@@ -314,7 +344,21 @@ class ODCSSourceConfig(
         "non-primary (never stale-removed, so it cannot soft-delete a hand-authored contract) and "
         "requires `emit_logical_parent` (the master switch for writing onto physical datasets). "
         "Note: the referenced assertions target the logical dataset, so the contract may render "
-        "with limited detail on the physical table until assertions can target it directly.",
+        "with limited detail on the physical table until assertions can target it directly. "
+        "With `data_contract_urn: ID`, the one contract per bound schema entry goes on the "
+        "physical table instead of the logical one.",
+    )
+    data_contract_urn: DataContractUrnMode = Field(
+        default=DataContractUrnMode.ENTITY,
+        description="How data contract urns are keyed. `ENTITY` (default) keys each contract "
+        "on the dataset it governs, as the DataHub SDK does. `ID` gives each schema entry "
+        "`urn:li:dataContract:[<prefix>/]<odcs id>/<schema name>`: one contract that ODCS "
+        "owns, holding the full ODCS document.",
+    )
+    data_contract_urn_prefix: Optional[str] = Field(
+        default=None,
+        description="Prefix for `ID` contract urns, e.g. `<github org>/<repo>`, so ODCS ids "
+        "only need to be unique within one repository.",
     )
     emit_data_product_association: bool = Field(
         default=False,
@@ -397,9 +441,8 @@ class ODCSSourceConfig(
     )
 
     # Removed when ODCS pivoted from emitting `dataContract` entities to logical
-    # datasets: the raw contract was embedded in DataContractProperties.rawContract,
-    # which no longer exists, and dataset URN overrides became physical_urn_overrides
-    # (a list per contract to match the schema[] fan-out).
+    # datasets; dataset URN overrides became physical_urn_overrides (a list per
+    # contract to match the schema[] fan-out).
     _removed_raw_contract_size_limit = pydantic_removed_field(
         "raw_contract_size_limit_bytes", "June", 2026
     )
