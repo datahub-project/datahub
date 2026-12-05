@@ -584,6 +584,36 @@ def test_parse_members_only_role_has_no_filters() -> None:
     assert "everyone@" not in repr(roles)
 
 
+def test_parse_roles_reads_filter_expression_property_and_flags_malformed() -> None:
+    malformed: List[str] = []
+    roles = parse_roles(
+        "role Sales\n"
+        "\tmodelPermission: read\n\n"
+        "\ttablePermission Policies\n"
+        "\t\tfilterExpression = 'Policies'[State] = \"CA\"\n\n"
+        "\ttablePermission Claims\n"
+        "\t\tcolumnPermission PaidAmount\n"
+        "\t\t\tmetadataPermission: none\n\n"
+        "\ttablePermission\n",
+        malformed,
+    )
+    # A permission with only column-level security has no filter to keep.
+    assert [(r.name, r.table_permissions) for r in roles] == [
+        ("Sales", {"Policies": "'Policies'[State] = \"CA\""})
+    ]
+    assert malformed == ["Sales"]
+    model = parse_semantic_model(
+        [
+            DefinitionPart(
+                "definition/roles/Sales.tmdl", "role Sales\n\ttablePermission\n"
+            )
+        ]
+    )
+    # The part is reported, and the roles that did parse are kept.
+    assert model.failed_roles == ["definition/roles/Sales.tmdl"]
+    assert [r.name for r in model.roles] == ["Sales"]
+
+
 def test_parse_semantic_model_isolates_malformed_role_parts() -> None:
     model = parse_semantic_model(
         [
