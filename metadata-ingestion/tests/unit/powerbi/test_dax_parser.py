@@ -144,6 +144,19 @@ def test_iterator_scope_is_tracked_per_reference() -> None:
     ]
 
 
+def test_calculatetable_filter_is_not_row_context() -> None:
+    # CALCULATETABLE only changes the filter context: a bare column in its
+    # filter is still a column of the table that owns the expression.
+    references = extract_dax_references(
+        'COUNTROWS(CALCULATETABLE(Claims, [Status] = "Open"))'
+    )
+    assert not references.has_row_context_iterators
+    assert [(r.field, r.in_row_context) for r in references.fields] == [
+        ("Status", False)
+    ]
+    assert references.tables == ["Claims"]
+
+
 def test_topn_table_is_its_second_argument() -> None:
     assert _tables("TOPN(10, Claims, Claims[PaidAmount])") == ["Claims"]
     assert _tables("COUNTROWS(TOPN(N, Policies)) + COUNTROWS(Claims)") == [
