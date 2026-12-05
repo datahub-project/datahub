@@ -1,5 +1,10 @@
 import { css } from 'styled-components';
 
+import {
+    MERMAID_PREVIEW_CLASS,
+    MERMAID_PREVIEW_STALE_CLASS,
+} from '@components/components/Editor/extensions/mermaid/constants';
+
 /** Content surface used by the read-only HTML renderer. Not a ProseMirror node. */
 export const EDITOR_CONTENT_CLASS = 'datahub-editor-content';
 
@@ -85,6 +90,32 @@ export const editorContentCss = css<ContentStyleProps>`
         border-radius: 8px;
         padding: 12px;
         overflow-x: auto;
+    }
+
+    /* The diagram drawn under a mermaid code block while editing. Empty until the first
+       diagram draws; faded while the source has a syntax error. */
+    .${MERMAID_PREVIEW_CLASS} {
+        display: flex;
+        justify-content: center;
+        margin: 4px 0 12px;
+        padding: 12px;
+        border: 1px dashed ${(props) => props.theme.colors.border};
+        border-radius: 8px;
+        overflow-x: auto;
+        transition: opacity 0.2s;
+
+        &:empty {
+            display: none;
+        }
+
+        &.${MERMAID_PREVIEW_STALE_CLASS} {
+            opacity: 0.4;
+        }
+
+        svg {
+            max-width: 100%;
+            height: auto;
+        }
     }
 
     details {

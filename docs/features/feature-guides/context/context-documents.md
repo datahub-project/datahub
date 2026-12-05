@@ -46,7 +46,7 @@ Create documents from the **Documents** section in the left navigation.
 3. Enter a title and write your content using the rich text editor.
 4. Add metadata (Type, Owner, Tags, Domain) as needed.
 
-To add a diagram, write a [Mermaid](https://mermaid.js.org/) code block: a fenced code block whose language is `mermaid`. DataHub draws the diagram when you view the document. If the diagram has a syntax error, the code shows instead.
+To add a diagram, write a [Mermaid](https://mermaid.js.org/) code block: a fenced code block whose language is `mermaid`. DataHub draws the diagram when you view the document. While you edit, a preview of the diagram shows under the code block and updates as you type. If the diagram has a syntax error, the document shows the code instead, and the editor fades the last preview until you fix it.
 
 ````markdown
 ```mermaid
