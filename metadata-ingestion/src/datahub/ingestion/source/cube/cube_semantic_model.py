@@ -17,7 +17,7 @@ from datahub.metadata.schema_classes import (
     ERModelRelationshipCardinalityClass,
     SemanticFieldTypeClass,
 )
-from datahub.metadata.urns import SemanticModelUrn
+from datahub.metadata.urns import SchemaFieldUrn, SemanticModelUrn
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
     DialectExpressionInput,
@@ -379,6 +379,16 @@ class CubeSemanticModelMapper:
             description=member.description,
             expression=expression,
             upstream_datasets=[logical_urn],
+            # The `alias.member` the expression aggregates. The logical
+            # dataset's schema is built from these same cube members, so the
+            # field always exists there. With column lineage off, None leaves
+            # fieldUpstreams unset; metricUpstreams is upserted whole, so
+            # column edges from an earlier run are still cleared.
+            upstream_fields=(
+                [SchemaFieldUrn(logical_urn, member.name)]
+                if self.config.include_lineage and self.config.include_column_lineage
+                else None
+            ),
             # Cube owns these metrics: [] clears stale metric-to-metric edges.
             derived_from=[],
         )

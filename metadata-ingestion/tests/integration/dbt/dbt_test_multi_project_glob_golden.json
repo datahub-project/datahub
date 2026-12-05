@@ -1638,6 +1638,11 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,project_a.semantic_model.project_a.orders,PROD)"
                 }
+            ],
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,project_a.semantic_model.project_a.orders,PROD),order_total)"
+                }
             ]
         }
     },
@@ -3336,6 +3341,11 @@
             "datasetUpstreams": [
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,project_b.semantic_model.project_b.customers,PROD)"
+                }
+            ],
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,project_b.semantic_model.project_b.customers,PROD),customer_count)"
                 }
             ]
         }
