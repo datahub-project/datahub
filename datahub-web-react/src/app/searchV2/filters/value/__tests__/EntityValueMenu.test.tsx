@@ -64,5 +64,9 @@ describe('EntityValueMenu', () => {
         expect(paths).toHaveLength(4);
         expect(screen.getByText('inventory')).toBeInTheDocument();
         expect(screen.getAllByTestId('filter-option-container-path-elided')).toHaveLength(2);
+        // Screen readers get the same path, not two options both named "store".
+        expect(screen.getByRole('checkbox', { name: 'petshop_east.store' })).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: 'petshop_west.store' })).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: 'inventory' })).toBeInTheDocument();
     });
 });

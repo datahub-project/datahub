@@ -15,7 +15,9 @@ test.use({ featureName: 'search-container-filter' });
 
 const INVENTORY_CONTAINER = 'urn:li:container:pw_cfd_east_inventory';
 
-const option = (page: Page, name: RegExp) => page.getByTestId('filter-dropdown').getByRole('checkbox', { name });
+// Closed filter menus stay mounted (hidden), so scope to the open one, as SearchPage.filterDropdownMenu does.
+const openMenu = (page: Page) => page.getByTestId('filter-dropdown').filter({ visible: true });
+const option = (page: Page, name: RegExp) => openMenu(page).getByRole('checkbox', { name });
 
 test.describe('Container filter disambiguation', () => {
   test.beforeEach(async ({ page, logger, logDir, apiMock }) => {
@@ -26,7 +28,8 @@ test.describe('Container filter disambiguation', () => {
       `/search?query=kibblecart&filter_container___false___EQUAL___0=${encodeURIComponent(INVENTORY_CONTAINER)}`,
     );
     await page.getByTestId(`active-filter-value-container-${INVENTORY_CONTAINER}`).click();
-    await expect(option(page, /inventory/)).toBeVisible();
+    // The options' native checkbox inputs are visually hidden, so wait on the menu itself.
+    await expect(openMenu(page)).toBeVisible();
   });
 
   test('same-named containers show the parent that separates them', { tag: [DomainTag.Catalog] }, async ({ page }) => {

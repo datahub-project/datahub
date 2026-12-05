@@ -164,6 +164,11 @@ export default function FilterOption({
         }
     }
 
+    const containerPathSegments =
+        entity && containerParents?.length
+            ? getContainerPathSegments(getEntityLabel(entity), containerParents, getEntityLabel)
+            : undefined;
+
     const defaultLabel = filterOption.entity ? (
         <EntitySelectOption entity={filterOption.entity} />
     ) : (
@@ -181,15 +186,11 @@ export default function FilterOption({
                             </ParentWrapper>
                         )}
                         <LabelCountWrapper>
-                            {entity && containerParents?.length ? (
+                            {entity && containerPathSegments ? (
                                 <ContainerOption>
                                     <SingleEntityIcon entity={entity} size={16} />
                                     <ContainerPath data-testid="filter-option-container-path">
-                                        {getContainerPathSegments(
-                                            getEntityLabel(entity),
-                                            containerParents,
-                                            getEntityLabel,
-                                        ).map((segment, index) => {
+                                        {containerPathSegments.map((segment, index) => {
                                             const text = index ? `.${segment.text}` : segment.text;
                                             return (
                                                 <Tooltip
@@ -233,7 +234,11 @@ export default function FilterOption({
                     isIntermediate={isIndeterminate}
                     onCheckboxChange={() => updateFilterValues()}
                     dataTestId={`filter-option-${label}`}
-                    aria-label={typeof label === 'string' ? label : filterOption.displayName || value}
+                    // Name a container option by the path it shows, so same-named containers stay distinct to screen readers.
+                    aria-label={
+                        containerPathSegments?.map((segment) => segment.text).join('.') ??
+                        (typeof label === 'string' ? label : filterOption.displayName || value)
+                    }
                     size="xs"
                 />
             </FilterOptionWrapper>
