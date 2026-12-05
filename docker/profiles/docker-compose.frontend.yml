@@ -42,6 +42,7 @@ x-datahub-frontend-service: &datahub-frontend-service
     DATAHUB_SECRET: ${DATAHUB_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
     THEME_V2_DEFAULT: ${THEME_V2_DEFAULT:-true}
     PLAY_HTTP_CONTEXT: ${DATAHUB_BASE_PATH:-/}
+    # The base paths stay here so they always match PLAY_HTTP_CONTEXT above.
     DATAHUB_BASE_PATH: ${DATAHUB_BASE_PATH:-/}
     DATAHUB_GMS_BASE_PATH: ${DATAHUB_GMS_BASE_PATH:-/}
     LOG_AGGREGATOR_ENDPOINT: ${LOG_AGGREGATOR_ENDPOINT:-}
