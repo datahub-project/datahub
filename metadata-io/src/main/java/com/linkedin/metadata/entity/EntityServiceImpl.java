@@ -77,6 +77,7 @@ import com.linkedin.metadata.entity.retention.BulkApplyRetentionResult;
 import com.linkedin.metadata.entity.retention.buffer.RetentionBuffer;
 import com.linkedin.metadata.entity.semantic.SemanticNoOpComparator;
 import com.linkedin.metadata.entity.validation.AspectDeletionRequest;
+import com.linkedin.metadata.entity.validation.UnknownReferenceAddedException;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.event.EventProducer;
@@ -611,10 +612,13 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                             .orElse(null),
                 opContext.getEntityRegistry());
     if (!result.added().isEmpty()) {
-      throw new ValidationException(
+      throw new UnknownReferenceAddedException(
           String.format(
               "Aspect %s of %s references entity types this version doesn't know: %s",
-              changeMCP.getAspectName(), changeMCP.getUrn(), result.added()));
+              changeMCP.getAspectName(), changeMCP.getUrn(), result.added()),
+          changeMCP.getUrn(),
+          changeMCP.getAspectName(),
+          changeMCP.getMetadataChangeProposal());
     }
     if (result.preserved() > 0) {
       KEPT_REFERENCES.kept(
@@ -1474,14 +1478,54 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       boolean synchronousSemanticApply) {
     log.debug("Considering {} MCLs post commit side effects.", mcls.size());
     List<MCLItem> batch =
-        mcls.stream()
-            .map(mcl -> MCLItemImpl.builder().build(mcl, opContext.getAspectRetriever()))
-            .collect(Collectors.toList());
+        mcls.stream().map(mcl -> sideEffectItem(opContext, mcl)).collect(Collectors.toList());
 
     try (Stream<MCPItem> sideEffectStream =
         AspectsBatch.applyPostMCPSideEffects(opContext, batch, opContext.getRetrieverContext())) {
       applyPostCommitMcpSideEffects(
           opContext, sideEffectStream.collect(Collectors.toList()), synchronousSemanticApply);
+    }
+  }
+
+  /**
+   * The item post-commit side effects run on. The write is already committed and its MCL produced,
+   * so a previous value that fails validation here because a newer version wrote it (an enum symbol
+   * only that version defines, for example) must not report an error for the save. As indexing
+   * does, the side effects get that value unvalidated, with its references to entity types this
+   * version doesn't know removed, so they still see what the save removed. They also get the
+   * previous system metadata, as for any other save.
+   */
+  @VisibleForTesting
+  static MCLItem sideEffectItem(
+      @Nonnull OperationContext opContext, @Nonnull final MetadataChangeLog mcl) {
+    try {
+      return MCLItemImpl.builder().build(mcl, opContext.getAspectRetriever());
+    } catch (ValidationException e) {
+      final MCLItemImpl withoutPrevious =
+          MCLItemImpl.withoutPreviousFromNewerVersion(mcl, opContext.getAspectRetriever());
+      if (withoutPrevious == null) {
+        throw e;
+      }
+      // The build above already read these bytes, so they deserialize here too.
+      final RecordTemplate previous =
+          GenericRecordUtils.deserializeAspect(
+              mcl.getPreviousAspectValue().getValue(),
+              mcl.getPreviousAspectValue().getContentType(),
+              withoutPrevious.getAspectSpec());
+      handling().stripUnknownReferences(previous, opContext.getEntityRegistry());
+      // The item holds a copy of the MCL without the previous value, which also dropped the
+      // previous system metadata; side effects read it from there.
+      withoutPrevious
+          .getMetadataChangeLog()
+          .setPreviousSystemMetadata(mcl.getPreviousSystemMetadata(), SetMode.IGNORE_NULL);
+      UNKNOWN_MCL.invalid(
+          "previous:" + mcl.getEntityType() + "/" + mcl.getAspectName(),
+          mcl.getAspectName()
+              + "'s previous value, from a newer version (running post-commit side effects on it"
+              + " unvalidated): "
+              + e.getMessage(),
+          mcl.getEntityUrn());
+      return withoutPrevious.withPreviousRecordTemplate(previous);
     }
   }
 
