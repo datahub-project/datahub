@@ -1195,6 +1195,27 @@ def test_lineage_withheld_when_model_definition_fetch_failed() -> None:
     assert mapper._Mapper__reporter.definition_lineage_withheld == 1  # type: ignore[attr-defined]
 
 
+def test_directlake_lineage_withheld_when_model_definition_fetch_failed() -> None:
+    # The DirectLake path is checked too: it would otherwise build lineage from
+    # the scan's OneLake fields or warn that it could not.
+    mapper = _mapper()
+    table = Table(
+        name="Sales",
+        full_name="Model.Sales",
+        storage_mode=Constant.DIRECT_LAKE,
+        source_schema="dbo",
+        source_expression="sales",
+    )
+    dataset = _dataset([table], dependent_on_artifact_id="lakehouse-1")
+    dataset.definition_fetch_failed = True
+
+    assert mapper.extract_lineage(table, _urn(mapper, table), _workspace()) == []
+    reporter = mapper._Mapper__reporter  # type: ignore[attr-defined]
+    assert reporter.definition_lineage_withheld == 1
+    assert reporter.directlake_lineage_withheld == 0
+    assert reporter.warnings == []
+
+
 def test_model_internal_lineage_merged_with_resolved_m_source() -> None:
     mapper = _mapper()
     policies, orders = _fact_with_measure()
