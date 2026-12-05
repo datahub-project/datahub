@@ -1872,6 +1872,10 @@ siblings:
   # "Composed of", count-only lineage). Typical groups are 1-2 hops deep; a group deeper than this
   # is reported as truncated. Values below 1 fall back to the default.
   maxGroupHops: ${SIBLINGS_MAX_GROUP_HOPS:5}
+platformInstanceRegistry:
+  # How often each GMS node reloads the platform instance claims it serves. A claim made since
+  # the last reload resolves after the next one. 0 reads storage on every request.
+  cacheRefreshIntervalSeconds: ${PLATFORM_INSTANCE_REGISTRY_CACHE_REFRESH_INTERVAL_SECONDS:60}
 updateIndices:
   enabled: ${ENABLE_UPDATE_INDICES_HOOK:true}
   consumerGroupSuffix: ${UPDATE_INDICES_CONSUMER_GROUP_SUFFIX:}

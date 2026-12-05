@@ -449,6 +449,9 @@
         "field" : "name"
       } ]
     },
+    "dataPlatformConnection" : {
+      "queryFields" : [ ]
+    },
     "dataPlatformInstance" : {
       "queryFields" : [ {
         "boost" : 10.0,

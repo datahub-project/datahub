@@ -134,6 +134,8 @@ runs:
             - "datahub-graphql-core/**"
             # Checked by ListEntityIncidentsQueryTest in datahub-graphql-core.
             - "datahub-agent-context/src/datahub_agent_context/mcp_tools/gql/list_entity_incidents.gql"
+            # Checked by ConnectionKeysTest in li-utils.
+            - "metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json"
             - "docker/**"
           kafka-setup:
             - "docker/kafka-setup/**"
