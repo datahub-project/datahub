@@ -1048,6 +1048,7 @@ def test_model_properties_on_schema_fields_and_table_properties() -> None:
             "ConnectionString": "c",
             "PAT": "t",
             "GitHubPAT": "t",
+            "GitHubPAT2": "t",
             "my_pat": "t",
             "JwtValue": "t",
             "Bearer": "t",
@@ -1111,7 +1112,7 @@ def test_model_properties_on_schema_fields_and_table_properties() -> None:
     assert properties["parameter.Secret Path"] == "***"
     assert properties["parameter.DbPass"] == "***"
     assert properties["parameter.ConnectionString"] == "***"
-    for name in ("PAT", "GitHubPAT", "my_pat", "JwtValue", "Bearer"):
+    for name in ("PAT", "GitHubPAT", "GitHubPAT2", "my_pat", "JwtValue", "Bearer"):
         assert properties[f"parameter.{name}"] == "***"
     # `pat` only counts as a whole word, so path-like names keep their value.
     for name in ("FilePath", "SourceFolderPath", "Pattern", "PATH", "Server"):

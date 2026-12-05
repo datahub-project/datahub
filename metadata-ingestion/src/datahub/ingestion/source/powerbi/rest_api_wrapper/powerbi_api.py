@@ -1366,6 +1366,19 @@ class PowerBiAPI:
                 storage_mode = PARTITION_MODE_TO_STORAGE_MODE.get(
                     partition.mode, partition.mode
                 )
+            if partition.kind != PARTITION_KIND_ENTITY and (
+                len(
+                    {
+                        mode
+                        for mode in parsed_table.partition_modes
+                        if mode != PARTITION_MODE_DIRECT_LAKE
+                    }
+                )
+                > 1
+            ):
+                # Partitions in different modes, e.g. an incremental-refresh
+                # table with import history and a directQuery real-time tail.
+                storage_mode = Constant.STORAGE_MODE_HYBRID
         if entity_source is None:
             entity_source = EntityPartitionSource(storage_mode=storage_mode)
 
