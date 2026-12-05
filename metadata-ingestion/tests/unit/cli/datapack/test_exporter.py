@@ -28,9 +28,11 @@ from datahub.cli.datapack.exporter import (
     VersionRequirement,
     _prune_group_membership,
     build_pack,
+    default_entity_types,
     derive_reference_timestamp,
     find_missing_refs,
     source_version_requirement,
+    unmodeled_entity_types,
     write_pack,
 )
 from datahub.cli.datapack.loader import _file_url_path
@@ -437,6 +439,34 @@ def test_field_refs_are_missing_only_when_their_dataset_is() -> None:
     assert find_missing_refs([doc], present={HIVE, DS}) == {}
 
 
+def test_exported_field_does_not_stand_in_for_its_dataset() -> None:
+    field_doc: JsonDict = {
+        "entityUrn": FIELD,
+        "aspectName": "documentation",
+        "aspect": {"json": {"documentations": []}},
+    }
+    doc: JsonDict = {
+        "entityUrn": DS_OTHER,
+        "aspectName": "upstreamLineage",
+        "aspect": {"json": {"fineGrainedLineages": [{"upstreams": [FIELD]}]}},
+    }
+
+    assert find_missing_refs([doc, field_doc], present={HIVE}) == {DS: {DS_OTHER}}
+
+
+def test_default_types_leave_out_types_the_cli_does_not_model() -> None:
+    specs = EntityAspectSpecs(
+        entity_aspects={
+            "dataset": {"datasetKey"},
+            "exampleCloudOnlyType": {"exampleCloudOnlyTypeKey"},
+            "dataHubSecret": {"dataHubSecretValue"},
+        }
+    )
+
+    assert default_entity_types(specs) == ["dataset"]
+    assert unmodeled_entity_types(specs) == ["exampleCloudOnlyType"]
+
+
 def test_explicit_urns_report_skips_and_keep_key_only_entities() -> None:
     graph = FakeGraph()
     missing_tag = "urn:li:tag:pk.nope"
@@ -449,13 +479,15 @@ def test_explicit_urns_report_skips_and_keep_key_only_entities() -> None:
     )
 
     assert graph.scrolled_types == []
-    assert result.entity_counts == {"dataset": 1, "tag": 1}
+    # The structured property the dataset references is added with it.
+    assert result.entity_counts == {"dataset": 1, "tag": 1, "structuredProperty": 1}
+    assert PROP in result.report.auto_included
     assert f"{TAG_KEY_ONLY}#tagKey" in _keys(result, DATA_FILE)
     assert all("systemMetadata" not in r for r in _records(result))
     assert len(result.report.warnings) == 2
     assert any(DS_DELETED in w for w in result.report.warnings)
     assert any(missing_tag in w for w in result.report.warnings)
-    assert set(result.missing_refs) == {TAG, PROP, USER}
+    assert set(result.missing_refs) == {TAG, USER}
 
 
 @pytest.mark.parametrize(
@@ -595,6 +627,20 @@ def test_publish_with_an_empty_urn_file_exports_nothing(tmp_path: pathlib.Path) 
     assert result.exit_code == 2
     assert "lists no URNs" in result.output
     assert not out.exists()
+
+
+def test_publish_exports_the_urns_in_a_urn_file(tmp_path: pathlib.Path) -> None:
+    urn_file = tmp_path / "urns.txt"
+    urn_file.write_text(f"# datasets\n  {DS}  \n\n{TAG}\n")
+    out = tmp_path / "pk"
+
+    result = _publish(
+        FakeGraph(), ["pk", "--urn-file", str(urn_file), "--output-dir", str(out)]
+    )
+
+    assert result.exit_code == 0, result.output
+    urns = {r["entityUrn"] for r in json.loads((out / DATA_FILE).read_text())}
+    assert {DS, TAG} <= urns
 
 
 def test_publish_fails_without_writing_unless_allow_partial(

@@ -55,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 CACHE_DIR = os.path.join(DATAHUB_ROOT_FOLDER, "datapack-cache")
 LOADS_DIR = os.path.join(DATAHUB_ROOT_FOLDER, "datapack-loads")
+# Set in index.json by `datapack publish --allow-partial`.
+PARTIAL_FIELD = "partial"
 
 # Used when demo-data / ingest-sample-data has no env and no ~/.datahubenv.
 QUICKSTART_DEFAULT_GMS_SERVER = "http://localhost:8080"
@@ -367,6 +369,11 @@ def _resolve_index_file(
 
     base_url = pack.url.rsplit("/", 1)[0]
     click.echo(f"Index file detected with {len(file_list)} data files.")
+    if content.get(PARTIAL_FIELD) is True:
+        click.echo(
+            "Warning: this pack was published with --allow-partial, so some "
+            "entities or aspects failed to export and are missing from it."
+        )
 
     entries: List[IndexFileEntry] = []
     failed_urls: List[str] = []

@@ -24,7 +24,7 @@ from typing import (
     TypeVar,
 )
 
-from datahub.cli.datapack.loader import aspect_payload
+from datahub.cli.datapack.loader import PARTIAL_FIELD, aspect_payload
 from datahub.cli.datapack.time_shift import iter_shifted_timestamps
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
@@ -165,7 +165,13 @@ _ALWAYS_PRESENT_REF_TYPES: FrozenSet[str] = frozenset({"dataType", "entityType"}
 # Referenced types whose presence on the source is checked after export, to
 # add custom prerequisites or recognise bootstrapped ones.
 _RESOLVED_REF_TYPES: FrozenSet[str] = frozenset(
-    {*PREREQUISITE_ENTITY_TYPES, "ownershipType"}
+    {*PREREQUISITE_ENTITY_TYPES, "ownershipType", "structuredProperty"}
+)
+# Referenced types added to the pack when the source defines them: the server
+# rejects a record whose platform, lifecycle stage or structured property
+# definition is missing.
+_AUTO_INCLUDED_REF_TYPES: FrozenSet[str] = frozenset(
+    {*PREREQUISITE_ENTITY_TYPES, "structuredProperty"}
 )
 _SYSTEM_ACTORS: FrozenSet[str] = frozenset(
     {
@@ -189,6 +195,7 @@ _SCROLL_PAGE_SIZE = 500
 _VERSION_HASH_LENGTH = 12
 
 SKIP_SOFT_DELETED = "soft-deleted"
+SKIP_UNMODELED_TYPE = "entity type this CLI does not model"
 SKIP_NOT_FOUND = "not on the server (stale search hit)"
 SKIP_BOOTSTRAPPED = "server-bootstrapped"
 SKIP_DERIVED_SCHEMA_FIELD = "derived schemaField (recreated from its dataset)"
@@ -351,7 +358,25 @@ def is_excluded_by_default(entity_type: str) -> bool:
 
 
 def default_entity_types(specs: EntityAspectSpecs) -> List[str]:
-    return sorted(t for t in specs.entity_aspects if not is_excluded_by_default(t))
+    """The server's types a default export enumerates.
+
+    Types this CLI has no model for (newer than the CLI, or DataHub Cloud
+    only) are left out: their aspects cannot be read back into a pack.
+    """
+    return sorted(
+        t
+        for t in specs.entity_aspects
+        if not is_excluded_by_default(t) and t in KEY_ASPECTS
+    )
+
+
+def unmodeled_entity_types(specs: EntityAspectSpecs) -> List[str]:
+    """The server's types a default export leaves out because the CLI lacks them."""
+    return sorted(
+        t
+        for t in specs.entity_aspects
+        if not is_excluded_by_default(t) and t not in KEY_ASPECTS
+    )
 
 
 def resolve_entity_types(graph: ExportGraph, search: SearchFilters) -> List[str]:
@@ -513,8 +538,13 @@ def read_entity(
     entity_type = guess_entity_type(urn)
     key_name = _key_aspect_name(entity_type)
     non_key = [m for m in mcps if m.aspectName != key_name]
-    if not non_key and not graph.exists(urn):
-        return _EntityRead([], SKIP_NOT_FOUND)
+    if not non_key:
+        # The client drops aspects it has no class for, so an entity of a
+        # type this CLI does not model reads back empty.
+        if entity_type not in KEY_ASPECTS:
+            return _EntityRead([], SKIP_UNMODELED_TYPE)
+        if not graph.exists(urn):
+            return _EntityRead([], SKIP_NOT_FOUND)
     if not explicit and _is_bootstrapped(mcps):
         return _EntityRead([], SKIP_BOOTSTRAPPED)
     if (
@@ -704,6 +734,13 @@ def find_missing_refs(
     for record in records:
         source = _text(record, "entityUrn")
         for ref in _record_refs(record):
+            if _safe_entity_type(ref) == SchemaFieldUrn.ENTITY_TYPE:
+                # A field exists only while its dataset does, so the dataset is
+                # what must be exported or present, even if the field is.
+                try:
+                    ref = SchemaFieldUrn.from_string(ref).parent
+                except InvalidUrnError:
+                    continue
             if (
                 ref in exported
                 or ref in present
@@ -715,15 +752,7 @@ def find_missing_refs(
                 ref_type = guess_entity_type(ref)
             except Exception:
                 continue
-            if ref_type == SchemaFieldUrn.ENTITY_TYPE:
-                # A field exists only while its dataset does.
-                try:
-                    ref = SchemaFieldUrn.from_string(ref).parent
-                except InvalidUrnError:
-                    continue
-                if ref in exported or ref in present or ref == source:
-                    continue
-            elif ref_type in _ALWAYS_PRESENT_REF_TYPES:
+            if ref_type in _ALWAYS_PRESENT_REF_TYPES:
                 continue
             missing.setdefault(ref, set()).add(source)
     return missing
@@ -742,7 +771,7 @@ def _resolve_referenced(
     records: Sequence[JsonDict],
     report: ExportReport,
 ) -> _Prerequisites:
-    """Add custom platforms / lifecycle stages the export references.
+    """Add referenced custom platforms, lifecycle stages and structured properties.
 
     The server bootstraps the standard ones; a custom one must exist on the
     target before anything that references it is validated.
@@ -772,7 +801,7 @@ def _resolve_referenced(
             if _is_bootstrapped(mcps):
                 present.add(urn)
                 continue
-            if entity_type not in PREREQUISITE_ENTITY_TYPES:
+            if entity_type not in _AUTO_INCLUDED_REF_TYPES:
                 continue
             entity = read_entity(graph, urn, report, explicit=True)
         except Exception as e:
@@ -927,7 +956,7 @@ def build_index(
         "files": entries,
     }
     if partial:
-        index["partial"] = True
+        index[PARTIAL_FIELD] = True
     return index
 
 

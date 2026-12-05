@@ -18,6 +18,7 @@ from datahub.cli.datapack.exporter import (
     INDEX_FILE,
     REGISTRY_ENTRY_FILE,
     SENSITIVE_ASPECTS,
+    ExportGraph,
     ExportOptions,
     ExportReport,
     ExportResult,
@@ -30,6 +31,7 @@ from datahub.cli.datapack.exporter import (
     read_urn_file,
     resolve_entity_types,
     source_version_requirement,
+    unmodeled_entity_types,
     validate_min_version,
     validate_pack_name,
     write_pack,
@@ -426,10 +428,7 @@ def publish(
 
     unfiltered = not explicit_urns and search.is_empty() and pattern is None
     if not explicit_urns:
-        try:
-            search.entity_types = resolve_entity_types(graph, search)
-        except ValueError as e:
-            raise click.ClickException(str(e)) from e
+        search.entity_types = _entity_types_to_enumerate(graph, search)
 
     if unfiltered and not yes:
         excluded = ", ".join(sorted(EXCLUDED_BY_DEFAULT))
@@ -527,6 +526,23 @@ def publish(
         f"  3. Submit a PR adding the entry to "
         f"metadata-ingestion/src/datahub/cli/datapack/resources/registry.json"
     )
+
+
+def _entity_types_to_enumerate(graph: ExportGraph, search: SearchFilters) -> List[str]:
+    """The --entity-type list, or the server's types this CLI can export."""
+    default_types = not search.entity_types
+    try:
+        types = resolve_entity_types(graph, search)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
+    specs = graph.get_entity_aspect_specs() if default_types else None
+    unmodeled = unmodeled_entity_types(specs) if specs else []
+    if unmodeled:
+        click.echo(
+            "Not exported: types this CLI does not model "
+            f"({', '.join(unmodeled)}). Upgrade the CLI to export them."
+        )
+    return types
 
 
 def _explicit_urns(urns: Sequence[str], urn_file: Optional[str]) -> List[str]:
