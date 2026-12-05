@@ -1,6 +1,6 @@
 """Data pack models for the DataHub CLI."""
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import ConfigDict, Field, field_validator
 
@@ -112,6 +112,12 @@ class RecordedRun(ConfigModel):
     loaded_at: Optional[str] = Field(
         default=None, description="ISO 8601 timestamp of when the run started"
     )
+    renamed_properties: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Structured properties the run loaded under a new URN on "
+        "its server, pack URN -> loaded URN. For display only: later loads find "
+        "renamed properties on the server.",
+    )
 
     @field_validator("status", mode="before")
     @classmethod
@@ -151,6 +157,11 @@ class LoadRecord(ConfigModel):
         description="GMS server the most recent load wrote to. None for records "
         "written before the server was tracked.",
     )
+    renamed_properties: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Structured properties the most recent load created under a "
+        "new URN on its server, pack URN -> loaded URN.",
+    )
     previous_runs: List[RecordedRun] = Field(
         default_factory=list,
         description="Earlier loads of this pack that have not been unloaded, "
@@ -169,6 +180,7 @@ class LoadRecord(ConfigModel):
             server=self.server,
             status=self.status,
             loaded_at=self.loaded_at,
+            renamed_properties=self.renamed_properties,
         )
 
     @property

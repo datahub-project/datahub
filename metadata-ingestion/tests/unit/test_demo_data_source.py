@@ -251,6 +251,29 @@ class TestDemoDataSource:
 
     @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
     @patch("datahub.cli.datapack.registry.get_pack")
+    @patch("datahub.cli.datapack.loader.download_pack", return_value=[])
+    @patch("datahub.cli.datapack.loader.check_trust")
+    def test_renaming_colliding_properties_can_be_turned_off(
+        self,
+        mock_trust: MagicMock,
+        mock_download: MagicMock,
+        mock_get_pack: MagicMock,
+        mock_ingest: MagicMock,
+    ) -> None:
+        from datahub.cli.datapack.models import DataPackInfo
+
+        mock_get_pack.return_value = DataPackInfo(
+            name="bootstrap", description="test", url="https://example.com/b.json"
+        )
+
+        DemoDataSource(MagicMock(), DemoDataConfig())
+        assert mock_ingest.call_args.kwargs["rename_colliding_properties"] is True
+
+        DemoDataSource(MagicMock(), DemoDataConfig(rename_colliding_properties=False))
+        assert mock_ingest.call_args.kwargs["rename_colliding_properties"] is False
+
+    @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
+    @patch("datahub.cli.datapack.registry.get_pack")
     @patch("datahub.cli.datapack.loader.download_pack")
     @patch("datahub.cli.datapack.loader.check_trust")
     def test_get_workunits_and_report(
