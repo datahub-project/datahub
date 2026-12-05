@@ -520,7 +520,9 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport):
     ) -> bool:
         """Count a DAX reference outcome once per (table, field, reference),
         however many times its dataset is mapped. True on the first sighting,
-        so the caller warns only once."""
+        so the caller warns only once. DAX names are case-insensitive, so
+        the key is case-folded."""
+        key = (key[0].casefold(), key[1].casefold(), key[2].casefold())
         if key in self._dax_references_seen:
             return False
         self._dax_references_seen.add(key)
@@ -1248,7 +1250,7 @@ class PowerBiDashboardSourceConfig(
         "`sortByColumn`, `summarizeBy` unless it is the default `none`, and "
         "`hasKpi` for measures) are serialized as a JSON object in the field's "
         "`jsonProps`. On each table's `datasetProperties.customProperties`: "
-        "`storageMode` (`Import`, `DirectQuery`, `Dual`, `DirectLake` or `Push`), "
+        "`storageMode` (`Import`, `DirectQuery`, `Dual`, `DirectLake`, `Push`, or `Hybrid` for mixed partition modes), "
         "`partitionCount`, `incrementalRefresh` with the `refreshPolicy.*` "
         "settings when the table has a refresh policy, `rlsRoles` (a JSON list of "
         "`{role, filter}` for the row-level-security roles that filter the table; "
