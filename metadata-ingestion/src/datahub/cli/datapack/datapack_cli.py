@@ -140,8 +140,16 @@ def info(name: str) -> None:
     record = get_load_record(name)
     if record:
         click.echo(
-            f"Loaded:          yes (run_id={record.run_id}, at {record.loaded_at})"
+            f"Loaded:          yes (run_id={record.run_id}, at {record.loaded_at}, "
+            f"status={record.status.value})"
         )
+        if record.server:
+            click.echo(f"Loaded into:     {record.server}")
+        for run in record.previous_runs:
+            click.echo(
+                f"Earlier run:     {run.run_id} (status={run.status.value}, "
+                f"server={run.server or 'not recorded'})"
+            )
     else:
         click.echo("Loaded:          no")
 
@@ -151,7 +159,11 @@ def info(name: str) -> None:
 @click.option(
     "--url", default=None, help="Load from an arbitrary URL instead of the registry."
 )
-@click.option("--dry-run", is_flag=True, help="Preview without ingesting.")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Validate the pack and report what would be loaded, without writing.",
+)
 @click.option("--no-cache", is_flag=True, help="Force re-download.")
 @click.option("--force", is_flag=True, help="Override version compatibility checks.")
 @click.option(
@@ -161,6 +173,13 @@ def info(name: str) -> None:
     help="Target datetime for time-shifting (default: now).",
 )
 @click.option("--no-time-shift", is_flag=True, help="Load with original timestamps.")
+@click.option(
+    "--reference-timestamp",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Epoch millis the pack was captured at. Overrides the registry and "
+    "index value used as the time-shift anchor.",
+)
 @click.option("--trust-community", is_flag=True, help="Allow loading community packs.")
 @click.option(
     "--trust-custom", is_flag=True, help="Allow loading from unverified URLs."
@@ -176,6 +195,7 @@ def load(
     no_time_shift: bool,
     trust_community: bool,
     trust_custom: bool,
+    reference_timestamp: Optional[int],
 ) -> None:
     """Load a data pack into DataHub."""
     from datahub.cli.datapack.loader import (
@@ -198,6 +218,12 @@ def load(
 
         pack = get_pack(name)
 
+    if reference_timestamp is not None and no_time_shift:
+        click.echo(
+            "Warning: --reference-timestamp has no effect with --no-time-shift.",
+            err=True,
+        )
+
     # Trust check
     check_trust(pack, trust_community=trust_community, trust_custom=trust_custom)
 
@@ -215,6 +241,7 @@ def load(
         dry_run=dry_run,
         no_time_shift=no_time_shift,
         as_of=as_of,
+        reference_timestamp=reference_timestamp,
     )
 
 

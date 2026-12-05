@@ -22,7 +22,7 @@ datahub datapack load my-pack --url https://example.com/data.json --trust-custom
 # Load from a local file
 datahub datapack load my-pack --url file:///path/to/data.json --trust-custom
 
-# Preview without ingesting
+# Validate without writing: record counts, dropped aspects, references, time shift
 datahub datapack load showcase-ecommerce --dry-run
 
 # Remove loaded pack data
@@ -36,7 +36,7 @@ datahub datapack unload showcase-ecommerce
 - **Trust tiers**: `verified` (loads freely), `community` (requires `--trust-community`), `custom` (requires `--trust-custom`).
 - **Schema downshift**: Automatically filters out MCPs with aspects unsupported by the target server (prevents batch poisoning).
 - **Time-shifting**: Rebases timestamps so historical data appears fresh relative to the current time.
-- **Load tracking**: Each load records its `run_id` for clean unload via rollback.
+- **Load tracking**: Each load records its `run_id` and server before ingesting, so a load that fails partway can still be unloaded. Reloading into a server the pack is already recorded for reuses that load's run ID (GMS re-stamps unchanged rows with a new run ID without updating the index rollback reads, so two run IDs could not both be rolled back). A soft unload keeps the run as `soft_unloaded`, so `unload --hard` can follow it; a reload after a soft unload leaves entities soft-deleted unless the pack sets their `status`, so run `unload --hard` before loading again. Unload rolls back every run recorded for the server it is connected to and leaves runs of other servers recorded.
 
 ## Built-in Packs
 
@@ -85,6 +85,7 @@ datahub datapack unload showcase-ecommerce --hard
 - **SHA256 mismatch**: Hard error, cannot override. Re-download with `--no-cache`.
 - **Schema incompatibility**: Handled automatically by downshift filter. Filtered MCPs are logged.
 - **Dangling references**: Warnings are informational. Data loads successfully; some UI links may not resolve.
+- **Load failed partway**: Run `datahub datapack unload NAME` to remove what was written, then load again.
 
 ## Ingestion Source
 

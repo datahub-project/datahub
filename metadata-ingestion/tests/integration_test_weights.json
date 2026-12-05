@@ -22808,10 +22808,6 @@
     "duration": "0.007s"
   },
   {
-    "testId": "tests.unit.cli.datapack.test_loader.TestCertificationAttribution::test_attribute_certifications_rewrites_only_certification_stamps",
-    "duration": "0.008s"
-  },
-  {
     "testId": "tests.unit.cli.datapack.test_loader.TestCertificationAttribution::test_oauth_subject_keeps_characters_gms_allows",
     "duration": "0.007s"
   },
@@ -23118,14 +23114,6 @@
   {
     "testId": "tests.unit.cli.datapack.test_registry.TestListPacks::test_list_packs_returns_bundled_when_offline",
     "duration": "0.008s"
-  },
-  {
-    "testId": "tests.unit.cli.datapack.test_time_shift.TestTimeShiftFile::test_shift_file",
-    "duration": "0.008s"
-  },
-  {
-    "testId": "tests.unit.cli.datapack.test_time_shift.TestTimeShiftFile::test_zero_delta_returns_original",
-    "duration": "0.007s"
   },
   {
     "testId": "tests.unit.cli.datapack.test_time_shift.TestWalkAndShift::test_clamp_to_zero",
