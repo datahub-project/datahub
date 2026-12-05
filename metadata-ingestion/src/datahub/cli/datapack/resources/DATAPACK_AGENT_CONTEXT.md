@@ -78,6 +78,19 @@ datahub datapack unload showcase-ecommerce
 datahub datapack unload showcase-ecommerce --hard
 ```
 
+### Creating a pack from a live instance
+
+```bash
+# Scope by URN regex (namespace pack ids, e.g. "mypack."); --query can miss entities
+datahub datapack publish mypack --urn-pattern 'mypack\.' --include-timeseries --output-dir ./mypack
+# Or list URNs explicitly (also the only way to reach entities hidden from default search)
+datahub datapack publish mypack --urn <urn> --urn-file urns.txt --output-dir ./mypack
+# Verify on an empty instance (the command prints this line with the full path)
+datahub datapack load mypack --url "file://$PWD/mypack/index.json" --trust-custom --no-cache
+```
+
+Writes `index.json`, `01-prerequisites.json` (custom platforms and lifecycle stages, waited), `02-definitions.json` (structured properties and ownership types, waited), `03-data.json`, optional `04-timeseries.json`, and `registry-entry.json`; empty files are left out. The output directory must be empty unless `--force`. Any enumeration or export failure exits non-zero and writes nothing unless `--allow-partial`. Credentials, user settings, role grants and memberships in groups outside the pack are never exported. Secret-bearing and instance-config types (`dataHub*`, `service`, `platformResource`, `role`, `test`, `post`, `query`, ...) are excluded unless named with `--entity-type`. Check the "referenced URNs are not in the export" warnings and add those URNs if the pack must stand alone.
+
 ## Error Handling
 
 - **Version mismatch**: `--force` to override server version checks.
