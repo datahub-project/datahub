@@ -62,6 +62,7 @@ import io.datahubproject.metadata.context.ReadPreference;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -935,6 +936,29 @@ public class AspectsBatchImplTest {
     assertEquals(batch.getRejectedProposals().size(), 1);
     assertSame(batch.getRejectedProposals().get(0).getFirst(), rejected);
     assertTrue(batch.getRejectedProposals().get(0).getSecond() instanceof ValidationException);
+  }
+
+  @Test
+  public void describeRejectedProposalsNamesEveryOneAndBoundsEachReason() {
+    List<Pair<MetadataChangeProposal, Exception>> rejected = new ArrayList<>();
+    for (int i = 0; i < 12; i++) {
+      rejected.add(
+          Pair.of(datasetStatus("rejected" + i), new IllegalArgumentException("bad " + i)));
+    }
+    rejected.add(Pair.of(datasetStatus("long"), new IllegalArgumentException("x".repeat(10_000))));
+
+    String described =
+        AspectsBatchImpl.builder()
+            .retrieverContext(retrieverContext)
+            .rejectedProposals(rejected)
+            .buildWithoutValidation()
+            .describeRejectedProposals();
+
+    for (int i = 0; i < 12; i++) {
+      assertTrue(described.contains("rejected" + i + ",PROD) status: bad " + i));
+    }
+    assertTrue(described.contains("long,PROD) status: x"));
+    assertTrue(described.length() < 2_000);
   }
 
   @Test(expectedExceptions = ValidationException.class)
