@@ -30,7 +30,6 @@ from tests.integration.powerbi.powerbi_mocks import (
 )
 from tests.integration.powerbi.test_workspace_apis_mode import definition_response
 
-pytestmark = pytest.mark.integration_batch_4
 FROZEN_TIME = "2022-02-03 07:00:00"
 
 WORKSPACE_ID = "64ED5CAD-7C10-4684-8180-826122881108"
