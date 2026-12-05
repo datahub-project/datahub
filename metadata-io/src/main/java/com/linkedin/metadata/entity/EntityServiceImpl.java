@@ -1490,10 +1490,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   /**
    * The item post-commit side effects run on. The write is already committed and its MCL produced,
    * so a previous value that fails validation here because a newer version wrote it (an enum symbol
-   * only that version defines, for example) must not report an error for the save: the side effects
-   * run without it, as indexing does.
+   * only that version defines, for example) must not report an error for the save. As indexing
+   * does, the side effects get that value unvalidated, with its references to entity types this
+   * version doesn't know removed, so they still see what the save removed.
    */
-  private static MCLItem sideEffectItem(
+  @VisibleForTesting
+  static MCLItem sideEffectItem(
       @Nonnull OperationContext opContext, @Nonnull final MetadataChangeLog mcl) {
     try {
       return MCLItemImpl.builder().build(mcl, opContext.getAspectRetriever());
@@ -1503,14 +1505,21 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       if (withoutPrevious == null) {
         throw e;
       }
+      // The build above already read these bytes, so they deserialize here too.
+      final RecordTemplate previous =
+          GenericRecordUtils.deserializeAspect(
+              mcl.getPreviousAspectValue().getValue(),
+              mcl.getPreviousAspectValue().getContentType(),
+              withoutPrevious.getAspectSpec());
+      handling().stripUnknownReferences(previous, opContext.getEntityRegistry());
       UNKNOWN_MCL.invalid(
           "previous:" + mcl.getEntityType() + "/" + mcl.getAspectName(),
           mcl.getAspectName()
-              + "'s previous value, from a newer version (running post-commit side effects"
-              + " without it): "
+              + "'s previous value, from a newer version (running post-commit side effects on it"
+              + " unvalidated): "
               + e.getMessage(),
           mcl.getEntityUrn());
-      return withoutPrevious;
+      return withoutPrevious.withPreviousRecordTemplate(previous);
     }
   }
 

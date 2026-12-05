@@ -322,16 +322,16 @@ nothing changes, and no action is needed either way.
 - If the reference is added by a side effect or a write hook, not by a proposal in the group, the
   whole group still goes to the failure topic, as before.
 
-**Saves of an aspect whose stored value holds an enum value only the newer version defines** (with
-`UNKNOWN_DATA_TOLERANCE_ENABLED` or `UNKNOWN_ENUM_TOLERANCE_ENABLED` on).
+**Saves of an aspect whose stored value holds an enum value or union member only the newer version
+defines** (with `UNKNOWN_DATA_TOLERANCE_ENABLED` or `UNKNOWN_ENUM_TOLERANCE_ENABLED` on).
 
 - A request that replaces the whole aspect now returns success. Before, the row was written and its
   change event produced, but Rest.li answered 422 and OpenAPI 400, and post-commit side effects
   didn't run.
-- Post-commit side effects now run without the previous value, so one that compares the new value
-  with the previous one sees only additions. For example, assets added to a data product are
-  synced, but assets removed from it are not. A warning naming the aspect is logged, at most once a
-  minute per entity type and aspect.
+- Post-commit side effects now run, and get the previous value without validating it, so they
+  still see what the save removed: for example, a field removed from a dataset's schema is marked
+  removed.
+  A warning naming the aspect is logged, at most once a minute per entity type and aspect.
 - A patch, or an edit that reads the stored aspect and writes it back with a change, is still
   rejected and the stored value stays. This includes GraphQL edits such as adding an owner.
 

@@ -815,6 +815,21 @@ public class EntityServiceImplTest {
   }
 
   @Test
+  public void testSideEffectsGetThePreviousValueFromANewerVersionSoTheySeeRemovals() {
+    // Side effects diff old against new: without the previous value they would see only
+    // additions. They get it unvalidated, so the owner the save removed is still there.
+    Ownership previous =
+        EntityServiceImpl.sideEffectItem(
+                opContext, ownershipChangeAwayFromNewerOwnerType("postcommit.previous"))
+            .getPreviousAspect(Ownership.class);
+
+    assertNotNull(previous);
+    assertEquals(previous.getOwners().size(), 1);
+    assertEquals(previous.getOwners().get(0).getOwner().toString(), "urn:li:corpuser:alice");
+    assertEquals(previous.getOwners().get(0).data().get("type"), "OWNER_TYPE_FROM_NEWER_BUILD");
+  }
+
+  @Test
   public void testProduceMCLAsyncStrictHandlingFailsWhenThePreviousValueIsFromANewerVersion() {
     UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
     MetadataChangeLog mcl = ownershipChangeAwayFromNewerOwnerType("postcommit.strict");
