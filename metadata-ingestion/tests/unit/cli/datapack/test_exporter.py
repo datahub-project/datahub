@@ -931,8 +931,9 @@ def test_time_shift_paths_go_to_the_index_and_count_for_the_reference() -> None:
     assert "time_shift_paths" not in build_index(result.files, "1", 5)
 
 
-def test_bootstrapped_roles_are_not_missing_but_unknown_roles_are() -> None:
+def test_built_in_roles_are_not_missing_but_unknown_roles_are() -> None:
     admin = "urn:li:dataHubRole:Admin"
+    editor = "urn:li:dataHubRole:Editor"
     unknown = "urn:li:dataHubRole:pk.unknown"
     graph = FakeGraph()
     graph.entities[admin] = [
@@ -942,12 +943,18 @@ def test_bootstrapped_roles_are_not_missing_but_unknown_roles_are() -> None:
             "bootstrap-roles-v1",
         )
     ]
-    graph.raw_extras[DS] = {"datasetProperties": {"exampleRoles": [admin, unknown]}}
+    # Edited on the source after bootstrap: still built in on every server.
+    graph.entities[editor] = [
+        _mcp(editor, DataHubRoleInfoClass(name="Editor", description="edited"))
+    ]
+    graph.raw_extras[DS] = {
+        "datasetProperties": {"exampleRoles": [admin, editor, unknown]}
+    }
 
     result = build_pack(graph, ExportOptions(explicit_urns=[DS, TAG, PROP, USER]))
 
     assert result.missing_refs == {unknown: {DS}}
-    assert not any(r["entityUrn"] == admin for r in _records(result))
+    assert not any(r["entityUrn"] in (admin, editor) for r in _records(result))
 
 
 def _recent_reference_warnings(result: ExportResult) -> List[str]:

@@ -177,6 +177,11 @@ _DERIVED_SCHEMA_FIELD_ASPECTS: FrozenSet[str] = frozenset(
 # Bootstrap MCPs are written with runId "bootstrap-<name>-<version>"
 # (BootstrapMCPStep), so every instance of that version already has them.
 _BOOTSTRAP_RUN_ID_PREFIX = "bootstrap-"
+# Every server bootstraps these roles, so a reference to one is never missing,
+# even when the source edited the role after bootstrap.
+_BUILT_IN_ROLES: FrozenSet[str] = frozenset(
+    f"urn:li:dataHubRole:{name}" for name in ("Admin", "Editor", "Reader")
+)
 
 # Ingestion bookkeeping, not catalog metadata.
 _SKIPPED_TIMESERIES_ASPECTS: FrozenSet[str] = frozenset(
@@ -885,8 +890,8 @@ def _warn_if_recent_reference(
     aspect_paths: AspectPaths,
     report: ExportReport,
 ) -> None:
-    # A reference in the future is worse than a recent one: the load's delta
-    # goes negative and moves the whole pack into the past.
+    # A reference in the future is worse than a recent one: a load before that
+    # time gets a negative delta and moves the whole pack into the past.
     if (
         reference_timestamp is None
         or reference_timestamp < export_started_ms - _RECENT_REFERENCE_WINDOW_MS
@@ -922,16 +927,17 @@ def _warn_if_recent_reference(
     if reference_timestamp > export_started_ms + _RECENT_REFERENCE_WINDOW_MS:
         report.warnings.append(
             f"The newest timestamp in the data ({where}) is more than 24 hours "
-            "after the export, so a time-shifted load will move the pack into the "
-            "past. Check the source's clock or that field, or load with "
-            "--reference-timestamp."
+            "after the export, so a time-shifted load before that time will move "
+            "the pack into the past. Check the source's clock or that field, or "
+            "load with --reference-timestamp."
         )
         return
     report.warnings.append(
         f"The newest timestamp in the data ({where}) is within 24 hours of the "
-        "export, so a time-shifted load will barely move anything. If the server "
-        "stamped it at write time, load with --reference-timestamp or re-export "
-        "with --exclude-aspect for that aspect."
+        "export, so a time-shifted load soon after the export moves timestamps "
+        "by less than a day (into the past if that timestamp is still ahead). "
+        "If the server stamped it at write time, load with --reference-timestamp "
+        "or re-export with --exclude-aspect for that aspect."
     )
 
 
@@ -1022,6 +1028,9 @@ def _resolve_referenced(
     added: List[JsonDict] = []
     present: Set[str] = set()
     for urn in candidates:
+        if urn in _BUILT_IN_ROLES:
+            present.add(urn)
+            continue
         entity_type = guess_entity_type(urn)
         try:
             aspects = read_raw_aspects(graph, urn)
