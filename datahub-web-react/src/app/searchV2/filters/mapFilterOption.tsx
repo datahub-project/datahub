@@ -1,6 +1,7 @@
 import React from 'react';
 
 import FilterOption from '@app/searchV2/filters/FilterOption';
+import { DisambiguatingParent } from '@app/searchV2/filters/containerDisambiguation';
 import { FilterOptionType } from '@app/searchV2/filters/types';
 import { getFilterIconAndLabel } from '@app/searchV2/filters/utils';
 import { EntityRegistry } from '@src/entityRegistryContext';
@@ -22,6 +23,7 @@ interface CreateFilterOptionProps {
     setSelectedFilterOptions: (values: FilterOptionType[]) => void;
     nestedOptions?: FilterOptionType[];
     includeCount?: boolean;
+    containerParents?: DisambiguatingParent[];
 }
 
 export function mapFilterOption({
@@ -31,6 +33,7 @@ export function mapFilterOption({
     setSelectedFilterOptions,
     nestedOptions,
     includeCount = true,
+    containerParents,
 }: CreateFilterOptionProps): DisplayedFilterOption {
     const { label: displayName } = getFilterIconAndLabel(
         filterOption.field,
@@ -50,6 +53,7 @@ export function mapFilterOption({
                 setSelectedFilterOptions={setSelectedFilterOptions}
                 nestedOptions={nestedOptions}
                 includeCount={includeCount}
+                containerParents={containerParents}
             />
         ),
         entity: filterOption.entity,
