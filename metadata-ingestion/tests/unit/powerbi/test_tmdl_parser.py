@@ -547,6 +547,7 @@ def test_parse_refresh_policy_and_partition_count() -> None:
     assert table.partition_count == 2
     assert table.partition is not None
     assert table.partition.mode == "directQuery"
+    assert table.partition_modes == ["directQuery"]
     assert table.refresh_policy == RefreshPolicy(
         rolling_window_granularity="year",
         rolling_window_periods="3",
