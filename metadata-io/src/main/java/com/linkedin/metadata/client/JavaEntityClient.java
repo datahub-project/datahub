@@ -24,7 +24,6 @@ import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
 import com.linkedin.metadata.aspect.EnvelopedAspectArray;
 import com.linkedin.metadata.aspect.VersionedAspect;
-import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.browse.BrowseResult;
 import com.linkedin.metadata.browse.BrowseResultV2;
 import com.linkedin.metadata.entity.DeleteEntityService;
@@ -32,6 +31,7 @@ import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.validation.ValidationUtils;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.LineageDirection;
@@ -50,6 +50,7 @@ import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchService;
 import com.linkedin.metadata.search.client.CachingEntitySearchService;
 import com.linkedin.metadata.service.RollbackService;
+import com.linkedin.metadata.service.async.delete.PartialHardDeleteException;
 import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
@@ -88,8 +89,13 @@ public class JavaEntityClient implements EntityClient {
   private static final int DEFAULT_RETRY_INTERVAL = 2;
   private static final int DEFAULT_RETRY_COUNT = 3;
 
+  // Failures that repeat on every attempt. A partial hard delete would delete against the same
+  // captured versions, and a validator refusal inside the delete stays refused.
   private static final Set<String> NON_RETRYABLE =
-      Set.of("com.linkedin.data.template.RequiredFieldNotPresentException");
+      Set.of(
+          "com.linkedin.data.template.RequiredFieldNotPresentException",
+          PartialHardDeleteException.class.getCanonicalName(),
+          ValidationException.class.getCanonicalName());
 
   private final Clock _clock = Clock.systemUTC();
   private final EntityService<?> entityService;
@@ -689,15 +695,34 @@ public class JavaEntityClient implements EntityClient {
 
   @Override
   @Nonnull
-  public ReferencesCleanup deleteEntityThenReferences(
+  public ReferencesCleanup deleteReferencesThenEntity(
       @Nonnull OperationContext opContext, @Nonnull Urn urn) throws RemoteInvocationException {
     if (hardDeleteService == null) {
-      return EntityClient.super.deleteEntityThenReferences(opContext, urn);
+      return EntityClient.super.deleteReferencesThenEntity(opContext, urn);
     }
-    final Runnable references =
-        hardDeleteService.deleteEntityThenReferences(
+    final HardDeleteService.ReferenceCleanup references =
+        hardDeleteService.deleteReferencesThenEntity(
             opContext, urn, this::referencesCleanupAsToday);
-    return references::run;
+    if (references == HardDeleteService.HANDED_OFF) {
+      return ReferencesCleanup.HANDED_OFF;
+    }
+    return new ReferencesCleanup() {
+      @Override
+      public void run() {
+        references.run();
+      }
+
+      @Override
+      @Nonnull
+      public Choice choice() {
+        return switch (references.choice()) {
+          case PENDING -> Choice.PENDING;
+          case REFERENCES_THEN_ENTITY -> Choice.REFERENCES_THEN_ENTITY;
+          case ENTITY_ONLY -> Choice.ENTITY_ONLY;
+          case HANDED_OFF -> Choice.HANDED_OFF;
+        };
+      }
+    };
   }
 
   /** The reference cleanup run as {@link #deleteEntityReferences} runs it without the service. */
@@ -860,12 +885,13 @@ public class JavaEntityClient implements EntityClient {
     final AuditStamp auditStamp = sessionAuditStamp(opContext);
 
     List<String> updatedUrns = new ArrayList<>();
+    List<AspectsBatchImpl> rejectedOnly = new ArrayList<>();
     Iterators.partition(
             metadataChangeProposals.iterator(),
             Math.max(1, entityClientConfig.getBatchIngestSize()))
         .forEachRemaining(
             batch -> {
-              AspectsBatch aspectsBatch =
+              AspectsBatchImpl aspectsBatch =
                   AspectsBatchImpl.builder()
                       .mcps(
                           batch,
@@ -874,6 +900,10 @@ public class JavaEntityClient implements EntityClient {
                           opContext.getValidationContext().isAlternateValidation(),
                           opContext.isSystemAuth())
                       .build(opContext);
+              if (aspectsBatch.getItems().isEmpty()) {
+                rejectedOnly.add(aspectsBatch);
+                return;
+              }
 
               List<IngestResult> results =
                   entityService.ingestProposal(opContext, aspectsBatch, async);
@@ -910,6 +940,14 @@ public class JavaEntityClient implements EntityClient {
                           })
                       .collect(Collectors.toList()));
             });
+    // Callers (GraphQL mutations, the MCE consumer) would otherwise report a write that did not
+    // happen. When only some proposals are rejected, the others are kept, as each rejection is
+    // logged by the batch builder.
+    if (updatedUrns.isEmpty()) {
+      for (AspectsBatchImpl rejected : rejectedOnly) {
+        rejected.throwIfAllRejected();
+      }
+    }
     return updatedUrns;
   }
 
