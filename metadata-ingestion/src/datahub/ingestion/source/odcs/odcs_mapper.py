@@ -7,6 +7,7 @@ from typing import (
     FrozenSet,
     Iterable,
     List,
+    Mapping,
     Optional,
     Set,
     Tuple,
@@ -757,16 +758,38 @@ def unmapped_owner_roles(contract: ODCSContract) -> List[str]:
 
 
 def _walk_properties(
-    properties: Optional[List[ODCSProperty]], parent_path: str = ""
+    properties: Optional[List[ODCSProperty]],
+    parent_path: str = "",
+    physical: bool = False,
 ) -> Iterable[Tuple[str, ODCSProperty]]:
-    """Yield (field_path, property) pairs, recursing into nested properties."""
+    """Yield (field_path, property) pairs, recursing into nested properties.
+    With `physical`, each path segment is the column's physical name."""
     if not properties:
         return
     for prop in properties:
-        path = f"{parent_path}.{prop.name}" if parent_path else prop.name
+        name = (prop.physicalName or prop.name) if physical else prop.name
+        path = f"{parent_path}.{name}" if parent_path else name
         yield path, prop
         if prop.properties:
-            yield from _walk_properties(prop.properties, path)
+            yield from _walk_properties(prop.properties, path, physical)
+
+
+def physical_column_paths(
+    schema_entry: ODCSSchemaObject, lowercase: bool
+) -> Dict[str, str]:
+    """Logical field path -> the column path on the physical table: physical
+    names, lowercased for platforms whose connectors lowercase them. Measures
+    are aggregates, not columns, so neither they nor anything nested under them
+    has a physical path."""
+    columns = _without_measures(schema_entry).properties
+    return {
+        logical_path: physical_path.lower() if lowercase else physical_path
+        for (logical_path, _), (physical_path, _) in zip(
+            _walk_properties(columns),
+            _walk_properties(columns, physical=True),
+            strict=True,
+        )
+    }
 
 
 def _map_field_type(prop: ODCSProperty) -> Tuple[SchemaFieldDataTypeClass, bool]:
@@ -1465,13 +1488,9 @@ def odcs_to_logical_parent_mcp(
     )
 
 
-# Assertions are emitted against the LOGICAL dataset: ODCS quality rules are the
-# producer's published expectations for the dataset the contract describes, so
-# the Assertion entities target the logical `odcs` dataset (the assertion's
-# `entity` is the logical URN). Propagation of those expectations onto bound
-# physical datasets is handled by a separate DataHub mechanism via the
-# PhysicalInstanceOf relationship — this source never writes assertions against
-# physical URNs.
+# Assertions target the logical `odcs` dataset by default; propagation onto
+# bound physical datasets is left to DataHub's PhysicalInstanceOf relationship.
+# With `bind_to_physical_dataset` they target the bound physical table instead.
 
 
 @dataclass
@@ -1481,9 +1500,12 @@ class _RuleContext:
     rule: ODCSQualityRule
     column: Optional[str]
     scope: str
-    entity_urn: str  # the logical `odcs` dataset URN
+    entity_urn: str
     contract_id: str
     index: int
+    # The contract's own column path. Rules without an id are keyed on it, so
+    # the urn doesn't move when the table's column casing is read or not.
+    logical_column: Optional[str] = None
 
     @property
     def label(self) -> str:
@@ -1629,7 +1651,7 @@ def _stable_assertion_urn(ctx: _RuleContext, rule_kind: str) -> str:
             "dataset": ctx.entity_urn,
             "rule_name": ctx.rule.name or f"{rule_kind}_{ctx.index}",
             "rule_kind": rule_kind,
-            "field": ctx.column or "",
+            "field": ctx.logical_column or ctx.column or "",
         }
     return make_assertion_urn(datahub_guid(guid_dict))
 
@@ -1938,6 +1960,7 @@ class AssertionRoutingTrace:
     """Per-rule routing decisions for SourceReport telemetry."""
 
     skipped_no_body: List[str] = field(default_factory=list)
+    skipped_no_column: List[str] = field(default_factory=list)
     routed_to_custom: List[str] = field(default_factory=list)
     deprecated_rule_key: List[str] = field(default_factory=list)
 
@@ -2124,14 +2147,15 @@ def substitute_object_placeholder(query: str, table: str) -> str:
 def odcs_to_assertion_mcps(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
-    logical_urn: str,
+    entity_urn: str,
     bound_table: Optional[str] = None,
+    column_paths: Optional[Mapping[str, str]] = None,
 ) -> Tuple[List[str], List[MetadataChangeProposalWrapper], AssertionRoutingTrace]:
     """Emit Assertion entities for every rule on one schema entry.
 
-    Assertions target the logical dataset and are emitted whether or not a
-    physical binding resolved. Each assertion also gets a dataPlatformInstance
-    aspect attributing it to the `odcs` platform. Returns the assertion URNs,
+    Assertions target `entity_urn`: the logical dataset, or the bound physical
+    table under `bind_to_physical_dataset`. Each assertion also gets a
+    dataPlatformInstance aspect attributing it to the `odcs` platform. Returns the assertion URNs,
     the MCPs, and a routing trace.
     """
     assertion_urns: List[str] = []
@@ -2146,13 +2170,18 @@ def odcs_to_assertion_mcps(
             rule = rule.model_copy(
                 update={"query": substitute_object_placeholder(rule.query, bound_table)}
             )
+        if column and column_paths is not None and column not in column_paths:
+            # A measure has no column on the physical table to check.
+            trace.skipped_no_column.append(rule.name or rule.id or column)
+            continue
         ctx = _RuleContext(
             rule=rule,
-            column=column,
+            column=(column_paths or {}).get(column, column) if column else column,
             scope=scope,
-            entity_urn=logical_urn,
+            entity_urn=entity_urn,
             contract_id=contract.id,
             index=index,
+            logical_column=column,
         )
         built = _route_and_build(ctx, trace, api_version)
         if built is None:
@@ -2187,25 +2216,30 @@ def _without_measures(schema_entry: ODCSSchemaObject) -> ODCSSchemaObject:
 def odcs_to_schema_assertion_mcps(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
-    logical_urn: str,
+    entity_urn: str,
     compatibility: SchemaAssertionCompatibility,
+    column_paths: Optional[Mapping[str, str]] = None,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit one DATA_SCHEMA assertion pinning the contract's schema.
 
-    The assertion carries the ODCS-derived SchemaMetadata and targets the
-    logical dataset: "an instance of this model must present (at least) this
-    schema". This is what makes schema drift an evaluable contract violation
-    rather than an implied one. Returns (None, []) when the entry declares no
+    The assertion carries the ODCS-derived SchemaMetadata and targets
+    `entity_urn`: "this dataset must present (at least) this schema". This is
+    what makes schema drift an evaluable contract violation rather than an
+    implied one. Returns (None, []) when the entry declares no
     properties — there is no schema to assert.
     """
     schema_result = build_schema_metadata(_without_measures(schema_entry))
     if schema_result.schema_metadata is None:
         return None, []
+    for schema_field in schema_result.schema_metadata.fields:
+        schema_field.fieldPath = (column_paths or {}).get(
+            schema_field.fieldPath, schema_field.fieldPath
+        )
     assertion_urn = make_assertion_urn(
         datahub_guid(
             {
                 "contract": contract.id,
-                "dataset": logical_urn,
+                "dataset": entity_urn,
                 "kind": "schema_compliance",
                 "schema": schema_entry.name,
             }
@@ -2224,7 +2258,7 @@ def odcs_to_schema_assertion_mcps(
             PROP_ASSERTION: ASSERTION_SCHEMA_COMPLIANCE,
         },
         schemaAssertion=SchemaAssertionInfoClass(
-            entity=logical_urn,
+            entity=entity_urn,
             schema=schema_result.schema_metadata,
             compatibility=compatibility.value,
         ),
@@ -2288,12 +2322,12 @@ def _sla_assertion_urn(
 def odcs_to_sla_freshness_assertion_mcps(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
-    logical_urn: str,
+    entity_urn: str,
 ) -> SlaFreshnessResult:
     """One FRESHNESS assertion per `latency` SLA that applies to the entry.
 
-    Like the quality-rule assertions, it records the contract's promise on the
-    logical dataset. A latency without a whole positive value and an
+    Like the quality-rule assertions, it records the contract's promise on
+    `entity_urn`. A latency without a whole positive value and an
     unambiguous unit, or one repeating an earlier entry, produces none; see
     `unconvertible_latency_slas` and `duplicate_latency_slas`.
     """
@@ -2305,7 +2339,7 @@ def odcs_to_sla_freshness_assertion_mcps(
         interval = _sla_interval(sla)
         if interval is None:
             continue
-        urn = _sla_assertion_urn(contract, sla, element, logical_urn)
+        urn = _sla_assertion_urn(contract, sla, element, entity_urn)
         if urn in result.assertion_urns:
             continue
         props = {
@@ -2327,7 +2361,7 @@ def odcs_to_sla_freshness_assertion_mcps(
             customProperties=props,
             freshnessAssertion=FreshnessAssertionInfoClass(
                 type=FreshnessAssertionTypeClass.DATASET_CHANGE,
-                entity=logical_urn,
+                entity=entity_urn,
                 schedule=FreshnessAssertionScheduleClass(
                     type=FreshnessAssertionScheduleTypeClass.FIXED_INTERVAL,
                     fixedInterval=interval,

@@ -164,7 +164,7 @@ class ODCSSourceConfig(
         description="Optional per-server overrides for physical binding. The physical platform "
         "is derived from the contract's spec-required `servers[].type`; an override refines "
         "env / platform_instance / platform for a named `servers[].server` value. Binding only "
-        "affects the `logicalParent` link — assertions always attach to the logical dataset.",
+        "affects the `logicalParent` link, and which table `bind_to_physical_dataset` targets.",
     )
     # Deliberately NOT named `convert_urns_to_lowercase`: the pipeline-level
     # AutoLowercaseUrnsProcessor duck-types on that attribute name and would
@@ -233,7 +233,8 @@ class ODCSSourceConfig(
         default=True,
         description="Whether to emit Assertion entities derived from the ODCS `quality[]` rules "
         "and from `latency` SLAs (`slaProperties[]`, as freshness assertions). Assertions "
-        "target the logical `odcs` dataset and are emitted whether or not a physical binding "
+        "target the logical `odcs` dataset (or the physical table with "
+        "`bind_to_physical_dataset`) and are emitted whether or not a physical binding "
         "resolves.",
     )
     emit_schema_assertion: bool = Field(
@@ -306,6 +307,21 @@ class ODCSSourceConfig(
             )
         return self
 
+    @model_validator(mode="after")
+    def physical_binding_needs_id_keyed_contract(self) -> "ODCSSourceConfig":
+        # An entity-keyed contract on a physical table shares its urn with a
+        # hand-written one, and its term attribution with any other contract
+        # bound to that table.
+        if self.bind_to_physical_dataset and (
+            self.data_contract_urn is not DataContractUrnMode.ID
+            or not self.emit_logical_parent
+        ):
+            raise ValueError(
+                "bind_to_physical_dataset needs data_contract_urn set to ID and "
+                "emit_logical_parent, the switch for writing onto physical datasets."
+            )
+        return self
+
     @field_validator("data_contract_urn_prefix")
     @classmethod
     def data_contract_urn_prefix_without_slashes(
@@ -327,9 +343,9 @@ class ODCSSourceConfig(
     emit_data_contract: bool = Field(
         default=True,
         description="Whether to emit a native DataHub `dataContract` entity for each schema entry, "
-        "on the logical `odcs` dataset. This is the self-consistent home: the assertions target "
-        "the logical dataset, so `contract.entity == assertion.entity` and results resolve "
-        "directly; it renders under the LOGICAL_MODELS_ENABLED flag. The contract references the "
+        "on the dataset its assertions target: the logical `odcs` dataset (rendered under the "
+        "LOGICAL_MODELS_ENABLED flag), or the physical table with `bind_to_physical_dataset`. "
+        "The contract references the "
         "schema and data-quality Assertion URNs (no assertions are duplicated). State mirrors the "
         "ODCS `status` (`active` -> ACTIVE, otherwise PENDING). Requires at least one of "
         "`emit_assertions` / `emit_schema_assertion` to have produced an assertion for the entry.",
@@ -347,6 +363,12 @@ class ODCSSourceConfig(
         "with limited detail on the physical table until assertions can target it directly. "
         "With `data_contract_urn: ID`, the one contract per bound schema entry goes on the "
         "physical table instead of the logical one.",
+    )
+    bind_to_physical_dataset: bool = Field(
+        default=False,
+        description="Put each bound schema entry's assertions and data contract on its "
+        "physical table instead of the logical `odcs` dataset; a one-server contract then "
+        "gets no logical dataset. Requires `data_contract_urn: ID` and `emit_logical_parent`.",
     )
     data_contract_urn: DataContractUrnMode = Field(
         default=DataContractUrnMode.ENTITY,
