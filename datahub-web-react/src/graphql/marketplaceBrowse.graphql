@@ -20,7 +20,7 @@ query getRootDataProductsBrowse($input: GetRootEntitiesInput!) {
             applications {
                 ...entityApplication
             }
-            childDataProducts(input: { count: 0, query: "*" }) {
+            childDataProducts(input: { count: 0, query: "*", searchFlags: { skipCache: true } }) {
                 total
             }
             ownership {
@@ -65,7 +65,7 @@ fragment dataProductBrowseFields on DataProduct {
     applications {
         ...entityApplication
     }
-    childDataProducts(input: { count: 0, query: "*" }) {
+    childDataProducts(input: { count: 0, query: "*", searchFlags: { skipCache: true } }) {
         total
     }
     ownership {
