@@ -582,7 +582,7 @@ def parse_roles(text: str, malformed: Optional[List[str]] = None) -> List[Parsed
     its per-table DAX filters. ``member`` children are identities and are
     never read. A ``tablePermission`` without a table name is appended to
     ``malformed`` (as its role name) so the caller can report it; one
-    without a filter only carries object-level security and is skipped."""
+    without a filter only carries column-level security and is skipped."""
     roles: List[ParsedRole] = []
     for node in parse_tmdl(text):
         if node.keyword != KEYWORD_ROLE or node.name is None:
