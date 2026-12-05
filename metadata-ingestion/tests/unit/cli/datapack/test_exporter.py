@@ -2,6 +2,7 @@ import json
 import pathlib
 import random
 import re
+import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple, Type, TypeVar
 from unittest.mock import patch
@@ -471,6 +472,25 @@ def test_reference_timestamp_uses_the_loaders_shift_rules() -> None:
         "aspect": {"json": {"lastPassedAtMillis": 11}},
     }
     assert derive_reference_timestamp([*records, summary]) == 11
+
+
+def test_future_decommission_time_does_not_drive_the_reference() -> None:
+    now = int(time.time() * 1000)
+    year_ahead = now + 365 * 24 * 60 * 60 * 1000
+    deprecation: Dict[str, object] = {
+        "aspectName": "deprecation",
+        "aspect": {
+            "json": {
+                "deprecated": True,
+                "note": "",
+                "actor": "urn:li:corpuser:a",
+                "decommissionTime": year_ahead,
+            }
+        },
+        "systemMetadata": {"lastObserved": now},
+    }
+
+    assert derive_reference_timestamp([deprecation]) == now
 
 
 def _write(

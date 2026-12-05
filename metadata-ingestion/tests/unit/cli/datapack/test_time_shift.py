@@ -189,9 +189,21 @@ class TestAspectTimestampPaths:
         self,
     ) -> None:
         partition: Dict[str, object] = {
-            "partitionSpec": {"timePartition": {"startTimeMillis": 1000}}
+            "partitionSpec": {
+                "timePartition": {
+                    "startTimeMillis": 1000,
+                    "length": {"multiple": 1, "unit": "DAY"},
+                }
+            }
         }
         profile = _mcp("datasetProfile", partition)
+        serialized_profile = {
+            "aspectName": "datasetProfile",
+            "aspect": {
+                "contentType": "application/json",
+                "value": json.dumps(partition),
+            },
+        }
         unknown = _mcp("someCloudOnlyRunEvent", partition)
         properties = _mcp("datasetProperties", partition)
         mce_profile = {
@@ -206,13 +218,18 @@ class TestAspectTimestampPaths:
         }
 
         shifted = _walk_and_shift(
-            [profile, unknown, properties, mce_profile], delta_ms=500
+            [profile, unknown, properties, mce_profile, serialized_profile],
+            delta_ms=500,
         )
 
         def start(body: Dict) -> int:
             return body["partitionSpec"]["timePartition"]["startTimeMillis"]
 
         assert start(shifted[0]["aspect"]["json"]) == 1500
+        assert shifted[0]["aspect"]["json"]["partitionSpec"]["timePartition"][
+            "length"
+        ] == {"multiple": 1, "unit": "DAY"}
+        assert start(json.loads(shifted[4]["aspect"]["value"])) == 1500
         assert start(shifted[1]["aspect"]["json"]) == 1500
         assert start(shifted[2]["aspect"]["json"]) == 1000
         snapshot = shifted[3]["proposedSnapshot"][
@@ -273,4 +290,5 @@ class TestAspectTimestampPaths:
         assert properties["created"] == {"time": 1500}
         assert properties["customProperties"] == {"created": "1000"}
         assert deprecation["decommissionTime"] == 1500
-        assert list(iter_shifted_timestamps([serialized, mce])) == [1000, 1000, 1000]
+        # The planned decommission time moves but is not a reference candidate.
+        assert list(iter_shifted_timestamps([serialized, mce])) == [1000, 1000]

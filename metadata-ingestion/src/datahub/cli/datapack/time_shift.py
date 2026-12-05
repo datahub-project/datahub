@@ -60,6 +60,7 @@ ASPECT_TIMESTAMP_PATHS: Dict[str, FrozenSet[str]] = {
         }
     ),
     "incidentExternalLinks": frozenset({"links.lastSyncTimeMillis"}),
+    # Forward-looking: see _FORWARD_LOOKING_PATHS.
     "deprecation": frozenset({"decommissionTime"}),
     "datasetDeprecation": frozenset({"decommissionTime"}),
     "chartInfo": frozenset({"lastRefreshed"}),
@@ -99,6 +100,14 @@ ASPECT_TIMESTAMP_PATHS: Dict[str, FrozenSet[str]] = {
     ),
 }
 
+# Planned dates, usually in the future. They move with the pack so they keep
+# their offset from the other timestamps, but they do not count toward the
+# reference timestamp: a future one would move every load into the past.
+_FORWARD_LOOKING_PATHS: Dict[str, FrozenSet[str]] = {
+    "deprecation": frozenset({"decommissionTime"}),
+    "datasetDeprecation": frozenset({"decommissionTime"}),
+}
+
 # MCP records name their aspect; MCE snapshots key each aspect by its record
 # class (com.linkedin.pegasus2avro.<namespace>.<Name>), so map the class name.
 _MCP_ASPECT_NAME_FIELD = "aspectName"
@@ -128,9 +137,14 @@ class _AspectScope:
 
     paths: FrozenSet[str]
     path: str = ""
+    forward_looking: FrozenSet[str] = frozenset()
 
     def child(self, key: str) -> "_AspectScope":
-        return _AspectScope(self.paths, f"{self.path}.{key}" if self.path else key)
+        return _AspectScope(
+            self.paths,
+            f"{self.path}.{key}" if self.path else key,
+            self.forward_looking,
+        )
 
 
 def _scope_for(aspect_name: str) -> _AspectScope:
@@ -139,10 +153,13 @@ def _scope_for(aspect_name: str) -> _AspectScope:
     # aspect, cannot be ruled out, so its partition start moves too.
     if aspect_name in _TIMESERIES_ASPECTS or aspect_name not in ASPECT_NAME_MAP:
         paths = paths | {_TIMESERIES_PARTITION_START}
-    return _AspectScope(paths)
+    return _AspectScope(
+        paths, forward_looking=_FORWARD_LOOKING_PATHS.get(aspect_name, frozenset())
+    )
 
 
-_Visit = Callable[[int], int]
+# Called with each timestamp and whether it is forward-looking.
+_Visit = Callable[[int, bool], int]
 
 
 def _shift_value(value: int, delta_ms: int) -> int:
@@ -255,7 +272,10 @@ def _walk(
     for key, value in obj.items():
         if _is_shifted_field(key, value, shift_fields, is_audit_stamp, scope):
             assert isinstance(value, (int, float))
-            result[key] = visit(int(value))
+            forward_looking = (
+                scope is not None and scope.child(key).path in scope.forward_looking
+            )
+            result[key] = visit(int(value), forward_looking)
         elif _is_serialized_value(obj, key, value):
             assert isinstance(value, str)
             result[key] = _walk_serialized_json(value, visit, shift_fields, scope)
@@ -276,11 +296,16 @@ def _walk(
 def iter_shifted_timestamps(
     obj: object, extra_fields: Optional[Set[str]] = None
 ) -> Iterator[int]:
-    """Every value shift_timestamps would move, before shifting."""
+    """Every value shift_timestamps would move, before shifting.
+
+    Forward-looking values, such as a planned decommission time, are moved but
+    not listed, so they cannot become the reference timestamp.
+    """
     found: List[int] = []
 
-    def collect(value: int) -> int:
-        found.append(value)
+    def collect(value: int, forward_looking: bool) -> int:
+        if not forward_looking:
+            found.append(value)
         return value
 
     _walk(obj, collect, TIMESTAMP_FIELDS | (extra_fields or set()), None)
@@ -301,7 +326,7 @@ def _walk_and_shift(
     """
     return _walk(
         obj,
-        lambda value: _shift_value(value, delta_ms),
+        lambda value, _forward_looking: _shift_value(value, delta_ms),
         TIMESTAMP_FIELDS | (extra_fields or set()),
         None,
     )
