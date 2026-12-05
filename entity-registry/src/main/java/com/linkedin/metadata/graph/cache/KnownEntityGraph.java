@@ -17,7 +17,8 @@ public enum KnownEntityGraph {
   DOMAIN("domain", GraphSnapshotSource.SEARCH, ScopeRequirement.FULL),
   GLOSSARY("glossary", GraphSnapshotSource.GRAPH, ScopeRequirement.PARTIAL),
   CONTAINER("container", GraphSnapshotSource.GRAPH, ScopeRequirement.PARTIAL),
-  MEMBERSHIP("membership", GraphSnapshotSource.GRAPH, ScopeRequirement.FULL);
+  MEMBERSHIP("membership", GraphSnapshotSource.GRAPH, ScopeRequirement.FULL),
+  DOMAIN_DATA_PRODUCT("domainDataProduct", GraphSnapshotSource.SEARCH, ScopeRequirement.FULL);
 
   @Nonnull private final String configKey;
   @Nonnull private final GraphSnapshotSource expectedBuildSource;

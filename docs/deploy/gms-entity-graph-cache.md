@@ -186,6 +186,22 @@ Membership call sites use [`BoundMembershipAccess`](../../metadata-io/src/main/j
 
 Sync invalidation maps `groupMembership`, `nativeGroupMembership`, and `roleMembership` aspect changes on `corpuser` / `corpGroup` to the membership graph (see bundled `entity-graph-cache.yaml` edges).
 
+### Bundled domain data product graph (`domainDataProduct@search`)
+
+A **FULL** graph of `dataProduct → domain` `AssociatedWith` edges. It serves only domain Within filters with `SEARCH_SERVICE_FILTER_DOMAIN_EXPANSION_INCLUDE_DATA_PRODUCTS` on: after the domain walk, `DomainExpansionRewriter` reads the data products of the expanded domains with a `REVERSE` expand on this graph and also matches their assets on `dataProduct`.
+
+| Property     | Value                                                                                                                |
+| ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| Graph id     | `domainDataProduct`                                                                                                  |
+| Build source | `search` (the `domains` field of data products)                                                                      |
+| Scope        | `FULL`                                                                                                               |
+| Population   | `LAZY`, `rebuildExecution: BACKGROUND`, `intervalSeconds: 600`                                                       |
+| Bounds       | `maxVertices: 5000`, `maxEdges: 7500` (data products plus their domains; raise via `ENTITY_GRAPH_CACHE_CONFIG_JSON`) |
+
+Nothing is built until the option is used. Until the background build finishes, and on any other `Miss` (including `TRUNCATED` and `OVER_LIMIT`), the rewriter falls back to a `GraphRetriever` scroll reported in the `datahub.filter_rewrite` metrics. It also falls back when the graph returns more data products than the expansion limit leaves, so the scroll decides what to keep and logs the truncation.
+
+The graph holds only domains that have data products, and an expand reports `ABSENT` when any root is missing from it. The rewriter therefore expands each domain on its own and treats an `ABSENT` domain as having no data products, as long as at least one other domain of the filter was found in the graph. When none was found, `ABSENT` can also mean that no snapshot is loaded, so the rewriter falls back to the scroll.
+
 ## Enabling
 
 **Default:** on (`ENTITY_GRAPH_CACHE_ENABLED=true`) with bundled classpath `entity-graph-cache.yaml`.

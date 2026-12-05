@@ -118,7 +118,7 @@ public class HierarchyReadSpecs {
       case DOMAIN -> Optional.of(domain(binding));
       case GLOSSARY -> Optional.of(glossary(binding));
       case CONTAINER -> Optional.of(container(binding));
-      case MEMBERSHIP -> Optional.empty();
+      case MEMBERSHIP, DOMAIN_DATA_PRODUCT -> Optional.empty();
     };
   }
 

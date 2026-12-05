@@ -247,6 +247,16 @@ public class EntityGraphCacheConfigLoaderTest {
         Integer.valueOf(21000));
     assertEquals(
         effective.getGraphs().get("membership").getBounds().getMaxEdges(), Integer.valueOf(60000));
+
+    assertEquals(effective.getGraphs().get("domainDataProduct").getBuildSource(), "search");
+    assertEquals(
+        effective.getGraphs().get("domainDataProduct").getScope().getMode(), ScopeMode.FULL);
+    assertEquals(
+        effective.getGraphs().get("domainDataProduct").getPopulation().getStrategy(),
+        PopulationStrategy.LAZY);
+    assertEquals(
+        effective.getGraphs().get("domainDataProduct").getPopulation().getRebuildExecution(),
+        RebuildExecution.BACKGROUND);
   }
 
   @Test

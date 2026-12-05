@@ -4,6 +4,7 @@ import static com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilte
 import static com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriterSearchType.FULLTEXT_SEARCH;
 import static com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriterSearchType.STRUCTURED_SEARCH;
 
+import com.linkedin.metadata.config.resolver.ConfigKeyConstants;
 import com.linkedin.metadata.config.search.QueryFilterRewriterConfiguration;
 import com.linkedin.metadata.graph.cache.EntityGraphBinding;
 import com.linkedin.metadata.graph.cache.KnownEntityGraph;
@@ -32,6 +33,12 @@ public class DomainExpansionRewriter extends BaseQueryFilterRewriter {
 
   @Builder.Default private Condition defaultCondition = Condition.DESCENDANTS_INCL;
 
+  /**
+   * Startup value of {@code searchService.queryFilterRewriter.domainExpansion.includeDataProducts};
+   * a per-operation override takes precedence.
+   */
+  @Builder.Default private boolean includeDataProducts = false;
+
   @Nonnull private final QueryFilterRewriterConfiguration.ExpansionRewriterConfiguration config;
 
   @Nonnull
@@ -56,6 +63,12 @@ public class DomainExpansionRewriter extends BaseQueryFilterRewriter {
     return spec.map(HierarchyReadSpec::getBinding);
   }
 
+  private boolean isIncludeDataProductsEnabled(OperationContext opContext) {
+    return opContext.getConfig(
+        ConfigKeyConstants.SearchService.QueryFilterRewriter.DomainExpansion.INCLUDE_DATA_PRODUCTS,
+        includeDataProducts);
+  }
+
   @Override
   public <T extends QueryBuilder> T rewrite(
       @Nonnull OperationContext opContext,
@@ -67,13 +80,28 @@ public class DomainExpansionRewriter extends BaseQueryFilterRewriter {
           ? defaultCondition
           : rewriterContext.getCondition()) {
         case DESCENDANTS_INCL:
-          return expandUrnsByGraph(
-              opContext,
-              filterQuery,
-              Set.of("IsPartOf"),
-              RelationshipDirection.INCOMING,
-              config.getPageSize(),
-              config.getLimit());
+          T expanded =
+              expandUrnsByGraph(
+                  opContext,
+                  filterQuery,
+                  Set.of("IsPartOf"),
+                  RelationshipDirection.INCOMING,
+                  config.getPageSize(),
+                  config.getLimit());
+          // Only an explicitly set Within: a null condition falls back to defaultCondition for
+          // plain equality filters, which must not pick up data product assets.
+          if (rewriterContext.getCondition() == Condition.DESCENDANTS_INCL
+              && isIncludeDataProductsEnabled(opContext)) {
+            return (T)
+                DomainDataProductExpansion.apply(
+                    opContext,
+                    metricUtils,
+                    expanded,
+                    rewriterFieldNames(opContext),
+                    config.getPageSize(),
+                    config.getLimit());
+          }
+          return expanded;
         case ANCESTORS_INCL:
           return expandUrnsByGraph(
               opContext,

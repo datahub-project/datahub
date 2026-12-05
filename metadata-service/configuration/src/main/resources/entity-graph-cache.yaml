@@ -135,3 +135,24 @@ graphs:
       # Target ~15k corpusers + ~5k corpGroups + roles; raise via ENTITY_GRAPH_CACHE_CONFIG_JSON
       maxVertices: 21000
       maxEdges: 60000
+  domainDataProduct:
+    # Data products of each domain, for domain Within filters that also match data product
+    # assets (SEARCH_SERVICE_FILTER_DOMAIN_EXPANSION_INCLUDE_DATA_PRODUCTS). LAZY + BACKGROUND
+    # so nothing is built until that option is used, and reads fall back to a graph scroll
+    # until the first build finishes.
+    enabled: true
+    buildSource: search
+    edges:
+      - sourceEntityType: dataProduct
+        destinationEntityType: domain
+        relationshipType: AssociatedWith
+    scope:
+      mode: FULL
+    population:
+      strategy: LAZY
+      rebuildExecution: BACKGROUND
+      intervalSeconds: 600
+    bounds:
+      # Data products plus the domains they belong to; raise via ENTITY_GRAPH_CACHE_CONFIG_JSON
+      maxVertices: 5000
+      maxEdges: 7500
