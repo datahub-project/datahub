@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from datahub.ingestion.source.powerbi.config import (
     Constant,
+    DaxReferenceOutcome,
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
     SupportedDataPlatform,
@@ -547,6 +548,17 @@ def test_calculated_table_reading_an_unknown_table_is_reported() -> None:
     assert aspect is not None
     assert [u.dataset for u in aspect.upstreams] == [_urn(mapper, policies)]
     assert _warnings(mapper) == ["Model.By_State.By State -> 'Archive'"]
+
+
+def test_dax_reference_case_variants_are_counted_once() -> None:
+    reporter = PowerBiDashboardSourceReport()
+    assert reporter.report_dax_reference(
+        ("Model.KPIs", "Ratio", "[Premium]"), DaxReferenceOutcome.UNRESOLVED
+    )
+    assert not reporter.report_dax_reference(
+        ("Model.KPIs", "Ratio", "[premium]"), DaxReferenceOutcome.UNRESOLVED
+    )
+    assert reporter.dax_references_unresolved == 1
 
 
 def test_dax_references_are_counted_once_per_reference() -> None:
