@@ -1,5 +1,7 @@
 import refractor from 'refractor';
 
+import { mermaidSyntax } from '@components/components/Editor/extensions/mermaid/mermaidSyntax';
+
 /**
  * Remirror's code block reads the shared refractor instance and ships with
  * `supportedLanguages: []`. The `refractor` package entry registers every
@@ -12,6 +14,7 @@ import refractor from 'refractor';
  */
 export function registerEditorCodeLanguages(): void {
     refractor.listLanguages();
+    refractor.register(mermaidSyntax);
 }
 
 /**
