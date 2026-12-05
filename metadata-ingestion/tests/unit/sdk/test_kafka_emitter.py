@@ -70,7 +70,8 @@ class KafkaEmitterTest(unittest.TestCase):
         ownership = OwnershipClass(owners=[])
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123", aspects=[status, ownership]
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
+                aspects=[status, ownership],
             )
         )
 
@@ -84,7 +85,9 @@ class KafkaEmitterTest(unittest.TestCase):
         values = [c.kwargs["value"] for c in produce_calls]
         assert all(isinstance(v, MetadataChangeProposalWrapper) for v in values)
         assert [v.aspect for v in values] == [status, ownership]
-        assert {c.kwargs["key"] for c in produce_calls} == {"urn:li:dataset:123"}
+        assert {c.kwargs["key"] for c in produce_calls} == {
+            "urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)"
+        }
 
         # One callback per MCE, fired once every aspect is delivered.
         for c in produce_calls:
@@ -101,7 +104,7 @@ class KafkaEmitterTest(unittest.TestCase):
         )
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123",
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
                 aspects=[StatusClass(removed=False), OwnershipClass(owners=[])],
             )
         )
@@ -123,7 +126,7 @@ class KafkaEmitterTest(unittest.TestCase):
         )
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123",
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
                 aspects=[StatusClass(removed=False), OwnershipClass(owners=[])],
             )
         )
@@ -147,7 +150,9 @@ class KafkaEmitterTest(unittest.TestCase):
             )
         )
         mce = MetadataChangeEvent(
-            proposedSnapshot=DatasetSnapshotClass(urn="urn:li:dataset:123", aspects=[])
+            proposedSnapshot=DatasetSnapshotClass(
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)", aspects=[]
+            )
         )
         results = []
 
@@ -166,7 +171,8 @@ class KafkaEmitterTest(unittest.TestCase):
         )
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123", aspects=[StatusClass(removed=False)]
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
+                aspects=[StatusClass(removed=False)],
             )
         )
 
