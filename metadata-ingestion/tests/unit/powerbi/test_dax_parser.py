@@ -62,8 +62,8 @@ def test_table_arguments_of_table_functions() -> None:
     )
     assert _tables(expression) == [
         "Policies",
-        "Rates",
         "Claims",
+        "Rates",
         "Regions",
         "Dates",
     ]
@@ -144,6 +144,26 @@ def test_iterator_scope_is_tracked_per_reference() -> None:
     ]
 
 
+def test_aggregation_iterators_open_row_context() -> None:
+    for function in ("CONCATENATEX", "MEDIANX", "PERCENTILEX.INC", "STDEVX.P"):
+        references = extract_dax_references(f"{function}(Claims, [Paid])")
+        assert references.has_row_context_iterators, function
+        assert references.tables == ["Claims"], function
+        assert [(r.field, r.in_row_context) for r in references.fields] == [
+            ("Paid", True)
+        ], function
+
+
+def test_tables_are_in_source_order_and_case_insensitive() -> None:
+    # A bare table argument before a field-qualified table keeps its place.
+    assert _tables("COUNTROWS(Claims) + SUM('Policies'[Premium])") == [
+        "Claims",
+        "Policies",
+    ]
+    # One table spelled two ways is one dependency, under its first spelling.
+    assert _tables("COUNTROWS(Claims) + SUM('claims'[Paid])") == ["Claims"]
+
+
 def test_calculatetable_filter_is_not_row_context() -> None:
     # CALCULATETABLE only changes the filter context: a bare column in its
     # filter is still a column of the table that owns the expression.
@@ -173,9 +193,9 @@ def test_escaped_bracket_in_field_name() -> None:
 
 def test_set_functions_take_every_bare_table_argument() -> None:
     assert _tables("UNION(Policies, Archive)") == ["Policies", "Archive"]
-    assert set(
-        _tables("CROSSJOIN(Policies, FILTER(Claims, Claims[Paid] > 0), 'Region List')")
-    ) == {"Policies", "Claims", "Region List"}
+    assert _tables(
+        "CROSSJOIN(Policies, FILTER(Claims, Claims[Paid] > 0), 'Region List')"
+    ) == ["Policies", "Claims", "Region List"]
     # A VAR argument is not a model table; the table the VAR holds is.
     assert _tables("VAR Recent = Claims\nRETURN EXCEPT(Recent, Archive)") == [
         "Claims",
