@@ -16,6 +16,7 @@ from typing import (
     Sequence,
     Set,
 )
+from urllib.parse import quote, urlparse
 
 from pydantic import model_validator
 from pydantic.fields import Field
@@ -59,7 +60,10 @@ from datahub.metadata.schema_classes import (
 from datahub.sql_parsing._models import _TableName
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.urns.dataset_urn import DatasetUrn
-from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
+from datahub.utilities.urns.field_paths import (
+    KEY_FIELD_PATH_MARKER,
+    get_simple_field_path_from_v2_field_path,
+)
 
 if TYPE_CHECKING:
     from datahub.sql_parsing.schema_resolver import SchemaResolver
@@ -70,35 +74,24 @@ KAFKA: Final[str] = "kafka"
 SOURCE: Final[str] = "source"
 SINK: Final[str] = "sink"
 CONNECTOR_CLASS: Final[str] = "connector.class"
-JDBC_PREFIX: Final[str] = "jdbc:"
 
 # The probe kind for a Kafka Connect connector (emitted as a DataFlow). No DataHub
 # subtype exists for it; declared once so the probe command and the Filters()
 # declaration on connector_patterns cannot drift apart.
 KAFKA_CONNECT_CONNECTOR_KIND: Final[str] = "Connector"
 
-# Regex patterns for non-standard JDBC URL formats (see normalize_jdbc_url)
-_ORACLE_THIN_RE: Final = re.compile(
-    r"^(?:jdbc:)?oracle:(?:thin|oci):@/?"
-    r"/?(?P<host>[^:/@\s]+)"
-    r":(?P<port>\d+)"
-    r"(?:[:/](?P<db>[^@?;\s]+))?"
-    r"(?:[;?].*)?$"
-)
-_SQLSERVER_RE: Final = re.compile(
-    r"^(?:jdbc:)?sqlserver://(?P<host>[^:;/\s]+)"
-    r"(?::(?P<port>\d+))?"
-    r"(?:;(?P<params>.*))?$"
-)
-_JTDS_RE: Final = re.compile(
-    r"^(?:jdbc:)?jtds:sqlserver://(?P<host>[^:/@\s]+)"
-    r"(?::(?P<port>\d+))?"
-    r"(?:/(?P<db>[^;?\s]+))?"
-    r"(?:[;?].*)?$"
-)
-
 # Default connection settings
 DEFAULT_CONNECT_URI: Final[str] = "http://localhost:8083/"
+
+# Path of a Confluent Cloud Connect REST URI, e.g.
+#   /connect/v1/environments/env-xxxxx/clusters/lkc-xxxxx
+# Only ever matched against the parsed path: userinfo lives in the netloc, so
+# credentials embedded in connect_uri cannot leak into the extracted ids.
+_CONFLUENT_CLOUD_CONNECT_PATH_RE: Final = re.compile(
+    r"/connect/v1/environments/(?P<env>[^/]+)/clusters/(?P<cluster>[^/]+)"
+)
+
+CONFLUENT_CLOUD_CONSOLE_URI: Final[str] = "https://confluent.cloud"
 
 _QUOTED_IDENTIFIER_RE: Final = re.compile(r'"([^"]+)"')
 _VALID_TOPIC_NAME_RE: Final = re.compile(r'^[a-zA-Z0-9._\-"\s]+$')
@@ -130,6 +123,9 @@ DEBEZIUM_CONNECTORS_WITH_2_LEVEL_CONTAINER: Final[set] = {
     "io.debezium.connector.sqlserver.SqlServerConnector",
 }
 
+# Debezium change events nest the row's columns under the envelope's "after" field.
+DEBEZIUM_ENVELOPE_AFTER_PREFIX: Final[str] = "after."
+
 
 # Confluent Cloud connector class names
 # References:
@@ -138,6 +134,7 @@ DEBEZIUM_CONNECTORS_WITH_2_LEVEL_CONTAINER: Final[set] = {
 # - https://docs.confluent.io/cloud/current/connectors/cc-postgresql-sink.html
 # - https://docs.confluent.io/cloud/current/connectors/cc-snowflake-sink.html
 # - https://docs.confluent.io/cloud/current/connectors/cc-snowflake-source.html
+# - https://docs.confluent.io/cloud/current/connectors/cc-s3-sink/cc-s3-sink.html
 POSTGRES_CDC_SOURCE_CLOUD: Final[str] = "PostgresCdcSource"
 POSTGRES_CDC_SOURCE_V2_CLOUD: Final[str] = "PostgresCdcSourceV2"
 POSTGRES_SOURCE_CLOUD: Final[str] = "PostgresSource"
@@ -149,6 +146,7 @@ MYSQL_CDC_SOURCE_CLOUD: Final[str] = "MySqlCdcSource"
 MYSQL_CDC_SOURCE_V2_CLOUD: Final[str] = "MySqlCdcSourceV2"
 MYSQL_SINK_CLOUD: Final[str] = "MySqlSink"
 S3_SOURCE_CLOUD: Final[str] = "S3Source"
+S3_SINK_CLOUD: Final[str] = "S3_SINK"
 
 # Cloud CDC source classes routed to DebeziumSourceConnector.
 # PostgresSource is a managed JDBC source (topic.prefix + table), not CDC, so it
@@ -171,6 +169,7 @@ CLOUD_SINK_CLASSES: Final[List[str]] = [
     POSTGRES_SINK_CLOUD,
     SNOWFLAKE_SINK_CLOUD,
     MYSQL_SINK_CLOUD,
+    S3_SINK_CLOUD,
 ]
 
 
@@ -303,14 +302,18 @@ class KafkaConnectSourceConfig(
         default=None,
         description="Confluent Cloud environment ID (e.g., 'env-xyz123'). "
         "When specified along with confluent_cloud_cluster_id, the connect_uri will be automatically constructed. "
-        "This is the recommended approach for Confluent Cloud instead of manually constructing the full URI.",
+        "This is the recommended approach for Confluent Cloud instead of manually constructing the full URI. "
+        "The two ids identify the deployment as Confluent Cloud and are used to link sink connectors to the "
+        "Confluent Cloud console. If connect_uri names a different environment or cluster, validation fails.",
     )
 
     confluent_cloud_cluster_id: Optional[str] = Field(
         default=None,
         description="Confluent Cloud Kafka Connect cluster ID (e.g., 'lkc-abc123'). "
         "When specified along with confluent_cloud_environment_id, the connect_uri will be automatically constructed. "
-        "This is the recommended approach for Confluent Cloud instead of manually constructing the full URI.",
+        "This is the recommended approach for Confluent Cloud instead of manually constructing the full URI. "
+        "The two ids identify the deployment as Confluent Cloud and are used to link sink connectors to the "
+        "Confluent Cloud console. If connect_uri names a different environment or cluster, validation fails.",
     )
 
     # Schema resolver configuration for enhanced lineage
@@ -413,31 +416,82 @@ class KafkaConnectSourceConfig(
         """
         Detect if this configuration is for Confluent Cloud.
 
-        Detection logic:
-        1. If environment_id and cluster_id are explicitly configured, assume Confluent Cloud
-        2. Otherwise, check if connect_uri follows Confluent Cloud pattern:
-           https://api.confluent.cloud/connect/v1/environments/{env-id}/clusters/{cluster-id}
+        The environment and cluster ids are the single source of truth. A config
+        that sets only a Confluent Cloud connect_uri has them backfilled from the
+        URI during validation (see _resolve_confluent_cloud_ids).
         """
-        # Explicit Confluent Cloud configuration takes precedence
-        if self.confluent_cloud_environment_id and self.confluent_cloud_cluster_id:
-            return True
+        return bool(
+            self.confluent_cloud_environment_id and self.confluent_cloud_cluster_id
+        )
 
-        # Fallback to URI-based detection
-        uri = self.connect_uri.lower()
-        return "api.confluent.cloud" in uri and "/connect/v1/" in uri
+    def _resolve_confluent_cloud_ids(self) -> None:
+        """
+        Reconcile the Confluent Cloud ids with connect_uri.
+
+        - Exactly one id set is an error.
+        - No ids and a Confluent Cloud connect_uri: the ids are taken from its path.
+        - Ids set and connect_uri naming a different environment or cluster is an
+          error, since ingestion would read one cluster while the metadata derived
+          from the ids (such as console links) describes another. Only the ids are
+          compared, not the host, so a proxy or mock serving the Cloud API path
+          from another host stays valid.
+        - Ids set and a connect_uri that names no environment or cluster (e.g. a
+          proxy at a custom path) is accepted, and the ids are used as given.
+        """
+        env_id = self.confluent_cloud_environment_id
+        cluster_id = self.confluent_cloud_cluster_id
+
+        if (env_id is None) != (cluster_id is None):
+            raise ValueError(
+                "Configuration error: Both 'confluent_cloud_environment_id' and 'confluent_cloud_cluster_id' "
+                "must be provided together for automatic URI construction. "
+                f"Currently environment_id={'not set' if env_id is None else 'set'}, "
+                f"cluster_id={'not set' if cluster_id is None else 'set'}."
+            )
+
+        parsed_uri = urlparse(self.connect_uri)
+        path_match = _CONFLUENT_CLOUD_CONNECT_PATH_RE.search(parsed_uri.path)
+
+        if env_id is None:
+            if path_match and parsed_uri.hostname == "api.confluent.cloud":
+                self.confluent_cloud_environment_id = path_match["env"]
+                self.confluent_cloud_cluster_id = path_match["cluster"]
+            return
+
+        if path_match is None:
+            # Not logging connect_uri itself: it may embed credentials.
+            logger.warning(
+                "connect_uri does not name a Confluent Cloud environment and cluster. "
+                f"Ingestion will connect to connect_uri, and treat the deployment as "
+                f"Confluent Cloud environment '{env_id}', cluster '{cluster_id}'."
+            )
+            return
+
+        if path_match["env"] != env_id or path_match["cluster"] != cluster_id:
+            raise ValueError(
+                "Configuration error: 'connect_uri' names Confluent Cloud environment "
+                f"'{path_match['env']}' and cluster '{path_match['cluster']}', but "
+                f"confluent_cloud_environment_id='{env_id}' and "
+                f"confluent_cloud_cluster_id='{cluster_id}'. Make the ids match "
+                "connect_uri, or remove connect_uri to have it constructed from the ids."
+            )
 
     @model_validator(mode="after")
     def validate_configuration_interdependencies(self) -> "KafkaConnectSourceConfig":
         """
         Validate configuration field interdependencies and provide clear error messages.
 
-        Checks:
-        1. Auto-enable schema_resolver for Confluent Cloud (if not explicitly disabled)
-        2. Schema resolver dependent fields require use_schema_resolver=True
-        3. Kafka API credentials are complete (key + secret)
-        4. Confluent Cloud IDs are complete (environment + cluster)
-        5. Warn if conflicting configurations are provided
+        Checks, after reconciling the Confluent Cloud ids with connect_uri:
+        0. Auto-enable schema_resolver for Confluent Cloud (if not explicitly disabled)
+        1. Default the schema resolver sub-features from use_schema_resolver
+        2. Kafka API credentials are complete (key + secret)
+        3. kafka_rest_endpoint is an HTTP(S) URL
+        4. Warn if schema resolver is enabled with every feature disabled
         """
+        # Must run first: is_confluent_cloud() reads the ids it may backfill, and
+        # gates the schema-resolver auto-enable below.
+        self._resolve_confluent_cloud_ids()
+
         # 0. Auto-enable schema_resolver for Confluent Cloud if not explicitly configured
         # This provides better defaults for Cloud users who likely have proper DataHub setup
         if self.is_confluent_cloud() and self.use_schema_resolver is False:
@@ -478,36 +532,7 @@ class KafkaConnectSourceConfig(
                 f"kafka_api_secret={'set' if kafka_api_secret_provided else 'not set'}."
             )
 
-        # 3. Validate Confluent Cloud IDs are complete
-        env_id_provided = self.confluent_cloud_environment_id is not None
-        cluster_id_provided = self.confluent_cloud_cluster_id is not None
-
-        if env_id_provided != cluster_id_provided:
-            raise ValueError(
-                "Configuration error: Both 'confluent_cloud_environment_id' and 'confluent_cloud_cluster_id' "
-                "must be provided together for automatic URI construction. "
-                f"Currently environment_id={'set' if env_id_provided else 'not set'}, "
-                f"cluster_id={'set' if cluster_id_provided else 'not set'}."
-            )
-
-        # 4. Warn if conflicting configurations (informational, not error)
-        if env_id_provided and cluster_id_provided:
-            # Confluent Cloud IDs provided - check for potential conflicts
-            if self.connect_uri and self.connect_uri != DEFAULT_CONNECT_URI:
-                # User explicitly set connect_uri AND provided Cloud IDs
-                constructed_uri = self.construct_confluent_cloud_uri(
-                    self.confluent_cloud_environment_id,  # type: ignore[arg-type]
-                    self.confluent_cloud_cluster_id,  # type: ignore[arg-type]
-                )
-                if self.connect_uri != constructed_uri:
-                    logger.warning(
-                        f"Configuration conflict: Both 'connect_uri' and Confluent Cloud IDs are set. "
-                        f"Using connect_uri='{self.connect_uri}' (ignoring environment/cluster IDs). "
-                        f"Expected URI from IDs would be: '{constructed_uri}'. "
-                        f"Remove connect_uri to use automatic URI construction."
-                    )
-
-        # 5. Validate kafka_rest_endpoint format if provided
+        # 3. Validate kafka_rest_endpoint format if provided
         if self.kafka_rest_endpoint:
             if not self.kafka_rest_endpoint.startswith(("http://", "https://")):
                 raise ValueError(
@@ -516,7 +541,7 @@ class KafkaConnectSourceConfig(
                     f"Expected format: https://pkc-xxxxx.region.provider.confluent.cloud"
                 )
 
-        # 6. Warn if schema resolver enabled but all features explicitly disabled
+        # 4. Warn if schema resolver enabled but all features explicitly disabled
         if self.use_schema_resolver:
             if (
                 self.schema_resolver_expand_patterns is False
@@ -622,6 +647,35 @@ class KafkaConnectLineage:
 
 
 @dataclass
+class TopicFieldPaths:
+    """A Kafka topic's stored value-schema field paths, looked up by simple path."""
+
+    by_simple_path: Dict[str, str] = field(default_factory=dict)
+    simple_paths_by_lower: Dict[str, Set[str]] = field(default_factory=dict)
+    is_debezium_envelope: bool = False
+
+    def add(self, simple_path: str, stored_path: str) -> None:
+        # A nullable Avro field is stored once per union branch; the first
+        # entry is the union itself, which is the one lineage should target.
+        self.by_simple_path.setdefault(simple_path, stored_path)
+        self.simple_paths_by_lower.setdefault(simple_path.lower(), set()).add(
+            simple_path
+        )
+        if simple_path.startswith(DEBEZIUM_ENVELOPE_AFTER_PREFIX):
+            self.is_debezium_envelope = True
+
+    def find(self, simple_path: str) -> Optional[str]:
+        """Exact-case match first; a case-insensitive match only if it is unique,
+        since Avro names are case-sensitive and e.g. Name and name can coexist."""
+        if simple_path in self.by_simple_path:
+            return self.by_simple_path[simple_path]
+        candidates = self.simple_paths_by_lower.get(simple_path.lower(), set())
+        if len(candidates) == 1:
+            return self.by_simple_path[next(iter(candidates))]
+        return None
+
+
+@dataclass
 class ConnectorManifest:
     """Each instance is potential DataFlow"""
 
@@ -645,6 +699,33 @@ class ConnectorManifest:
         return ConnectorRegistry.get_topics_from_config(self, config, report)
 
 
+def get_connector_external_url(
+    config: "KafkaConnectSourceConfig", connector: ConnectorManifest
+) -> Optional[str]:
+    """Build a credential-free Confluent Cloud console URL for a connector.
+
+    The URL is assembled from the environment and cluster ids plus the
+    connector name, e.g.
+    https://confluent.cloud/environments/env-xxxxx/clusters/lkc-xxxxx/connectors/sinks/<name>
+    The console keys on the connector name, not on its lcc-* id. connect_uri is
+    deliberately never used directly, since it may embed basic-auth credentials
+    that would then be published on the DataFlow; the ids may have been read
+    from its path, which carries none.
+
+    Returns None for self-hosted deployments and for anything but a sink. Only
+    the /sinks/ console path has been confirmed on a live console; a wrong
+    /sources/ guess would put a link that 404s on every Cloud source DataFlow.
+    """
+    if not config.is_confluent_cloud() or connector.type != SINK:
+        return None
+
+    return (
+        f"{CONFLUENT_CLOUD_CONSOLE_URI}/environments/{config.confluent_cloud_environment_id}"
+        f"/clusters/{config.confluent_cloud_cluster_id}/connectors/sinks"
+        f"/{quote(connector.name, safe='')}"
+    )
+
+
 def remove_prefix(text: str, prefix: str) -> str:
     if text.startswith(prefix):
         index = len(prefix)
@@ -662,59 +743,6 @@ def unquote(
     if string.startswith(leading_quote) and string.endswith(trailing_quote):
         string = string[1:-1]
     return string
-
-
-def normalize_jdbc_url(url: str) -> str:
-    """Convert a JDBC URL to a form SQLAlchemy can parse.
-
-    Non-standard formats handled:
-    - Oracle thin/OCI (oracle:thin:@[//]host:port/service) → oracle://host:port/service
-    - SQL Server JDBC (sqlserver://host[:port][;databaseName=db;...]) → mssql://host:port/db
-    - jTDS SQL Server (jtds:sqlserver://host[:port][/db]) → mssql://host:port/db
-
-    All other URLs are returned unchanged after stripping a leading jdbc:.
-    """
-    m = _ORACLE_THIN_RE.match(url)
-    if m:
-        host = m.group("host")
-        port = m.group("port")
-        db = m.group("db") or ""
-        return f"oracle://{host}:{port}/{db}"
-
-    m = _SQLSERVER_RE.match(url)
-    if m:
-        host = m.group("host")
-        port = m.group("port") or "1433"
-        db = ""
-        params_str = m.group("params") or ""
-        for param in params_str.split(";"):
-            if "=" in param:
-                k, _, v = param.partition("=")
-                if k.strip().lower() == "databasename":
-                    db = v.strip()
-                    break
-        return f"mssql://{host}:{port}/{db}"
-
-    m = _JTDS_RE.match(url)
-    if m:
-        host = m.group("host")
-        port = m.group("port") or "1433"
-        db = m.group("db") or ""
-        return f"mssql://{host}:{port}/{db}"
-
-    return remove_prefix(url, JDBC_PREFIX)
-
-
-def validate_jdbc_url(url: str) -> bool:
-    """Return whether url is a JDBC URL format we can parse."""
-    if not url or not isinstance(url, str):
-        return False
-    if _ORACLE_THIN_RE.match(url) or _SQLSERVER_RE.match(url) or _JTDS_RE.match(url):
-        return True
-    if not url.startswith(JDBC_PREFIX):
-        return False
-    parts = url.split(":", 3)
-    return len(parts) >= 3  # jdbc:protocol:connection_details
 
 
 def parse_table_identifier(identifier: str) -> str:
@@ -888,6 +916,11 @@ class BaseConnector:
     schema_resolver: Optional["SchemaResolver"] = None
     all_cluster_topics: Optional[List[str]] = (
         None  # All topics from Kafka cluster (Confluent Cloud only, for validation)
+    )
+    # Topic URN -> value-schema field paths (None if DataHub has no schema).
+    # Shard tables routed into one topic would otherwise refetch it per table.
+    _topic_field_paths_cache: Dict[str, Optional[TopicFieldPaths]] = field(
+        default_factory=dict, init=False, repr=False
     )
 
     def requires_cluster_topics(self) -> bool:
@@ -1282,8 +1315,13 @@ class BaseConnector:
 
             column_mapping = self._apply_field_transforms(list(source_schema.keys()))
 
+            # When DataHub has the topic's schema, link to its stored field paths;
+            # otherwise fall back to the column name as the field path.
+            topic_field_paths = self._get_topic_field_paths(str(target_urn))
+
             # Create fine-grained lineage for each source column
             fine_grained_lineages: List[FineGrainedLineageClass] = []
+            unmatched_columns: List[str] = []
 
             for source_col in source_schema:
                 target_col = column_mapping.get(source_col)
@@ -1295,13 +1333,55 @@ class BaseConnector:
                     )
                     continue
 
+                target_field_path = target_col
+                if topic_field_paths is not None:
+                    # On an envelope topic the bare name could match envelope
+                    # metadata (op, source, ts_ms), so only "after." is searched.
+                    stored_path = topic_field_paths.find(
+                        f"{DEBEZIUM_ENVELOPE_AFTER_PREFIX}{target_col}"
+                        if topic_field_paths.is_debezium_envelope
+                        else target_col
+                    )
+                    if stored_path is None:
+                        unmatched_columns.append(source_col)
+                        continue
+                    target_field_path = stored_path
+
                 fine_grained_lineage = FineGrainedLineageClass(
                     upstreamType=FineGrainedLineageUpstreamTypeClass.FIELD_SET,
                     downstreamType=FineGrainedLineageDownstreamTypeClass.FIELD,
                     upstreams=[make_schema_field_urn(source_urn_str, source_col)],
-                    downstreams=[make_schema_field_urn(str(target_urn), target_col)],
+                    downstreams=[
+                        make_schema_field_urn(str(target_urn), target_field_path)
+                    ],
                 )
                 fine_grained_lineages.append(fine_grained_lineage)
+
+            if (
+                topic_field_paths is not None
+                and not fine_grained_lineages
+                and not topic_field_paths.is_debezium_envelope
+            ):
+                # Nothing to compare against: e.g. Debezium MongoDB stores "after"
+                # as a JSON string, and String/JSON converters register no columns.
+                logger.debug(
+                    f"Topic {target_dataset} has no fields matching {source_platform} "
+                    f"table {source_dataset}; skipping column-level lineage"
+                )
+                return None
+
+            # A topic missing most source columns most likely has the wrong schema
+            # registered (e.g. a subject-name mismatch); emitting partial links
+            # would be misleading.
+            if len(unmatched_columns) > len(fine_grained_lineages):
+                self.report.warning(
+                    title="Source columns not found in Kafka topic schema",
+                    message="Most source columns are missing from the topic's schema in DataHub, "
+                    "so column-level lineage was skipped. Check the topic's registered schema.",
+                    context=f"connector={self.connector_manifest.name}, source={source_dataset}, "
+                    f"target={target_dataset}, unmatched={len(unmatched_columns)}",
+                )
+                return None
 
             if fine_grained_lineages:
                 logger.debug(
@@ -1319,6 +1399,28 @@ class BaseConnector:
             )
 
         return None
+
+    def _get_topic_field_paths(self, topic_urn: str) -> Optional[TopicFieldPaths]:
+        """The stored field paths of a topic's value schema, or None if DataHub
+        has no schema for the topic."""
+        if not (self.schema_resolver and self.schema_resolver.graph):
+            return None
+        if topic_urn in self._topic_field_paths_cache:
+            return self._topic_field_paths_cache[topic_urn]
+
+        field_paths: Optional[TopicFieldPaths] = None
+        schema = self.schema_resolver.graph.get_aspect(topic_urn, SchemaMetadataClass)
+        if isinstance(schema, SchemaMetadataClass):
+            field_paths = TopicFieldPaths()
+            for schema_field in schema.fields:
+                if KEY_FIELD_PATH_MARKER in schema_field.fieldPath:
+                    continue
+                field_paths.add(
+                    get_simple_field_path_from_v2_field_path(schema_field.fieldPath),
+                    schema_field.fieldPath,
+                )
+        self._topic_field_paths_cache[topic_urn] = field_paths
+        return field_paths
 
     def _extract_sink_fine_grained_lineage(
         self,

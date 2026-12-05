@@ -15,6 +15,7 @@ import static org.testng.Assert.assertTrue;
 import com.datahub.util.exception.ModelConversionException;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.ByteString;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.EventUtils;
 import com.linkedin.metadata.models.AspectSpec;
@@ -23,6 +24,7 @@ import com.linkedin.metadata.queue.PgQueuePayloadCompression;
 import com.linkedin.metadata.queue.QueueMessageHandle;
 import com.linkedin.metadata.queue.QueueTopicDefaults;
 import com.linkedin.metadata.registry.SchemaRegistryService;
+import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.GenericPayload;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -33,6 +35,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -241,6 +244,50 @@ public class PgQueueEventProducerTest {
     assertEquals(payload[0], PgQueueEventProducer.CONFLUENT_MAGIC_BYTE);
     int schemaId = ByteBuffer.wrap(payload, 1, 4).getInt();
     assertEquals(schemaId, FMCP_SCHEMA_ID);
+  }
+
+  @Test
+  public void testProduceFailedMetadataChangeProposalWithoutEntityUrnIsKeyedByEntityType() {
+    // Only an entityKeyAspect, for an entity type this version doesn't know: validation failed
+    // before it could fill in the urn, so the message is keyed by the entity type instead.
+    when(topicConvention.getFailedMetadataChangeProposalTopicName()).thenReturn(FMCP_TOPIC);
+    when(schemaRegistryService.getSchemaIdForTopic(FMCP_TOPIC))
+        .thenReturn(Optional.of(FMCP_SCHEMA_ID));
+    when(queueStore.enqueue(
+            eq(FMCP_TOPIC),
+            any(),
+            any(QueueTopicDefaults.class),
+            anyInt(),
+            any(byte[].class),
+            any(),
+            any(),
+            eq(PgQueuePayloadCompression.NONE)))
+        .thenReturn(mock(QueueMessageHandle.class));
+    OperationContext opContext = mock(OperationContext.class);
+    when(opContext.traceException(any())).thenReturn("traced error");
+    MetadataChangeProposal mcp =
+        new MetadataChangeProposal()
+            .setEntityType("entityFromNewerBuild")
+            .setEntityKeyAspect(
+                new GenericAspect()
+                    .setContentType("application/json")
+                    .setValue(ByteString.copyString("{\"id\":\"x\"}", StandardCharsets.UTF_8)))
+            .setAspectName("someAspect")
+            .setChangeType(ChangeType.UPSERT);
+
+    producer.produceFailedMetadataChangeProposalAsync(
+        opContext, mcp, Set.of(new RuntimeException("Unknown entity type")));
+
+    verify(queueStore, times(1))
+        .enqueue(
+            eq(FMCP_TOPIC),
+            eq("entityFromNewerBuild"),
+            any(),
+            anyInt(),
+            any(byte[].class),
+            any(),
+            any(),
+            eq(PgQueuePayloadCompression.NONE));
   }
 
   @Test
