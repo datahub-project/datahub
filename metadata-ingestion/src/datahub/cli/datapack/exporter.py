@@ -819,7 +819,11 @@ def order_records(
     tiebreak, since an entity has one value per non-timeseries aspect.
     """
     depths = _hierarchy_depths(records)
-    type_rank = {t: i for i, t in enumerate(type_order)}
+    # Entity types match case-insensitively, as GMS resolves them, so a
+    # corpUser record keeps the rank given to corpuser.
+    type_rank: Dict[str, int] = {}
+    for i, t in enumerate(type_order):
+        type_rank.setdefault(t.lower(), i)
 
     def key(record: JsonDict) -> _SortKey:
         entity_type = _text(record, "entityType")
@@ -827,7 +831,7 @@ def order_records(
         payload = _aspect_json(record) if timeseries else {}
         timestamp = payload.get("timestampMillis")
         return _SortKey(
-            rank=type_rank.get(entity_type, len(type_rank)),
+            rank=type_rank.get(entity_type.lower(), len(type_rank)),
             entity_type=entity_type,
             depth=depths.get(urn, 0),
             urn=urn,

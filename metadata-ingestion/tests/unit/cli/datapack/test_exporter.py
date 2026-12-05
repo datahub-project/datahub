@@ -35,6 +35,7 @@ from datahub.cli.datapack.exporter import (
     build_pack,
     derive_reference_timestamp,
     needs_cloud,
+    order_records,
     serialize_raw_aspect,
     source_version_requirement,
     write_pack,
@@ -986,6 +987,23 @@ def test_dataset_on_a_cloud_only_platform_needs_cloud() -> None:
     }
     assert needs_cloud(record, frozenset({"dataPlatform"}))
     assert not needs_cloud(record, frozenset({"exampleCloudType"}))
+
+
+def test_type_order_matches_entity_types_case_insensitively() -> None:
+    def record(entity_type: str, urn: str) -> JsonDict:
+        return {
+            "entityType": entity_type,
+            "entityUrn": urn,
+            "aspectName": "status",
+            "aspect": {"json": {"removed": False}},
+        }
+
+    user = record("corpUser", "urn:li:corpUser:pk.zed")
+    dataset = record("dataset", DS)
+
+    ordered = order_records([dataset, user], type_order=("corpuser", "dataset"))
+
+    assert ordered == [user, dataset]
 
 
 def test_cloud_entity_types_match_case_insensitively() -> None:
