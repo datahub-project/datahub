@@ -792,7 +792,7 @@ def test_direct_lake_mode_on_a_non_entity_partition_is_not_direct_lake() -> None
 
     table = workspace.datasets[MODEL_A].tables[0]
     assert table.storage_mode is None
-    assert table.expression is not None
+    assert table.expression == 'Sql.Database("server", "db")'
 
     unknown = PROPERTIES_TABLE_TMDL.replace("mode: directQuery", "mode: future")
     api = _api(definitions={MODEL_A: _definition(unknown)})

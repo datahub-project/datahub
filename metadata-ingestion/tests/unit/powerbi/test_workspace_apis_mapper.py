@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from datahub.ingestion.source.powerbi.config import (
     Constant,
+    DaxReferenceOutcome,
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
     SupportedDataPlatform,
@@ -605,6 +606,17 @@ def test_calculated_table_lineage_is_not_withheld_when_scan_keeps_its_dax() -> N
     assert aspect is not None
     assert [u.dataset for u in aspect.upstreams] == [_urn(mapper, policies)]
     assert mapper._Mapper__reporter.model_internal_lineage_withheld == 0  # type: ignore[attr-defined]
+
+
+def test_dax_reference_case_variants_are_counted_once() -> None:
+    reporter = PowerBiDashboardSourceReport()
+    assert reporter.report_dax_reference(
+        ("Model.KPIs", "Ratio", "[Premium]"), DaxReferenceOutcome.UNRESOLVED
+    )
+    assert not reporter.report_dax_reference(
+        ("Model.KPIs", "Ratio", "[premium]"), DaxReferenceOutcome.UNRESOLVED
+    )
+    assert reporter.dax_references_unresolved == 1
 
 
 def test_dax_references_are_counted_once_per_reference() -> None:
