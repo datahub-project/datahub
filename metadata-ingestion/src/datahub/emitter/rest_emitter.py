@@ -19,6 +19,7 @@ from typing import (
     Callable,
     Dict,
     List,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -142,6 +143,13 @@ TRACE_PENDING_STATUS = "PENDING"
 # UNKNOWN is reported with success=true when no consumer offset is visible yet.
 # That is not a primary-storage write; wait_for_completion must keep polling.
 _TRACE_PRIMARY_UNRESOLVED_STATUSES = frozenset({TRACE_PENDING_STATUS, "UNKNOWN"})
+# Some servers report a search-index ERROR with this message when the search consumer
+# has committed past the write but the indexed document is not visible yet. It turns
+# into a confirmed write within seconds, so it is waited out for a bounded time
+# (newer servers report PENDING themselves for this case) before it counts as a failure.
+TRACE_SEARCH_PROCESSED_PAST_MESSAGE = "Consumer has processed past the offset"
+TRACE_SEARCH_VISIBILITY_GRACE = timedelta(seconds=30)
+_TRACE_PRIMARY_WRITTEN_STATUSES = frozenset({"ACTIVE_STATE", "HISTORIC_STATE", "NO_OP"})
 TRACE_INITIAL_BACKOFF = 1.0  # Start with 1 second
 TRACE_MAX_BACKOFF = 300.0  # Cap at 5 minutes
 TRACE_BACKOFF_FACTOR = 2.0  # Double the wait time each attempt
@@ -489,6 +497,25 @@ class _Chunk:
     @staticmethod
     def join(chunk: "_Chunk") -> str:
         return "[" + ",".join(item.payload for item in chunk.items) + "]"
+
+
+def _is_search_visibility_lag(aspect_status: Mapping[str, object]) -> bool:
+    """A trace status whose only problem is a search document not visible yet.
+
+    The primary store holds the write; only the search index reports the
+    "processed past the offset" error that a lagging index refresh produces.
+    """
+    primary = aspect_status.get("primaryStorage")
+    search = aspect_status.get("searchStorage")
+    if not isinstance(primary, dict) or not isinstance(search, dict):
+        return False
+    return (
+        primary.get("writeStatus") in _TRACE_PRIMARY_WRITTEN_STATUSES
+        and search.get("writeStatus") == "ERROR"
+        and str(search.get("writeMessage") or "").startswith(
+            TRACE_SEARCH_PROCESSED_PAST_MESSAGE
+        )
+    )
 
 
 class DataHubRestEmitter(Closeable, Emitter):
@@ -1304,6 +1331,8 @@ class DataHubRestEmitter(Closeable, Emitter):
                     len(trace.data),
                 )
                 current_backoff = TRACE_INITIAL_BACKOFF
+                # (urn, aspect) -> when its search-visibility error was first seen
+                search_error_since: Dict[Tuple[str, str], datetime] = {}
 
                 while trace.data:
                     if datetime.now() - start_time > wait_timeout:
@@ -1319,6 +1348,20 @@ class DataHubRestEmitter(Closeable, Emitter):
 
                     for urn, aspects in json_data.items():
                         for aspect_name, aspect_status in aspects.items():
+                            if not aspect_status[
+                                "success"
+                            ] and _is_search_visibility_lag(aspect_status):
+                                first_seen = search_error_since.setdefault(
+                                    (urn, aspect_name), datetime.now()
+                                )
+                                if (
+                                    datetime.now() - first_seen
+                                    < TRACE_SEARCH_VISIBILITY_GRACE
+                                ):
+                                    continue  # still in the grace window: poll again
+                            else:
+                                # A later lag report starts a new grace window.
+                                search_error_since.pop((urn, aspect_name), None)
                             if not aspect_status["success"]:
                                 error_msg = (
                                     f"Unable to validate async write {trace.trace_id} ({trace.extract_timestamp()}) to DataHub GMS: "
@@ -1354,10 +1397,24 @@ class DataHubRestEmitter(Closeable, Emitter):
                         current_backoff = min(
                             current_backoff * TRACE_BACKOFF_FACTOR, TRACE_MAX_BACKOFF
                         )
+                        sleep_seconds = current_backoff
+                        # Without this cap the doubling backoff would stretch the
+                        # grace to the next power of two, e.g. 30s to 60s.
+                        now = datetime.now()
+                        lag_items = search_error_since.items()
+                        grace_ends = [
+                            since + TRACE_SEARCH_VISIBILITY_GRACE
+                            for (lag_urn, lag_aspect), since in lag_items
+                            if lag_aspect in trace.data.get(lag_urn, [])
+                            and since + TRACE_SEARCH_VISIBILITY_GRACE > now
+                        ]
+                        if grace_ends:
+                            grace_left = (min(grace_ends) - now).total_seconds()
+                            sleep_seconds = min(sleep_seconds, grace_left)
                         logger.debug(
-                            f"Waiting {current_backoff} seconds before next check"
+                            f"Waiting {sleep_seconds} seconds before next check"
                         )
-                        time.sleep(current_backoff)
+                        time.sleep(sleep_seconds)
 
         except Exception as e:
             logger.error(f"Error during status verification: {str(e)}")
