@@ -12,7 +12,7 @@ services:
       - mysqldata:/var/lib/mysql
 
   datahub-gms:
-    env_file: ../datahub-gms/env/docker.env
+    env_file: ../../env/docker/gms.env
     depends_on:
       - mysql
 

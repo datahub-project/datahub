@@ -13,7 +13,7 @@ x-datahub-actions-service: &datahub-actions-service
   hostname: actions
   image: ${DATAHUB_ACTIONS_IMAGE:-${DATAHUB_REPO:-acryldata}/datahub-actions}:${DATAHUB_ACTIONS_VERSION:-${DATAHUB_VERSION:-quickstart}-slim}
   env_file:
-    - datahub-actions/env/docker.env
+    - ../../env/docker/actions.env
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_ACTIONS_ENV:-empty2.env}
   environment:
