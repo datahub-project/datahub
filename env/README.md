@@ -19,6 +19,8 @@ env/
                        folders, plus any conditional folders the extension adds
 smoke-test/env/              job layer for the pytest smoke tests (--job smoke-test)
 smoke-test/env/gen-ai/       job layer for the AI embedding smoke leg (docker-unified.yml), compose only
+smoke-test/env/zdu/          job layer for the ZDU upgrade framework (Docker only, selected
+                             by the framework itself; not read by the smoke-test layer)
 e2e-test/ui/playwright/env/  job layer for Playwright (--job playwright)
 metadata-integration/java/acryl-spark-lineage/spark-smoke-test/env/
                              job layer for the spark lineage smoke test (Docker only,
