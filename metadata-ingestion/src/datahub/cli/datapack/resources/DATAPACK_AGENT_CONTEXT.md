@@ -85,7 +85,7 @@ datahub datapack unload showcase-ecommerce --hard
 - **SHA256 mismatch**: Hard error, cannot override. Re-download with `--no-cache`.
 - **Schema incompatibility**: Handled automatically by downshift filter. Filtered MCPs are logged.
 - **Dangling references**: Warnings are informational. Data loads successfully; some UI links may not resolve.
-- **Load failed partway**: Run `datahub datapack unload NAME` to remove what was written, then load again.
+- **Load failed partway**: Run `datahub datapack unload NAME --hard` to remove what was written, then load again.
 
 ## Ingestion Source
 
