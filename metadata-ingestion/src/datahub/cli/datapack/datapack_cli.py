@@ -382,7 +382,7 @@ def unload(name: str, hard: bool, dry_run: bool) -> None:
     "replace_actors",
     multiple=True,
     help="FROM=TO: write actor URN TO wherever an exported audit stamp "
-    "({time, actor}) names FROM (repeatable). Keeps a pack's own people in "
+    "({time, actor}) names FROM as its actor or impersonator (repeatable). Keeps a pack's own people in "
     "stamps the server fills with the writing user.",
 )
 @click.option(

@@ -795,8 +795,10 @@ def test_publish_rejects_invalid_flags(args: List[str]) -> None:
 
 def test_publish_wires_the_export_control_flags(tmp_path: pathlib.Path) -> None:
     out = tmp_path / "pk"
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {"exampleNewAspect": {"score": 3}}
     result = _publish(
-        FakeGraph(),
+        graph,
         [
             "pk",
             "--urn",
@@ -829,6 +831,7 @@ def test_publish_wires_the_export_control_flags(tmp_path: pathlib.Path) -> None:
         r for f in index["files"] for r in json.loads((out / f["path"]).read_text())
     ]
     assert all(r["aspectName"] != "status" for r in every_record)
+    assert any(r["aspectName"] == "exampleNewAspect" for r in every_record)
     ownership = next(r for r in every_record if r["aspectName"] == "ownership")
     assert (
         json_at(ownership, "aspect", "json", "lastModified", "actor")
@@ -938,6 +941,7 @@ def test_excluded_key_aspect_is_not_restored_for_a_key_only_entity() -> None:
         ),
     )
     assert _records(result) == []
+    assert result.report.excluded_aspects == {"tagKey": 1}
 
 
 def test_union_arms_from_the_server_are_not_duplicated() -> None:
@@ -982,6 +986,19 @@ def test_dataset_on_a_cloud_only_platform_needs_cloud() -> None:
     }
     assert needs_cloud(record, frozenset({"dataPlatform"}))
     assert not needs_cloud(record, frozenset({"exampleCloudType"}))
+
+
+def test_cloud_entity_types_match_case_insensitively() -> None:
+    # GMS resolves entity types regardless of case, so a pack may spell them
+    # either way.
+    record: JsonDict = {
+        "entityType": "corpUser",
+        "entityUrn": "urn:li:corpUser:pk.alice",
+        "aspectName": "corpUserInfo",
+        "aspect": {"json": {"active": True}},
+    }
+    assert needs_cloud(record, frozenset({"corpuser"}))
+    assert needs_cloud({**record, "entityType": "corpuser"}, frozenset({"corpUser"}))
 
 
 def test_excluded_aspects_apply_to_auto_included_prerequisites() -> None:

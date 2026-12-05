@@ -70,6 +70,7 @@ from datahub.cli.datapack.time_shift import (
 )
 from datahub.configuration.env_vars import get_skip_config
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.rest_emitter import TRACE_SEARCH_PROCESSED_PAST_MESSAGE
 from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.ingestion.auth.env import build_auth_config_from_env
 from datahub.ingestion.auth.registry import AuthConfig, build_token_provider
@@ -344,6 +345,8 @@ def cached_index_items(pack: DataPackInfo) -> Optional[List[IndexItem]]:
         return None
     if not isinstance(content, dict):
         return None
+    # Malformed entries are skipped here; resolving the index for a load
+    # rejects them with a message.
     items: List[IndexItem] = []
     for key, requires_cloud in (("files", False), (CLOUD_FILES_FIELD, True)):
         listed = content.get(key)
@@ -513,11 +516,21 @@ def _resolve_index_file(
     if not file_list and not cloud_list:
         return ResolvedIndex(entries=[IndexFileEntry(path=cache_path)], failed_urls=[])
 
-    listed = [
-        *(_parse_index_item(item, requires_cloud=False) for item in file_list),
-        *(_parse_index_item(item, requires_cloud=True) for item in cloud_list),
-    ]
-    items = [item for item in listed if item is not None]
+    items: List[IndexItem] = []
+    malformed: List[str] = []
+    for listed, requires_cloud in ((file_list, False), (cloud_list, True)):
+        for item in listed:
+            parsed = _parse_index_item(item, requires_cloud=requires_cloud)
+            if parsed is None:
+                malformed.append(json.dumps(item))
+            else:
+                items.append(parsed)
+    if malformed:
+        raise click.ClickException(
+            f"The index of pack '{pack.name}' has entries that are neither a file "
+            "name nor an object with a string 'path': "
+            f"{', '.join(malformed)}."
+        )
     duplicates = sorted(
         name for name, n in Counter(i.path for i in items).items() if n > 1
     )
@@ -895,7 +908,7 @@ def _split_by_schema(data: List[object], specs: EntityAspectSpecs) -> _SchemaSpl
             split.kept.append(mcp)
             continue
         aspect_name = mcp.get("aspectName", "")
-        aspects = specs.entity_aspects.get(entity_type)
+        aspects = specs.aspects_of(entity_type)
         if aspects is None:
             split.unknown_entity_types[entity_type] = (
                 split.unknown_entity_types.get(entity_type, 0) + 1
@@ -1211,7 +1224,7 @@ def _unregistered_reference(
     tell typed fields from free-text ones without the server's full schema.
     """
     for ref in collect_urn_refs(_reference_payload(record)):
-        if any(t not in specs.entity_aspects for t in reference_entity_types(ref)):
+        if any(specs.aspects_of(t) is None for t in reference_entity_types(ref)):
             return ref
     return None
 
@@ -1665,8 +1678,10 @@ _CONFIRM_POLL_S = 2.0
 
 
 def _stored_but_search_unconfirmed(failure: object) -> bool:
-    """A sink failure whose trace says the primary store holds the record and only
-    the search index reported an error."""
+    """A sink failure whose trace says the primary store holds the record and the
+    search index only reported the lag error ("processed past the offset").
+
+    Any other search error is a real failure and still fails the load."""
     info = failure.get("info") if isinstance(failure, dict) else None
     if not isinstance(info, dict):
         return False
@@ -1677,6 +1692,9 @@ def _stored_but_search_unconfirmed(failure: object) -> bool:
         and isinstance(search, dict)
         and primary.get("writeStatus") in _TRACE_WRITTEN_STATES
         and search.get("writeStatus") == "ERROR"
+        and str(search.get("writeMessage") or "").startswith(
+            TRACE_SEARCH_PROCESSED_PAST_MESSAGE
+        )
     )
 
 

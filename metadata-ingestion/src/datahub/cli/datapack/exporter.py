@@ -692,8 +692,12 @@ def read_entity(
                 kept.append(aspect)
         else:
             kept.append(aspect)
-    if not kept and key_name not in exclude_aspects:
-        kept = [a for a in aspects if a.name == key_name]
+    if not kept:
+        key_aspects = [a for a in aspects if a.name == key_name]
+        if key_name in exclude_aspects:
+            report.excluded_aspects[key_name] += len(key_aspects)
+        else:
+            kept = key_aspects
     return _EntityRead(
         [serialize_raw_aspect(urn, a.name, a.value, report) for a in kept]
     )
@@ -1149,7 +1153,10 @@ def needs_cloud(record: JsonDict, cloud_entity_types: FrozenSet[str]) -> bool:
     That includes an entity type's own entity, such as the
     urn:li:entityType:datahub.<type> a structured property lists.
     """
-    if record.get("entityType") in cloud_entity_types:
+    # GMS matches entity types case-insensitively (urn:li:corpUser:x is a
+    # corpuser), so compare in lower case.
+    cloud_types = {t.lower() for t in cloud_entity_types}
+    if _text(record, "entityType").lower() in cloud_types:
         return True
     # Every URN string counts, as in the loader's pre-flight check, and so
     # does a platform embedded in the record's own URN.
@@ -1158,7 +1165,7 @@ def needs_cloud(record: JsonDict, cloud_entity_types: FrozenSet[str]) -> bool:
         *_EMBEDDED_PLATFORM.findall(_text(record, "entityUrn")),
     ]
     return any(
-        entity_type in cloud_entity_types
+        entity_type.lower() in cloud_types
         for ref in refs
         for entity_type in reference_entity_types(ref)
     )

@@ -16,6 +16,7 @@ from datahub.cli.datapack.loader import (
     confirm_records_written,
 )
 from datahub.configuration.common import PipelineExecutionError
+from datahub.emitter.rest_emitter import TRACE_SEARCH_PROCESSED_PAST_MESSAGE
 
 DATASET = "urn:li:dataset:(urn:li:dataPlatform:hive,db.events,PROD)"
 SINK: _DatapackSinkConfig = {
@@ -27,13 +28,15 @@ SINK: _DatapackSinkConfig = {
 JsonDict = Dict[str, object]
 
 
-def _failure(primary: str, search: str) -> JsonDict:
+def _failure(
+    primary: str, search: str, message: str = TRACE_SEARCH_PROCESSED_PAST_MESSAGE
+) -> JsonDict:
     return {
         "error": "Unable to validate async write",
         "info": {
             "success": False,
             "primaryStorage": {"writeStatus": primary},
-            "searchStorage": {"writeStatus": search, "writeMessage": "x"},
+            "searchStorage": {"writeStatus": search, "writeMessage": f"{message} 42"},
             "urn": DATASET,
         },
     }
@@ -90,6 +93,10 @@ def test_stored_but_search_unconfirmed() -> None:
     assert _stored_but_search_unconfirmed(_failure("HISTORIC_STATE", "ERROR"))
     assert not _stored_but_search_unconfirmed(_failure("ERROR", "ERROR"))
     assert not _stored_but_search_unconfirmed(_failure("ACTIVE_STATE", "PENDING"))
+    # A search error other than index lag is a real failure.
+    assert not _stored_but_search_unconfirmed(
+        _failure("ACTIVE_STATE", "ERROR", message="mapping rejected")
+    )
     assert not _stored_but_search_unconfirmed({"error": "rejected"})
 
 
@@ -183,6 +190,7 @@ def test_waited_file_continues_when_records_are_confirmed(
     [
         ([_failure("ACTIVE_STATE", "ERROR")], ["urn aspect"]),  # not on the server
         ([_failure("ERROR", "ERROR")], []),  # primary store did not persist
+        ([_failure("ACTIVE_STATE", "ERROR", message="mapping rejected")], []),
     ],
 )
 @patch("datahub.cli.datapack.loader.Pipeline")
