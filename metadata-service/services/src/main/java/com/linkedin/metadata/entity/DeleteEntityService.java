@@ -55,12 +55,14 @@ import io.datahubproject.metadata.context.ReadPreference;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -75,6 +77,9 @@ import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 public class DeleteEntityService {
+
+  /** Cascade outcome for a referrer whose reference stays because its entity type is unknown. */
+  static final String UNKNOWN_REFERRER_LEFT_OUTCOME = "unknown_referrer_left";
 
   private final EntityService<?> _entityService;
   private final GraphService _graphService;
@@ -176,6 +181,7 @@ public class DeleteEntityService {
       RelatedEntitiesScrollResult scrollResult =
           scrollGraphReferrers(opContext, urn, ImmutableSet.of(), null, BATCH_SIZE);
       int totalProcessed = 0;
+      final UnknownReferrers unknownReferrersLeft = new UnknownReferrers();
       while (true) {
         if (!scrollResult.getEntities().isEmpty()) {
           log.info(
@@ -184,7 +190,7 @@ public class DeleteEntityService {
               totalProcessed,
               scrollResult.getNumResults());
           for (RelatedEntities entity : scrollResult.getEntities()) {
-            deleteReference(opContext, urn, entity, cascade);
+            deleteReference(opContext, urn, entity, cascade, unknownReferrersLeft);
             cascade.recordEntityProcessed();
           }
           totalProcessed += scrollResult.getEntities().size();
@@ -198,6 +204,7 @@ public class DeleteEntityService {
       }
       log.info(
           "Graph reference cleanup complete for {}: {} references processed", urn, totalProcessed);
+      warnIfUnknownReferrersLeft(urn, unknownReferrersLeft);
     }
   }
 
@@ -497,6 +504,7 @@ public class DeleteEntityService {
       result.setTotal(scrollResult.getNumResults() + totalSearchAssetCount + totalFileCount);
 
       int totalProcessed = 0;
+      final UnknownReferrers unknownReferrersLeft = new UnknownReferrers();
       do {
         if (!scrollResult.getEntities().isEmpty()) {
           log.info(
@@ -508,7 +516,7 @@ public class DeleteEntityService {
               .getEntities()
               .forEach(
                   entity -> {
-                    deleteReference(opContext, urn, entity, cascade);
+                    deleteReference(opContext, urn, entity, cascade, unknownReferrersLeft);
                     cascade.recordEntityProcessed();
                   });
           totalProcessed += scrollResult.getEntities().size();
@@ -523,9 +531,54 @@ public class DeleteEntityService {
             scrollGraphReferrers(opContext, urn, ImmutableSet.of(), nextScrollId, BATCH_SIZE);
       } while (true);
       log.info("Reference cleanup complete for {}: {} references processed", urn, totalProcessed);
+      warnIfUnknownReferrersLeft(urn, unknownReferrersLeft);
     }
 
     return result;
+  }
+
+  /**
+   * One line per cleanup, naming the deleted urn so the references can be removed later; the
+   * referrers' own urns stay out of the logs.
+   */
+  private static void warnIfUnknownReferrersLeft(
+      @Nonnull final Urn urn, @Nonnull final UnknownReferrers unknownReferrersLeft) {
+    if (!unknownReferrersLeft.isEmpty()) {
+      log.warn(
+          "Reference cleanup of {} left the references held by entities of types this version"
+              + " doesn't know, written by a newer version before a rollback: {}. After rolling"
+              + " forward, restore the indices of those entity types, then remove the"
+              + " references to this urn (datahub delete references --urn ...).",
+          urn,
+          unknownReferrersLeft.countsByEntityType());
+    }
+  }
+
+  /**
+   * The referrers a cleanup leaves because this version doesn't know their entity type, counted by
+   * type. The graph returns one entry per relationship, so a referrer with several relationships to
+   * the deleted urn is met several times; it is counted once.
+   */
+  private static final class UnknownReferrers {
+    private final Set<Urn> seen = new HashSet<>();
+    private final Map<String, Integer> countsByEntityType = new TreeMap<>();
+
+    /** Records the referrer; true the first time this cleanup meets it. */
+    boolean add(@Nonnull final Urn referrer) {
+      if (!seen.add(referrer)) {
+        return false;
+      }
+      countsByEntityType.merge(referrer.getEntityType(), 1, Integer::sum);
+      return true;
+    }
+
+    boolean isEmpty() {
+      return seen.isEmpty();
+    }
+
+    Map<String, Integer> countsByEntityType() {
+      return countsByEntityType;
+    }
   }
 
   /**
@@ -606,7 +659,7 @@ public class DeleteEntityService {
    */
   private Stream<EnrichedAspect> getAspects(
       @Nonnull OperationContext opContext, Urn urn, Urn relatedUrn, String relationshipType) {
-    return getAspects(opContext, urn, relatedUrn, relationshipType, null);
+    return getAspects(opContext, urn, relatedUrn, relationshipType, null, null);
   }
 
   private Stream<EnrichedAspect> getAspects(
@@ -614,7 +667,8 @@ public class DeleteEntityService {
       Urn urn,
       Urn relatedUrn,
       String relationshipType,
-      @Nullable CascadeOperationContext cascade) {
+      @Nullable CascadeOperationContext cascade,
+      @Nullable UnknownReferrers unknownReferrersLeft) {
     final String relatedEntityName = relatedUrn.getEntityType();
     final Optional<EntitySpec> maybeRelatedEntitySpec =
         handling().entitySpecForData(opContext.getEntityRegistry(), relatedEntityName);
@@ -622,13 +676,24 @@ public class DeleteEntityService {
     // written by a newer build before a version rollback) cannot have its aspects edited here: skip
     // it instead of failing the whole reference cleanup. Otherwise the lookup fails as before.
     if (maybeRelatedEntitySpec.isEmpty()) {
-      handleError(
-          new DeleteEntityServiceError(
-              "Related entity type not found in entity registry",
-              DeleteEntityServiceErrorReason.ENTITY_REGISTRY_SPEC_NOT_FOUND,
-              ImmutableMap.of(
-                  "relatedEntityName", relatedEntityName, "relationshipType", relationshipType)),
-          cascade);
+      if (handling().toleratesUnknownEntityAspect()) {
+        // Its reference stays. The referrer is counted the first time the cleanup meets it, for the
+        // cleanup's warning and in the cascade's unknown_referrer_left outcome; the dry-run preview
+        // passes neither.
+        final boolean firstMet =
+            unknownReferrersLeft == null || unknownReferrersLeft.add(relatedUrn);
+        if (firstMet && cascade != null) {
+          cascade.recordOutcome(UNKNOWN_REFERRER_LEFT_OUTCOME);
+        }
+      } else {
+        handleError(
+            new DeleteEntityServiceError(
+                "Related entity type not found in entity registry",
+                DeleteEntityServiceErrorReason.ENTITY_REGISTRY_SPEC_NOT_FOUND,
+                ImmutableMap.of(
+                    "relatedEntityName", relatedEntityName, "relationshipType", relationshipType)),
+            cascade);
+      }
       return Stream.empty();
     }
     final EntitySpec relatedEntitySpec = maybeRelatedEntitySpec.get();
@@ -725,16 +790,19 @@ public class DeleteEntityService {
    *
    * @param urn The urn to be found.
    * @param relatedEntity The entity to be modified.
+   * @param unknownReferrersLeft the referrers this cleanup leaves because this version doesn't know
+   *     their entity type
    */
   private void deleteReference(
       @Nonnull OperationContext opContext,
       final Urn urn,
       final RelatedEntity relatedEntity,
-      final CascadeOperationContext cascade) {
+      final CascadeOperationContext cascade,
+      @Nonnull final UnknownReferrers unknownReferrersLeft) {
     final Urn relatedUrn = UrnUtils.getUrn(relatedEntity.getUrn());
     final String relationshipType = relatedEntity.getRelationshipType();
     final List<EnrichedAspect> aspects =
-        getAspects(opContext, urn, relatedUrn, relationshipType, cascade)
+        getAspects(opContext, urn, relatedUrn, relationshipType, cascade, unknownReferrersLeft)
             .collect(Collectors.toList());
     if (aspects.stream()
         .anyMatch(
