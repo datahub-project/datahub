@@ -536,15 +536,15 @@ def read_entity(
             return _EntityRead([], SKIP_SOFT_DELETED)
 
     entity_type = guess_entity_type(urn)
+    if entity_type not in KEY_ASPECTS:
+        # The client drops aspects it has no class for, so an entity of a type
+        # this CLI does not model would keep only shared aspects (status,
+        # ownership) and lose its own.
+        return _EntityRead([], SKIP_UNMODELED_TYPE)
     key_name = _key_aspect_name(entity_type)
     non_key = [m for m in mcps if m.aspectName != key_name]
-    if not non_key:
-        # The client drops aspects it has no class for, so an entity of a
-        # type this CLI does not model reads back empty.
-        if entity_type not in KEY_ASPECTS:
-            return _EntityRead([], SKIP_UNMODELED_TYPE)
-        if not graph.exists(urn):
-            return _EntityRead([], SKIP_NOT_FOUND)
+    if not non_key and not graph.exists(urn):
+        return _EntityRead([], SKIP_NOT_FOUND)
     if not explicit and _is_bootstrapped(mcps):
         return _EntityRead([], SKIP_BOOTSTRAPPED)
     if (
@@ -770,11 +770,13 @@ def _resolve_referenced(
     graph: ExportGraph,
     records: Sequence[JsonDict],
     report: ExportReport,
+    resolved: FrozenSet[str] = frozenset(),
 ) -> _Prerequisites:
     """Add referenced custom platforms, lifecycle stages and structured properties.
 
     The server bootstraps the standard ones; a custom one must exist on the
-    target before anything that references it is validated.
+    target before anything that references it is validated. URNs in
+    ``resolved`` were looked up by an earlier pass and are not read again.
     """
     exported = {_text(r, "entityUrn") for r in records}
     candidates = sorted(
@@ -782,7 +784,9 @@ def _resolve_referenced(
             ref
             for r in records
             for ref in _record_refs(r)
-            if ref not in exported and _safe_entity_type(ref) in _RESOLVED_REF_TYPES
+            if ref not in exported
+            and ref not in resolved
+            and _safe_entity_type(ref) in _RESOLVED_REF_TYPES
         }
     )
     added: List[JsonDict] = []
@@ -863,6 +867,17 @@ def export_entities(
 
     prerequisites = _resolve_referenced(graph, entity_records, report)
     entity_records.extend(prerequisites.records)
+    if prerequisites.records:
+        # An auto-included structured property can name custom platforms in
+        # allowedPlatforms that nothing else references; GMS checks they
+        # exist. Platforms and stages reference nothing further, so one more
+        # pass is enough.
+        first_pass = frozenset(
+            prerequisites.present | {_text(r, "entityUrn") for r in entity_records}
+        )
+        second = _resolve_referenced(graph, entity_records, report, resolved=first_pass)
+        entity_records.extend(second.records)
+        prerequisites.present |= second.present
     exported = {_text(r, "entityUrn") for r in entity_records}
     entity_records = _prune_group_membership(entity_records, exported, report)
 
@@ -1016,6 +1031,10 @@ def write_pack(
         content_hash.update(pack_file.path.encode() + b"\0" + data)
         total_bytes += len(data)
 
+    if partial:
+        # The loader's cache keys on the version, so a partial export and a
+        # complete one of the same data must not share it.
+        content_hash.update(f"{PARTIAL_FIELD}\0".encode())
     version = pack_version or content_hash.hexdigest()[:_VERSION_HASH_LENGTH]
     index = build_index(result.files, version, reference_timestamp, partial)
     (out_dir / INDEX_FILE).write_text(json.dumps(index, indent=2) + "\n")

@@ -19,6 +19,7 @@ from datahub.cli.datapack.exporter import (
     SKIP_BOOTSTRAPPED,
     SKIP_DERIVED_SCHEMA_FIELD,
     SKIP_NOT_FOUND,
+    SKIP_UNMODELED_TYPE,
     TIMESERIES_FILE,
     ExportOptions,
     ExportReport,
@@ -488,6 +489,64 @@ def test_explicit_urns_report_skips_and_keep_key_only_entities() -> None:
     assert any(DS_DELETED in w for w in result.report.warnings)
     assert any(missing_tag in w for w in result.report.warnings)
     assert set(result.missing_refs) == {TAG, USER}
+
+
+def test_auto_included_property_brings_its_allowed_platforms() -> None:
+    other_platform = "urn:li:dataPlatform:pkother"
+    graph = FakeGraph()
+    graph.entities[other_platform] = [
+        _mcp(other_platform, DataPlatformInfoClass("pkother", "OTHERS", "."))
+    ]
+    graph.entities[PROP] = [
+        _mcp(
+            PROP,
+            StructuredPropertyDefinitionClass(
+                qualifiedName="pk.tier",
+                valueType="urn:li:dataType:datahub.string",
+                entityTypes=["urn:li:entityType:datahub.dataset"],
+                allowedPlatforms=[CUSTOM_PLATFORM, other_platform],
+            ),
+        )
+    ]
+
+    # Only the property references the second platform.
+    result = build_pack(graph, ExportOptions(explicit_urns=[DS]))
+
+    assert PROP in result.report.auto_included
+    assert other_platform in result.report.auto_included
+    assert f"{other_platform}#dataPlatformInfo" in _keys(result, PREREQUISITES_FILE)
+    assert other_platform not in result.missing_refs
+
+
+def test_entity_of_an_unmodeled_type_is_skipped_even_with_shared_aspects() -> None:
+    unmodeled = "urn:li:exampleCloudOnlyType:pk.check"
+    graph = FakeGraph()
+    # The client keeps the shared aspects it models and drops the type's own.
+    graph.entities[unmodeled] = [_mcp(unmodeled, StatusClass(removed=False))]
+
+    result = build_pack(graph, ExportOptions(explicit_urns=[unmodeled]))
+
+    assert _records(result) == []
+    assert result.report.skipped == {SKIP_UNMODELED_TYPE: 1}
+
+
+def test_partial_export_gets_its_own_version(tmp_path: pathlib.Path) -> None:
+    result = build_pack(FakeGraph(), ExportOptions(explicit_urns=[DS]))
+
+    def version(out: str, partial: bool) -> str:
+        return write_pack(
+            result,
+            tmp_path / out,
+            name="pk",
+            pack_version=None,
+            reference_timestamp=PROFILE_TIME,
+            description=None,
+            tags=[],
+            versions=VersionRequirement(),
+            partial=partial,
+        ).version
+
+    assert version("a", partial=False) != version("b", partial=True)
 
 
 @pytest.mark.parametrize(

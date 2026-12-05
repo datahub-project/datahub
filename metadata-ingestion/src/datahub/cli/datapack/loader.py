@@ -363,17 +363,17 @@ def _resolve_index_file(
     if not isinstance(content, dict) or "files" not in content:
         return ResolvedIndex(entries=[IndexFileEntry(path=cache_path)], failed_urls=[])
 
+    if content.get(PARTIAL_FIELD) is True:
+        click.echo(
+            "Warning: this pack was published with --allow-partial, so some "
+            "entities or aspects failed to export and are missing from it."
+        )
     file_list = content["files"]
     if not file_list:
         return ResolvedIndex(entries=[IndexFileEntry(path=cache_path)], failed_urls=[])
 
     base_url = pack.url.rsplit("/", 1)[0]
     click.echo(f"Index file detected with {len(file_list)} data files.")
-    if content.get(PARTIAL_FIELD) is True:
-        click.echo(
-            "Warning: this pack was published with --allow-partial, so some "
-            "entities or aspects failed to export and are missing from it."
-        )
 
     entries: List[IndexFileEntry] = []
     failed_urls: List[str] = []
