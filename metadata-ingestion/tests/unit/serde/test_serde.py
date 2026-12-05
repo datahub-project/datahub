@@ -185,6 +185,38 @@ def test_file_source_aspect_filter_applies_to_mces(tmp_path: pathlib.Path) -> No
     ]
 
 
+def test_file_source_without_parse_aspects_sends_the_aspect_as_written(
+    tmp_path: pathlib.Path,
+) -> None:
+    json_path = tmp_path / "mcp.json"
+    urn = mce_builder.make_dataset_urn("hive", "db.table")
+    aspect = {"description": "d", "exampleNewField": {"nested": [1, 2]}}
+    json_path.write_text(
+        json.dumps(
+            [
+                {
+                    "entityType": "dataset",
+                    "entityUrn": urn,
+                    "changeType": "UPSERT",
+                    "aspectName": "datasetProperties",
+                    "aspect": {"json": aspect},
+                }
+            ]
+        )
+    )
+    source = GenericFileSource(
+        ctx=PipelineContext(run_id="file-source-raw"),
+        config=FileSourceConfig(path=str(json_path), parse_aspects=False),
+    )
+
+    [workunit] = source.get_workunits_internal()
+    mcp = workunit.metadata
+    assert isinstance(mcp, models.MetadataChangeProposalClass)
+    assert mcp.aspect is not None
+    assert mcp.aspect.contentType == "application/json"
+    assert json.loads(mcp.aspect.value) == aspect
+
+
 @pytest.mark.parametrize(
     "json_filename",
     [
