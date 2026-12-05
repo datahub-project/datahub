@@ -19,6 +19,7 @@ import com.linkedin.datahub.graphql.exception.DataHubGraphQLErrorCode;
 import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.DocumentSourceType;
 import com.linkedin.datahub.graphql.generated.DocumentState;
+import com.linkedin.datahub.graphql.generated.OkfBundleFilterInput;
 import com.linkedin.datahub.graphql.generated.SearchDocumentsInput;
 import com.linkedin.datahub.graphql.generated.SearchDocumentsResult;
 import com.linkedin.datahub.graphql.generated.SearchFlags;
@@ -58,6 +59,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletionException;
 import java.util.stream.Collectors;
 import org.mockito.ArgumentCaptor;
@@ -943,6 +945,186 @@ public class SearchDocumentsResolverTest {
     clearInvocations(mockService);
     resolver.get(mockEnv).get();
     assertEquals(capturedSortField(), MappingConstants.SYSTEM_CREATED_TIME_FIELD);
+  }
+
+  @Test
+  public void testOkfTypeAndStatusFiltersIgnoreCaseOnEveryClause() throws Exception {
+    input.setOkfTypes(ImmutableList.of("Guide"));
+    input.setOkfStatuses(ImmutableList.of("deprecated", "draft"));
+
+    Filter filter = searchAndCaptureFilter();
+
+    for (ConjunctiveCriterion clause : filter.getOr()) {
+      Criterion type = criterion(clause, SearchDocumentsResolver.OKF_TYPE_FIELD).orElseThrow();
+      assertEquals(type.getCondition(), Condition.IEQUAL);
+      assertEquals(type.getValues(), ImmutableList.of("Guide"));
+      Criterion status = criterion(clause, SearchDocumentsResolver.OKF_STATUS_FIELD).orElseThrow();
+      assertEquals(status.getCondition(), Condition.IEQUAL);
+      assertEquals(status.getValues(), ImmutableList.of("deprecated", "draft"));
+    }
+  }
+
+  /** OKF: a concept without a status is stable, so "stable" also matches an absent status. */
+  @Test
+  public void testOkfStableStatusAlsoMatchesAnAbsentStatusOnOkfDocuments() throws Exception {
+    final int visibilityClauses = searchAndCaptureFilter().getOr().size();
+    clearInvocations(mockService);
+    input.setOkfStatuses(ImmutableList.of("Stable"));
+
+    Filter filter = searchAndCaptureFilter();
+
+    assertEquals(filter.getOr().size(), visibilityClauses * 2);
+    int absentStatusClauses = 0;
+    for (ConjunctiveCriterion clause : filter.getOr()) {
+      Criterion status = criterion(clause, SearchDocumentsResolver.OKF_STATUS_FIELD).orElseThrow();
+      if (status.getCondition() == Condition.IS_NULL) {
+        absentStatusClauses++;
+        assertEquals(
+            criterion(clause, SearchDocumentsResolver.OKF_BUNDLE_LOCATION_FIELD)
+                .orElseThrow()
+                .getCondition(),
+            Condition.EXISTS,
+            "only OKF documents count as stable without a status");
+      } else {
+        assertEquals(status.getCondition(), Condition.IEQUAL);
+        assertEquals(status.getValues(), ImmutableList.of("Stable"));
+      }
+    }
+    assertEquals(absentStatusClauses, visibilityClauses);
+  }
+
+  @Test
+  public void testOkfStaleRangeFilters() throws Exception {
+    input.setOkfStaleBefore(2000L);
+    input.setOkfStaleOnOrAfter(1000L);
+
+    Filter filter = searchAndCaptureFilter();
+
+    for (ConjunctiveCriterion clause : filter.getOr()) {
+      List<Criterion> stale =
+          clause.getAnd().stream()
+              .filter(c -> SearchDocumentsResolver.OKF_STALE_AFTER_FIELD.equals(c.getField()))
+              .collect(Collectors.toList());
+      assertEquals(stale.size(), 2);
+      assertTrue(
+          stale.stream()
+              .anyMatch(
+                  c ->
+                      c.getCondition() == Condition.LESS_THAN
+                          && c.getValues().equals(ImmutableList.of("2000"))));
+      assertTrue(
+          stale.stream()
+              .anyMatch(
+                  c ->
+                      c.getCondition() == Condition.GREATER_THAN_OR_EQUAL_TO
+                          && c.getValues().equals(ImmutableList.of("1000"))));
+    }
+  }
+
+  /**
+   * Bundles and ids each match any of several field combinations, so each multiplies the visibility
+   * clauses: every combination is ANDed with every visibility clause.
+   */
+  @Test
+  public void testOkfBundleAndIdFiltersMatchAnyAlternative() throws Exception {
+    final Filter unfiltered = searchAndCaptureFilter();
+    final int visibilityClauses = unfiltered.getOr().size();
+    clearInvocations(mockService);
+
+    OkfBundleFilterInput wholeLocation = new OkfBundleFilterInput();
+    wholeLocation.setLocation("https://github.com/example-org/analytics");
+    OkfBundleFilterInput subBundle = new OkfBundleFilterInput();
+    subBundle.setLocation("https://github.com/example-org/handbook");
+    subBundle.setRootPath("docs");
+    input.setOkfBundles(ImmutableList.of(wholeLocation, subBundle));
+    input.setOkfIds(ImmutableList.of("guides/revenue"));
+
+    Filter filter = searchAndCaptureFilter();
+
+    // 2 bundles x 2 id fields
+    assertEquals(filter.getOr().size(), visibilityClauses * 4);
+    for (ConjunctiveCriterion clause : filter.getOr()) {
+      Criterion location =
+          criterion(clause, SearchDocumentsResolver.OKF_BUNDLE_LOCATION_FIELD).orElseThrow();
+      assertEquals(location.getCondition(), Condition.EQUAL);
+      Optional<Criterion> rootPath =
+          criterion(clause, SearchDocumentsResolver.OKF_BUNDLE_ROOT_PATH_FIELD);
+      if (location.getValues().contains("https://github.com/example-org/handbook")) {
+        assertEquals(rootPath.orElseThrow().getValues(), ImmutableList.of("docs"));
+      } else {
+        assertTrue(rootPath.isEmpty(), "a bundle without a root path matches any root path");
+      }
+      Optional<Criterion> conceptId =
+          criterion(clause, SearchDocumentsResolver.OKF_CONCEPT_ID_FIELD);
+      Optional<Criterion> declaredId =
+          criterion(clause, SearchDocumentsResolver.OKF_DECLARED_ID_FIELD);
+      assertTrue(conceptId.isPresent() ^ declaredId.isPresent());
+      assertEquals(
+          conceptId.or(() -> declaredId).orElseThrow().getValues(),
+          ImmutableList.of("guides/revenue"));
+    }
+    assertTrue(
+        filter.getOr().stream()
+            .anyMatch(
+                c -> criterion(c, SearchDocumentsResolver.OKF_DECLARED_ID_FIELD).isPresent()));
+  }
+
+  /** Whole locations share one alternative, so many bundles do not multiply the clauses. */
+  @Test
+  public void testOkfBundlesWithoutRootPathShareOneAlternative() throws Exception {
+    final int visibilityClauses = searchAndCaptureFilter().getOr().size();
+    clearInvocations(mockService);
+    OkfBundleFilterInput analytics = new OkfBundleFilterInput();
+    analytics.setLocation("https://github.com/example-org/analytics");
+    OkfBundleFilterInput handbook = new OkfBundleFilterInput();
+    handbook.setLocation("https://github.com/example-org/handbook");
+    input.setOkfBundles(ImmutableList.of(analytics, handbook));
+
+    Filter filter = searchAndCaptureFilter();
+
+    assertEquals(filter.getOr().size(), visibilityClauses);
+    for (ConjunctiveCriterion clause : filter.getOr()) {
+      assertEquals(
+          criterion(clause, SearchDocumentsResolver.OKF_BUNDLE_LOCATION_FIELD)
+              .orElseThrow()
+              .getValues(),
+          ImmutableList.of(
+              "https://github.com/example-org/analytics",
+              "https://github.com/example-org/handbook"));
+    }
+  }
+
+  @Test
+  public void testNoOkfFiltersLeaveTheFilterUnchanged() throws Exception {
+    Filter filter = searchAndCaptureFilter();
+
+    assertTrue(
+        filter.getOr().stream()
+            .flatMap(c -> c.getAnd().stream())
+            .noneMatch(c -> c.getField().startsWith("okf")));
+  }
+
+  private Filter searchAndCaptureFilter() throws Exception {
+    QueryContext mockContext = getMockAllowContext();
+    when(mockEnv.getContext()).thenReturn(mockContext);
+    when(mockEnv.getArgument(eq("input"))).thenReturn(input);
+    resolver.get(mockEnv).get();
+    ArgumentCaptor<Filter> filterCaptor = ArgumentCaptor.forClass(Filter.class);
+    verify(mockService)
+        .searchDocuments(
+            any(OperationContext.class),
+            any(String.class),
+            filterCaptor.capture(),
+            any(),
+            any(Integer.class),
+            any(Integer.class),
+            nullable(List.class),
+            nullable(com.linkedin.metadata.query.SearchFlags.class));
+    return filterCaptor.getValue();
+  }
+
+  private static Optional<Criterion> criterion(ConjunctiveCriterion clause, String field) {
+    return clause.getAnd().stream().filter(c -> field.equals(c.getField())).findFirst();
   }
 
   private String capturedSortField() throws Exception {

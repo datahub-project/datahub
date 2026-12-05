@@ -14,6 +14,7 @@ import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.Document;
 import com.linkedin.datahub.graphql.generated.DocumentState;
+import com.linkedin.datahub.graphql.generated.OkfBundleFilterInput;
 import com.linkedin.datahub.graphql.generated.SearchDocumentsInput;
 import com.linkedin.datahub.graphql.generated.SearchDocumentsResult;
 import com.linkedin.datahub.graphql.resolvers.search.QueryEmbeddingFailures;
@@ -25,7 +26,10 @@ import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.query.filter.Condition;
+import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
+import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Criterion;
+import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.search.SearchEntity;
@@ -71,6 +75,16 @@ public class SearchDocumentsResolver
   private static final String CREATOR_FIELD = "creator";
   private static final String CREATED_AT_FIELD = "createdAt";
   private static final String LAST_MODIFIED_AT_FIELD = "lastModifiedAt";
+  // Search fields of the okfProperties aspect
+  static final String OKF_TYPE_FIELD = "okfType";
+  static final String OKF_STATUS_FIELD = "okfStatus";
+  static final String OKF_BUNDLE_LOCATION_FIELD = "okfBundleLocation";
+  static final String OKF_BUNDLE_ROOT_PATH_FIELD = "okfBundleRootPath";
+  static final String OKF_CONCEPT_ID_FIELD = "okfConceptId";
+  static final String OKF_DECLARED_ID_FIELD = "okfDeclaredId";
+  static final String OKF_STALE_AFTER_FIELD = "okfStaleAfter";
+  // OKF: a concept that declares no status is stable
+  static final String OKF_DEFAULT_STATUS = "stable";
 
   private final DocumentService _documentService;
   private final EntityClient _entityClient;
@@ -141,6 +155,9 @@ public class SearchDocumentsResolver
               if (resolvedView != null) {
                 filter = combineFilters(filter, resolvedView.getDefinition().getFilter());
               }
+            }
+            for (Filter alternatives : buildOkfAlternativeFilters(input)) {
+              filter = combineFilters(filter, alternatives);
             }
 
             final List<SortCriterion> sortCriteria = getSortCriteria(input.getSortInput());
@@ -352,6 +369,113 @@ public class SearchDocumentsResolver
           CriterionUtils.buildCriterion("platform", Condition.EQUAL, input.getPlatforms()));
     }
 
+    // Producers write type as they please ("Guide", "guide"), so this ignores case. EQUAL on a V2
+    // keyword field is case-sensitive.
+    if (input.getOkfTypes() != null && !input.getOkfTypes().isEmpty()) {
+      criteria.add(
+          CriterionUtils.buildCriterion(OKF_TYPE_FIELD, Condition.IEQUAL, input.getOkfTypes()));
+    }
+
+    if (input.getOkfStaleBefore() != null) {
+      criteria.add(
+          CriterionUtils.buildCriterion(
+              OKF_STALE_AFTER_FIELD,
+              Condition.LESS_THAN,
+              String.valueOf(input.getOkfStaleBefore())));
+    }
+
+    if (input.getOkfStaleOnOrAfter() != null) {
+      criteria.add(
+          CriterionUtils.buildCriterion(
+              OKF_STALE_AFTER_FIELD,
+              Condition.GREATER_THAN_OR_EQUAL_TO,
+              String.valueOf(input.getOkfStaleOnOrAfter())));
+    }
+
     return criteria;
+  }
+
+  /**
+   * OKF filters that match any of several field combinations: a status of "stable" also matches a
+   * concept that declares no status, a bundle is a location plus an optional root path, and an OKF
+   * id is either the concept id or the declared id. Each returned filter is a disjunction to AND
+   * onto the search filter.
+   */
+  static List<Filter> buildOkfAlternativeFilters(@Nonnull final SearchDocumentsInput input) {
+    final List<Filter> filters = new ArrayList<>();
+
+    if (input.getOkfStatuses() != null && !input.getOkfStatuses().isEmpty()) {
+      final List<ConjunctiveCriterion> statuses = new ArrayList<>();
+      // Producers write status as they please ("Draft", "draft"); EQUAL on a V2 keyword field is
+      // case-sensitive, so this ignores case.
+      statuses.add(
+          new ConjunctiveCriterion()
+              .setAnd(
+                  new CriterionArray(
+                      CriterionUtils.buildCriterion(
+                          OKF_STATUS_FIELD, Condition.IEQUAL, input.getOkfStatuses()))));
+      if (input.getOkfStatuses().stream()
+          .anyMatch(status -> OKF_DEFAULT_STATUS.equalsIgnoreCase(status.trim()))) {
+        // An OKF concept always has a bundle, so this keeps documents that are not OKF out. Not
+        // the concept id: on Search V3 it shares the id label, which every document has.
+        statuses.add(
+            new ConjunctiveCriterion()
+                .setAnd(
+                    new CriterionArray(
+                        CriterionUtils.buildIsNullCriterion(OKF_STATUS_FIELD),
+                        CriterionUtils.buildExistsCriterion(OKF_BUNDLE_LOCATION_FIELD))));
+      }
+      filters.add(new Filter().setOr(new ConjunctiveCriterionArray(statuses)));
+    }
+
+    if (input.getOkfBundles() != null && !input.getOkfBundles().isEmpty()) {
+      // Each alternative multiplies the visibility clauses, so whole locations share one
+      final List<ConjunctiveCriterion> bundles = new ArrayList<>();
+      final List<String> wholeLocations = new ArrayList<>();
+      for (OkfBundleFilterInput bundle : input.getOkfBundles()) {
+        if (bundle.getRootPath() == null) {
+          wholeLocations.add(bundle.getLocation());
+        } else {
+          bundles.add(
+              new ConjunctiveCriterion()
+                  .setAnd(
+                      new CriterionArray(
+                          CriterionUtils.buildCriterion(
+                              OKF_BUNDLE_LOCATION_FIELD, Condition.EQUAL, bundle.getLocation()),
+                          CriterionUtils.buildCriterion(
+                              OKF_BUNDLE_ROOT_PATH_FIELD, Condition.EQUAL, bundle.getRootPath()))));
+        }
+      }
+      if (!wholeLocations.isEmpty()) {
+        bundles.add(
+            new ConjunctiveCriterion()
+                .setAnd(
+                    new CriterionArray(
+                        CriterionUtils.buildCriterion(
+                            OKF_BUNDLE_LOCATION_FIELD, Condition.EQUAL, wholeLocations))));
+      }
+      filters.add(new Filter().setOr(new ConjunctiveCriterionArray(bundles)));
+    }
+
+    if (input.getOkfIds() != null && !input.getOkfIds().isEmpty()) {
+      filters.add(
+          new Filter()
+              .setOr(
+                  new ConjunctiveCriterionArray(
+                      new ConjunctiveCriterion()
+                          .setAnd(
+                              new CriterionArray(
+                                  CriterionUtils.buildCriterion(
+                                      OKF_CONCEPT_ID_FIELD, Condition.EQUAL, input.getOkfIds()))),
+                      new ConjunctiveCriterion()
+                          .setAnd(
+                              new CriterionArray(
+                                  CriterionUtils.buildCriterion(
+                                      OKF_DECLARED_ID_FIELD,
+                                      Condition.EQUAL,
+                                      input.getOkfIds()))))));
+    }
+
+    return filters;
   }
 }
