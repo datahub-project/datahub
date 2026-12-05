@@ -178,7 +178,8 @@ _DERIVED_SCHEMA_FIELD_ASPECTS: FrozenSet[str] = frozenset(
 # (BootstrapMCPStep), so every instance of that version already has them.
 _BOOTSTRAP_RUN_ID_PREFIX = "bootstrap-"
 # Every server bootstraps these roles, so a reference to one is never missing,
-# even when the source edited the role after bootstrap.
+# even when the source edited the role after bootstrap. Keep in sync with
+# metadata-service/configuration/src/main/resources/bootstrap_mcps/roles.yaml.
 _BUILT_IN_ROLES: FrozenSet[str] = frozenset(
     f"urn:li:dataHubRole:{name}" for name in ("Admin", "Editor", "Reader")
 )
