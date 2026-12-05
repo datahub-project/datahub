@@ -953,7 +953,8 @@ public class JavaEntityClient implements EntityClient {
    * further proposal that adds such a reference; one at a time, each proposal is written at most
    * once more. Each write commits on its own, so a failure, in building the write or in writing it,
    * rejects only its proposal: failing the group would also send the proposals already written to
-   * the failure topic.
+   * the failure topic. That includes an {@link Error} and a checked exception thrown sneakily; only
+   * a failure of the JVM itself ({@link VirtualMachineError}) is rethrown.
    */
   private void ingestOneAtATime(
       @Nonnull OperationContext opContext,
@@ -967,8 +968,10 @@ public class JavaEntityClient implements EntityClient {
         if (!single.getItems().isEmpty()) {
           entityService.ingestProposal(opContext, single, false);
         }
-      } catch (RuntimeException e) {
-        rejected.add(Pair.of(proposal, e));
+      } catch (VirtualMachineError e) {
+        throw e;
+      } catch (Throwable t) {
+        rejected.add(Pair.of(proposal, t instanceof Exception e ? e : new RuntimeException(t)));
       }
     }
   }

@@ -57,6 +57,7 @@ import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -65,6 +66,7 @@ import java.util.function.Supplier;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class JavaEntityClientTest {
@@ -778,6 +780,74 @@ public class JavaEntityClientTest {
     assertEquals(
         written.getAllValues().stream().map(JavaEntityClientTest::proposalsOf).toList(),
         List.of(List.of(adding, before, failing, after), List.of(before), List.of(after)));
+  }
+
+  @DataProvider
+  Object[][] nonRuntimeFailures() {
+    return new Object[][] {
+      {new AssertionError("write failed")}, {new IOException("write failed, thrown sneakily")}
+    };
+  }
+
+  @Test(dataProvider = "nonRuntimeFailures")
+  void ingestValidProposalsRejectsOnlyTheProposalWhoseSingleWriteThrowsANonRuntimeException(
+      Throwable failure) throws Exception {
+    // An Error, or a checked exception thrown sneakily, would otherwise escape to the caller, which
+    // fails the whole group, including the proposal before it that is already written.
+    MetadataChangeProposal adding = containerStatus("adding");
+    MetadataChangeProposal before = containerStatus("before");
+    MetadataChangeProposal failing = containerStatus("failing");
+    MetadataChangeProposal after = containerStatus("after");
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenAnswer(
+            invocation -> {
+              List<MetadataChangeProposal> batch = proposalsOf(invocation.getArgument(1));
+              if (batch.contains(adding)) {
+                throw rejecting(adding);
+              }
+              if (batch.equals(List.of(failing))) {
+                throw failure;
+              }
+              return List.of();
+            });
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient()
+            .ingestValidProposals(opContext, List.of(adding, before, failing, after));
+
+    assertEquals(rejected.stream().map(Pair::getFirst).toList(), List.of(adding, failing));
+    Exception reported = rejected.get(1).getSecond();
+    assertSame(failure instanceof Exception ? reported : reported.getCause(), failure);
+    assertEquals(
+        written.getAllValues().stream().map(JavaEntityClientTest::proposalsOf).toList(),
+        List.of(
+            List.of(adding, before, failing, after),
+            List.of(before),
+            List.of(failing),
+            List.of(after)));
+  }
+
+  @Test
+  void ingestValidProposalsRethrowsAVirtualMachineErrorAfterARejection() throws Exception {
+    MetadataChangeProposal adding = containerStatus("adding");
+    MetadataChangeProposal failing = containerStatus("failing");
+    OutOfMemoryError failure = new OutOfMemoryError("out of memory");
+    when(_entityService.ingestProposal(any(OperationContext.class), any(), eq(false)))
+        .thenAnswer(
+            invocation -> {
+              List<MetadataChangeProposal> batch = proposalsOf(invocation.getArgument(1));
+              if (batch.contains(adding)) {
+                throw rejecting(adding);
+              }
+              throw failure;
+            });
+
+    OutOfMemoryError thrown =
+        expectThrows(
+            OutOfMemoryError.class,
+            () -> getJavaEntityClient().ingestValidProposals(opContext, List.of(adding, failing)));
+    assertSame(thrown, failure);
   }
 
   @Test

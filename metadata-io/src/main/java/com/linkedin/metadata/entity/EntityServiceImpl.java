@@ -30,6 +30,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.common.urn.VersionedUrnUtils;
 import com.linkedin.data.schema.TyperefDataSchema;
+import com.linkedin.data.schema.validation.ValidationResult;
 import com.linkedin.data.template.DataTemplateUtil;
 import com.linkedin.data.template.GetMode;
 import com.linkedin.data.template.RecordTemplate;
@@ -94,10 +95,12 @@ import com.linkedin.metadata.utils.EntityApiUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.PegasusUtils;
+import com.linkedin.metadata.utils.RecordTemplateValidator;
 import com.linkedin.metadata.utils.SyncSearchIndexUtils;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.metadata.utils.UnknownReferenceMerger;
+import com.linkedin.metadata.utils.UnknownSchemaValues;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataAuditOperation;
 import com.linkedin.mxe.MetadataChangeLog;
@@ -136,6 +139,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -177,6 +181,11 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Slf4j
 public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
+  // Same name as the indexing path's count of previous values from a newer version left out.
+  @VisibleForTesting
+  static final String PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC =
+      "mcl_previous_from_newer_version_omitted";
+
   private static final UnknownDataGuard UNKNOWN_MCL =
       UnknownDataGuard.forSite(EntityServiceImpl.class, "MCL");
   private static final UnknownDataGuard UNKNOWN_READ =
@@ -1490,10 +1499,16 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   /**
    * The item post-commit side effects run on. The write is already committed and its MCL produced,
    * so a previous value that fails validation here because a newer version wrote it (an enum symbol
-   * only that version defines, for example) must not report an error for the save: the side effects
-   * run without it, as indexing does.
+   * only that version defines, for example) must not report an error for the save. As indexing
+   * does, the side effects get that value unvalidated, so they still see what the save removed. As
+   * for any other save, its fields this version doesn't define are trimmed, its references to
+   * entity types this version doesn't know are removed unless the change is a DELETE, and the
+   * previous system metadata is kept. A previous value invalid for another reason is left out and
+   * counted in {@link #PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC}, except on a DELETE, whose side
+   * effects need it to know what to remove.
    */
-  private static MCLItem sideEffectItem(
+  @VisibleForTesting
+  static MCLItem sideEffectItem(
       @Nonnull OperationContext opContext, @Nonnull final MetadataChangeLog mcl) {
     try {
       return MCLItemImpl.builder().build(mcl, opContext.getAspectRetriever());
@@ -1503,14 +1518,59 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       if (withoutPrevious == null) {
         throw e;
       }
+      // The build above already read these bytes, so they deserialize here too.
+      final RecordTemplate previous =
+          GenericRecordUtils.deserializeAspect(
+              mcl.getPreviousAspectValue().getValue(),
+              mcl.getPreviousAspectValue().getContentType(),
+              withoutPrevious.getAspectSpec());
+      // As when the item is built: the references are removed only when there is a new value, the
+      // way building the new value removed them. A DELETE has no new value, and its side effects
+      // get the previous value in full.
+      final boolean isDelete = withoutPrevious.getRecordTemplate() == null;
+      if (!isDelete) {
+        handling().stripUnknownReferences(previous, opContext.getEntityRegistry());
+      }
+      // As when the item is built, fields this version doesn't define are trimmed.
+      final AtomicReference<ValidationResult> previousFailure = new AtomicReference<>();
+      RecordTemplateValidator.validateTrim(previous, previousFailure::set);
+      // The item holds a copy of the MCL without the previous value, which also dropped the
+      // previous system metadata; side effects read it from there.
+      withoutPrevious
+          .getMetadataChangeLog()
+          .setPreviousSystemMetadata(mcl.getPreviousSystemMetadata(), SetMode.IGNORE_NULL);
+      // Side effects read the value through its typed getters, which only tolerate symbols and
+      // members they don't know. A value invalid in another way (a required field a newer version
+      // made optional, for example) would make them fail, so they run without it, as indexing
+      // does, and the omission is counted so operators know to re-sync. A DELETE keeps it, as the
+      // graph update does: its side effects remove what the previous value holds, and read only
+      // what identifies it.
+      if (!isDelete
+          && previousFailure.get() != null
+          && !UnknownSchemaValues.failsOnlyOnUnknownValues(previousFailure.get())) {
+        opContext
+            .getMetricUtils()
+            .ifPresent(
+                m ->
+                    m.increment(
+                        EntityServiceImpl.class, PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC, 1));
+        UNKNOWN_MCL.invalid(
+            "previous:" + mcl.getEntityType() + "/" + mcl.getAspectName(),
+            mcl.getAspectName()
+                + "'s previous value, from a newer version (running post-commit side effects"
+                + " without it): "
+                + e.getMessage(),
+            mcl.getEntityUrn());
+        return withoutPrevious;
+      }
       UNKNOWN_MCL.invalid(
           "previous:" + mcl.getEntityType() + "/" + mcl.getAspectName(),
           mcl.getAspectName()
-              + "'s previous value, from a newer version (running post-commit side effects"
-              + " without it): "
+              + "'s previous value, from a newer version (running post-commit side effects on it"
+              + " unvalidated): "
               + e.getMessage(),
           mcl.getEntityUrn());
-      return withoutPrevious;
+      return withoutPrevious.withPreviousRecordTemplate(previous);
     }
   }
 
