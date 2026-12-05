@@ -14,6 +14,8 @@ env/
   common/        values that are the same on every stack and job
   docker/        base env of the Docker services (`gms`, `system-update`, `frontend`, `actions`,
                  `mae-consumer`, `mce-consumer`, `ai-service`), read by compose only
+    shared/      group files: values several Docker services share, one file per group
+    variants/<name>/   values of one datastore, graph, cloud, debug or ONNX variant
   docker-free/   values for the Docker-free stack (H2, pgqueue, embedded OpenSearch, ports)
   extensions/<name>/   one launcher extension's values, with the same common/ and docker-free/
                        folders, plus any conditional folders the extension adds
@@ -54,15 +56,30 @@ names are `gms`, `system-update`, `mae-consumer`, `mce-consumer`, `frontend`, `a
 
 1. GMS only: `env/common/all.env`, then `env/common/gms.env`. Docker `system-update` and the other
    services do not read `env/common`.
-2. `env/docker/all.env`, `env/docker/<service>.env`, then the same names in
-   `env/docker/${DATAHUB_ENV_MODE:-local}/`, then `env/docker/variants/<name>/<service>.env` for the
-   variants the service belongs to, in this order: datastore (`postgres`, `cassandra`), graph
-   (`neo4j`), cloud (`localstack`), then `debug`. The service files hold the default stack: MySQL,
-   the Elasticsearch graph, OpenSearch and Kafka.
+2. `env/docker/all.env`, the service's group files in `env/docker/shared/` (below),
+   `env/docker/<service>.env`, then the same names in `env/docker/${DATAHUB_ENV_MODE:-local}/`, then
+   for each variant the service belongs to `env/docker/variants/<name>/shared.env` (if it reads it)
+   and `env/docker/variants/<name>/<service>.env`, in this order: datastore (`postgres`, `cassandra`),
+   graph (`neo4j`), cloud (`localstack`), then `debug`. The group and service files hold the default
+   stack: MySQL, the Elasticsearch graph, OpenSearch and Kafka.
 3. Extension: `${DATAHUB_ENV_EXTENSION_DIR}/docker/{all,<service>}.env`.
 4. Job: `${DATAHUB_ENV_JOB_DIR}/{all,<service>}.env`, then the same names in its
    `${DATAHUB_ENV_MODE}/` subfolder, then in its `docker/` subfolder (values only compose reads).
 5. Ad-hoc: `DATAHUB_LOCAL_COMMON_ENV`, then `DATAHUB_LOCAL_<SERVICE>_ENV`.
+
+Group files hold values that several services share with the same value, one group per file:
+
+| File                         | Values                                                  | Read by                                                |
+| ---------------------------- | ------------------------------------------------------- | ------------------------------------------------------ |
+| `shared/datastore.env`       | MySQL, schema registry, OpenSearch, Elasticsearch graph | `gms`, `system-update`, `mae-consumer`, `mce-consumer` |
+| `shared/search.env`          | search connection                                       | the four above and `actions`                           |
+| `shared/neo4j.env`           | Neo4j connection                                        | `gms`, `system-update`, `mae-consumer`                 |
+| `shared/indexing.env`        | index settings GMS and system-update must agree on      | `gms`, `system-update`                                 |
+| `variants/<name>/shared.env` | the variant's values                                    | the services its first line names                      |
+
+A service lists a group file only if it wants every value in it; it loads before the service's own
+file, so the service file can still override one. Docker `system-update` and `datahub-upgrade.sh`
+read the same groups.
 
 Compose's `environment:` blocks beat every file. The one exception to the order above is the `onnx`
 variant: `docker-compose.onnx-override.yml` adds `env/docker/variants/onnx/<service>.env` to the debug
@@ -94,6 +111,9 @@ file cannot give an opt-in key a different default: the earlier value wins unles
    every stack and job wants it, a job folder if only that job does, `ci/` or `local/` if it
    depends on the machine.
 2. Put it in `all.env` or in the file of the one service that reads it, with a comment saying why.
+   Under `env/docker/`, a value several services share goes in the group file those services list
+   (`shared/` or `variants/<name>/shared.env`), not in each service file. Adding a group file means
+   adding it to each of those services' `env_file` lists in `docker/profiles/`.
 3. Check the result: `python3 metadata-service/gms-lite/bin/gms-lite-stack.py --print-env [--job smoke-test] [--mode ci]`
    prints every service's final values and the file each came from (secrets redacted). Each
    start writes the same report to `<data-dir>/resolved-env.json`.
