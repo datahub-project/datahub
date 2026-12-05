@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -14,7 +15,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import BinaryIO, Dict, Iterator, List, Optional, Sequence, Set
+from typing import BinaryIO, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
 
 import click
@@ -545,6 +546,10 @@ def _recorded_on_server(run: RecordedRun, server: str) -> bool:
     ) == _normalize_server(server)
 
 
+# What msvcrt.locking raises when the byte is still locked after its retries.
+_LOCK_CONTENTION_ERRNOS = frozenset({errno.EACCES, errno.EDEADLK})
+
+
 @contextlib.contextmanager
 def _load_record_lock(pack_name: str) -> Iterator[None]:
     """Hold an exclusive lock on the pack's load record across processes.
@@ -560,13 +565,15 @@ def _load_record_lock(pack_name: str) -> Iterator[None]:
             import msvcrt
 
             handle.seek(0)
-            # LK_LOCK gives up after ten one-second retries; keep waiting.
+            # LK_LOCK gives up after ten one-second retries; keep waiting while
+            # another process holds the lock, and fail on any other error.
             while True:
                 try:
                     msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
                     break
-                except OSError:
-                    continue
+                except OSError as e:
+                    if e.errno not in _LOCK_CONTENTION_ERRNOS:
+                        raise
             try:
                 yield
             finally:
@@ -1796,7 +1803,8 @@ def load_pack_into_datahub(
         record_status(LoadStatus.FAILED)
         click.echo(
             f"Load of '{pack.name}' failed (run_id={run_id}). Data written so "
-            f"far can be removed with: datahub datapack unload {pack.name}",
+            f"far can be removed with: datahub datapack unload {pack.name} --hard "
+            "(a soft unload leaves reloaded entities soft-deleted)",
             err=True,
         )
         raise
@@ -1868,14 +1876,24 @@ def _load_record_for_unload(pack_name: str) -> LoadRecord:
     )
 
 
+# A recorded run as the unload read it. A reload reuses the run ID but
+# records a new start time, so its entry does not match one rolled back.
+_RunKey = Tuple[str, Optional[str], Optional[str]]
+
+
+def _run_key(run: RecordedRun) -> _RunKey:
+    return (run.run_id, run.server, run.loaded_at)
+
+
 def _update_record_after_rollback(
-    pack_name: str, rolled_back: Set[str], soft_unloaded: Set[str]
+    pack_name: str, rolled_back: Set[_RunKey], soft_unloaded: Set[_RunKey]
 ) -> None:
     """Drop hard-unloaded runs from the record and mark soft-unloaded ones.
 
     The record is re-read under the record lock rather than rewritten from the
     copy read when the unload started, so a run another load recorded while
-    the rollback ran is kept.
+    the rollback ran is kept, including a reload of this server under the
+    same run ID.
     """
     path = _load_record_path(pack_name)
     with _load_record_lock(pack_name):
@@ -1885,10 +1903,10 @@ def _update_record_after_rollback(
         _keep_newer_record_copy(path)
         remaining = [
             r.model_copy(update={"status": LoadStatus.SOFT_UNLOADED})
-            if r.run_id in soft_unloaded
+            if _run_key(r) in soft_unloaded
             else r
             for r in record.all_runs
-            if r.run_id not in rolled_back
+            if _run_key(r) not in rolled_back
         ]
         if remaining:
             _write_load_record(
@@ -1937,8 +1955,8 @@ def unload_pack(
     graph.test_connection()
     targets = _runs_to_unload(record, pack_name, server)
 
-    rolled_back: Set[str] = set()
-    soft_unloaded: Set[str] = set()
+    rolled_back: Set[_RunKey] = set()
+    soft_unloaded: Set[_RunKey] = set()
     total_entities = 0
     total_aspects = 0
     total_unsafe = 0
@@ -1972,9 +1990,9 @@ def unload_pack(
         # leaves the entities' key aspects stamped with the run, so the run
         # stays recorded for a later hard unload or reload.
         if hard:
-            rolled_back.add(run.run_id)
+            rolled_back.add(_run_key(run))
         else:
-            soft_unloaded.add(run.run_id)
+            soft_unloaded.add(_run_key(run))
         _update_record_after_rollback(pack_name, rolled_back, soft_unloaded)
 
     click.echo(
