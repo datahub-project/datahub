@@ -987,3 +987,44 @@ def test_old_reference_is_not_reported() -> None:
     result = build_pack(FakeGraph(), ExportOptions(explicit_urns=[DS]))
     assert result.reference_timestamp == STAMP_TIME
     assert _recent_reference_warnings(result) == []
+
+
+def test_reference_far_after_the_export_is_reported() -> None:
+    future = int(time.time() * 1000) + 3 * 24 * 60 * 60 * 1000
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {
+        "ownership": {
+            "owners": [{"owner": USER, "type": "CUSTOM", "typeUrn": OTYPE_SYSTEM}],
+            "lastModified": {"time": future, "actor": USER},
+        }
+    }
+
+    result = build_pack(graph, ExportOptions(explicit_urns=[DS]))
+
+    [warning] = _recent_reference_warnings(result)
+    assert "lastModified.time" in warning
+    assert "past" in warning
+
+
+def test_reference_warning_survives_non_finite_numbers() -> None:
+    recent = int(time.time() * 1000) - 60 * 60 * 1000
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {
+        "ownership": {
+            "owners": [
+                {
+                    "owner": USER,
+                    "type": "CUSTOM",
+                    "typeUrn": OTYPE_SYSTEM,
+                    "exampleScore": float("nan"),
+                    "exampleLimit": float("inf"),
+                }
+            ],
+            "lastModified": {"time": recent, "actor": USER},
+        }
+    }
+
+    result = build_pack(graph, ExportOptions(explicit_urns=[DS]))
+
+    [warning] = _recent_reference_warnings(result)
+    assert "lastModified.time" in warning

@@ -201,7 +201,7 @@ def _scope_for(
     return _AspectScope(paths | extra | {_TIMESERIES_PARTITION_START})
 
 
-_Visit = Callable[[int], int]
+_Visit = Callable[[int], object]
 
 
 def _shift_value(value: int, delta_ms: int) -> int:
@@ -348,10 +348,13 @@ def _walk(
 def map_shifted_timestamps(
     obj: object,
     visit: _Visit,
+    extra_fields: Optional[Set[str]] = None,
     aspect_paths: Optional[AspectPaths] = None,
 ) -> object:
     """A copy of obj with visit applied to every value shift_timestamps would move."""
-    return _walk(obj, visit, TIMESTAMP_FIELDS, None, aspect_paths)
+    return _walk(
+        obj, visit, TIMESTAMP_FIELDS | (extra_fields or set()), None, aspect_paths
+    )
 
 
 def iter_shifted_timestamps(

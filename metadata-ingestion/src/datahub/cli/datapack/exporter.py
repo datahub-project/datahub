@@ -6,6 +6,7 @@ import logging
 import pathlib
 import re
 import time
+import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import (
@@ -194,9 +195,9 @@ _RESOLVED_REF_TYPES: FrozenSet[str] = frozenset(
 # A reference timestamp this close to the export start usually comes from an
 # aspect the server stamped at write time, so a load would barely shift.
 _RECENT_REFERENCE_WINDOW_MS = 24 * 60 * 60 * 1000
-# Stands in for the reference timestamp while locating its field; a real
-# epoch-millisecond value is never negative.
-_REFERENCE_MARK = -1_000_000_007
+# Stands in for the reference timestamp while locating its field. A fresh
+# random string cannot already be in the payload, unlike any number.
+_REFERENCE_MARK = f"datapack-reference-{uuid.uuid4()}"
 _SYSTEM_ACTORS: FrozenSet[str] = frozenset(
     {
         "urn:li:corpuser:unknown",
@@ -856,21 +857,19 @@ def derive_reference_timestamp(
     return newest or None
 
 
-def _value_path(obj: object, value: int, prefix: str = "") -> Optional[str]:
-    """Dotted path of the first number equal to value.
+def _value_path(obj: object, value: str, prefix: str = "") -> Optional[str]:
+    """Dotted path of the first string equal to value.
 
     List levels are skipped, as in --time-shift-path.
     """
     if isinstance(obj, dict):
         for key, child in obj.items():
             path = f"{prefix}.{key}" if prefix else key
-            if isinstance(child, (int, float)) and not isinstance(child, bool):
-                if int(child) == value:
-                    return path
-            else:
-                found = _value_path(child, value, path)
-                if found is not None:
-                    return found
+            if child == value:
+                return path
+            found = _value_path(child, value, path)
+            if found is not None:
+                return found
     elif isinstance(obj, list):
         for item in obj:
             found = _value_path(item, value, prefix)
@@ -886,9 +885,11 @@ def _warn_if_recent_reference(
     aspect_paths: AspectPaths,
     report: ExportReport,
 ) -> None:
+    # A reference in the future is worse than a recent one: the load's delta
+    # goes negative and moves the whole pack into the past.
     if (
         reference_timestamp is None
-        or abs(export_started_ms - reference_timestamp) > _RECENT_REFERENCE_WINDOW_MS
+        or reference_timestamp < export_started_ms - _RECENT_REFERENCE_WINDOW_MS
     ):
         return
     record = next(
@@ -907,19 +908,30 @@ def _warn_if_recent_reference(
     marked = map_shifted_timestamps(
         record,
         lambda v: _REFERENCE_MARK if v == reference_timestamp else v,
-        aspect_paths,
+        aspect_paths=aspect_paths,
     )
     field_path = (
         _value_path(aspect_payload(marked), _REFERENCE_MARK)
         if isinstance(marked, dict)
         else None
     )
+    where = (
+        f"{field_path or 'a field'} of {record.get('aspectName')} on "
+        f"{record.get('entityUrn')}"
+    )
+    if reference_timestamp > export_started_ms + _RECENT_REFERENCE_WINDOW_MS:
+        report.warnings.append(
+            f"The newest timestamp in the data ({where}) is more than 24 hours "
+            "after the export, so a time-shifted load will move the pack into the "
+            "past. Check the source's clock or that field, or load with "
+            "--reference-timestamp."
+        )
+        return
     report.warnings.append(
-        f"The newest timestamp in the data ({field_path or 'a field'} of "
-        f"{record.get('aspectName')} on {record.get('entityUrn')}) is within 24 "
-        "hours of the export, so a time-shifted load will barely move anything. "
-        "If the server stamped it at write time, load with --reference-timestamp "
-        "or re-export with --exclude-aspect for that aspect."
+        f"The newest timestamp in the data ({where}) is within 24 hours of the "
+        "export, so a time-shifted load will barely move anything. If the server "
+        "stamped it at write time, load with --reference-timestamp or re-export "
+        "with --exclude-aspect for that aspect."
     )
 
 
