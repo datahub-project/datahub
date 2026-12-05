@@ -1014,7 +1014,8 @@ public class SearchAcrossEntitiesResolverTest {
     resolver.get(mockEnv).join();
 
     // Then: the dataset-scoped property is excluded; the matching and the entityTypes-less
-    // (fail-open) properties are kept.
+    // (fail-open) properties are kept. The entity type is named too, so the legacy "entity" facet
+    // that a search without property facets returns is still returned.
     @SuppressWarnings("unchecked")
     ArgumentCaptor<List<String>> facetsCaptor = ArgumentCaptor.forClass(List.class);
     Mockito.verify(mockClient, Mockito.times(1))
@@ -1029,7 +1030,8 @@ public class SearchAcrossEntitiesResolverTest {
             facetsCaptor.capture());
     Assert.assertEquals(
         facetsCaptor.getValue(),
-        ImmutableList.of("structuredProperties.termScoped", "structuredProperties.noTypes"));
+        ImmutableList.of(
+            "structuredProperties.termScoped", "structuredProperties.noTypes", "_entityType"));
   }
 
   private SearchAcrossEntitiesResolverTest() {}
