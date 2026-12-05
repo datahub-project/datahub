@@ -8,6 +8,7 @@ on:
       - "scripts/dev/**"
       - "metadata-service/gms-lite/bin/**"
       - "metadata-ingestion/src/datahub/cli/_profile_store.py"
+      - ".github/workflows/test-github-scripts.yml"
     branches:
       - master
       - releases/**
@@ -18,6 +19,7 @@ on:
       - "scripts/dev/**"
       - "metadata-service/gms-lite/bin/**"
       - "metadata-ingestion/src/datahub/cli/_profile_store.py"
+      - ".github/workflows/test-github-scripts.yml"
     branches:
       - "**"
 
@@ -35,6 +37,7 @@ jobs:
           gradle: false
 
       - name: Install dependencies
+        id: install
         run: |
           python -m pip install --upgrade pip
           # Deps pulled in by the scripts under test: requests/posthog match
@@ -61,7 +64,8 @@ jobs:
           mypy --ignore-missing-imports --check-untyped-defs --disallow-untyped-defs \
             --disallow-incomplete-defs --strict-optional --warn-unused-ignores "${files[@]}"
 
+      # Run even when lint fails, so one push reports both; not after a failed install.
       - name: Run tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           pytest .github/scripts/test .github/scripts/release/test .github/smart-testing/test .github/scripts/pre-commit/tests scripts/dev/tests
