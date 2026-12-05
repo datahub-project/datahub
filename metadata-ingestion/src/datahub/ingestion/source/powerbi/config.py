@@ -191,6 +191,7 @@ class Constant:
     STORAGE_MODE_DIRECT_QUERY = "DirectQuery"
     STORAGE_MODE_DUAL = "Dual"
     STORAGE_MODE_PUSH = "Push"
+    STORAGE_MODE_HYBRID = "Hybrid"
 
     # extract_model_properties: table custom properties ...
     PARTITION_COUNT = "partitionCount"

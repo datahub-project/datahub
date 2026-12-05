@@ -6,6 +6,7 @@
 import functools
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
@@ -152,14 +153,16 @@ def _is_secret_parameter(name: str) -> bool:
     return SECRET_PARAMETER_WORD in _name_words(name)
 
 
+# An acronym (`PAT` in `PATToken`), a capitalised or lower-case word, or a
+# run of digits; anything else separates words.
+NAME_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
 def _name_words(name: str) -> List[str]:
-    """Lower-cased words of a parameter name split on case changes and
-    non-alphanumerics: `GitHubPAT` -> git, hub, pat; `my_pat` -> my, pat."""
-    spaced = "".join(
-        f" {ch}" if ch.isupper() and index and name[index - 1].islower() else ch
-        for index, ch in enumerate(name)
-    )
-    return "".join(ch if ch.isalnum() else " " for ch in spaced).lower().split()
+    """Lower-cased words of a parameter name split on case changes, digits
+    and non-alphanumerics: `GitHubPAT2` -> git, hub, pat, 2; `my_pat` -> my,
+    pat; `PATToken` -> pat, token."""
+    return [word.lower() for word in NAME_WORD_RE.findall(name)]
 
 
 class _ModelReferenceResolver:
