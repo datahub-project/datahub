@@ -339,7 +339,7 @@ The property is then created as `<id>_reload<N>`, with qualified name `<qualifie
 
 The numbering is deterministic, so any later load of the pack, from any machine or caller (including the `demo-data` source and `datahub docker ingest-sample-data`), finds a renamed copy on the server and reuses it instead of creating another one. A copy that was itself unloaded is skipped and the next number is used.
 
-Rewritten references are exact matches only: string values and map keys equal to the property URN, the URN as a whole component of another URN (`(...,<urn>,...)`), JSON-string aspects, and search filter fields `structuredProperties.<id>` (also with a `.keyword`, `.delimited` or `.ngram` suffix), such as those in views. Not rewritten: free text such as descriptions and documentation, JSON embedded in other string fields, and references to the property from outside the pack.
+Rewritten references are exact matches only: string values and map keys equal to the property URN, the URN as a whole component of another URN (`(...,<urn>,...)`), JSON-string aspects, and search filter fields `structuredProperties.<id>` and the versioned `structuredProperties._versioned.<name>.<version>.<type>` (each also with a subfield such as `.keyword`, `.delimited` or `.ngram`), such as those in views. Not rewritten: free text such as descriptions and documentation, JSON embedded in other string fields, and references to the property from outside the pack.
 
 Costs:
 

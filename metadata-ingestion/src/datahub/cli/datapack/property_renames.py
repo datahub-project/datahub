@@ -337,6 +337,8 @@ def _rejection(error: OperationalError, qualified_name: str) -> _Rejection:
         match is not None
         and match.group("qualified_name") == qualified_name
         # A failed mapping lookup is transient, never a reason to rename.
+        # Defensive: today the validator returns one message or the other for
+        # an item, and the lookup failure text does not match the pattern.
         and _UNVERIFIED_FIELD_MARKER not in message
     ):
         es_field = match.group("field")
@@ -394,10 +396,16 @@ class PropertyRenameResolver:
     _live_definitions: Optional[Dict[str, StructuredPropertyDefinitionClass]] = field(
         default=None, init=False
     )
+    # Reads are sequential GETs, and the same URN is probed by the existing-copy
+    # search, the rename loop and the announcement, so each is read once.
+    _server_traces: Dict[str, _Traces] = field(default_factory=dict, init=False)
+    _pack_urn_set: Optional[Set[str]] = field(default=None, init=False)
 
     @property
     def _pack_urns(self) -> Set[str]:
-        return {d.urn for d in self.definitions}
+        if self._pack_urn_set is None:
+            self._pack_urn_set = {d.urn for d in self.definitions}
+        return self._pack_urn_set
 
     def resolve(self) -> List[PropertyRename]:
         renames: List[PropertyRename] = []
@@ -445,11 +453,14 @@ class PropertyRenameResolver:
         return self._server_definitions[urn]
 
     def _traces(self, urn: str) -> _Traces:
-        status = self.graph.get_aspect(urn, StatusClass)
-        if status is not None and status.removed:
-            return _Traces(soft_deleted=True)
-        key = self.graph.get_aspect(urn, StructuredPropertyKeyClass)
-        return _Traces(key_only=key is not None)
+        if urn not in self._server_traces:
+            status = self.graph.get_aspect(urn, StatusClass)
+            if status is not None and status.removed:
+                self._server_traces[urn] = _Traces(soft_deleted=True)
+            else:
+                key = self.graph.get_aspect(urn, StructuredPropertyKeyClass)
+                self._server_traces[urn] = _Traces(key_only=key is not None)
+        return self._server_traces[urn]
 
     def _is_copy_of(
         self,
@@ -603,6 +614,7 @@ class PropertyRenameResolver:
             logger.debug("Creating %s failed", candidate.new_urn, exc_info=True)
             return _Rejection(es_field=None, message=str(e))
         self._server_definitions.pop(candidate.new_urn, None)
+        self._server_traces.pop(candidate.new_urn, None)
         return None
 
     def _check_residual(
