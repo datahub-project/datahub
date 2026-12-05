@@ -608,8 +608,13 @@ def test_dev_env_exports_env_mode_without_job(monkeypatch):
     assert datahub_dev._dev_env()["DATAHUB_ENV_MODE"] == "ci"
 
 
-def test_dev_env_uses_recorded_job_as_absolute_dir(monkeypatch):
+def test_dev_env_uses_recorded_job_as_absolute_dir(monkeypatch, tmp_path):
     monkeypatch.delenv("CI", raising=False)
+    for name in ("common/gms.env", "docker/gms.env", "docker/variants/debug/gms.env"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    monkeypatch.setenv("DATAHUB_ENV_EXTENSION_DIR", str(tmp_path))
+    extension = os.path.relpath(tmp_path, datahub_dev.REPO_ROOT)
     _register_docker_instance({"job": "smoke-test"})
     env = datahub_dev._dev_env()
     assert env["DATAHUB_ENV_JOB_DIR"] == str(datahub_dev.REPO_ROOT / "smoke-test/env")
@@ -621,6 +626,9 @@ def test_dev_env_uses_recorded_job_as_absolute_dir(monkeypatch):
         "env/docker/shared/indexing.env",
         "env/docker/gms.env",
         "env/docker/variants/debug/gms.env",
+        f"{extension}/common/gms.env",
+        f"{extension}/docker/gms.env",
+        f"{extension}/docker/variants/debug/gms.env",
         "smoke-test/env/gms.env",
         "smoke-test/env/docker/all.env",
         "smoke-test/env/docker/gms.env",

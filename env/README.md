@@ -62,7 +62,9 @@ names are `gms`, `system-update`, `mae-consumer`, `mce-consumer`, `frontend`, `a
    and `env/docker/variants/<name>/<service>.env`, in this order: datastore (`postgres`, `cassandra`),
    graph (`neo4j`), cloud (`localstack`), then `debug`. The group and service files hold the default
    stack: MySQL, the Elasticsearch graph, OpenSearch and Kafka.
-3. Extension: `${DATAHUB_ENV_EXTENSION_DIR}/docker/{all,<service>}.env`.
+3. Extension: GMS only, `${DATAHUB_ENV_EXTENSION_DIR}/common/{all,gms}.env`; then every service
+   `${DATAHUB_ENV_EXTENSION_DIR}/docker/{all,<service>}.env`; then debug services only
+   `${DATAHUB_ENV_EXTENSION_DIR}/docker/variants/debug/{all,<service>}.env`.
 4. Job: `${DATAHUB_ENV_JOB_DIR}/{all,<service>}.env`, then the same names in its
    `${DATAHUB_ENV_MODE}/` subfolder, then in its `docker/` subfolder (values only compose reads).
 5. Ad-hoc: `DATAHUB_LOCAL_COMMON_ENV`, then `DATAHUB_LOCAL_<SERVICE>_ENV`.
@@ -133,6 +135,11 @@ future base env files. The layout matches `env/`, but the precedence does not: t
 layers apply after all of the base layers, so a key in its `common/` overrides the same key in
 `env/docker-free/`. It lists its folders in the same order as the base layers: `common/`, then
 `docker-free/` (each with its `local/` or `ci/` subfolder), then any conditional folders it adds.
+
+In Docker, compose reads the extension's `common/` and `docker/` folders (Docker stack, item 3).
+Like `env/common`, the extension's `common/` folder is read only by GMS, so a value it sets there
+reaches GMS in both stacks without a second copy. Its `docker/variants/debug/` folder holds values
+for the debug services only; `debug` is the one variant with an extension folder.
 
 The generic hook contract lives in `scripts/dev/extensions/datahub_local_extension.py`.
 

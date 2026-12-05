@@ -59,6 +59,10 @@ x-env-files-frontend-debug: &env-files-frontend-debug
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/frontend.env
     required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/variants/debug/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/variants/debug/frontend.env
+    required: false
   - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
     required: false
   - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/frontend.env

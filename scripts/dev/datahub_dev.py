@@ -1892,7 +1892,11 @@ def _docker_layer_order(instance: Optional[Mapping[str, Any]]) -> List[str]:
     ]
     extension_dir = _extension_docker_dir()
     if extension_dir is not None:
-        folders.append(extension_dir)
+        folders += [
+            extension_dir.parent / "common",
+            extension_dir,
+            extension_dir / "variants/debug",
+        ]
     if job_dir is not None:
         folders += [job_dir, job_dir / mode, job_dir / "docker"]
     files = [f / f"{name}.env" for f in folders for name in ("all", "gms")]
