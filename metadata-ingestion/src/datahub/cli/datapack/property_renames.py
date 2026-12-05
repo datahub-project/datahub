@@ -373,6 +373,9 @@ class PlannedRenames:
     # Properties removed from the server earlier, with the URN a load would
     # create them as if their search field is still in the index.
     likely: List[PropertyRename] = field(default_factory=list)
+    # Soft-deleted properties, which a load always creates under this URN:
+    # GMS rejects every write to a soft-deleted definition.
+    soft_deleted: List[PropertyRename] = field(default_factory=list)
     new_count: int = 0
 
 
@@ -432,19 +435,28 @@ class PropertyRenameResolver:
             if existing is not None:
                 plan.reused.append(existing)
                 continue
-            if not self._traces(definition.urn).exists:
+            traces = self._traces(definition.urn)
+            if not traces.exists:
                 plan.new_count += 1
                 continue
-            for number in range(1, _MAX_RENAME_NUMBER + 1):
-                candidate = _candidate(definition, number)
-                if (
-                    candidate.new_urn not in self._pack_urns
-                    and self._server_definition(candidate.new_urn) is None
-                    and not self._traces(candidate.new_urn).exists
-                ):
-                    plan.likely.append(candidate)
-                    break
+            candidate = self._next_free_candidate(definition)
+            if candidate is not None:
+                planned = plan.soft_deleted if traces.soft_deleted else plan.likely
+                planned.append(candidate)
         return plan
+
+    def _next_free_candidate(
+        self, definition: PackPropertyDefinition
+    ) -> Optional[PropertyRename]:
+        for number in range(1, _MAX_RENAME_NUMBER + 1):
+            candidate = _candidate(definition, number)
+            if (
+                candidate.new_urn not in self._pack_urns
+                and self._server_definition(candidate.new_urn) is None
+                and not self._traces(candidate.new_urn).exists
+            ):
+                return candidate
+        return None
 
     def _server_definition(
         self, urn: str
@@ -493,6 +505,10 @@ class PropertyRenameResolver:
                 if self._traces(candidate.new_urn).exists:
                     continue
                 return None
+            # A soft-unloaded copy keeps its definition, but GMS rejects any
+            # write to it, so it cannot be reused.
+            if self._traces(candidate.new_urn).soft_deleted:
+                continue
             if self._is_copy_of(definition, candidate, server_definition):
                 return candidate
         return None
@@ -543,7 +559,11 @@ class PropertyRenameResolver:
                     candidate.new_urn, self._server_definition
                 )
                 if server_definition is not None:
-                    if self._is_copy_of(definition, candidate, server_definition):
+                    if not self._read_urn(
+                        candidate.new_urn, self._traces
+                    ).soft_deleted and self._is_copy_of(
+                        definition, candidate, server_definition
+                    ):
                         self._announce_reuse(definition, candidate)
                         return candidate
                     continue

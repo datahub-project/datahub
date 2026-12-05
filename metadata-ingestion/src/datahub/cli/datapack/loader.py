@@ -1714,6 +1714,17 @@ def _print_property_plan(plan: PlannedRenames, allow_rename: bool) -> None:
             f"Structured property {rename.old_urn} was removed from this server "
             f"earlier. If its search field is still in the index, {outcome}."
         )
+    for rename in plan.soft_deleted:
+        outcome = (
+            f"it would be loaded as {rename.new_urn}"
+            if allow_rename
+            else "the load would fail (--no-rename-colliding-properties)"
+        )
+        click.echo(
+            f"Structured property {rename.old_urn} was soft-deleted on this "
+            f"server, and DataHub does not change a soft-deleted property, so "
+            f"{outcome}."
+        )
     if plan.new_count:
         click.echo(
             f"{plan.new_count} structured properties would be created. One whose "

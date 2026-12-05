@@ -2834,6 +2834,25 @@ class TestStructuredPropertyReload:
         assert "soft-deleted earlier" in capsys.readouterr().out
 
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_soft_deleted_copy_is_not_reused(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        # Both the original and its first copy were soft-unloaded; each keeps
+        # its definition, and GMS rejects writes to either.
+        server.definitions[PROP] = _definition(PROP, "demo.retention")
+        server.definitions[PROP_COPY] = _definition(PROP_COPY, "demo.retention_reload1")
+        server.soft_deleted.update({PROP, PROP_COPY})
+        renamed: Dict[str, str] = {}
+
+        self._ingest(_property_pack(tmp_path), renamed)
+
+        assert renamed == {PROP: f"{PROP}_reload2"}
+        assert [m.entityUrn for m in server.emitted] == [f"{PROP}_reload2"]
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     def test_soft_deleted_property_without_rename_fails_with_guidance(
         self,
         mock_run: MagicMock,
@@ -2955,18 +2974,22 @@ class TestStructuredPropertyDryRun:
         ):
             yield
 
+    @pytest.mark.parametrize("soft_deleted", [True, False])
     @pytest.mark.parametrize("rename", [True, False])
     @patch("datahub.cli.datapack.loader._resolve_refs_on_server")
     def test_reports_likely_renames_without_writing(
         self,
         mock_refs: MagicMock,
         rename: bool,
+        soft_deleted: bool,
         tmp_path: pathlib.Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         server = FakePropertyServer()
         server.keys.add(PROP)
-        server.soft_deleted.add(PROP)
+        if soft_deleted:
+            # A soft-deleted property is always renamed: certain, not likely.
+            server.soft_deleted.add(PROP)
         pack = DataPackInfo(
             name="demo", description="t", url="https://example.com/index.json"
         )
@@ -2990,7 +3013,11 @@ class TestStructuredPropertyDryRun:
             )
 
         output = capsys.readouterr().out
-        assert f"{PROP} was removed from this server earlier" in output
+        if soft_deleted:
+            assert f"{PROP} was soft-deleted on this server" in output
+            assert "If its search field" not in output
+        else:
+            assert f"{PROP} was removed from this server earlier" in output
         if rename:
             assert f"would be loaded as {PROP_COPY}" in output
         else:
