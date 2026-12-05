@@ -673,6 +673,30 @@ def _properties_definition() -> ItemDefinition:
     )
 
 
+def test_partitions_in_different_modes_are_hybrid() -> None:
+    hybrid_tmdl = PROPERTIES_TABLE_TMDL + (
+        "\n\tpartition Policies-Live = m\n"
+        "\t\tmode: import\n"
+        '\t\tsource = Sql.Database("server", "db")\n'
+    )
+    api = _api(
+        definitions={
+            MODEL_A: ItemDefinition(
+                format="TMDL",
+                parts=[DefinitionPart("definition/tables/Policies.tmdl", hybrid_tmdl)],
+            )
+        },
+        config=_config(extract_model_properties=True),
+    )
+    workspace = _workspace()
+
+    api.fill_metadata_from_definitions([workspace])
+
+    table = workspace.datasets[MODEL_A].tables[0]
+    assert table.storage_mode == "Hybrid"
+    assert table.partition_count == 2
+
+
 def test_model_properties_attach_rls_filters_and_count() -> None:
     api = _api(
         definitions={MODEL_A: _properties_definition()},
