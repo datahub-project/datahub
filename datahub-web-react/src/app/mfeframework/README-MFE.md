@@ -175,3 +175,59 @@ volumes:
 ```
 
 Then include the file in the ConfigMap following Kubernetes best practices.
+
+## Vite remotes and mount contract v1
+
+Set `format: esm` and `from: vite` on the YAML entry for a Vite remote. Its
+Path-relative entries resolve from the deployment base, including on trailing-slash routes. The
+remoteEntry must resolve to a same-origin HTTP(S) URL. Existing entries default
+to `var` and `webpack`. External webpack entries retain their existing behavior. Supporting separately hosted ESM entries remains an open design decision, including who can authorize trusted origins and how the host enforces that policy.
+
+The remote bundles its own UI dependencies and mounts an independent root. Copy
+the v1 interface from [contract.ts](./contract.ts) into the remote:
+
+```ts
+export interface HostServices {
+    theme: PresentationTheme;
+    subscribeTheme: (listener: (theme: PresentationTheme) => void) => () => void;
+    navigate: (path: string) => void;
+}
+
+export type SlotContext = { slot: 'nav.page'; area: 'app' | 'settings'; basePath: string };
+
+export type MountProps = HostServices & { contractVersion: 1 } & SlotContext;
+
+export type Mount = (element: HTMLElement, props: MountProps) => () => void;
+```
+
+`PresentationTheme` contains the resolved host theme’s `id`, optional
+`brandSeed`, `colors` and `styles`. The field definitions are in
+[Theme](../../conf/theme/types.ts) and [ColorTheme](../../conf/theme/colorThemes/types.ts).
+Map the tokens you use onto the remote’s own styling. Render from the initial
+theme, then subscribe to live updates, including tenant branding and dark mode.
+Use `navigate(path)` for host links. Navigation pages use `nav.page`. Settings pages also have a route prefix and differ only in which host navigation owns them, so they use `area: settings` (default: app).
+
+Declare placement inside the registry entry. For example, replace the legacy fields:
+
+```yaml
+slot: settings
+path: /settings/example
+navIcon: AppWindow
+flags: { enabled: true, showInNav: true }
+```
+
+with:
+
+```yaml
+flags: { enabled: true }
+placement: { slot: nav.page, area: settings, path: /settings/example, navIcon: AppWindow, showInNav: true }
+```
+
+Keep id, label, remoteEntry and module on the entry. Flat YAML remains accepted. A placement without a slot defaults to nav.page. Only page placements are supported.
+
+Roll out a remote that accepts both flat-slot mount props and named-slot mount props before switching the host.
+
+Return cleanup synchronously. During cleanup, unsubscribe from theme changes,
+remove listeners and unmount the independent root.
+
+Page remotes can read the initial window location and listen for `datahub:mfe-location` events with pathname, search and hash on host history changes. Remove listeners during cleanup. App routes retain the /mfe prefix; settings pages use a path under /settings. Enabled pages with showInNav appear in their own area.
