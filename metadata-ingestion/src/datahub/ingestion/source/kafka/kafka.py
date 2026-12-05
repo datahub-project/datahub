@@ -6,6 +6,7 @@ import random
 import threading
 import warnings
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 from typing import (
@@ -68,6 +69,7 @@ from datahub.emitter.mce_builder import (
     make_dataset_urn_with_platform_instance,
     make_domain_urn,
     make_tag_urn,
+    make_user_urn,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -121,7 +123,10 @@ from datahub.metadata.schema_classes import (
     DatasetLineageTypeClass,
     DatasetProfileClass,
     KafkaSchemaClass,
+    OwnerClass,
+    OwnershipClass,
     OwnershipSourceTypeClass,
+    OwnershipTypeClass,
     SchemaMetadataClass,
     StatusClass,
     UpstreamClass,
@@ -267,6 +272,21 @@ def validate_kafka_connectivity(connection: KafkaConsumerConnectionConfig) -> No
     finally:
         # Always close the consumer, even on the error/timeout paths.
         consumer.close()
+
+
+@dataclass
+class _CatalogTopicMetadata:
+    """What the Stream Catalog contributes to a topic, beyond tags and properties.
+
+    Tags and custom properties are merged in place because they combine with values
+    from other sources; these four replace or fill dataset-level fields, so they come
+    back for the caller to apply against what the schema already supplied.
+    """
+
+    owners: List[str] = field(default_factory=list)
+    description: Optional[str] = None
+    created: Optional[datetime] = None
+    last_modified: Optional[datetime] = None
 
 
 class KafkaConnectionTest:
@@ -1332,6 +1352,7 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
         description: Optional[str] = None
         external_url: Optional[str] = None
         all_tags: List[str] = []
+        meta_owners_aspect: Optional[OwnershipClass] = None
 
         # In Kafka both documentSchema and keySchema contain a "doc" field; the
         # dataset description maps to documentSchema's "doc".
@@ -1381,13 +1402,20 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
                         for tag_association in meta_tags_aspect.tags
                     ]
 
+        catalog = _CatalogTopicMetadata()
         if not is_subject:
-            self._apply_catalog_metadata(topic, all_tags, custom_props)
+            catalog = self._apply_catalog_metadata(topic, all_tags, custom_props)
+            # The schema's own doc is the more specific description, so only fall back
+            # to the catalog's when the schema did not supply one.
+            if catalog.description and not description:
+                description = catalog.description
+                self.report.catalog_topics_with_descriptions += 1
             mirror_lineage = self._build_catalog_lineage(topic)
             if mirror_lineage is not None:
                 extra_aspects.append(mirror_lineage)
 
-        if self.source_config.external_url_base:
+        # Schema subjects are not topics, so they have no page under external_url_base.
+        if not is_subject and self.source_config.external_url_base:
             base_url = self.source_config.external_url_base.rstrip("/")
             external_url = f"{base_url}/{dataset_name}"
 
@@ -1397,6 +1425,19 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
                 domain_urn = make_domain_urn(
                     self.domain_registry.get_domain_urn(domain)
                 )
+
+        owners: Optional[List[OwnerClass]] = [
+            OwnerClass(owner=urn, type=OwnershipTypeClass.TECHNICAL_OWNER)
+            for urn in catalog.owners
+        ] or None
+        if owners and meta_owners_aspect:
+            # Dataset(owners=...) would replace the meta_mapping ownership aspect in
+            # extra_aspects, so add the catalog owners to that aspect instead.
+            known = {owner.owner for owner in meta_owners_aspect.owners}
+            meta_owners_aspect.owners.extend(
+                owner for owner in owners if owner.owner not in known
+            )
+            owners = None
 
         subtype = DatasetSubTypes.SCHEMA if is_subject else DatasetSubTypes.TOPIC
         tag_urns = (
@@ -1413,35 +1454,48 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             external_url=external_url,
             custom_properties=custom_props if custom_props else None,
             tags=tag_urns,
+            owners=owners,
+            created=catalog.created,
+            last_modified=catalog.last_modified,
             domain=domain_urn,
             extra_aspects=extra_aspects,
         )
 
     def _apply_catalog_metadata(
         self, topic: str, all_tags: List[str], custom_props: Dict[str, str]
-    ) -> None:
+    ) -> _CatalogTopicMetadata:
+        result = _CatalogTopicMetadata()
         if self.topic_catalog is None:
-            return
+            return result
 
         config = self.source_config.confluent_catalog
         # Only a partial read that actually applies replacement metadata can drop a
-        # topic's tags/business metadata; stay quiet when neither is enabled.
+        # topic's catalog metadata; stay quiet when none of it is enabled. Owners count
+        # too: a topic that dropped out still emits any meta_mapping ownership aspect,
+        # now without the catalog owner merged into it.
         if (
-            (config.include_tags or config.include_business_metadata)
+            (
+                config.include_tags
+                or config.include_business_metadata
+                or config.include_owners
+                or config.include_descriptions
+                or config.include_timestamps
+            )
             and not self.topic_catalog.is_complete()
             and not self._warned_partial_catalog
         ):
             self._warned_partial_catalog = True
             self.report.warning(
                 message="The Confluent Stream Catalog was only partially read, so a topic that "
-                "dropped out of the partial result may have its catalog tags and business metadata "
-                "removed. Re-run once the catalog is fully readable to restore them.",
+                "dropped out of the partial result may have its catalog tags, business metadata, "
+                "owners, description and timestamps removed. Re-run once the catalog is fully "
+                "readable to restore them.",
                 context="confluent_catalog",
             )
 
         catalog_topic = self.topic_catalog.get_topic(topic)
         if catalog_topic is None:
-            return
+            return result
 
         if config.include_tags and catalog_topic.tags:
             all_tags.extend(
@@ -1460,6 +1514,30 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             if properties:
                 custom_props.update(properties)
                 self.report.catalog_topics_with_business_metadata += 1
+
+        if config.include_owners:
+            owner_email = (catalog_topic.owner_email or "").strip()
+            if owner_email:
+                owner_id = owner_email
+                if self.source_config.strip_user_ids_from_email:
+                    owner_id = owner_id.split("@", 1)[0]
+                result.owners.append(make_user_urn(owner_id))
+                self.report.catalog_topics_with_owners += 1
+            elif catalog_topic.owner:
+                # A display name cannot be resolved to a user, so the owner is dropped
+                # rather than guessed at. Counted so the gap is visible in the report.
+                self.report.catalog_owners_without_email += 1
+
+        if config.include_descriptions:
+            result.description = catalog_topic.description
+
+        if config.include_timestamps:
+            result.created = catalog_topic.create_time
+            result.last_modified = catalog_topic.update_time
+            if result.created or result.last_modified:
+                self.report.catalog_topics_with_timestamps += 1
+
+        return result
 
     def _build_catalog_lineage(self, topic: str) -> Optional[UpstreamLineageClass]:
         catalog_config = self.source_config.confluent_catalog
