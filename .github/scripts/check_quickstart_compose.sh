@@ -28,6 +28,10 @@ cd "$REPO_ROOT"
 COMPOSE_ENV_VARS=$(
     {
         grep -rhoE '\$\{[A-Za-z_][A-Za-z0-9_]*' docker/profiles/docker-compose*.yml | cut -c3-
+        # Env files compose reads name host variables too: KEY=${KEY:-default}, and bare KEY
+        # pass-through lines. grep exits 1 on no match; 2 (a read error) fails the check.
+        { grep -rhoE --include='*.env' -e '\$\{[A-Za-z_][A-Za-z0-9_]*' -e '^[A-Z][A-Z0-9_]*[[:space:]]*$' docker env || [ $? -eq 1 ]; } \
+            | sed -E 's/^\$\{//; s/[[:space:]]+$//'
         grep -rhoE '^[[:space:]]+[A-Z][A-Z0-9_]*:[[:space:]]*$' docker/profiles/docker-compose*.yml | sed -E 's/^[[:space:]]+//; s/:[[:space:]]*$//'
     } | sort -u | grep -vx 'HOME'
 )
@@ -60,6 +64,24 @@ if [ "$ORIGINAL_CONTENT" != "$NEW_CONTENT" ]; then
     echo "  2. Stage the file: git add docker/quickstart/docker-compose.quickstart-profile.yml"
     echo "  3. Commit again"
     echo ""
+    exit 1
+fi
+
+# `docker compose config` freezes every ${VAR} it resolves, so the generator swaps
+# placeholders back for the ones users may override. Fail if one of them is lost.
+# datahub-ai-service's overrides (DATAHUB_MAPPED_AI_PORT, DATAHUB_AI_MCP_ENABLED,
+# DATAHUB_AI_IMAGE) join this list when the service joins the `quickstart` profile.
+MISSING=0
+for expr in \
+    '${DATAHUB_MAPPED_GMS_PORT:-8080}' \
+    '${DATAHUB_MAPPED_FRONTEND_PORT:-9002}'; do
+    if ! grep -qF -- "$expr" "$OUTPUT_FILE"; then
+        echo "ERROR: $OUTPUT_FILE no longer contains $expr"
+        MISSING=1
+    fi
+done
+if [ "$MISSING" -ne 0 ]; then
+    echo "Keep its placeholder in generateQuickstartComposeConfig (docker/build.gradle)."
     exit 1
 fi
 

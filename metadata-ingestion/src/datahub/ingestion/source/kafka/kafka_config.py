@@ -270,6 +270,25 @@ class KafkaConfluentCatalogConfig(ConfluentStreamCatalogConfig):
         "none); without a mapping no edge is emitted. The upstream URN uses this "
         "recipe's `env`, so both recipes must use the same `env`.",
     )
+    include_owners: bool = Field(
+        default=False,
+        description="Emit the Stream Catalog topic owner as a DataHub technical owner. Requires "
+        "the topic's `ownerEmail` to be set in Confluent, since the owner display name alone "
+        "cannot identify a user. Honours `strip_user_ids_from_email`, and is merged with "
+        "`meta_mapping` owners. Off by default because the emitted ownership aspect replaces "
+        "owners added in the DataHub UI.",
+    )
+    include_descriptions: bool = Field(
+        default=True,
+        description="Use the Stream Catalog topic description as the dataset description "
+        "for topics whose schema does not supply one. A description parsed from the Avro "
+        "schema's `doc` field takes precedence, so enabling this only fills gaps.",
+    )
+    include_timestamps: bool = Field(
+        default=True,
+        description="Emit the Stream Catalog topic's creation and last-modified times as "
+        "the dataset's source-platform timestamps.",
+    )
 
     @model_validator(mode="after")
     def validate_mirror_lineage(self) -> "KafkaConfluentCatalogConfig":
@@ -337,7 +356,8 @@ class KafkaSourceConfig(
     )
     strip_user_ids_from_email: bool = Field(
         default=False,
-        description="Whether or not to strip email id while adding owners using meta mappings.",
+        description="Whether or not to strip email id while adding owners using meta mappings "
+        "or from the Confluent Stream Catalog (`confluent_catalog.include_owners`).",
     )
     tag_prefix: str = Field(
         default="", description="Prefix added to tags during ingestion."
@@ -360,7 +380,7 @@ class KafkaSourceConfig(
     )
     external_url_base: Optional[str] = Field(
         default=None,
-        description="Base URL for external platform (e.g. Aiven) where topics can be viewed. The topic name will be appended to this base URL.",
+        description="Base URL for external platform (e.g. Aiven) where topics can be viewed. The topic name will be appended to this base URL. Schema Registry subjects ingested with `ingest_schemas_as_entities` get no external URL.",
     )
     profiling: ProfilerConfig = Field(
         default_factory=ProfilerConfig,

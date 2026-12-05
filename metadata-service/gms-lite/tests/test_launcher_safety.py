@@ -32,6 +32,9 @@ from _opensearch_manager import (  # noqa: E402
     OpenSearchHealthTimeout,
     SharedOpenSearchManager,
     delete_prefixes,
+    ensure_data_major,
+    env_seconds,
+    selected_major,
     wait_for_ready,
 )
 from _opensearch_manager import (  # noqa: E402
@@ -56,6 +59,107 @@ def hold_port(connection: Connection) -> None:
 
 
 class LauncherSafetyTest(unittest.TestCase):
+    def test_selected_major_pins_gms_and_upgrade_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for major in ("2", "3"):
+                with self.subTest(major=major):
+                    env = stack.instance_env(
+                        {
+                            "ELASTICSEARCH_SHIM_ENGINE_TYPE": "AUTO_DETECT",
+                            "ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED": "wrong",
+                        },
+                        "gms-0",
+                        8090,
+                        9200,
+                        directory,
+                        stack.load_credentials(directory),
+                        True,
+                        major,
+                        9002,
+                    )
+                    self.assertEqual(
+                        env["ELASTICSEARCH_SHIM_ENGINE_TYPE"], f"OPENSEARCH_{major}"
+                    )
+                    self.assertEqual(env["ELASTICSEARCH_SHIM_AUTO_DETECT"], "false")
+                    self.assertEqual(
+                        env["ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED"],
+                        "true" if major == "3" else "false",
+                    )
+
+    def test_default_comes_from_build_and_invalid_override_fails(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            expected = next(
+                line.split("=", 1)[1]
+                for line in (stack.REPO_ROOT / "gradle.properties")
+                .read_text()
+                .splitlines()
+                if line.startswith("embeddedOpenSearchDefault=")
+            )
+            self.assertEqual(selected_major(), expected)
+        with patch.dict(os.environ, {"EMBEDDED_OPENSEARCH_VERSION": "4"}):
+            with self.assertRaises(ValueError):
+                selected_major()
+
+    def test_stack_major_is_persistent_and_switch_requires_fresh(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "stack"
+            directory.mkdir()
+            (directory / ".gms-lite").touch()
+            with self.assertRaisesRegex(SystemExit, "--fresh"):
+                with stack.data_directory(directory, False, "2"):
+                    pass
+            with stack.data_directory(directory, False, "3"):
+                self.assertEqual(
+                    (directory / "opensearch-major").read_text().strip(), "3"
+                )
+            with stack.data_directory(directory, True, "2", private_opensearch=True):
+                self.assertEqual(
+                    (directory / "opensearch-major").read_text().strip(), "2"
+                )
+
+    def test_fresh_major_switch_cleans_previous_shared_node_before_reset(self) -> None:
+        for private in (False, True):
+            with (
+                self.subTest(private=private),
+                tempfile.TemporaryDirectory() as temporary,
+                patch.object(stack, "SharedOpenSearchManager") as manager,
+                patch.object(stack, "delete_prefixes") as delete,
+            ):
+                directory = Path(temporary) / "stack"
+                directory.mkdir()
+                (directory / ".gms-lite").touch()
+                version = directory / "opensearch-major"
+                version.write_text("3\n")
+                (directory / "gms-2").mkdir()
+                manager.return_value.get_or_start.return_value = 9200
+
+                def clean(port: int, prefixes: list[str]) -> None:
+                    self.assertEqual(version.read_text().strip(), "3")
+                    self.assertTrue((directory / "gms-2").exists())
+                    self.assertEqual(port, 9200)
+                    self.assertEqual(
+                        prefixes,
+                        sorted(
+                            stack.index_prefix(directory, f"gms-{i}") for i in range(3)
+                        ),
+                    )
+
+                delete.side_effect = clean
+                with stack.data_directory(
+                    directory, True, "2", processes=2, private_opensearch=private
+                ):
+                    self.assertEqual(version.read_text().strip(), "2")
+                    self.assertFalse((directory / "gms-2").exists())
+                if private:
+                    manager.assert_not_called()
+                    delete.assert_not_called()
+                else:
+                    manager.assert_called_once_with(
+                        Path.home() / ".datahub/local/opensearch-3", major="3"
+                    )
+                    delete.assert_called_once()
+
     def test_frontend_port_cannot_overlap_gms(self) -> None:
         with (
             patch.object(
@@ -140,6 +244,8 @@ class LauncherSafetyTest(unittest.TestCase):
                     directory,
                     stack.load_credentials(directory),
                     True,
+                    "3",
+                    9002,
                 )
             env = stack.instance_env(
                 stack.read_env_file(env_file),
@@ -149,6 +255,8 @@ class LauncherSafetyTest(unittest.TestCase):
                 directory,
                 stack.load_credentials(directory),
                 True,
+                "3",
+                9002,
             )
             other = stack.instance_env(
                 {},
@@ -158,6 +266,8 @@ class LauncherSafetyTest(unittest.TestCase):
                 directory,
                 stack.load_credentials(directory),
                 True,
+                "3",
+                9002,
             )
             self.assertEqual(env["POLICY_CACHE_REFRESH_INTERVAL_SECONDS"], "10")
             self.assertEqual(env["SERVER_PORT"], "8090")
@@ -212,6 +322,16 @@ class LauncherSafetyTest(unittest.TestCase):
                     for key, expected_value in stack.SEARCH_CONNECTION_ENV.items():
                         self.assertEqual(upgrade_env[key], expected_value, key)
 
+    def test_shared_region_placeholder_is_not_blanked(self) -> None:
+        # Blanking AWS_REGION would also empty the Bedrock embedding region that falls back to it.
+        self.assertNotIn("AWS_REGION", stack.SEARCH_CONNECTION_ENV)
+        self.assertEqual(
+            stack.SEARCH_CONNECTION_ENV["ELASTICSEARCH_CLUSTERS_PRIMARY_REGION"], ""
+        )
+        self.assertEqual(
+            stack.SEARCH_CONNECTION_ENV["POSTGRES_PGCRON_IAM_AWSREGION"], ""
+        )
+
     def test_search_override_paths_match_shipped_yaml(self) -> None:
         yaml = (
             BIN_DIR.parents[2]
@@ -234,8 +354,14 @@ class LauncherSafetyTest(unittest.TestCase):
                 parents.pop()
             parents.append((len(indent), key))
             names = tuple(re.findall(r"\$\{([A-Z_0-9]+):", value))
-            if placeholders.intersection(names):
-                found[".".join(key for _, key in parents)] = names
+            path = ".".join(key for _, key in parents)
+            matched = placeholders.intersection(names)
+            # A shared placeholder (AWS_REGION) also feeds unrelated settings, which are not pinned.
+            if matched and (
+                path in stack.SEARCH_CONNECTION_PROPERTIES
+                or not matched <= stack.SHARED_PLACEHOLDERS
+            ):
+                found[path] = names
         expected = {
             path: names
             for path, (names, _) in stack.SEARCH_CONNECTION_PROPERTIES.items()
@@ -392,6 +518,49 @@ def get_shared(directory: str, connection: Connection) -> None:
 
 
 class SharedOpenSearchSafetyTest(unittest.TestCase):
+    def test_knn_requirement_is_checked_when_reusing_a_node(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            manager = FakeManager(
+                Path(temporary), env={"OPENSEARCH_KNN_ENABLED": "true"}
+            )
+            manager.shared_dir.mkdir(exist_ok=True)
+            manager.pid_file.write_text("1")
+            manager.port_file.write_text("12345")
+            with patch("_opensearch_manager.request_json", return_value=[]):
+                with self.assertRaisesRegex(RuntimeError, "k-NN"):
+                    manager.get_or_start()
+            for component in ("opensearch-knn", "org.opensearch.knn.plugin.KNNPlugin"):
+                with patch(
+                    "_opensearch_manager.request_json",
+                    return_value=[{"component": component}],
+                ):
+                    self.assertEqual(manager.get_or_start(), 12345)
+
+    def test_data_markers_prevent_cross_major_reuse(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            ensure_data_major(directory, "2")
+            with self.assertRaises(RuntimeError):
+                ensure_data_major(directory, "3")
+            (directory / "opensearch-major").unlink()
+            (directory / "data").mkdir()
+            with self.assertRaises(RuntimeError):
+                ensure_data_major(directory, "2")
+            ensure_data_major(directory, "3")
+
+    def test_reserved_directory_is_refused_without_reading_it(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.dict(os.environ, {"HOME": temporary}),
+        ):
+            reserved = Path(temporary) / ".datahub/local/opensearch"
+            for action in ("status", "get_or_start", "stop"):
+                with self.assertRaises(ValueError):
+                    getattr(SharedOpenSearchManager(reserved, major="2"), action)()
+            self.assertFalse(reserved.exists())
+            with self.assertRaises(ValueError):
+                SharedOpenSearchManager(reserved.with_name("opensearch-3"), major="2")
+
     def test_concurrent_get_or_start_starts_exactly_once(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             connections = [multiprocessing.Pipe() for _ in range(2)]
@@ -423,7 +592,7 @@ class SharedOpenSearchSafetyTest(unittest.TestCase):
             root = Path(temporary)
             script = (
                 root
-                / "metadata-service/opensearch-embedded/build/install/opensearch-embedded/bin/opensearch-embedded"
+                / "metadata-service/opensearch-embedded/build/install/opensearch-embedded-os3/bin/opensearch-embedded"
             )
             script.parent.mkdir(parents=True)
             script.write_text(
@@ -433,7 +602,7 @@ class SharedOpenSearchSafetyTest(unittest.TestCase):
             script.chmod(0o700)
             state = root / "state"
             state.mkdir()
-            manager = SharedOpenSearchManager(state, root)
+            manager = SharedOpenSearchManager(state, root, major="3")
             popen = subprocess.Popen
             children: list[subprocess.Popen[str]] = []
 
@@ -446,10 +615,12 @@ class SharedOpenSearchSafetyTest(unittest.TestCase):
                 stderr: int,
                 text: bool,
                 start_new_session: bool,
+                env: dict[str, str] | None,
             ) -> subprocess.Popen[str]:
                 child = popen(
                     command,
                     cwd=cwd,
+                    env=env,
                     stdin=stdin,
                     stdout=stdout,
                     stderr=stderr,
@@ -482,7 +653,7 @@ class SharedOpenSearchSafetyTest(unittest.TestCase):
 
     def test_unrelated_pid_is_never_signalled_or_replaced(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            manager = SharedOpenSearchManager(Path(temporary))
+            manager = SharedOpenSearchManager(Path(temporary), major="3")
             manager.pid_file.write_text(str(os.getpid()))
             manager.port_file.write_text("12345")
             with patch("_opensearch_manager.os.kill") as kill:
@@ -509,14 +680,14 @@ class SharedOpenSearchSafetyTest(unittest.TestCase):
                 root = Path(temporary)
                 script = (
                     root
-                    / "metadata-service/opensearch-embedded/build/install/opensearch-embedded/bin/opensearch-embedded"
+                    / "metadata-service/opensearch-embedded/build/install/opensearch-embedded-os3/bin/opensearch-embedded"
                 )
                 script.parent.mkdir(parents=True)
                 script.write_text("#!/bin/sh\n")
                 script.chmod(0o700)
                 state = root / "state"
                 state.mkdir()
-                manager = SharedOpenSearchManager(state, root)
+                manager = SharedOpenSearchManager(state, root, major="3")
                 manager.health_timeout_seconds = 0.1
                 manager.READY_TIMEOUT_SECONDS = 0.1
                 version = "2.19.1" if outcome == "wrong_version" else "3.6.0"
@@ -579,7 +750,7 @@ class SharedOpenSearchSafetyTest(unittest.TestCase):
                 self.subTest(response=response),
                 tempfile.TemporaryDirectory() as temporary,
             ):
-                manager = SharedOpenSearchManager(Path(temporary))
+                manager = SharedOpenSearchManager(Path(temporary), major="3")
                 manager.pid_file.write_text("123")
                 manager.port_file.write_text("12345")
 
@@ -616,7 +787,7 @@ class SharedOpenSearchSafetyTest(unittest.TestCase):
 
     def test_other_major_is_refused_before_replacement(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            manager = SharedOpenSearchManager(Path(temporary))
+            manager = SharedOpenSearchManager(Path(temporary), major="3")
             manager.pid_file.write_text("123")
             manager.port_file.write_text("12345")
             with (
@@ -637,7 +808,7 @@ class SharedOpenSearchSafetyTest(unittest.TestCase):
     def test_dead_or_refused_node_is_replaced_with_data_retained(self) -> None:
         for alive in (False, True):
             with self.subTest(alive=alive), tempfile.TemporaryDirectory() as temporary:
-                manager = SharedOpenSearchManager(Path(temporary))
+                manager = SharedOpenSearchManager(Path(temporary), major="3")
                 manager.pid_file.write_text("123")
                 manager.port_file.write_text("12345")
                 data = manager.shared_dir / "data"
@@ -667,7 +838,7 @@ class SharedOpenSearchSafetyTest(unittest.TestCase):
                 self.subTest(recovers=recovers),
                 tempfile.TemporaryDirectory() as temporary,
             ):
-                manager = SharedOpenSearchManager(Path(temporary))
+                manager = SharedOpenSearchManager(Path(temporary), major="3")
                 manager.health_timeout_seconds = 10
                 manager.pid_file.write_text("123")
                 manager.port_file.write_text("12345")
@@ -702,7 +873,9 @@ class SharedOpenSearchSafetyTest(unittest.TestCase):
     def test_launcher_shutdown_leaves_shared_node_outside_owned_children(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             args = argparse.Namespace(
-                private_opensearch=False, shared_opensearch_dir=Path(temporary)
+                private_opensearch=False,
+                shared_opensearch_dir=Path(temporary),
+                opensearch="3",
             )
             processes = stack.Processes()
             with patch.object(stack, "SharedOpenSearchManager") as manager:
@@ -767,6 +940,77 @@ class SharedOpenSearchSafetyTest(unittest.TestCase):
                 "/_template/abc_legacy",
             },
         )
+
+
+class BootDiagnosticsTest(unittest.TestCase):
+    def test_phase_schema_accumulates_instances_and_retains_failed_phase(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "timings.json"
+            with patch("time.monotonic", side_effect=count()):
+                timings = stack.BootTimings(path)
+                timings.warm = False
+                with timings.phase("system_update"):
+                    pass
+                with self.assertRaises(RuntimeError):
+                    with timings.phase("system_update"):
+                        raise RuntimeError("failed upgrade")
+            result = json.loads(path.read_text())
+            self.assertEqual(set(result), {"warm", "total_s", "phases"})
+            self.assertEqual(result["phases"], {"system_update": 2})
+            self.assertFalse(result["warm"])
+            self.assertGreaterEqual(result["total_s"], 2)
+
+    def test_timeout_validation(self) -> None:
+        for value in ("", "0", "240", "-1", "one", "1.5"):
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, {"TEST_SECONDS": value}),
+            ):
+                if value in ("-1", "one", "1.5"):
+                    with self.assertRaises(SystemExit) as error:
+                        env_seconds("TEST_SECONDS", 900)
+                    self.assertIn("TEST_SECONDS", str(error.exception))
+                else:
+                    self.assertEqual(
+                        env_seconds("TEST_SECONDS", 900), int(value) if value else 900
+                    )
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(env_seconds("TEST_SECONDS", 900), 900)
+
+    def test_bulk_ack_and_frontend_issuer_are_slot_aware(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            env = stack.instance_env(
+                {},
+                "gms-0",
+                9080,
+                9200,
+                directory,
+                stack.load_credentials(directory),
+                True,
+                "2",
+                10002,
+            )
+            self.assertEqual(env["ES_BULK_ACK_AFTER_TRANSFER"], "true")
+            self.assertEqual(env["DATAHUB_BASE_URL"], "http://localhost:10002")
+
+    def test_upgrade_jvm_options_preserve_quoted_arguments(self) -> None:
+        processes = Mock()
+        processes.start.return_value.wait.return_value = 0
+        with tempfile.TemporaryDirectory() as temporary:
+            stack.run_upgrade(
+                processes,
+                {
+                    "GMS_LITE_UPGRADE_JAVA_OPTS": '-XX:TieredStopAtLevel=1 "-Dlabel=two words"'
+                },
+                Path(temporary),
+                "gms-0",
+                "1g",
+                "SystemUpdate",
+            )
+        command = processes.start.call_args.args[0]
+        self.assertIn("-XX:TieredStopAtLevel=1", command)
+        self.assertIn("-Dlabel=two words", command)
 
 
 if __name__ == "__main__":
