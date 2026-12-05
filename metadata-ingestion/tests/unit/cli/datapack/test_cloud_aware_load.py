@@ -368,6 +368,18 @@ class TestPreflight:
                 # of an unregistered entity type, may reference Cloud entities.
                 _mcp(DATASET, "exampleCloudAspect", {"monitor": CLOUD_URN}),
                 _mcp(CLOUD_URN, "exampleCloudInfo", {"entity": DATASET}),
+                # GMS resolves "corpUser" to the registered "corpuser".
+                _mcp(
+                    DATASET,
+                    "status",
+                    {
+                        "removed": False,
+                        "lastModified": {
+                            "time": 1,
+                            "actor": "urn:li:corpUser:restEmitter",
+                        },
+                    },
+                ),
             ],
         )
 
