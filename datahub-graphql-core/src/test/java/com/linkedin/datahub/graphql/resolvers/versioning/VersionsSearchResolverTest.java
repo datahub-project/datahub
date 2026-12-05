@@ -54,11 +54,12 @@ public class VersionsSearchResolverTest {
 
   private static final SearchAcrossEntitiesInput BASIC_INPUT =
       new SearchAcrossEntitiesInput(
-          List.of(EntityType.DATASET), "", 0, 10, null, null, null, null, null);
+          List.of(EntityType.DATASET), null, "", 0, 10, null, null, null, null, null);
 
   private static final SearchAcrossEntitiesInput COMPLEX_INPUT =
       new SearchAcrossEntitiesInput(
           List.of(EntityType.CHART, EntityType.DATASET),
+          null,
           "query",
           2,
           5,

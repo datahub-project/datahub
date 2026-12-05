@@ -1701,6 +1701,38 @@ interface TimeSeriesAspect {
 }
 
 """
+An entity of a type GraphQL has no typed schema for, such as one a model plugin registers.
+Read its aspects as raw JSON. Its type is OTHER; entityName is the registry name.
+"""
+type GenericEntity implements Entity {
+  """
+  The primary key of the entity
+  """
+  urn: String! @noAspects
+
+  """
+  Always OTHER: the type has no GraphQL enum value
+  """
+  type: EntityType! @noAspects
+
+  """
+  The entity type's name in the entity registry
+  """
+  entityName: String! @noAspects
+
+  """
+  Granular API for querying edges extending from this entity
+  """
+  relationships(input: RelationshipsInput!): EntityRelationshipsResult
+    @noAspects
+
+  """
+  The entity's aspects as raw JSON
+  """
+  aspects(input: AspectParams): [RawAspect!] @noAspects
+}
+
+"""
 Deprecated, use relationships field instead
 """
 interface EntityWithRelationships implements Entity {

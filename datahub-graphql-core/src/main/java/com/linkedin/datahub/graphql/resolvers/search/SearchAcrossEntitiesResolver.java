@@ -60,7 +60,8 @@ public class SearchAcrossEntitiesResolver implements DataFetcher<CompletableFutu
         bindArgument(environment.getArgument("input"), SearchAcrossEntitiesInput.class);
 
     final List<String> entityNames =
-        getSearchEntityNames(context.getOperationContext(), input.getTypes());
+        getSearchEntityNames(
+            context.getOperationContext(), input.getTypes(), input.getEntityTypeNames());
 
     // escape forward slash since it is a reserved character in Elasticsearch
     final String sanitizedQuery = ResolverUtils.escapeForwardSlash(input.getQuery());

@@ -13,6 +13,8 @@ import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
 import com.linkedin.datahub.graphql.types.SearchableEntityType;
 import com.linkedin.datahub.graphql.types.entitytype.EntityTypeMapper;
+import com.linkedin.datahub.graphql.types.generic.GenericSearchableType;
+import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.service.ViewService;
 import com.linkedin.view.DataHubViewInfo;
 import graphql.schema.DataFetcher;
@@ -37,14 +39,17 @@ public class AutoCompleteForMultipleResolver
 
   private final Map<EntityType, SearchableEntityType<?, ?>> _typeToEntity;
   private final ViewService _viewService;
+  private final EntityClient _entityClient;
 
   public AutoCompleteForMultipleResolver(
       @Nonnull final List<SearchableEntityType<?, ?>> searchableEntities,
-      @Nonnull final ViewService viewService) {
+      @Nonnull final ViewService viewService,
+      @Nonnull final EntityClient entityClient) {
     _typeToEntity =
         searchableEntities.stream()
             .collect(Collectors.toMap(SearchableEntityType::type, entity -> entity));
     _viewService = viewService;
+    _entityClient = entityClient;
   }
 
   @Override
@@ -67,12 +72,14 @@ public class AutoCompleteForMultipleResolver
 
     List<EntityType> types = getEntityTypes(input.getTypes(), maybeResolvedView);
     types = types != null ? new ArrayList<>(types) : null;
-    if (types != null && types.size() > 0) {
+    final List<SearchableEntityType<?, ?>> named = namedTypes(context, input.getEntityTypeNames());
+    if ((types != null && types.size() > 0) || !named.isEmpty()) {
+      final List<SearchableEntityType<?, ?>> entities = new ArrayList<>(named);
+      if (types != null) {
+        types.stream().map(_typeToEntity::get).filter(Objects::nonNull).forEach(entities::add);
+      }
       return AutocompleteUtils.batchGetAutocompleteResults(
-          types.stream()
-              .map(_typeToEntity::get)
-              .filter(Objects::nonNull)
-              .collect(Collectors.toList()),
+          entities.stream().distinct().collect(Collectors.toList()),
           sanitizedQuery,
           input,
           environment,
@@ -90,6 +97,31 @@ public class AutoCompleteForMultipleResolver
         input,
         environment,
         maybeResolvedView);
+  }
+
+  /**
+   * The searchable types for registry names: the typed one when GraphQL has it, otherwise a generic
+   * one. View entity types are not applied to names.
+   */
+  private List<SearchableEntityType<?, ?>> namedTypes(
+      final QueryContext context, @Nullable final List<String> names) {
+    final List<SearchableEntityType<?, ?>> out = new ArrayList<>();
+    if (names == null) {
+      return out;
+    }
+    for (String name : names) {
+      final String registered =
+          context
+              .getOperationContext()
+              .getEntityRegistry()
+              .findEntitySpec(name)
+              .orElseThrow(() -> new ValidationException("Unknown entity type name: " + name))
+              .getName();
+      final SearchableEntityType<?, ?> typed =
+          _typeToEntity.get(EntityTypeMapper.getType(registered));
+      out.add(typed != null ? typed : new GenericSearchableType(_entityClient, registered));
+    }
+    return out;
   }
 
   /** Gets the intersection of provided input types and types on the view applied (if any) */

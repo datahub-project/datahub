@@ -1,6 +1,7 @@
 package com.linkedin.datahub.graphql.resolvers.type;
 
 import com.google.common.collect.Iterables;
+import com.linkedin.datahub.graphql.generated.GenericEntity;
 import com.linkedin.datahub.graphql.types.EntityType;
 import com.linkedin.datahub.graphql.types.LoadableType;
 import graphql.TypeResolutionEnvironment;
@@ -24,6 +25,9 @@ public class EntityInterfaceTypeResolver implements TypeResolver {
   @Override
   public GraphQLObjectType getType(TypeResolutionEnvironment env) {
     Object javaObject = env.getObject();
+    if (javaObject instanceof GenericEntity) {
+      return env.getSchema().getObjectType(GenericEntity.class.getSimpleName());
+    }
     final LoadableType<?, ?> filteredEntity =
         Iterables.getOnlyElement(
             _entities.stream()
