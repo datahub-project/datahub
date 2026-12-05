@@ -1178,7 +1178,7 @@ class PowerBiDashboardSourceConfig(
         "`sortByColumn`, `summarizeBy` unless it is the default `none`, and "
         "`hasKpi` for measures) are serialized as a JSON object in the field's "
         "`jsonProps`. On each table's `datasetProperties.customProperties`: "
-        "`storageMode` (`Import`, `DirectQuery`, `Dual`, `DirectLake` or `Push`), "
+        "`storageMode` (`Import`, `DirectQuery`, `Dual`, `DirectLake`, `Push`, or `Hybrid` for mixed partition modes), "
         "`partitionCount`, `incrementalRefresh` with the `refreshPolicy.*` "
         "settings when the table has a refresh policy, `rlsRoles` (a JSON list of "
         "`{role, filter}` for the row-level-security roles that filter the table; "

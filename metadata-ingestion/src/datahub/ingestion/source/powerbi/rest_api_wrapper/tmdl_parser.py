@@ -36,6 +36,7 @@ KEYWORD_REFRESH_POLICY = "refreshPolicy"
 KEYWORD_KPI = "kpi"
 
 PROP_DATA_TYPE = "dataType"
+PROP_FILTER_EXPRESSION = "filterExpression"
 PROP_SOURCE_COLUMN = "sourceColumn"
 PROP_MODE = "mode"
 PROP_SOURCE = "source"
@@ -576,19 +577,32 @@ def parse_shared_expressions(text: str) -> Dict[str, ParsedSharedExpression]:
     return expressions
 
 
-def parse_roles(text: str) -> List[ParsedRole]:
+def parse_roles(text: str, malformed: Optional[List[str]] = None) -> List[ParsedRole]:
     """Roles of one ``definition/roles/<Name>.tmdl`` part: the role name and
     its per-table DAX filters. ``member`` children are identities and are
-    never read."""
+    never read. A ``tablePermission`` without a table name is appended to
+    ``malformed`` (as its role name) so the caller can report it; one
+    without a filter only carries object-level security and is skipped."""
     roles: List[ParsedRole] = []
     for node in parse_tmdl(text):
         if node.keyword != KEYWORD_ROLE or node.name is None:
             continue
         table_permissions: Dict[str, str] = {}
         for permission in node.child_values(KEYWORD_TABLE_PERMISSION):
-            if permission.name is None or permission.expression is None:
+            if permission.name is None:
+                if malformed is not None:
+                    malformed.append(node.name)
                 continue
-            table_permissions[permission.name] = permission.expression.strip()
+            # The filter is the permission's default property, `= <DAX>`, but
+            # may also be written as an explicit `filterExpression` property.
+            filter_expression = (
+                permission.expression
+                or permission.property_expression(PROP_FILTER_EXPRESSION)
+                or permission.properties.get(PROP_FILTER_EXPRESSION)
+            )
+            if filter_expression is None or not filter_expression.strip():
+                continue
+            table_permissions[permission.name] = filter_expression.strip()
         roles.append(ParsedRole(name=node.name, table_permissions=table_permissions))
     return roles
 
@@ -613,8 +627,9 @@ def parse_semantic_model(parts: List[DefinitionPart]) -> ParsedModel:
                     if unparsed:
                         model.incomplete_parts.append(part.path)
             elif is_role_part(part.path):
-                roles = parse_roles(part.text)
-                if not roles:
+                malformed: List[str] = []
+                roles = parse_roles(part.text, malformed)
+                if not roles or malformed:
                     model.failed_roles.append(part.path)
                 model.roles.extend(roles)
             elif part.path == TMDL_RELATIONSHIPS_PATH:
