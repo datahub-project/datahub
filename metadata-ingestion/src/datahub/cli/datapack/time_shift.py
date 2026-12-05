@@ -105,8 +105,15 @@ _MCP_ASPECT_NAME_FIELD = "aspectName"
 _MCP_ASPECT_FIELD = "aspect"
 _MCP_JSON_FIELD = "json"
 _MCE_CLASS_PREFIX = "com.linkedin."
+# Every timeseries aspect inherits partitionSpec from TimeseriesAspectBase.
+_TIMESERIES_ASPECTS: FrozenSet[str] = frozenset(
+    name
+    for name, aspect_class in ASPECT_NAME_MAP.items()
+    if getattr(aspect_class, "ASPECT_TYPE", None) == "timeseries"
+)
 _ASPECT_NAME_BY_CLASS_NAME: Dict[str, str] = {
-    ASPECT_NAME_MAP[name].RECORD_SCHEMA.name: name for name in ASPECT_TIMESTAMP_PATHS
+    ASPECT_NAME_MAP[name].RECORD_SCHEMA.name: name
+    for name in ASPECT_TIMESTAMP_PATHS.keys() | _TIMESERIES_ASPECTS
 }
 
 # Generic aspects carry their payload as a JSON string under "value".
@@ -127,9 +134,12 @@ class _AspectScope:
 
 
 def _scope_for(aspect_name: str) -> _AspectScope:
-    # Every timeseries aspect inherits partitionSpec from TimeseriesAspectBase.
     paths = ASPECT_TIMESTAMP_PATHS.get(aspect_name, frozenset())
-    return _AspectScope(paths | {_TIMESERIES_PARTITION_START})
+    # An aspect this CLI does not know, such as a DataHub Cloud timeseries
+    # aspect, cannot be ruled out, so its partition start moves too.
+    if aspect_name in _TIMESERIES_ASPECTS or aspect_name not in ASPECT_NAME_MAP:
+        paths = paths | {_TIMESERIES_PARTITION_START}
+    return _AspectScope(paths)
 
 
 _Visit = Callable[[int], int]
