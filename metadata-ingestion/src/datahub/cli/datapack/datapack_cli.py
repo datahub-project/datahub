@@ -8,7 +8,7 @@ import shlex
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import click
 
@@ -404,9 +404,7 @@ def publish(
     search = SearchFilters(
         entity_types=list(entity_type), platform=platform, env=env, query=query
     )
-    explicit_urns = list(urns) + (
-        read_urn_file(pathlib.Path(urn_file)) if urn_file else []
-    )
+    explicit_urns = _explicit_urns(urns, urn_file)
     if explicit_urns and not search.is_empty():
         raise click.UsageError(
             "--urn/--urn-file cannot be combined with "
@@ -518,7 +516,7 @@ def publish(
             err=True,
         )
 
-    index_url = f"file://{out_path.resolve() / INDEX_FILE}"
+    index_url = (out_path.resolve() / INDEX_FILE).as_uri()
     click.echo(
         f"\nTest it on an empty instance:\n"
         f"  datahub datapack load {name} --url {shlex.quote(index_url)}"
@@ -529,6 +527,14 @@ def publish(
         f"  3. Submit a PR adding the entry to "
         f"metadata-ingestion/src/datahub/cli/datapack/resources/registry.json"
     )
+
+
+def _explicit_urns(urns: Sequence[str], urn_file: Optional[str]) -> List[str]:
+    file_urns = read_urn_file(pathlib.Path(urn_file)) if urn_file else []
+    if urn_file and not file_urns and not urns:
+        # Falling through would export every entity instead of none.
+        raise click.BadParameter(f"{urn_file} lists no URNs.", param_hint="--urn-file")
+    return list(urns) + file_urns
 
 
 def _echo_nothing_exported(found: int, report: ExportReport) -> None:

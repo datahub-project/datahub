@@ -21,15 +21,19 @@ from datahub.cli.datapack.exporter import (
     SKIP_NOT_FOUND,
     TIMESERIES_FILE,
     ExportOptions,
+    ExportReport,
     ExportResult,
     JsonDict,
     SearchFilters,
     VersionRequirement,
+    _prune_group_membership,
     build_pack,
     derive_reference_timestamp,
+    find_missing_refs,
     source_version_requirement,
     write_pack,
 )
+from datahub.cli.datapack.loader import _file_url_path
 from datahub.cli.datapack.models import DataPackInfo
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
@@ -408,6 +412,31 @@ def test_credentials_settings_and_role_grants_are_never_exported() -> None:
     assert result.report.pruned_memberships == 1
 
 
+def test_nested_groups_outside_the_pack_are_pruned_but_group_info_kept() -> None:
+    record = MetadataChangeProposalWrapper(
+        entityUrn=GROUP,
+        aspect=CorpGroupInfoClass(admins=[], members=[], groups=[OUTSIDE_GROUP]),
+    ).to_obj(simplified_structure=True)
+    report = ExportReport()
+
+    kept = _prune_group_membership([record], {GROUP}, report)
+
+    assert len(kept) == 1
+    assert json_at(kept[0], "aspect", "json", "groups") == []
+    assert report.pruned_memberships == 1
+
+
+def test_field_refs_are_missing_only_when_their_dataset_is() -> None:
+    doc: JsonDict = {
+        "entityUrn": DS_OTHER,
+        "aspectName": "upstreamLineage",
+        "aspect": {"json": {"fineGrainedLineages": [{"upstreams": [FIELD]}]}},
+    }
+
+    assert find_missing_refs([doc], present={HIVE}) == {DS: {DS_OTHER}}
+    assert find_missing_refs([doc], present={HIVE, DS}) == {}
+
+
 def test_explicit_urns_report_skips_and_keep_key_only_entities() -> None:
     graph = FakeGraph()
     missing_tag = "urn:li:tag:pk.nope"
@@ -543,11 +572,29 @@ def test_publish_writes_pack_and_try_it_command(tmp_path: pathlib.Path) -> None:
         DATA_FILE,
         REGISTRY_ENTRY_FILE,
     }
-    assert f"--url 'file://{out.resolve()}/{INDEX_FILE}'" in result.output
+    index_url = (out.resolve() / INDEX_FILE).as_uri()
+    assert f"--url {index_url}" in result.output
+    # The printed URL is percent-encoded and the loader decodes it back.
+    assert "%20" in index_url
+    assert _file_url_path(index_url) == out.resolve() / INDEX_FILE
     assert "--no-cache" in result.output
     assert "Dropped sensitive aspects" in result.output
     entry = json.loads((out / REGISTRY_ENTRY_FILE).read_text())
     assert entry["min_server_version"] == "1.9.0"
+
+
+def test_publish_with_an_empty_urn_file_exports_nothing(tmp_path: pathlib.Path) -> None:
+    urn_file = tmp_path / "urns.txt"
+    urn_file.write_text("\n")
+    out = tmp_path / "pk"
+
+    result = _publish(
+        FakeGraph(), ["pk", "--urn-file", str(urn_file), "--output-dir", str(out)]
+    )
+
+    assert result.exit_code == 2
+    assert "lists no URNs" in result.output
+    assert not out.exists()
 
 
 def test_publish_fails_without_writing_unless_allow_partial(

@@ -175,17 +175,20 @@ datahub datapack unload showcase-ecommerce --hard
 `datahub datapack publish` (hidden, experimental) exports entities from the instance your CLI points at into a pack that `datahub datapack load` can replay on an empty instance of the same or a newer version.
 
 ```shell
+# Name the instance with --profile on every command, so publish reads the
+# source and load writes the target you mean.
 # Everything whose URN contains "mypack." (recommended: namespace your pack's ids)
-datahub datapack publish mypack --urn-pattern 'mypack\.' --include-timeseries --output-dir ./mypack
+datahub --profile source datapack publish mypack --urn-pattern 'mypack\.' --include-timeseries --output-dir ./mypack
 
 # Explicit URNs, no search involved
-datahub datapack publish mypack --urn urn:li:tag:mypack.pii --urn-file urns.txt
+datahub --profile source datapack publish mypack --urn urn:li:tag:mypack.pii --urn-file urns.txt
 
 # Search filters
-datahub datapack publish mypack --entity-type dataset --platform snowflake --env PROD
+datahub --profile source datapack publish mypack --entity-type dataset --platform snowflake --env PROD
 
-# Try it before publishing (the command prints this with the full path)
-datahub datapack load mypack --url "file://$PWD/mypack/index.json" --trust-custom --no-cache
+# Try it before publishing (the command prints this with the full path).
+# Confirm the target first: datahub --profile test profile current --format json
+datahub --profile test datapack load mypack --url "file://$PWD/mypack/index.json" --trust-custom --no-cache
 ```
 
 | Option                                        | Description                                                                                                                                                                                      |
@@ -199,7 +202,7 @@ datahub datapack load mypack --url "file://$PWD/mypack/index.json" --trust-custo
 | `--timeseries-limit`                          | Latest values kept per entity and timeseries aspect (default 10).                                                                                                                                |
 | `--pack-version`                              | `version` written to `index.json`. Default: a hash of the data files, so `load` re-downloads a changed export.                                                                                   |
 | `--output-dir`                                | Output directory (default `./<name>/`). Must be empty or not exist.                                                                                                                              |
-| `--force`                                     | Write into a non-empty output directory: this command's file names there are removed first, other files are kept (and listed, because they would be uploaded with the pack).                     |
+| `--force`                                     | Write into a non-empty output directory: this command's file names there are removed first, other files are kept and listed; leave them out when you upload the pack.                            |
 | `--allow-partial`                             | Write the pack even when some entities could not be enumerated or exported. Without it the command exits with an error and writes nothing. A partial pack has `"partial": true` in `index.json`. |
 | `--yes`                                       | Skip the confirmation for an unfiltered export. The prompt lists the types that will be exported and the excluded ones.                                                                          |
 | `--description`, `--tags`                     | Description and comma-separated tags for `registry-entry.json`.                                                                                                                                  |
@@ -211,7 +214,7 @@ The pack name must start with a letter or digit and contain only letters, digits
 
 Entities are enumerated through the OpenAPI search scroll, one entity type at a time. The scroll applies the server's default search flags and has no option to change them, so it does not find entities in a lifecycle stage hidden from search, non-latest versions of versioned entities, or restricted entities. Name such entities with `--urn` or `--urn-file`; those are read directly, not searched.
 
-Types excluded unless named with `--entity-type`:
+Types left out of the default enumeration. Name the type with `--entity-type`, or name its entities with `--urn` / `--urn-file`, to include them:
 
 - Every `dataHub*` type: secrets, access tokens, connections, policies, roles, ingestion sources, execution requests, views, personas, page templates and other instance configuration.
 - Instance configuration and state: `globalSettings`, `inviteToken`, `telemetry`, `searchTemplate`, `service` (MCP server URLs and custom headers), `platformResource` (connector and application state), `role` (access-management roles and their actors), `test` (metadata tests and their actions), `post` (announcements).

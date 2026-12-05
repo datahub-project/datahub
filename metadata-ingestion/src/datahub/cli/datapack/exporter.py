@@ -35,6 +35,7 @@ from datahub.metadata.schema_classes import (
     ASPECT_NAME_MAP,
     KEY_ASPECTS,
     BrowsePathsV2Class,
+    CorpGroupInfoClass,
     DomainPropertiesClass,
     GlossaryNodeInfoClass,
     GroupMembershipClass,
@@ -42,6 +43,8 @@ from datahub.metadata.schema_classes import (
     StatusClass,
     _Aspect,
 )
+from datahub.metadata.urns import SchemaFieldUrn
+from datahub.utilities.urns.error import InvalidUrnError
 from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
@@ -136,6 +139,9 @@ SENSITIVE_ASPECTS: Mapping[str, str] = {
 _MEMBERSHIP_LIST_FIELDS: Mapping[str, str] = {
     GroupMembershipClass.ASPECT_NAME: "groups",
     NativeGroupMembershipClass.ASPECT_NAME: "nativeGroups",
+    # Deprecated nested-group list; the group's other info is kept even when
+    # every listed group is dropped.
+    CorpGroupInfoClass.ASPECT_NAME: "groups",
 }
 
 # Aspects SchemaFieldSideEffect writes on schemaField entities when the parent
@@ -155,9 +161,7 @@ _SKIPPED_TIMESERIES_ASPECTS: FrozenSet[str] = frozenset(
 )
 
 # Registry-derived on every instance, so references to them are never missing.
-_ALWAYS_PRESENT_REF_TYPES: FrozenSet[str] = frozenset(
-    {"dataType", "entityType", "schemaField"}
-)
+_ALWAYS_PRESENT_REF_TYPES: FrozenSet[str] = frozenset({"dataType", "entityType"})
 # Referenced types whose presence on the source is checked after export, to
 # add custom prerequisites or recognise bootstrapped ones.
 _RESOLVED_REF_TYPES: FrozenSet[str] = frozenset(
@@ -544,7 +548,7 @@ def _prune_group_membership(
             continue
         kept = [g for g in groups if g in exported]
         report.pruned_memberships += len(groups) - len(kept)
-        if kept:
+        if kept or _text(record, "aspectName") == CorpGroupInfoClass.ASPECT_NAME:
             payload[list_field] = kept
             result.append(record)
     return result
@@ -711,7 +715,15 @@ def find_missing_refs(
                 ref_type = guess_entity_type(ref)
             except Exception:
                 continue
-            if ref_type in _ALWAYS_PRESENT_REF_TYPES:
+            if ref_type == SchemaFieldUrn.ENTITY_TYPE:
+                # A field exists only while its dataset does.
+                try:
+                    ref = SchemaFieldUrn.from_string(ref).parent
+                except InvalidUrnError:
+                    continue
+                if ref in exported or ref in present or ref == source:
+                    continue
+            elif ref_type in _ALWAYS_PRESENT_REF_TYPES:
                 continue
             missing.setdefault(ref, set()).add(source)
     return missing

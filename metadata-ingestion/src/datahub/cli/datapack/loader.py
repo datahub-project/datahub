@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import BinaryIO, Dict, Iterator, List, Optional, Sequence, Set
 from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 import click
 import requests
@@ -136,6 +137,11 @@ class ResolvedIndex:
     failed_urls: List[str]
 
 
+def _file_url_path(url: str) -> pathlib.Path:
+    """The local path of a file:// URL, with percent-escapes decoded."""
+    return pathlib.Path(url2pathname(urlparse(url).path))
+
+
 def _fetch_url_to_path(url: str, dest: pathlib.Path) -> None:
     """Fetch a URL (http or file://) and write to dest path.
 
@@ -146,7 +152,7 @@ def _fetch_url_to_path(url: str, dest: pathlib.Path) -> None:
     parsed = urlparse(url)
 
     if parsed.scheme == "file":
-        local_path = pathlib.Path(parsed.path)
+        local_path = _file_url_path(url)
         if not local_path.exists():
             raise click.ClickException(f"Local file not found: {local_path}")
 
@@ -218,7 +224,7 @@ def _fetch_index_version(pack: DataPackInfo) -> tuple[bool, Optional[str]]:
     try:
         parsed = urlparse(pack.url)
         if parsed.scheme == "file":
-            with open(parsed.path) as f:
+            with open(_file_url_path(pack.url)) as f:
                 content = json.load(f)
         else:
             response = requests.get(pack.url, timeout=30)
