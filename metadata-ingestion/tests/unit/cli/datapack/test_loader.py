@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import BinaryIO, Dict, Iterator, List, Optional
 from unittest.mock import MagicMock, patch
@@ -1625,6 +1626,27 @@ class TestCertificationAttribution:
         assert properties["aspect"]["json"]["actor"] == "urn:li:corpuser:datahub"
         assert not _attribute_certification_records(data, "urn:li:corpuser:admin")
 
+    def test_rewrites_certification_stamps_in_json_strings(self) -> None:
+        body = {
+            "current": {"certified": {"time": 0, "actor": "urn:li:corpuser:datahub"}},
+            "lastModified": {"time": 0, "actor": "urn:li:corpuser:datahub"},
+        }
+        record: Dict[str, object] = {
+            "entityType": "dataset",
+            "entityUrn": "urn:li:dataset:a",
+            "changeType": "UPSERT",
+            "aspectName": "certification",
+            "aspect": {"value": json.dumps(body), "contentType": "application/json"},
+        }
+
+        assert _attribute_certification_records([record], "urn:li:corpuser:admin")
+
+        aspect = record["aspect"]
+        assert isinstance(aspect, dict)
+        rewritten = json.loads(aspect["value"])
+        assert rewritten["lastModified"]["actor"] == "urn:li:corpuser:admin"
+        assert rewritten["current"]["certified"]["actor"] == "urn:li:corpuser:admin"
+
 
 def _mcp(urn: str, aspect_name: str, body: Dict[str, object]) -> Dict[str, object]:
     return {
@@ -2264,6 +2286,108 @@ class TestFailedLoadRecord:
         record = get_load_record("demo")
         assert record is not None
         assert [run.run_id for run in record.all_runs] == ["run-1"]
+
+    @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
+    @patch("datahub.cli.datapack.loader._generate_run_id")
+    def test_reload_does_not_adopt_a_run_without_a_server(
+        self,
+        mock_run_id: MagicMock,
+        mock_ingest: MagicMock,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        # A run from an older CLI may belong to any server; reusing it would
+        # relabel it and hide it from an unload of the server it loaded into.
+        record_path = tmp_path / "loads" / "demo.json"
+        record_path.parent.mkdir(parents=True)
+        _write_json(
+            record_path,
+            {
+                "pack_name": "demo",
+                "run_id": "run-legacy",
+                "loaded_at": "2026-01-01T00:00:00+00:00",
+                "pack_url": "https://example.com/data.json",
+            },
+        )
+        mock_run_id.return_value = "run-a"
+
+        load_pack_into_datahub(
+            self._pack(), [IndexFileEntry(_write_json(tmp_path / "d.json", []))]
+        )
+
+        assert mock_ingest.call_args.args[2] == "run-a"
+        record = get_load_record("demo")
+        assert record is not None
+        assert [(run.run_id, run.server) for run in record.all_runs] == [
+            ("run-a", SERVER_A),
+            ("run-legacy", None),
+        ]
+
+    def test_unload_keeps_a_run_recorded_during_the_rollback(self) -> None:
+        save_load_record(self._pack(), "run-1", server=SERVER_A)
+
+        def _rollback_while_another_load_starts(*args: object) -> object:
+            save_load_record(self._pack(), "run-b", server=SERVER_B)
+            return ([], 1, 1, 1, 0, [])
+
+        with (
+            patch(
+                "datahub.cli.datapack.loader.DataHubGraph",
+                return_value=self._graph(SERVER_A),
+            ),
+            patch(
+                "datahub.cli.cli_utils.post_rollback_endpoint",
+                side_effect=_rollback_while_another_load_starts,
+            ),
+        ):
+            unload_pack("demo", hard=True)
+
+        record = get_load_record("demo")
+        assert record is not None
+        assert [run.run_id for run in record.all_runs] == ["run-b"]
+
+    def test_concurrent_saves_keep_every_run(self) -> None:
+        run_ids = [f"run-{i}" for i in range(20)]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(
+                pool.map(
+                    lambda run_id: save_load_record(
+                        self._pack(), run_id, server=SERVER_A
+                    ),
+                    run_ids,
+                )
+            )
+
+        record = get_load_record("demo")
+        assert record is not None
+        assert sorted(run.run_id for run in record.all_runs) == sorted(run_ids)
+
+    def test_record_from_a_newer_cli_is_copied_before_rewrite(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        loads = tmp_path / "loads"
+        loads.mkdir()
+        newer = {
+            "pack_name": "demo",
+            "run_id": "run-1",
+            "loaded_at": "2026-01-01T00:00:00+00:00",
+            "pack_url": "https://example.com/data.json",
+            "server": SERVER_A,
+            "status": "paused",
+            "checkpoint": {"file": 3},
+        }
+        _write_json(loads / "demo.json", newer)
+
+        save_load_record(self._pack(), "run-2", server=SERVER_A)
+
+        copies = list(loads.glob("demo.json.newer-*"))
+        assert len(copies) == 1
+        assert json.loads(copies[0].read_text()) == newer
+        record = get_load_record("demo")
+        assert record is not None
+        assert [run.run_id for run in record.all_runs] == ["run-2", "run-1"]
+
+        save_load_record(self._pack(), "run-3", server=SERVER_A)
+        assert len(list(loads.glob("demo.json.newer-*"))) == 1
 
 
 class TestDryRun:
