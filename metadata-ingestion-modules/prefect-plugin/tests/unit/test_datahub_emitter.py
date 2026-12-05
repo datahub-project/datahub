@@ -620,24 +620,24 @@ def test_emit_flow(
 
     # DataProcessInstance assertions for the flow
     assert (
-        mock_emitter.method_calls[12][1][0].aspectName
-        == "dataProcessInstanceProperties"
-    )
-    assert (
-        mock_emitter.method_calls[12][1][0].entityUrn
-        == "urn:li:dataProcessInstance:56231547bcc2781e0c14182ceab6c9ac"
-    )
-    assert (
         mock_emitter.method_calls[13][1][0].aspectName
-        == "dataProcessInstanceRelationships"
+        == "dataProcessInstanceProperties"
     )
     assert (
         mock_emitter.method_calls[13][1][0].entityUrn
         == "urn:li:dataProcessInstance:56231547bcc2781e0c14182ceab6c9ac"
     )
-    assert mock_emitter.method_calls[14][1][0].aspectName == "dataPlatformInstance"
+    assert (
+        mock_emitter.method_calls[14][1][0].aspectName
+        == "dataProcessInstanceRelationships"
+    )
     assert (
         mock_emitter.method_calls[14][1][0].entityUrn
+        == "urn:li:dataProcessInstance:56231547bcc2781e0c14182ceab6c9ac"
+    )
+    assert mock_emitter.method_calls[12][1][0].aspectName == "dataPlatformInstance"
+    assert (
+        mock_emitter.method_calls[12][1][0].entityUrn
         == "urn:li:dataProcessInstance:56231547bcc2781e0c14182ceab6c9ac"
     )
     assert (
@@ -687,24 +687,24 @@ def test_emit_flow(
 
     # DataProcessInstance assertions for extract
     assert (
-        mock_emitter.method_calls[23][1][0].aspectName
-        == "dataProcessInstanceProperties"
-    )
-    assert (
-        mock_emitter.method_calls[23][1][0].entityUrn
-        == "urn:li:dataProcessInstance:b048ba729c1403f229a0760f8765d691"
-    )
-    assert (
         mock_emitter.method_calls[24][1][0].aspectName
-        == "dataProcessInstanceRelationships"
+        == "dataProcessInstanceProperties"
     )
     assert (
         mock_emitter.method_calls[24][1][0].entityUrn
         == "urn:li:dataProcessInstance:b048ba729c1403f229a0760f8765d691"
     )
-    assert mock_emitter.method_calls[25][1][0].aspectName == "dataPlatformInstance"
+    assert (
+        mock_emitter.method_calls[25][1][0].aspectName
+        == "dataProcessInstanceRelationships"
+    )
     assert (
         mock_emitter.method_calls[25][1][0].entityUrn
+        == "urn:li:dataProcessInstance:b048ba729c1403f229a0760f8765d691"
+    )
+    assert mock_emitter.method_calls[23][1][0].aspectName == "dataPlatformInstance"
+    assert (
+        mock_emitter.method_calls[23][1][0].entityUrn
         == "urn:li:dataProcessInstance:b048ba729c1403f229a0760f8765d691"
     )
     assert (
@@ -761,24 +761,24 @@ def test_emit_flow(
 
     # DataProcessInstance assertions for load
     assert (
-        mock_emitter.method_calls[35][1][0].aspectName
-        == "dataProcessInstanceProperties"
-    )
-    assert (
-        mock_emitter.method_calls[35][1][0].entityUrn
-        == "urn:li:dataProcessInstance:e7df9fe09bb4da19687b8199e5ee5038"
-    )
-    assert (
         mock_emitter.method_calls[36][1][0].aspectName
-        == "dataProcessInstanceRelationships"
+        == "dataProcessInstanceProperties"
     )
     assert (
         mock_emitter.method_calls[36][1][0].entityUrn
         == "urn:li:dataProcessInstance:e7df9fe09bb4da19687b8199e5ee5038"
     )
-    assert mock_emitter.method_calls[37][1][0].aspectName == "dataPlatformInstance"
+    assert (
+        mock_emitter.method_calls[37][1][0].aspectName
+        == "dataProcessInstanceRelationships"
+    )
     assert (
         mock_emitter.method_calls[37][1][0].entityUrn
+        == "urn:li:dataProcessInstance:e7df9fe09bb4da19687b8199e5ee5038"
+    )
+    assert mock_emitter.method_calls[35][1][0].aspectName == "dataPlatformInstance"
+    assert (
+        mock_emitter.method_calls[35][1][0].entityUrn
         == "urn:li:dataProcessInstance:e7df9fe09bb4da19687b8199e5ee5038"
     )
     assert (
@@ -839,24 +839,24 @@ def test_emit_flow(
 
     # DataProcessInstance assertions for transform
     assert (
-        mock_emitter.method_calls[47][1][0].aspectName
-        == "dataProcessInstanceProperties"
-    )
-    assert (
-        mock_emitter.method_calls[47][1][0].entityUrn
-        == "urn:li:dataProcessInstance:bfa255d4d1fba52d23a52c9de4f6d0a6"
-    )
-    assert (
         mock_emitter.method_calls[48][1][0].aspectName
-        == "dataProcessInstanceRelationships"
+        == "dataProcessInstanceProperties"
     )
     assert (
         mock_emitter.method_calls[48][1][0].entityUrn
         == "urn:li:dataProcessInstance:bfa255d4d1fba52d23a52c9de4f6d0a6"
     )
-    assert mock_emitter.method_calls[49][1][0].aspectName == "dataPlatformInstance"
+    assert (
+        mock_emitter.method_calls[49][1][0].aspectName
+        == "dataProcessInstanceRelationships"
+    )
     assert (
         mock_emitter.method_calls[49][1][0].entityUrn
+        == "urn:li:dataProcessInstance:bfa255d4d1fba52d23a52c9de4f6d0a6"
+    )
+    assert mock_emitter.method_calls[47][1][0].aspectName == "dataPlatformInstance"
+    assert (
+        mock_emitter.method_calls[47][1][0].entityUrn
         == "urn:li:dataProcessInstance:bfa255d4d1fba52d23a52c9de4f6d0a6"
     )
     assert (
