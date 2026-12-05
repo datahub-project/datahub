@@ -65,6 +65,22 @@ describe('LastIngestedProperty', () => {
         expect(screen.getByTestId('base-property').textContent).toBe('empty');
     });
 
+    it('shows lastIngested for native documents imported from a repository', () => {
+        renderProp(EntityType.Document, {
+            type: EntityType.Document,
+            lastIngested: 1716000000000,
+            info: {
+                title: 'Doc',
+                contents: { text: '' },
+                source: {
+                    sourceType: DocumentSourceType.Native,
+                    externalUrl: 'https://github.com/acme/docs/blob/main/a.md',
+                },
+            } as any,
+        });
+        expect(screen.getByTestId('base-property').textContent).toBe('has-value');
+    });
+
     it('hides lastIngested when document source type is not set', () => {
         renderProp(EntityType.Document, {
             type: EntityType.Document,
