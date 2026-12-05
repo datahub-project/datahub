@@ -1528,8 +1528,7 @@ services:
     <<: *datahub-mae-consumer-service
     env_file: *env-files-mae-consumer-postgres
     environment:
-      # Cleanup: no client secret or token keys here, unlike every other mae service (see above).
-      <<: [*datahub-quickstart-telemetry-env, *kafka-env, *datahub-common-env]
+      <<: [*datahub-quickstart-telemetry-env, *kafka-env, *datahub-common-env, *datahub-authentication-env]
       ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
       MCL_CONSUMER_BATCH_ENABLED: ${MCL_CONSUMER_BATCH_ENABLED:-true}
