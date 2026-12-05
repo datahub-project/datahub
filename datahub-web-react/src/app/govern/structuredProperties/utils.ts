@@ -179,6 +179,10 @@ export const SEARCHABLE_ENTITY_TYPES = [
     EntityType.Role,
     EntityType.Application,
     EntityType.Api,
+    EntityType.Repository,
+    EntityType.Metric,
+    EntityType.SemanticModel,
+    EntityType.Document,
 ];
 
 export const APPLIES_TO_ENTITIES = [
@@ -201,6 +205,10 @@ export const APPLIES_TO_ENTITIES = [
     EntityType.DataContract,
     EntityType.Application,
     EntityType.Api,
+    EntityType.Repository,
+    EntityType.Metric,
+    EntityType.SemanticModel,
+    EntityType.Document,
 ];
 
 export const getEntityTypeUrn = (entityRegistry: EntityRegistry, entityType: EntityType) => {
