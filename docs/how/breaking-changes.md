@@ -317,8 +317,9 @@ nothing changes, and no action is needed either way.
   failure topic on its own, and the rest of its group is saved. Before, the whole group went to the
   failure topic.
 - After such a rejection, the rest of the group is written one proposal at a time. A proposal that
-  then fails, for any reason, also goes to the failure topic on its own. Ingestion run metrics can
-  count the proposals written this way twice.
+  then fails, for any reason, also goes to the failure topic on its own. Ingestion run metrics are
+  recorded before each write, so they can count the rest of the group twice, and the rejected
+  proposal once although it was not saved.
 - If the reference is added by a side effect or a write hook, not by a proposal in the group, the
   whole group still goes to the failure topic, as before.
 
