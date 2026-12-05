@@ -6,7 +6,8 @@ The DataHub integration for Dynamodb covers core metadata entities such as datas
 
 ## Concept Mapping
 
-| Source Concept | DataHub Concept                                           | Notes |
-| -------------- | --------------------------------------------------------- | ----- |
-| `"dynamodb"`   | [Data Platform](../../metamodel/entities/dataPlatform.md) |       |
-| DynamoDB Table | [Dataset](../../metamodel/entities/dataset.md)            |       |
+| Source Concept     | DataHub Concept                                           | Notes                           |
+| ------------------ | --------------------------------------------------------- | ------------------------------- |
+| `"dynamodb"`       | [Data Platform](../../metamodel/entities/dataPlatform.md) |                                 |
+| DynamoDB Table     | [Dataset](../../metamodel/entities/dataset.md)            |                                 |
+| DynamoDB table tag | [Tag](../../metamodel/entities/tag.md)                    | Opt-in via `extract_table_tags` |

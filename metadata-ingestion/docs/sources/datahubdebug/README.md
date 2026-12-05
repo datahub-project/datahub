@@ -6,7 +6,7 @@ The DataHub integration for DataHub Debug covers metadata entities and operation
 
 ## Concept Mapping
 
-| Source Concept    | DataHub Concept                  | Notes                                                            |
-| ----------------- | -------------------------------- | ---------------------------------------------------------------- |
-| Debug query/input | DataHub entity/aspect inspection | Reads metadata for diagnostics.                                  |
-| Diagnostic output | Operational debugging signal     | Used for troubleshooting and validation, not catalog enrichment. |
+| Source Concept    | DataHub Concept               | Notes                                                                         |
+| ----------------- | ----------------------------- | ----------------------------------------------------------------------------- |
+| `dns_probe_url`   | _(none; no metadata emitted)_ | DNS/HTTP network probe of the URL from the executor; results are logged only. |
+| Diagnostic output | Operational debugging signal  | Used for troubleshooting and validation, not catalog enrichment.              |

@@ -30,3 +30,5 @@ The DataHub integration for dbt covers core metadata entities such as datasets/t
 | Test Result    | [Assertion Run Result](../../metamodel/entities/assertion.md)          |                                                                              |
 | Model Runs     | [DataProcessInstance](../../metamodel/entities/dataProcessInstance.md) |                                                                              |
 | Exposure       | [Dashboard](../../metamodel/entities/dashboard.md)                     | Platform `dbt`; subtype from the exposure type. See Exposures below          |
+| Model contract | [Data Contract](../../metamodel/entities/dataContract.md)              | With `ingest_contracts`; for models with `contract.enforced: true`           |
+| `meta.queries` | [Query](../../metamodel/entities/query.md)                             | Linked to the model's dataset; controlled by `entities_enabled.queries`      |

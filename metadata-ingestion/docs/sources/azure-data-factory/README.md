@@ -6,10 +6,12 @@ The DataHub integration for Azure Data Factory covers streaming/integration enti
 
 ## Concept Mapping
 
-| ADF Concept  | DataHub Entity      |
-| ------------ | ------------------- |
-| Data Factory | Container           |
-| Pipeline     | DataFlow            |
-| Activity     | DataJob             |
-| Dataset      | Dataset             |
-| Pipeline Run | DataProcessInstance |
+| ADF Concept                  | DataHub Entity                                     |
+| ---------------------------- | -------------------------------------------------- |
+| Data Factory                 | Container                                          |
+| Pipeline                     | DataFlow                                           |
+| Activity                     | DataJob                                            |
+| Dataset                      | Dataset                                            |
+| Pipeline Run                 | DataProcessInstance                                |
+| Activity Run                 | DataProcessInstance                                |
+| Copy activity column mapping | Fine-grained (column-level) lineage on the DataJob |
