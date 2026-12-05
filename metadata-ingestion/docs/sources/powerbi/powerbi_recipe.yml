@@ -32,7 +32,9 @@ source:
     # (workspace_apis or enrich_from_item_definitions)
     # extract_model_relationships: true
     # extract_report_field_usage: true
-    # Column lineage derived from DAX (calculated columns, measure-to-measure references)
+    # Lineage from the rest of the DAX: calculated columns and measure-to-measure
+    # references (calculated tables are always covered). workspace_apis only, and
+    # requires extract_column_level_lineage: true, or the recipe is rejected.
     # extract_dax_reference_lineage: true
     # Field properties (formatString, displayFolder, isHidden, ...), storage mode, partitions,
     # incremental refresh, RLS role filters (never members) and masked dataset parameters
