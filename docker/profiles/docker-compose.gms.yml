@@ -126,7 +126,7 @@ x-datahub-system-update-service: &datahub-system-update-service
     DATAHUB_PRECREATE_TOPICS: ${DATAHUB_PRECREATE_TOPICS:-true}
     USE_CONFLUENT_SCHEMA_REGISTRY: false
     DATAHUB_SQL_SETUP_ENABLED: ${DATAHUB_SQL_SETUP_ENABLED:-true}
-    # Same value GMS gets below (datahub-gms-env) — the VIEW_ALL_QUERIES backfill migration this
+    # Same value GMS gets from env/common/gms.env — the VIEW_ALL_QUERIES backfill migration this
     # container runs (BackfillViewAllQueriesPrivilegeStep) needs to know whether view authorization
     # is enabled to restrict itself to system policies.
     VIEW_AUTHORIZATION_ENABLED: ${VIEW_AUTHORIZATION_ENABLED:-false}
@@ -197,6 +197,9 @@ x-datahub-gms-service: &datahub-gms-service
   expose:
     - 4319
   env_file:
+    - path: ../../env/common/all.env
+      required: false
+    - ../../env/common/gms.env
     - path: ../../env/docker/all.env
       required: false
     - ../../env/docker/gms.env
@@ -226,23 +229,12 @@ x-datahub-gms-service: &datahub-gms-service
     <<: [*kafka-env, *datahub-common-env, *datahub-authentication-env]
     # The server type stays here: a later env file's ${KEY:-default} sees the value an earlier file set.
     DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
-    ALTERNATE_MCP_VALIDATION: ${ALTERNATE_MCP_VALIDATION:-true}
-    STRICT_URN_VALIDATION_ENABLED: ${STRICT_URN_VALIDATION_ENABLED:-true}
-    ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
-    THEME_V2_DEFAULT: ${THEME_V2_DEFAULT:-true}
     METADATA_SERVICE_AUTH_ENABLED: ${METADATA_SERVICE_AUTH_ENABLED:-true}
     # DataHub's built-in MCP server (/mcp, settings page, home module); off until released.
     MCP_SERVER_ENABLED: ${MCP_SERVER_ENABLED:-false}
-    SHOW_HAS_SIBLINGS_FILTER: ${SHOW_HAS_SIBLINGS_FILTER:-true}
-    SHOW_SEARCH_BAR_AUTOCOMPLETE_REDESIGN: ${SHOW_SEARCH_BAR_AUTOCOMPLETE_REDESIGN:-true}
-    SEARCH_BAR_API_VARIANT: ${SEARCH_BAR_API_VARIANT:-SEARCH_ACROSS_ENTITIES}
     POLICY_CACHE_REFRESH_INTERVAL_SECONDS: ${POLICY_CACHE_REFRESH_INTERVAL_SECONDS:-120}
     DATAHUB_OBJECT_STORAGE_URI: ${DATAHUB_OBJECT_STORAGE_URI:-file:///tmp/datahub-object-storage}
-    SHOW_HOME_PAGE_REDESIGN: ${SHOW_HOME_PAGE_REDESIGN:-true}
-    MCL_CONSUMER_BATCH_ENABLED: ${MCL_CONSUMER_BATCH_ENABLED:-true}
     MCP_CONSUMER_BATCH_ENABLED: ${MCP_CONSUMER_BATCH_ENABLED:-true}
-    DEV_TOOLING_ENABLED: ${DEV_TOOLING_ENABLED:-false}
-    VIEW_AUTHORIZATION_ENABLED: ${VIEW_AUTHORIZATION_ENABLED:-false}
     # Same values as system-update, which writes them onto the index. Unset, these stay at 3s
     # instead of the image default of 60s.
     ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS:-3}
@@ -269,6 +261,9 @@ x-datahub-gms-service-dev: &datahub-gms-service-dev
     - ${DATAHUB_MAPPED_GMS_PORT:-8080}:8080
     - ${DATAHUB_MAPPED_GMS_MANAGEMENT_PORT:-4319}:4319
   env_file:
+    - path: ../../env/common/all.env
+      required: false
+    - ../../env/common/gms.env
     - path: ../../env/docker/all.env
       required: false
     - ../../env/docker/gms.env
@@ -655,6 +650,9 @@ x-env-files-system-update-localstack-debug: &env-files-system-update-localstack-
   - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
   - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
 x-env-files-gms-postgres: &env-files-gms-postgres
+  - path: ../../env/common/all.env
+    required: false
+  - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
   - ../../env/docker/gms.env
@@ -683,6 +681,9 @@ x-env-files-gms-postgres: &env-files-gms-postgres
   - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
   - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
 x-env-files-gms-postgres-debug: &env-files-gms-postgres-debug
+  - path: ../../env/common/all.env
+    required: false
+  - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
   - ../../env/docker/gms.env
@@ -713,6 +714,9 @@ x-env-files-gms-postgres-debug: &env-files-gms-postgres-debug
   - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
   - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
 x-env-files-gms-localstack-debug: &env-files-gms-localstack-debug
+  - path: ../../env/common/all.env
+    required: false
+  - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
   - ../../env/docker/gms.env
@@ -743,6 +747,9 @@ x-env-files-gms-localstack-debug: &env-files-gms-localstack-debug
   - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
   - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
 x-env-files-gms-cassandra-neo4j: &env-files-gms-cassandra-neo4j
+  - path: ../../env/common/all.env
+    required: false
+  - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
   - ../../env/docker/gms.env
@@ -773,6 +780,9 @@ x-env-files-gms-cassandra-neo4j: &env-files-gms-cassandra-neo4j
   - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
   - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
 x-env-files-gms-cassandra-debug: &env-files-gms-cassandra-debug
+  - path: ../../env/common/all.env
+    required: false
+  - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
   - ../../env/docker/gms.env
@@ -803,6 +813,9 @@ x-env-files-gms-cassandra-debug: &env-files-gms-cassandra-debug
   - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
   - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
 x-env-files-gms-neo4j-debug: &env-files-gms-neo4j-debug
+  - path: ../../env/common/all.env
+    required: false
+  - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
   - ../../env/docker/gms.env
@@ -1268,7 +1281,6 @@ services:
       - quickstart-postgres
     environment:
       <<: *datahub-gms-env
-      DEV_TOOLING_ENABLED: ${DEV_TOOLING_ENABLED:-false}
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
       SKIP_KAFKA_CHECK: true
     depends_on:
@@ -1283,7 +1295,6 @@ services:
       <<: *datahub-gms-env
       MAE_CONSUMER_ENABLED: false
       MCE_CONSUMER_ENABLED: false
-      DEV_TOOLING_ENABLED: ${DEV_TOOLING_ENABLED:-false}
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
       SKIP_KAFKA_CHECK: true
     depends_on:
@@ -1296,7 +1307,6 @@ services:
       - quickstart-postgres-cdc
     environment:
       <<: *datahub-gms-env
-      DEV_TOOLING_ENABLED: ${DEV_TOOLING_ENABLED:-false}
       DEBEZIUM_CONNECTOR_CLASS: io.debezium.connector.postgresql.PostgresConnector
       CDC_MCL_PROCESSING_ENABLED: true
       CDC_CONFIGURE_SOURCE: true
@@ -1316,7 +1326,6 @@ services:
       <<: *datahub-gms-env
       MAE_CONSUMER_ENABLED: false
       MCE_CONSUMER_ENABLED: false
-      DEV_TOOLING_ENABLED: ${DEV_TOOLING_ENABLED:-false}
     depends_on:
       system-update-quickstart:
         condition: service_completed_successfully

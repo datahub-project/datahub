@@ -2,8 +2,8 @@
 
 Env files for GMS, system-update and optional services in DataHub's local stacks. The Docker-free stack
 (`metadata-service/gms-lite/bin/gms-lite-stack.py`, started by `scripts/dev/datahub-dev.sh start --local`)
-reads `common/` and `docker-free/`. The Docker compose profiles read the base service files in `docker/`;
-the rest of their env still lives in `docker/profiles/*` and `smoke-test/smoke.*.env`.
+reads `common/` and `docker-free/`. The Docker compose profiles read `common/` for GMS and the files in
+`docker/`; the rest of their env still lives in `docker/profiles/*` and `smoke-test/smoke.*.env`.
 
 ## Layout
 
@@ -44,15 +44,17 @@ only `gms.env`, so it never gets `EBEAN_AUTOCREATE=true`, which drops every tabl
 Each DataHub service in `docker/profiles/` lists these `env_file` entries, lowest first. Service
 names are `gms`, `system-update`, `mae-consumer`, `mce-consumer`, `frontend`, `actions`, `ai-service`.
 
-1. `env/docker/all.env`, `env/docker/<service>.env`, then the same names in
+1. GMS only: `env/common/all.env`, then `env/common/gms.env`. Docker `system-update` and the other
+   services do not read `env/common`.
+2. `env/docker/all.env`, `env/docker/<service>.env`, then the same names in
    `env/docker/${DATAHUB_ENV_MODE:-local}/`, then `env/docker/variants/<name>/<service>.env` for the
    variants the service belongs to, in this order: datastore (`postgres`, `cassandra`), graph
    (`neo4j`), cloud (`localstack`), then `debug`. The service files hold the default stack: MySQL,
    the Elasticsearch graph, OpenSearch and Kafka.
-2. Extension: `${DATAHUB_ENV_EXTENSION_DIR}/docker/{all,<service>}.env`.
-3. Job: `${DATAHUB_ENV_JOB_DIR}/{all,<service>}.env`, then the same names in its
+3. Extension: `${DATAHUB_ENV_EXTENSION_DIR}/docker/{all,<service>}.env`.
+4. Job: `${DATAHUB_ENV_JOB_DIR}/{all,<service>}.env`, then the same names in its
    `${DATAHUB_ENV_MODE}/` subfolder, then in its `docker/` subfolder (values only compose reads).
-4. Ad-hoc: `DATAHUB_LOCAL_COMMON_ENV`, then `DATAHUB_LOCAL_<SERVICE>_ENV`.
+5. Ad-hoc: `DATAHUB_LOCAL_COMMON_ENV`, then `DATAHUB_LOCAL_<SERVICE>_ENV`.
 
 Compose's `environment:` blocks beat every file. The one exception to the order above is the `onnx`
 variant: `docker-compose.onnx-override.yml` adds `env/docker/variants/onnx/<service>.env` to the debug
@@ -87,12 +89,6 @@ file cannot give an opt-in key a different default: the earlier value wins unles
 3. Check the result: `python3 metadata-service/gms-lite/bin/gms-lite-stack.py --print-env [--job smoke-test] [--mode ci]`
    prints every service's final values and the file each came from (secrets redacted). Each
    start writes the same report to `<data-dir>/resolved-env.json`.
-4. Values copied from the Docker quickstart (`env/common`, `smoke-test/env`) must stay
-   equal to it until Docker reads these files too. `python3 smoke-test/check_env_parity.py`
-   compares the two smoke envs and lists every difference that isn't in
-   `smoke-test/env-parity-allowlist.txt`. When you change a smoke value, change it on both sides or
-   add an allowlist line with a reason. Protected keys are not compared, and the job layer must
-   not set them.
 
 ## Isolation and extensions
 
