@@ -24,14 +24,18 @@ from datahub.cli.datapack.exporter import (
     SKIP_NOT_FOUND,
     TIMESERIES_FILE,
     ExportOptions,
+    ExportReport,
     ExportResult,
     JsonDict,
     SearchFilters,
     VersionRequirement,
     _cloud_files,
+    _replace_actors,
     build_index,
     build_pack,
     derive_reference_timestamp,
+    needs_cloud,
+    serialize_raw_aspect,
     source_version_requirement,
     write_pack,
 )
@@ -772,6 +776,14 @@ def test_publish_output_dir_must_be_empty_unless_force(tmp_path: pathlib.Path) -
         pytest.param(["pk", "--urn-pattern", "("], id="invalid_regex"),
         pytest.param(["../pk", "--urn", TAG], id="path_in_name"),
         pytest.param(["pk", "--urn", TAG, "--min-server-version", "v1"], id="version"),
+        pytest.param(
+            ["pk", "--urn", TAG, "--replace-actor", "urn:li:corpuser:a"],
+            id="replace_actor_without_target",
+        ),
+        pytest.param(
+            ["pk", "--urn", TAG, "--time-shift-path", "noAspectSeparator"],
+            id="time_shift_path_without_aspect",
+        ),
     ],
 )
 def test_publish_rejects_invalid_flags(args: List[str]) -> None:
@@ -779,6 +791,49 @@ def test_publish_rejects_invalid_flags(args: List[str]) -> None:
     result = _publish(graph, args)
     assert result.exit_code == 2
     assert graph.scrolled_types == []
+
+
+def test_publish_wires_the_export_control_flags(tmp_path: pathlib.Path) -> None:
+    out = tmp_path / "pk"
+    result = _publish(
+        FakeGraph(),
+        [
+            "pk",
+            "--urn",
+            DS,
+            "--urn",
+            TAG,
+            "--output-dir",
+            str(out),
+            "--exclude-aspect",
+            "status",
+            "--replace-actor",
+            "urn:li:corpuser:pk.editor=urn:li:corpuser:pk.author",
+            "--time-shift-path",
+            "exampleRunEvent:result.example.atMs",
+            "--cloud-entity-type",
+            "tag",
+            "--include-unmodeled-aspects",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    index = json.loads((out / INDEX_FILE).read_text())
+    assert index["time_shift_paths"] == {"exampleRunEvent": ["result.example.atMs"]}
+    cloud_paths = [f["path"] for f in index["cloud_files"]]
+    cloud_records = [
+        r for path in cloud_paths for r in json.loads((out / path).read_text())
+    ]
+    assert {r["entityUrn"] for r in cloud_records} >= {TAG}
+    every_record = cloud_records + [
+        r for f in index["files"] for r in json.loads((out / f["path"]).read_text())
+    ]
+    assert all(r["aspectName"] != "status" for r in every_record)
+    ownership = next(r for r in every_record if r["aspectName"] == "ownership")
+    assert (
+        json_at(ownership, "aspect", "json", "lastModified", "actor")
+        == "urn:li:corpuser:pk.author"
+    )
 
 
 def test_publish_confirms_unfiltered_export(tmp_path: pathlib.Path) -> None:
@@ -873,6 +928,60 @@ def test_excluded_aspects_are_never_exported() -> None:
     assert "datasetProperties" in names
     assert result.report.excluded_aspects == {"exampleNewAspect": 1, "globalTags": 1}
     assert result.report.excluded_timeseries == {"datasetProfile": 1}
+
+
+def test_excluded_key_aspect_is_not_restored_for_a_key_only_entity() -> None:
+    result = build_pack(
+        FakeGraph(),
+        ExportOptions(
+            explicit_urns=[TAG_KEY_ONLY], exclude_aspects=frozenset({"tagKey"})
+        ),
+    )
+    assert _records(result) == []
+
+
+def test_union_arms_from_the_server_are_not_duplicated() -> None:
+    # The server writes union arms with Rest.li names (com.linkedin.X).
+    value: JsonDict = {
+        "schemaName": "events",
+        "platform": HIVE,
+        "version": 0,
+        "hash": "",
+        "platformSchema": {"com.linkedin.schema.MySqlDDL": {"tableSchema": ""}},
+        "fields": [],
+    }
+    report = ExportReport()
+
+    record = serialize_raw_aspect(DS, "schemaMetadata", value, report)
+
+    platform_schema = json_at(record, "aspect", "json", "platformSchema")
+    assert isinstance(platform_schema, dict)
+    assert list(platform_schema) == ["com.linkedin.schema.MySqlDDL"]
+    assert not report.unmodeled_fields
+
+
+def test_replace_actor_rewrites_impersonators_too() -> None:
+    stamp: JsonDict = {
+        "time": 1,
+        "actor": "urn:li:corpuser:a",
+        "impersonator": "urn:li:corpuser:a",
+    }
+    report = ExportReport()
+
+    _replace_actors(stamp, {"urn:li:corpuser:a": "urn:li:corpuser:b"}, report)
+
+    assert stamp["actor"] == stamp["impersonator"] == "urn:li:corpuser:b"
+
+
+def test_dataset_on_a_cloud_only_platform_needs_cloud() -> None:
+    record: JsonDict = {
+        "entityType": "dataset",
+        "entityUrn": DS_CUSTOM,
+        "aspectName": "datasetProperties",
+        "aspect": {"json": {"name": "custom"}},
+    }
+    assert needs_cloud(record, frozenset({"dataPlatform"}))
+    assert not needs_cloud(record, frozenset({"exampleCloudType"}))
 
 
 def test_excluded_aspects_apply_to_auto_included_prerequisites() -> None:

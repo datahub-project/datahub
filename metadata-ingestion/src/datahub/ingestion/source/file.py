@@ -14,7 +14,7 @@ from pydantic.fields import Field
 from datahub.configuration.common import ConfigEnum
 from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
-from datahub.emitter.aspect import JSON_CONTENT_TYPE
+from datahub.emitter.aspect import JSON_CONTENT_TYPE, JSON_PATCH_CONTENT_TYPE
 from datahub.emitter.mcp import MetadataChangeProposalWrapper, mcps_from_mce
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
@@ -55,7 +55,7 @@ from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeEvent,
     MetadataChangeProposal,
 )
-from datahub.metadata.schema_classes import UsageAggregationClass
+from datahub.metadata.schema_classes import ChangeTypeClass, UsageAggregationClass
 
 logger = logging.getLogger(__name__)
 
@@ -487,10 +487,16 @@ def _raw_mcp_from_obj(obj: dict) -> MetadataChangeProposal:
     """An MCP whose aspect stays the JSON the file holds, with no typed round trip."""
     aspect = obj.get("aspect")
     if isinstance(aspect, dict) and "json" in aspect:
+        # The emitter sends a PATCH only with the JSON Patch content type.
+        content_type = (
+            JSON_PATCH_CONTENT_TYPE
+            if obj.get("changeType") == ChangeTypeClass.PATCH
+            else JSON_CONTENT_TYPE
+        )
         obj = {
             **obj,
             "aspect": {
-                "contentType": JSON_CONTENT_TYPE,
+                "contentType": content_type,
                 "value": json.dumps(aspect["json"]),
             },
         }

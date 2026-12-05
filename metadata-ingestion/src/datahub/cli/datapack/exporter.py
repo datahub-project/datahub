@@ -622,6 +622,8 @@ def serialize_raw_aspect(
             "aspect": {"json": pre_json_transform(value)},
         }
     modeled = _aspect_json(record)
+    # The simplified serialization writes union arms with Rest.li names, as
+    # the server does, so both sides compare in the same shape.
     merged = _with_unmodeled_fields(modeled, pre_json_transform(value))
     if merged != modeled:
         report.unmodeled_fields[aspect_name] += 1
@@ -690,7 +692,7 @@ def read_entity(
                 kept.append(aspect)
         else:
             kept.append(aspect)
-    if not kept:
+    if not kept and key_name not in exclude_aspects:
         kept = [a for a in aspects if a.name == key_name]
     return _EntityRead(
         [serialize_raw_aspect(urn, a.name, a.value, report) for a in kept]
@@ -1122,17 +1124,19 @@ def export_entities(
 def _replace_actors(
     obj: object, replacements: Mapping[str, str], report: ExportReport
 ) -> None:
-    """Replace audit-stamp actors ({time, actor}) in place, recursively."""
+    """Replace audit-stamp actors ({time, actor, impersonator}) in place."""
     if isinstance(obj, list):
         for item in obj:
             _replace_actors(item, replacements, report)
         return
     if not isinstance(obj, dict):
         return
-    actor = obj.get("actor")
-    if "time" in obj and isinstance(actor, str) and actor in replacements:
-        obj["actor"] = replacements[actor]
-        report.replaced_actors[actor] += 1
+    if "time" in obj:
+        for field_name in _ACTOR_FIELDS:
+            actor = obj.get(field_name)
+            if isinstance(actor, str) and actor in replacements:
+                obj[field_name] = replacements[actor]
+                report.replaced_actors[actor] += 1
     for value in obj.values():
         _replace_actors(value, replacements, report)
 
@@ -1147,10 +1151,15 @@ def needs_cloud(record: JsonDict, cloud_entity_types: FrozenSet[str]) -> bool:
     """
     if record.get("entityType") in cloud_entity_types:
         return True
-    # Every URN string counts, as in the loader's pre-flight check.
+    # Every URN string counts, as in the loader's pre-flight check, and so
+    # does a platform embedded in the record's own URN.
+    refs = [
+        *collect_urn_refs(aspect_payload(record)),
+        *_EMBEDDED_PLATFORM.findall(_text(record, "entityUrn")),
+    ]
     return any(
         entity_type in cloud_entity_types
-        for ref in collect_urn_refs(aspect_payload(record))
+        for ref in refs
         for entity_type in reference_entity_types(ref)
     )
 

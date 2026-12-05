@@ -478,7 +478,8 @@ class TestRecordsPassThroughUnchanged:
                         "structuredProperties",
                         "certification",
                         "exampleNewAspect",
-                    }
+                    },
+                    "incident": {"incidentInfo"},
                 }
             ),
             delta_ms=500,
@@ -565,6 +566,18 @@ class TestRecordsPassThroughUnchanged:
             "exampleNewField": "kept",
         }
         assert sent["exampleNewAspect"]["value"] == {"score": 3}
+
+    def test_unparseable_record_is_sent_unchanged(
+        self, requests_mock: Mocker, tmp_path: pathlib.Path
+    ) -> None:
+        record = _incident(incident_type="EXAMPLE_CLOUD_VALUE")
+
+        self._load(tmp_path, [record])
+
+        sent_value = _sent_aspects(requests_mock)["incidentInfo"]["value"]
+        assert isinstance(sent_value, dict)
+        assert sent_value["type"] == "EXAMPLE_CLOUD_VALUE"
+        assert sent_value["entities"] == [DATASET]
 
     def test_mce_files_still_load(
         self, requests_mock: Mocker, tmp_path: pathlib.Path

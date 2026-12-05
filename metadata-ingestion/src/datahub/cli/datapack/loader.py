@@ -1318,7 +1318,9 @@ def _parse_record(record: object) -> _ParseResult:
     if isinstance(item, MetadataChangeProposalWrapper) and raw is not None:
         typed = item.to_obj(simplified_structure=True).get("aspect", {}).get("json")
         return _ParseResult(
-            unmodeled_field=_first_unmodeled_field(pre_json_transform(raw), typed, "")
+            unmodeled_field=_first_unmodeled_field(
+                pre_json_transform(raw), pre_json_transform(typed), ""
+            )
         )
     return _ParseResult()
 
@@ -1772,7 +1774,10 @@ def confirm_records_written(
             )
             stored = entry.get("value") if isinstance(entry, dict) else None
             if stored is None or not _payload_contains(
-                aspect_payload(record), pre_json_transform(stored)
+                # Both in Rest.li shape: the server names union arms
+                # com.linkedin.X, the model com.linkedin.pegasus2avro.X.
+                pre_json_transform(aspect_payload(record)),
+                pre_json_transform(stored),
             ):
                 still.append(record)
         pending = still
