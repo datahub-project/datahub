@@ -6,13 +6,14 @@ The DataHub integration for Matillion DPC ingests pipelines, streaming pipelines
 
 ## Concept Mapping
 
-| Source Concept              | DataHub Concept     | Notes                                                                |
-| --------------------------- | ------------------- | -------------------------------------------------------------------- |
-| Project                     | Container           | Top-level grouping of pipelines within a Matillion account.          |
-| Environment                 | Container           | Deployment environment within a project (e.g. Production, Staging).  |
-| Pipeline                    | DataFlow            | An orchestration pipeline that transforms or moves data.             |
-| Pipeline Component / Step   | DataJob             | An individual step within a pipeline.                                |
-| Streaming Pipeline          | DataFlow            | A CDC or streaming pipeline, emitted with `pipeline_type=streaming`. |
-| Pipeline Execution          | DataProcessInstance | A single run of a pipeline, including status and timing.             |
-| OpenLineage table reference | Dataset             | Upstream or downstream dataset referenced via OpenLineage events.    |
-| Table/column lineage edge   | Lineage edge        | Extracted from OpenLineage events; column-level via SQL parsing.     |
+| Source Concept              | DataHub Concept     | Notes                                                                 |
+| --------------------------- | ------------------- | --------------------------------------------------------------------- |
+| Project                     | Container           | Top-level grouping of pipelines within a Matillion account.           |
+| Environment                 | Container           | Deployment environment within a project (e.g. Production, Staging).   |
+| Pipeline folder             | Container           | Subtype `Folder`; nested under the environment, one per path segment. |
+| Pipeline                    | DataFlow            | An orchestration pipeline that transforms or moves data.              |
+| Pipeline Component / Step   | DataJob             | An individual step within a pipeline.                                 |
+| Streaming Pipeline          | DataFlow            | A CDC or streaming pipeline, emitted with `pipeline_type=streaming`.  |
+| Pipeline Execution          | DataProcessInstance | A single run of a pipeline, including status and timing.              |
+| OpenLineage table reference | Dataset             | Upstream or downstream dataset referenced via OpenLineage events.     |
+| Table/column lineage edge   | Lineage edge        | Extracted from OpenLineage events; column-level via SQL parsing.      |

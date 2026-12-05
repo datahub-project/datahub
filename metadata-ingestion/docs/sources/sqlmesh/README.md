@@ -17,5 +17,6 @@ DataHub ingests SQLMesh model metadata—schema, lineage, column-level lineage, 
 | Model owner         | Ownership                                        |
 | Audit definition    | Assertion entity (AssertionInfo)                 |
 | Audit run result    | AssertionRunEvent (pass / fail)                  |
+| Failed audit run    | Incident entity (`emit_incidents_on_failure`)    |
 | Warehouse view      | Sibling dataset on the target warehouse platform |
 | Database / Schema   | Container hierarchy                              |
