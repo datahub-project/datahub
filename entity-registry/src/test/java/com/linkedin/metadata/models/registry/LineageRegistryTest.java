@@ -198,7 +198,7 @@ public class LineageRegistryTest {
             Constants.SCHEMA_FIELD_ENTITY_NAME, LineageDirection.DOWNSTREAM);
 
     // Verify upstream edges
-    assertEquals(upstreamEdges.size(), 1, "Schema field should have 1 upstream edge");
+    assertEquals(upstreamEdges.size(), 2, "Schema field should have 2 upstream edges");
     assertTrue(
         upstreamEdges.contains(
             new LineageRegistry.EdgeInfo(
@@ -206,6 +206,11 @@ public class LineageRegistryTest {
                 RelationshipDirection.OUTGOING,
                 Constants.SCHEMA_FIELD_ENTITY_NAME)),
         "Expected upstream edge not found");
+    assertTrue(
+        upstreamEdges.contains(
+            new LineageRegistry.EdgeInfo(
+                "ConsumesMetric", RelationshipDirection.OUTGOING, Constants.METRIC_ENTITY_NAME)),
+        "Expected ConsumesMetric metric edge not found");
 
     // Verify downstream edges
     assertEquals(downstreamEdges.size(), 4, "Schema field should have 4 downstream edges");
@@ -242,7 +247,7 @@ public class LineageRegistryTest {
 
     // Verify we get the correct relationships with the correct case
     assertEquals(
-        upstreamEdges.size(), 1, "Schema field should have 1 upstream edge with correct name");
+        upstreamEdges.size(), 2, "Schema field should have 2 upstream edges with correct names");
     assertTrue(
         upstreamEdges.contains(
             new LineageRegistry.EdgeInfo(

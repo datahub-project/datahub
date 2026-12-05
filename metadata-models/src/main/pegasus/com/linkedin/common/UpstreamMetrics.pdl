@@ -7,9 +7,14 @@ namespace com.linkedin.common
  *
  * The edge is declared on the consumer with isLineage (isUpstream defaults
  * to true), so Metric downstream falls out of LineageRegistry reversal.
+ *
+ * `fieldMetrics` adds column-level lineage from a metric to the consumer's
+ * own schema fields. Every metric there must also be in `metrics`.
+ * UpstreamMetricsValidator enforces this.
  */
 @Aspect = {
-  "name": "upstreamMetrics"
+  "name": "upstreamMetrics",
+  "schemaVersion": 2
 }
 record UpstreamMetrics {
 
@@ -41,4 +46,14 @@ record UpstreamMetrics {
     }
   }
   metrics: array[Edge]
+
+  /**
+   * Metrics each of the consumer's fields reads (column-level lineage).
+   * There is no @Relationship here: GraphIndexUtils builds a
+   * schemaField -ConsumesMetric-> metric edge per pair, since an annotation
+   * can only link from the consumer itself.
+   *
+   * Write the full list on every update; an empty array clears stale edges.
+   */
+  fieldMetrics: optional array[FieldUpstreamMetrics]
 }

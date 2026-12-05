@@ -6,6 +6,7 @@ import com.datahub.authorization.AuthorizationSession;
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
 import com.linkedin.common.Edge;
+import com.linkedin.common.FieldUpstreamMetrics;
 import com.linkedin.common.UpstreamMetrics;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
@@ -91,12 +92,25 @@ public class UpstreamMetricsAuthorizationValidator extends AbstractAspectAuthori
 
   private static Set<Urn> metricDestinations(@Nullable UpstreamMetrics aspect) {
     Set<Urn> destinations = new HashSet<>();
-    if (aspect == null || !aspect.hasMetrics() || aspect.getMetrics() == null) {
+    if (aspect == null) {
       return destinations;
     }
-    for (Edge edge : aspect.getMetrics()) {
-      if (edge.getDestinationUrn() != null) {
-        destinations.add(edge.getDestinationUrn());
+    if (aspect.hasMetrics() && aspect.getMetrics() != null) {
+      for (Edge edge : aspect.getMetrics()) {
+        if (edge.getDestinationUrn() != null) {
+          destinations.add(edge.getDestinationUrn());
+        }
+      }
+    }
+    // Field-level metrics must also be in metrics, but this check may run before that rule,
+    // including on a proposal whose metrics list is missing.
+    if (aspect.hasFieldMetrics() && aspect.getFieldMetrics() != null) {
+      for (FieldUpstreamMetrics fieldMetrics : aspect.getFieldMetrics()) {
+        for (Edge edge : fieldMetrics.getMetrics()) {
+          if (edge.getDestinationUrn() != null) {
+            destinations.add(edge.getDestinationUrn());
+          }
+        }
       }
     }
     return destinations;
