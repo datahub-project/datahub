@@ -495,6 +495,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._existing_contracts_unchecked_reported = False
         # Physical table urn -> the id-keyed contract urn written to it this run.
         self._physical_contract_claims: Dict[str, str] = {}
+        # The urns in the previous run's checkpoint, read when first needed.
+        self._previous_run_urns: Optional[Set[str]] = None
         # Every contract id read this run, to report contract-scoped
         # server_overrides that name none of them.
         self._contract_ids_read: Set[str] = set()
@@ -2080,14 +2082,14 @@ class ODCSSource(StatefulIngestionSourceBase):
         # bind_to_physical_dataset bound them there, else on the logical dataset.
         entity_urn = binding.logical_urn
         if physical_urn is not None and on_physical:
-            # The urn this entry had before it gained an id, keyed by its name.
-            name_keyed_urn = odcs_data_contract_id_urn(
-                contract,
-                binding.schema_entry.model_copy(update={"id": None}),
-                self.config.data_contract_urn_prefix,
-            )
+            current_urns = {
+                odcs_data_contract_id_urn(
+                    contract, entry, self.config.data_contract_urn_prefix
+                )
+                for entry in contract.schema_ or []
+            }
             if not self._physical_table_takes_contract(
-                physical_urn, contract_urn, name_keyed_urn, source_uri
+                physical_urn, contract_urn, current_urns, source_uri
             ):
                 return
             entity_urn = physical_urn
@@ -2101,7 +2103,11 @@ class ODCSSource(StatefulIngestionSourceBase):
         )
 
     def _physical_table_takes_contract(
-        self, table_urn: str, contract_urn: str, earlier_urn: str, source_uri: str
+        self,
+        table_urn: str,
+        contract_urn: str,
+        current_urns: Set[str],
+        source_uri: str,
     ) -> bool:
         """Whether the bound table can take this contract. DataHub shows one
         contract per dataset, so none is added beside another live one: a
@@ -2130,8 +2136,9 @@ class ODCSSource(StatefulIngestionSourceBase):
                         direction=RelationshipDirection.INCOMING,
                     )
                 ]
+                retiring = self._retiring_contracts(contract_urn, current_urns, linked)
                 live = self._other_live_contracts(
-                    graph, [contract_urn, earlier_urn], linked
+                    graph, {contract_urn} | retiring, linked
                 )
             except Exception as e:
                 # A failure, so stale removal keeps what earlier runs wrote.
@@ -2178,12 +2185,35 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.stale_entity_removal_handler.add_entity_to_state("", contract_urn)
         return False
 
+    def _retiring_contracts(
+        self, contract_urn: str, current_urns: Set[str], linked: List[str]
+    ) -> Set[str]:
+        """Linked contracts of this ODCS contract under a schema entry key it no
+        longer has (an entry that gained or changed its id), which stale removal
+        soft-deletes at the end of this run: written by the previous run, with
+        remove_stale_metadata on."""
+        own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
+        retired = {
+            urn
+            for urn in linked
+            if urn.startswith(own_prefix) and urn not in current_urns
+        }
+        if not retired:
+            return set()
+        stateful = self.config.stateful_ingestion
+        if not (stateful and stateful.enabled and stateful.remove_stale_metadata):
+            return set()
+        if self._previous_run_urns is None:
+            last = self.state_provider.get_last_checkpoint(
+                self.stale_entity_removal_handler.job_id, GenericCheckpointState
+            )
+            self._previous_run_urns = set(last.state.urns) if last else set()
+        return retired & self._previous_run_urns
+
     @staticmethod
     def _other_live_contracts(
-        graph: DataHubGraph, own_urns: List[str], linked: List[str]
+        graph: DataHubGraph, own_urns: Set[str], linked: List[str]
     ) -> List[str]:
-        # own_urns: this entry's urn, and the one it had before it gained an id,
-        # which stale removal retires.
         others = [urn for urn in linked if urn not in own_urns]
         if not others:
             return []

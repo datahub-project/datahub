@@ -57,9 +57,9 @@ how to disable replication.
   has another live contract (hand-written, made in the UI, another source's, or another
   `schema[]` entry's, including one in the same contract or the same run), the data contract is not written and a warning
   names both; the assertions still are, and a contract an earlier run wrote there is kept,
-  not stale-removed. The entry's own contract from before it had an `id`, keyed by its
-  name, does not count. One left under an `id` it no longer has does, until stale removal
-  or you delete it. This is
+  not stale-removed. When an entry gains or changes its `id`, its contract under the old
+  key does not count if `remove_stale_metadata` is on and the previous run wrote it, since
+  this run removes it; otherwise it does, until you delete it. This is
   checked with a DataHub connection; a failed check is a failure, so stale removal keeps
   what earlier runs wrote, and without a connection the contract is written unchecked. When a one-server entry stops having a logical dataset, the
   `logicalParent` link an earlier run wrote from the table to it is cleared.

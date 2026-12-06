@@ -1106,30 +1106,25 @@ _ENTRY_WITH_ID_BODY = _VALID_CONTRACT_BODY.replace(
 
 
 @pytest.mark.parametrize(
-    "linked, blocked",
+    "linked",
     [
+        pytest.param("urn:li:dataContract:test-contract-1/t", id="its-name-keyed-urn"),
         pytest.param(
-            "urn:li:dataContract:test-contract-1/t", False, id="its-name-keyed-urn"
-        ),
-        pytest.param(
-            "urn:li:dataContract:test-contract-1/other_entry",
-            True,
-            id="a-sibling-entry",
+            "urn:li:dataContract:test-contract-1/other_entry", id="a-sibling-entry"
         ),
     ],
 )
-def test_only_the_entrys_own_earlier_urn_is_ignored(
-    tmp_path: pathlib.Path, linked: str, blocked: bool
+def test_same_contract_urns_block_without_stale_removal(
+    tmp_path: pathlib.Path, linked: str
 ) -> None:
-    """The urn the entry had before it gained an id is its own; a sibling
-    schema entry's contract on the table is another contract."""
+    """Without stale removal nothing retires the entry's old urn, so it blocks
+    like any other contract. With it, see test_odcs_contract_placement.py."""
     graph = _graph_with_table_contracts({linked: _live_contract()})
     src = _bound_with_graph(tmp_path, graph, _ENTRY_WITH_ID_BODY)
     workunits = list(src.get_workunits_internal())
 
-    contracts = _aspects_of(workunits, DataContractPropertiesClass)
-    assert len(contracts) == (0 if blocked else 1)
-    assert src.report.data_contracts_skipped_existing_contract == int(blocked)
+    assert not _aspects_of(workunits, DataContractPropertiesClass)
+    assert src.report.data_contracts_skipped_existing_contract == 1
 
 
 def test_dataset_keyed_contract_on_the_table_is_named_in_the_warning(

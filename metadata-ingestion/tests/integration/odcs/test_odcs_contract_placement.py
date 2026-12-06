@@ -1,0 +1,345 @@
+# Where an id-keyed data contract ends up on a physical table over several runs.
+# DataHub shows one data contract per dataset, and the contract's placement
+# depends on three kinds of state: what DataHub already holds, what this run
+# has written, and the stale-removal checkpoint. Each scenario runs the real
+# pipeline against a fake DataHub that keeps contracts and checkpoints between
+# runs, and checks which contracts are live on the table afterwards.
+
+import json
+import pathlib
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, cast
+from unittest.mock import MagicMock, patch
+
+import pytest
+import time_machine
+
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.graph.openapi import RelatedEntity, RelationshipDirection
+from datahub.ingestion.run.pipeline import Pipeline
+from datahub.ingestion.source.odcs.odcs_mapper import odcs_data_contract_urn
+from datahub.ingestion.source.odcs.odcs_source import ODCSSourceReport
+from datahub.metadata.schema_classes import DataContractPropertiesClass, StatusClass
+
+FROZEN_TIME = "2024-01-15 12:00:00"
+GMS_SERVER = "http://localhost:8080"
+TABLE = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.orders,PROD)"
+OURS = "urn:li:dataContract:c1/orders"
+HAND_WRITTEN = "urn:li:dataContract:hand-written"
+
+
+def _contract(contract_id: str = "c1", entries: Optional[List[str]] = None) -> str:
+    """A contract whose schema entries all bind to TABLE. Each entry is
+    `name` or `name#id`."""
+    rendered = []
+    for entry in entries or ["orders"]:
+        name, _, entry_id = entry.partition("#")
+        rendered.append(
+            f"  - name: {name}\n"
+            + (f"    id: {entry_id}\n" if entry_id else "")
+            + "    physicalName: orders\n"
+            "    properties:\n"
+            "      - name: id\n"
+            "        logicalType: number\n"
+            "        quality:\n"
+            f"          - id: {name}_id_no_nulls\n"
+            "            metric: nullValues\n"
+            "            mustBe: 0\n"
+        )
+    return (
+        "apiVersion: v3.1.0\n"
+        "kind: DataContract\n"
+        f"id: {contract_id}\n"
+        "version: 1.0.0\n"
+        "status: active\n"
+        "servers:\n"
+        "  - server: prod-postgres\n"
+        "    type: postgres\n"
+        "    database: appdb\n"
+        "    schema: public\n"
+        "schema:\n" + "".join(rendered)
+    )
+
+
+class FakeDataHub:
+    """The data contracts and checkpoints DataHub holds between runs."""
+
+    def __init__(self) -> None:
+        self.contracts: Dict[str, Dict[str, Any]] = {}
+        self.checkpoints: Dict[str, MetadataChangeProposalWrapper] = {}
+        self.fail_reads = False
+        graph = MagicMock()
+        graph.__enter__.return_value = graph
+        graph.get_config.return_value = {"statefulIngestionCapable": True}
+        graph.exists.return_value = True
+        graph.get_aspect.return_value = None
+        graph.emit_mcp.side_effect = self._emit_checkpoint
+        graph.get_latest_timeseries_value.side_effect = (
+            lambda entity_urn, aspect_type, filter_criteria_map: (
+                self.checkpoints[entity_urn].aspect
+                if entity_urn in self.checkpoints
+                else None
+            )
+        )
+        graph.get_related_entities.side_effect = self._related
+        graph.get_entities.side_effect = self._entities
+        self.graph = graph
+
+    def put(self, urn: str, removed: bool = False) -> None:
+        self.contracts[urn] = {
+            "dataContractProperties": DataContractPropertiesClass(entity=TABLE),
+            "status": StatusClass(removed=removed),
+        }
+
+    def live_on_table(self) -> List[str]:
+        return sorted(
+            urn
+            for urn, aspects in self.contracts.items()
+            if aspects["dataContractProperties"].entity == TABLE
+            and not aspects["status"].removed
+        )
+
+    def apply(self, output: pathlib.Path) -> List[str]:
+        """Applies a run's contract writes; returns the contracts it soft-deleted."""
+        soft_deleted = []
+        for record in json.loads(output.read_text()):
+            urn = record.get("entityUrn", "")
+            if not urn.startswith("urn:li:dataContract:"):
+                continue
+            payload = record.get("aspect", {}).get("json")
+            if record.get("aspectName") == "dataContractProperties":
+                aspects = self.contracts.setdefault(
+                    urn, {"status": StatusClass(removed=False)}
+                )
+                aspects["dataContractProperties"] = (
+                    DataContractPropertiesClass.from_obj(payload)
+                )
+            elif record.get("aspectName") == "status" and urn in self.contracts:
+                self.contracts[urn]["status"] = StatusClass.from_obj(payload)
+                if payload.get("removed"):
+                    soft_deleted.append(urn)
+        return soft_deleted
+
+    def _emit_checkpoint(self, mcpw: MetadataChangeProposalWrapper) -> None:
+        assert mcpw.entityUrn is not None
+        self.checkpoints[mcpw.entityUrn] = mcpw
+
+    def _related(
+        self,
+        entity_urn: str,
+        relationship_types: List[str],
+        direction: RelationshipDirection,
+    ) -> List[RelatedEntity]:
+        if self.fail_reads:
+            raise RuntimeError("gms hiccup")
+        # The relationship index still lists soft-deleted contracts.
+        return [
+            RelatedEntity(urn=urn, relationship_type="ContractFor")
+            for urn, aspects in self.contracts.items()
+            if aspects["dataContractProperties"].entity == entity_urn
+        ]
+
+    def _entities(
+        self, entity_name: str, urns: List[str], aspects: List[str]
+    ) -> Dict[str, Dict[str, Any]]:
+        return {
+            urn: {
+                name: (aspect, None)
+                for name, aspect in self.contracts[urn].items()
+                if name in aspects
+            }
+            for urn in urns
+            if urn in self.contracts
+        }
+
+
+@dataclass
+class Run:
+    files: Dict[str, str]
+    before: Optional[Callable[[FakeDataHub], None]] = None
+    stale_removal: bool = True
+
+
+@dataclass
+class Outcome:
+    live: List[str]
+    skipped: int = 0
+    soft_deleted: List[str] = field(default_factory=list)
+    failed: bool = False
+
+
+def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> Outcome:
+    contract_dir = tmp_path / f"contracts{index}"
+    contract_dir.mkdir()
+    for name, body in run.files.items():
+        (contract_dir / name).write_text(body, encoding="utf-8")
+    if run.before:
+        run.before(datahub)
+    output = tmp_path / f"run{index}.json"
+    pipeline = Pipeline.create(
+        {
+            "run_id": f"run-{index}",
+            "pipeline_name": "odcs-placement",
+            "datahub_api": {"server": GMS_SERVER},
+            "source": {
+                "type": "odcs",
+                "config": {
+                    "path": str(contract_dir),
+                    "data_contract_urn": "id",
+                    "bind_to_physical_dataset": True,
+                    "stateful_ingestion": {
+                        "enabled": True,
+                        "remove_stale_metadata": run.stale_removal,
+                        "fail_safe_threshold": 100.0,
+                    },
+                },
+            },
+            "sink": {"type": "file", "config": {"filename": str(output)}},
+        }
+    )
+    pipeline.run()
+    datahub.fail_reads = False
+    report = cast(ODCSSourceReport, pipeline.source.get_report())
+    soft_deleted = datahub.apply(output)
+    return Outcome(
+        live=datahub.live_on_table(),
+        skipped=report.data_contracts_skipped_existing_contract,
+        soft_deleted=sorted(soft_deleted),
+        failed=bool(report.failures),
+    )
+
+
+def _fail_reads(datahub: FakeDataHub) -> None:
+    datahub.fail_reads = True
+
+
+SCENARIOS = {
+    "first-write": (
+        [Run({"c.yaml": _contract()})],
+        [Outcome(live=[OURS])],
+    ),
+    "entry-gains-an-id": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run({"c.yaml": _contract(entries=["orders#ord"])}),
+        ],
+        [
+            Outcome(live=[OURS]),
+            Outcome(live=["urn:li:dataContract:c1/ord"], soft_deleted=[OURS]),
+        ],
+    ),
+    "entry-id-changes": (
+        [
+            Run({"c.yaml": _contract(entries=["orders#a"])}),
+            Run({"c.yaml": _contract(entries=["orders#b"])}),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c1/a"]),
+            Outcome(
+                live=["urn:li:dataContract:c1/b"],
+                soft_deleted=["urn:li:dataContract:c1/a"],
+            ),
+        ],
+    ),
+    "entry-gains-an-id-without-stale-removal": (
+        [
+            Run({"c.yaml": _contract()}, stale_removal=False),
+            Run({"c.yaml": _contract(entries=["orders#ord"])}, stale_removal=False),
+        ],
+        # The old contract is not removed, so it keeps the new one off the table.
+        [Outcome(live=[OURS]), Outcome(live=[OURS], skipped=1)],
+    ),
+    "entry-id-changes-without-stale-removal": (
+        [
+            Run({"c.yaml": _contract(entries=["orders#a"])}, stale_removal=False),
+            Run({"c.yaml": _contract(entries=["orders#b"])}, stale_removal=False),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c1/a"]),
+            Outcome(live=["urn:li:dataContract:c1/a"], skipped=1),
+        ],
+    ),
+    "sibling-entry-added-before": (
+        [
+            Run({"c.yaml": _contract(entries=["orders"])}),
+            Run({"c.yaml": _contract(entries=["early", "orders"])}),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS], skipped=1)],
+    ),
+    "sibling-entry-added-after": (
+        [
+            Run({"c.yaml": _contract(entries=["orders"])}),
+            Run({"c.yaml": _contract(entries=["orders", "late"])}),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS], skipped=1)],
+    ),
+    "two-files-one-table": (
+        [
+            Run({"a.yaml": _contract("c1"), "b.yaml": _contract("c2")}),
+            Run({"a.yaml": _contract("c1"), "b.yaml": _contract("c2")}),
+        ],
+        [Outcome(live=[OURS], skipped=1), Outcome(live=[OURS], skipped=1)],
+    ),
+    "hand-written-first": (
+        [
+            Run({"c.yaml": _contract()}, before=lambda d: d.put(HAND_WRITTEN)),
+            Run({"c.yaml": _contract()}),
+        ],
+        [
+            Outcome(live=[HAND_WRITTEN], skipped=1),
+            Outcome(live=[HAND_WRITTEN], skipped=1),
+        ],
+    ),
+    "hand-written-added-later": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run({"c.yaml": _contract()}, before=lambda d: d.put(HAND_WRITTEN)),
+        ],
+        # Nothing new is written beside it, and ours is not deleted.
+        [Outcome(live=[OURS]), Outcome(live=[OURS, HAND_WRITTEN], skipped=1)],
+    ),
+    "soft-deleted-other": (
+        [
+            Run(
+                {"c.yaml": _contract()},
+                before=lambda d: d.put(HAND_WRITTEN, removed=True),
+            )
+        ],
+        [Outcome(live=[OURS])],
+    ),
+    "legacy-dataset-keyed": (
+        [
+            Run(
+                {"c.yaml": _contract()},
+                before=lambda d: d.put(odcs_data_contract_urn(TABLE)),
+            )
+        ],
+        [Outcome(live=[odcs_data_contract_urn(TABLE)], skipped=1)],
+    ),
+    "lookup-fails": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run({"c.yaml": _contract()}, before=_fail_reads),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS], failed=True)],
+    ),
+}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+@pytest.mark.parametrize("name", list(SCENARIOS))
+def test_contract_placement_over_runs(tmp_path: pathlib.Path, name: str) -> None:
+    runs, expected = SCENARIOS[name]
+    datahub = FakeDataHub()
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        outcomes = [_run(tmp_path, datahub, i, run) for i, run in enumerate(runs)]
+    assert outcomes == expected
