@@ -672,6 +672,47 @@ def test_id_keyed_contract_keeps_its_urn_when_a_schema_entry_is_renamed(
     assert urns == ["urn:li:dataContract:test-contract-1/orders_tbl"] * 2
 
 
+def test_numeric_schema_entry_id_keys_the_contract(tmp_path: pathlib.Path) -> None:
+    """An unquoted numeric id still names the schema entry."""
+    body = _VALID_CONTRACT_BODY.replace("  - name: t\n", "  - id: 42\n    name: t\n")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    [contract_wu] = _contract_workunits(list(src.get_workunits_internal()))
+    assert _mcp(contract_wu).entityUrn == "urn:li:dataContract:test-contract-1/42"
+
+
+def test_physical_data_contract_flag_is_inert_without_contracts(
+    tmp_path: pathlib.Path,
+) -> None:
+    _make_source(
+        tmp_path,
+        data_contract_urn="id",
+        emit_data_contract=False,
+        emit_physical_data_contract=True,
+    )
+
+
+def test_contract_scoped_server_override_for_no_contract_warns(
+    tmp_path: pathlib.Path,
+) -> None:
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        server_overrides=[
+            {"server": "prod-postgres", "env": "DEV", "contract": "test-contract-1"},
+            {"server": "prod-postgres", "env": "DEV", "contract": "test-contract-l"},
+        ],
+    )
+    list(src.get_workunits_internal())
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "server_overrides contracts match no contract"
+    ]
+    assert list(warning.context) == ["contracts=['test-contract-l']"]
+
+
 def test_id_keyed_contract_per_schema_entry(tmp_path: pathlib.Path) -> None:
     body = _VALID_CONTRACT_BODY + (
         "  - name: u\n"

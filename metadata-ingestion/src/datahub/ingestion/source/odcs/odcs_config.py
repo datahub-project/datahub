@@ -309,7 +309,8 @@ class ODCSSourceConfig(
         # It moves only the contract, leaving its assertions on the logical
         # dataset; an id-keyed contract stays with its assertions.
         if (
-            self.emit_physical_data_contract
+            self.emit_data_contract
+            and self.emit_physical_data_contract
             and self.data_contract_urn is DataContractUrnMode.ID
         ):
             raise ValueError(
