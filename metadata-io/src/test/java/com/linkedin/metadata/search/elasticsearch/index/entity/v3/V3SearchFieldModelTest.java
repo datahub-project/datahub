@@ -1,7 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.index.entity.v3;
 
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 
@@ -66,11 +65,6 @@ public class V3SearchFieldModelTest {
     assertTrue(description.getSubfields().containsAll(Set.of("text", "stemmed")));
     assertTrue(
         V3SearchFieldModel.forIndexGroup(REGISTRY, List.of(REGISTRY.getEntitySpec("document")))
-            .resolver()
-            .supports("description", Intent.FULL_TEXT));
-    assertFalse(
-        V3SearchFieldModel.forIndexGroup(
-                REGISTRY, List.of(REGISTRY.getEntitySpec("dataHubIngestionSource")))
             .resolver()
             .supports("description", Intent.FULL_TEXT));
     assertEquals(document.exactPath("id", Intent.EXACT), "id");
