@@ -1068,6 +1068,27 @@ def test_record_the_model_cannot_interpret_is_exported_to_the_cloud_only_file(
     assert index["cloud_files"] == [{"path": CLOUD_FILE, "wait_for_completion": True}]
 
 
+def test_uninterpretable_record_moves_after_its_actor_is_replaced() -> None:
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {
+        "ownership": {
+            "owners": [{"owner": USER, "type": "EXAMPLE_NEW_TYPE"}],
+            "lastModified": {"time": 1, "actor": USER},
+        }
+    }
+    replacement = "urn:li:corpuser:pk.replacement"
+
+    result = build_pack(
+        graph,
+        ExportOptions(explicit_urns=[DS], replace_actors={USER: replacement}),
+    )
+
+    assert _keys(result, CLOUD_FILE) == [f"{DS}#ownership"]
+    assert f"{DS}#ownership" not in _keys(result, DATA_FILE)
+    record = next(f for f in result.files if f.path == CLOUD_FILE).records[0]
+    assert json_at(record, "aspect", "json", "lastModified", "actor") == replacement
+
+
 def test_one_uninterpretable_timeseries_value_moves_alone() -> None:
     graph = FakeGraph()
     good = DatasetProfileClass(timestampMillis=PROFILE_TIME, rowCount=2).to_obj()
