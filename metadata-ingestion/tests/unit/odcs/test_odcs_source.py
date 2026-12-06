@@ -4,7 +4,7 @@ import json
 import pathlib
 from functools import partial
 from typing import Any, Dict, List, Optional, Set, Tuple
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -1065,6 +1065,37 @@ def test_table_without_another_live_contract_gets_this_one(
     [props] = _aspects_of(workunits, DataContractPropertiesClass)
     assert props.entity == _PHYSICAL_URN
     assert src.report.data_contracts_skipped_existing_contract == 0
+
+
+@pytest.mark.parametrize(
+    "contracts, kept",
+    [
+        pytest.param(
+            {
+                _OWN_CONTRACT_URN: _live_contract(),
+                "urn:li:dataContract:ui": _live_contract(),
+            },
+            True,
+            id="written-by-an-earlier-run",
+        ),
+        pytest.param(
+            {"urn:li:dataContract:ui": _live_contract()}, False, id="never-written"
+        ),
+    ],
+)
+def test_skipped_contract_from_an_earlier_run_is_not_stale_removed(
+    tmp_path: pathlib.Path, contracts: Dict[str, Dict[str, Any]], kept: bool
+) -> None:
+    src = _bound_with_graph(tmp_path, _graph_with_table_contracts(contracts))
+    with patch.object(
+        src.stale_entity_removal_handler, "add_entity_to_state"
+    ) as add_to_state:
+        workunits = list(src.get_workunits_internal())
+
+    assert not _aspects_of(workunits, DataContractPropertiesClass)
+    assert src.report.data_contracts_skipped_existing_contract == 1
+    kept_urns = [c.args[1] for c in add_to_state.call_args_list]
+    assert (_OWN_CONTRACT_URN in kept_urns) is kept
 
 
 def test_earlier_urn_of_the_same_contract_does_not_block_it(

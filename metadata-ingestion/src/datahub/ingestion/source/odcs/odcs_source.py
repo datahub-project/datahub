@@ -29,6 +29,7 @@ from datahub.ingestion.api.source import (
     SourceCapability,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.openapi import RelationshipDirection
 from datahub.ingestion.source.aws.s3_util import is_s3_uri
 from datahub.ingestion.source.common.object_store_files import (
@@ -2098,31 +2099,11 @@ class ODCSSource(StatefulIngestionSourceBase):
     ) -> bool:
         """Whether the bound table can take this contract. DataHub shows one
         contract per dataset, so none is added beside another live one: a
-        hand-written contract, one made in the UI, or another source's."""
-        claimed = self._physical_contract_claims.get(table_urn)
-        if claimed is not None and claimed != contract_urn:
-            self.report.data_contracts_skipped_existing_contract += 1
-            self.report.warning(
-                title="Physical table already has a data contract",
-                message="Another ODCS schema entry bound to this table wrote its data "
-                "contract earlier in this run, and DataHub shows one per dataset, so "
-                "this one was not written. Its assertions were.",
-                context=f"file={source_uri} table={table_urn} urn={contract_urn} "
-                f"existing={claimed}",
-            )
-            return False
-        if not self._no_other_live_contract(table_urn, contract_urn, source_uri):
-            return False
-        self._physical_contract_claims[table_urn] = contract_urn
-        return True
-
-    def _no_other_live_contract(
-        self, table_urn: str, contract_urn: str, source_uri: str
-    ) -> bool:
-        # The same ODCS contract's earlier urn for this entry (its schema entry
-        # gained or changed an id) is its own, and stale removal retires it.
-        own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
+        hand-written contract, one made in the UI, another source's, or another
+        schema entry's from this run."""
         graph = self.ctx.graph
+        linked: List[str] = []
+        live: List[str] = []
         if graph is None:
             if not self._existing_contracts_unchecked_reported:
                 self._existing_contracts_unchecked_reported = True
@@ -2133,40 +2114,81 @@ class ODCSSource(StatefulIngestionSourceBase):
                     "one already there.",
                     log=False,
                 )
+        else:
+            try:
+                linked = [
+                    related.urn
+                    for related in graph.get_related_entities(
+                        entity_urn=table_urn,
+                        relationship_types=[_CONTRACT_FOR_RELATIONSHIP],
+                        direction=RelationshipDirection.INCOMING,
+                    )
+                ]
+                live = self._other_live_contracts(graph, contract_urn, linked)
+            except Exception as e:
+                # A failure, so stale removal keeps what earlier runs wrote.
+                self.report.failure(
+                    title="Could not read the physical table's data contracts",
+                    message="No data contract was written to the table in this run. "
+                    "Its assertions were.",
+                    context=f"file={source_uri} table={table_urn}",
+                    exc=e,
+                )
+                return False
+        claimed = self._physical_contract_claims.get(table_urn)
+        if claimed is not None and claimed != contract_urn:
+            message = (
+                "Another ODCS schema entry bound to this table wrote its data "
+                "contract earlier in this run, and DataHub shows one per dataset, so "
+                "this one was not written. Its assertions were."
+            )
+            existing = [claimed]
+        elif live:
+            message = (
+                "DataHub shows one data contract per dataset, so this one was not "
+                "written. Its assertions were. Remove the other contract to let this "
+                "one be written."
+            )
+            if odcs_data_contract_urn(table_urn) in live:
+                message += (
+                    " The dataset-keyed one may be the contract an earlier run wrote "
+                    "with emit_physical_data_contract, or one written with the SDK."
+                )
+            existing = live
+        else:
+            self._physical_contract_claims[table_urn] = contract_urn
             return True
-        try:
-            others = [
-                related.urn
-                for related in graph.get_related_entities(
-                    entity_urn=table_urn,
-                    relationship_types=[_CONTRACT_FOR_RELATIONSHIP],
-                    direction=RelationshipDirection.INCOMING,
-                )
-                if related.urn != contract_urn
-                and not related.urn.startswith(own_prefix)
-            ]
-            aspects_by_urn = (
-                graph.get_entities(
-                    entity_name=DataContractUrn.ENTITY_TYPE,
-                    urns=others,
-                    aspects=[
-                        DataContractPropertiesClass.ASPECT_NAME,
-                        StatusClass.ASPECT_NAME,
-                    ],
-                )
-                if others
-                else {}
-            )
-        except Exception as e:
-            # A failure, so stale removal keeps what earlier runs wrote.
-            self.report.failure(
-                title="Could not read the physical table's data contracts",
-                message="No data contract was written to the table in this run. Its "
-                "assertions were.",
-                context=f"file={source_uri} table={table_urn}",
-                exc=e,
-            )
-            return False
+        self.report.data_contracts_skipped_existing_contract += 1
+        self.report.warning(
+            title="Physical table already has a data contract",
+            message=message,
+            context=f"file={source_uri} table={table_urn} urn={contract_urn} "
+            f"existing={', '.join(sorted(existing))}",
+        )
+        if contract_urn in linked:
+            # Written by an earlier run: left as it is, not stale-removed.
+            self.stale_entity_removal_handler.add_entity_to_state("", contract_urn)
+        return False
+
+    @staticmethod
+    def _other_live_contracts(
+        graph: DataHubGraph, contract_urn: str, linked: List[str]
+    ) -> List[str]:
+        # The same ODCS contract's earlier urn for this entry (its schema entry
+        # gained or changed an id) is its own, and stale removal retires it.
+        own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
+        others = [
+            urn
+            for urn in linked
+            if urn != contract_urn and not urn.startswith(own_prefix)
+        ]
+        if not others:
+            return []
+        aspects_by_urn = graph.get_entities(
+            entity_name=DataContractUrn.ENTITY_TYPE,
+            urns=others,
+            aspects=[DataContractPropertiesClass.ASPECT_NAME, StatusClass.ASPECT_NAME],
+        )
         live = []
         for urn in others:
             aspects = aspects_by_urn.get(urn, {})
@@ -2178,25 +2200,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             if isinstance(status, StatusClass) and status.removed:
                 continue
             live.append(urn)
-        if live:
-            self.report.data_contracts_skipped_existing_contract += 1
-            dataset_keyed = odcs_data_contract_urn(table_urn) in live
-            self.report.warning(
-                title="Physical table already has a data contract",
-                message="DataHub shows one data contract per dataset, so this one was "
-                "not written. Its assertions were. Remove the other contract to let "
-                "this one be written."
-                + (
-                    " The dataset-keyed one may be the contract an earlier run wrote "
-                    "with emit_physical_data_contract, or one written with the SDK."
-                    if dataset_keyed
-                    else ""
-                ),
-                context=f"file={source_uri} table={table_urn} urn={contract_urn} "
-                f"existing={', '.join(sorted(live))}",
-            )
-            return False
-        return True
+        return live
 
     def _emit_data_contract(
         self,

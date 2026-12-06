@@ -56,7 +56,8 @@ how to disable replication.
   physical tables. DataHub shows one data contract per dataset, so when the table already
   has another live contract (hand-written, made in the UI, another source's, or another
   `schema[]` entry's from the same run), the data contract is not written and a warning
-  names both; the assertions still are. The same entry's contract under an earlier URN, from
+  names both; the assertions still are, and a contract an earlier run wrote there is kept,
+  not stale-removed. The same entry's contract under an earlier URN, from
   before the entry had an `id`, does not count. This is
   checked with a DataHub connection; a failed check is a failure, so stale removal keeps
   what earlier runs wrote, and without a connection the contract is written unchecked. When a one-server entry stops having a logical dataset, the
@@ -93,8 +94,8 @@ how to disable replication.
   contract that ODCS owns and stale removal manages, holding the
   full ODCS YAML in `rawContract`, with any `user:password@` in URLs redacted. It goes on the
   physical table with `bind_to_physical_dataset` when the entry is bound, otherwise on the
-  logical dataset: with its assertions either way. `emit_physical_data_contract` is refused
-  in this mode, since it would move the contract onto the physical table without them.
+  logical dataset: with its assertions either way. With `emit_data_contract` on,
+  `emit_physical_data_contract` is refused in this mode, since it would move the contract onto the physical table without them.
   Switching an existing source to `id` replaces the dataset-keyed contracts on its
   logical datasets, which stale removal soft-deletes on the next run. A dataset-keyed
   contract an earlier run wrote on a physical table with `emit_physical_data_contract` is
