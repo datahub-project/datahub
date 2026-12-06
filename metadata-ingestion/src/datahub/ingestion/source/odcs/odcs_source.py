@@ -450,6 +450,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._seen_contract_urns: Dict[str, str] = {}
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
+        # Every contract id read this run, to report contract-scoped
+        # server_overrides that name none of them.
+        self._contract_ids_read: Set[str] = set()
         # Per-run cache for graph existence checks (one lookup per unique URN).
         self._urn_exists_cache: Dict[str, bool] = {}
         # Per-run cache of the persisted `logicalParent` target already on each
@@ -1155,6 +1158,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._report_sla_and_support(contract, source_uri)
         self._report_lossy_mappings(raw_dict, contract, source_uri)
 
+        self._contract_ids_read.add(contract.id)
         overrides = self.config.physical_urn_overrides.get(contract.id)
         if overrides:
             schema_names = {entry.name for entry in contract.schema_ or []}
@@ -1738,6 +1742,23 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.config.emit_physical_data_contract and self.config.emit_logical_parent
         )
 
+    def _report_unmatched_contract_overrides(self) -> None:
+        unmatched = sorted(
+            {
+                m.contract
+                for m in self.config.server_overrides
+                if m.contract is not None and m.contract not in self._contract_ids_read
+            }
+        )
+        if unmatched:
+            self.report.warning(
+                title="server_overrides contracts match no contract",
+                message="These server_overrides entries name a contract id that no "
+                "contract read in this run has, so they applied to nothing. Check for "
+                "typos or renamed ids.",
+                context=f"contracts={unmatched}",
+            )
+
     def _emit_contracts(
         self,
         contract: ODCSContract,
@@ -2318,6 +2339,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 self.report.files_skipped.append(uri)
                 self.report.contracts_skipped += 1
 
+        self._report_unmatched_contract_overrides()
         # After all contracts are read, so a product named by several gets one patch.
         yield from self._emit_data_product_output_ports()
 
