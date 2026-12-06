@@ -1828,7 +1828,7 @@ def _report_property_plan(
     if not definitions or probe.graph is None:
         return
     try:
-        plan = plan_property_renames(probe.graph, definitions)
+        plan = plan_property_renames(probe.graph, definitions, allow_rename)
     except Exception as e:
         logger.debug("Could not plan structured property renames", exc_info=True)
         click.echo(f"Could not check the pack's structured properties: {e}")

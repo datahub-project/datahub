@@ -2956,6 +2956,7 @@ class TestStructuredPropertyReload:
         mock_run: MagicMock,
         server: FakePropertyServer,
         tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         # Loaded earlier by any caller, e.g. on another machine with no record.
         server.keys.add(PROP)
@@ -2971,6 +2972,10 @@ class TestStructuredPropertyReload:
         assert _at(sent, 1, 1, "aspect", "json", "properties", 0, "propertyUrn") == (
             PROP_COPY
         )
+        # A reindex alone never frees the URN of a soft-deleted property.
+        output = capsys.readouterr().out
+        assert "soft-deleted earlier" in output
+        assert "unload --hard" in output
 
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     def test_hard_deleted_copy_is_skipped(
@@ -3218,6 +3223,49 @@ class TestStructuredPropertyDryRun:
         mock_run.assert_not_called()
         assert [e.path.read_text() for e in entries] == before
         assert get_load_record("demo") is None
+
+    @pytest.mark.parametrize("rename", [True, False])
+    @patch("datahub.cli.datapack.loader._resolve_refs_on_server")
+    def test_soft_deleted_property_with_a_copy(
+        self,
+        mock_refs: MagicMock,
+        rename: bool,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        server = FakePropertyServer()
+        server.keys.add(PROP)
+        server.soft_deleted.add(PROP)
+        server.definitions[PROP_COPY] = _definition(PROP_COPY, "demo.retention_reload1")
+        pack = DataPackInfo(
+            name="demo", description="t", url="https://example.com/index.json"
+        )
+
+        with (
+            patch(
+                "datahub.cli.datapack.loader._probe_server",
+                return_value=_ServerProbe(
+                    reachable=True, graph=MagicMock(wraps=server)
+                ),
+            ),
+            patch("datahub.cli.datapack.loader._run_pipeline_for_file"),
+        ):
+            load_pack_into_datahub(
+                pack,
+                _property_pack(tmp_path),
+                dry_run=True,
+                rename_colliding_properties=rename,
+            )
+
+        output = capsys.readouterr().out
+        if rename:
+            assert f"would be loaded as {PROP_COPY}, the copy" in output
+        else:
+            # Without renaming the copy is never used, and the failure is certain.
+            assert f"{PROP} was soft-deleted on this server" in output
+            assert "the load would fail" in output
+            assert "if its search field" not in output
+        assert server.emitted == []
 
     @patch("datahub.cli.datapack.loader._resolve_refs_on_server")
     def test_skips_properties_the_server_cannot_accept(
