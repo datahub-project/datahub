@@ -14,7 +14,7 @@ from typing import (
 )
 
 from packaging import version
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from datahub.configuration.git import GitReference
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
@@ -277,7 +277,7 @@ def extract_contract_columns(
     """
     manifest_columns = manifest_node.get("columns") or {}
     columns: List[DBTColumn] = []
-    for index, (_, manifest_column) in enumerate(manifest_columns.items()):
+    for index, (column_key, manifest_column) in enumerate(manifest_columns.items()):
         tags = [tag_prefix + tag for tag in manifest_column.get("tags", []) or []]
         constraints = [
             parse_dbt_constraint(constraint_dict)
@@ -285,7 +285,9 @@ def extract_contract_columns(
         ]
         columns.append(
             DBTColumn(
-                name=manifest_column["name"],
+                # dbt Core always writes `name`; dbt v2 (Fusion) may omit it, leaving the
+                # manifest mapping key as the column name.
+                name=manifest_column.get("name", column_key),
                 comment="",
                 description=manifest_column.get("description", "") or "",
                 data_type=manifest_column.get("data_type") or "",
@@ -314,9 +316,16 @@ def get_columns(
         # If the end user ran `dbt compile` instead of `dbt docs generate`, then the catalog
         # file will not have any column information. In this case, we will fall back to using
         # information from the manifest file.
+        #
+        # dbt Core writes `data_type: null` for an undocumented type; dbt v2 (Fusion) omits the
+        # key entirely, so neither form may be read with __getitem__.
         logger.debug(f"Inferring schema info for {dbt_name} from manifest")
         catalog_columns = {
-            k: {"name": col["name"], "type": col["data_type"] or "", "index": i}
+            k: {
+                "name": col.get("name", k),
+                "type": col.get("data_type") or "",
+                "index": i,
+            }
             for i, (k, col) in enumerate(manifest_columns.items())
         }
     else:
@@ -810,6 +819,18 @@ class DBTRunResult(BaseModel):
     unique_id: str
     failures: Optional[int] = None
     message: Optional[str] = None
+
+    @field_validator("status")
+    @classmethod
+    def _normalize_status(cls, value: str) -> str:
+        """Fold dbt's status spellings to the lowercase form the rest of the code compares against.
+
+        dbt Core writes ``success``/``pass``/``error``, while dbt v2 (Fusion) writes
+        ``Success``/``Pass``/``Error``/``Fail``/``Warn``/``Skipped``. Normalizing once here keeps
+        run results, test verdicts and freshness checks identical across engines, and keeps the
+        status emitted to DataHub the same shape regardless of the dbt version.
+        """
+        return value.strip().lower()
 
     @property
     def timing_map(self) -> Dict[str, DBTRunTiming]:
