@@ -1068,6 +1068,43 @@ def test_record_the_model_cannot_interpret_is_exported_to_the_cloud_only_file(
     assert index["cloud_files"] == [{"path": CLOUD_FILE, "wait_for_completion": True}]
 
 
+def test_one_uninterpretable_timeseries_value_moves_alone() -> None:
+    graph = FakeGraph()
+    good = DatasetProfileClass(timestampMillis=PROFILE_TIME, rowCount=2).to_obj()
+    # A partition type only a newer server defines.
+    bad = {
+        **DatasetProfileClass(timestampMillis=PROFILE_TIME - 1000, rowCount=1).to_obj(),
+        "partitionSpec": {"partition": "p", "type": "EXAMPLE_NEW_TYPE"},
+    }
+    graph.get_timeseries_values_raw = (  # type: ignore[method-assign]
+        lambda entity_urn, aspect_name, filter, limit=10: (
+            [good, bad]
+            if entity_urn == DS and aspect_name == DatasetProfileClass.ASPECT_NAME
+            else []
+        )
+    )
+
+    result = build_pack(
+        graph, ExportOptions(explicit_urns=[DS], include_timeseries=True)
+    )
+
+    assert result.report.uninterpretable == [(DS, "datasetProfile")]
+    base = next(f for f in result.files if f.path == TIMESERIES_FILE).records
+    assert [json_at(r, "aspect", "json", "timestampMillis") for r in base] == [
+        PROFILE_TIME
+    ]
+    moved = [
+        r
+        for f in result.files
+        if f.path != TIMESERIES_FILE
+        for r in f.records
+        if r["aspectName"] == "datasetProfile"
+    ]
+    assert [json_at(r, "aspect", "json", "timestampMillis") for r in moved] == [
+        PROFILE_TIME - 1000
+    ]
+
+
 @pytest.mark.parametrize("source_is_cloud", [True, False])
 def test_publish_warns_when_uninterpretable_records_come_from_open_source(
     tmp_path: pathlib.Path, source_is_cloud: bool
