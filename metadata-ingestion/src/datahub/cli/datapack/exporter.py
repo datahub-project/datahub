@@ -24,7 +24,7 @@ from typing import (
     TypeVar,
 )
 
-from datahub.cli.datapack.loader import aspect_payload
+from datahub.cli.datapack.loader import PARTIAL_FIELD, aspect_payload
 from datahub.cli.datapack.time_shift import iter_shifted_timestamps
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
@@ -35,6 +35,7 @@ from datahub.metadata.schema_classes import (
     ASPECT_NAME_MAP,
     KEY_ASPECTS,
     BrowsePathsV2Class,
+    CorpGroupInfoClass,
     DomainPropertiesClass,
     GlossaryNodeInfoClass,
     GroupMembershipClass,
@@ -42,6 +43,8 @@ from datahub.metadata.schema_classes import (
     StatusClass,
     _Aspect,
 )
+from datahub.metadata.urns import SchemaFieldUrn
+from datahub.utilities.urns.error import InvalidUrnError
 from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
@@ -136,6 +139,9 @@ SENSITIVE_ASPECTS: Mapping[str, str] = {
 _MEMBERSHIP_LIST_FIELDS: Mapping[str, str] = {
     GroupMembershipClass.ASPECT_NAME: "groups",
     NativeGroupMembershipClass.ASPECT_NAME: "nativeGroups",
+    # Deprecated nested-group list; the group's other info is kept even when
+    # every listed group is dropped.
+    CorpGroupInfoClass.ASPECT_NAME: "groups",
 }
 
 # Aspects SchemaFieldSideEffect writes on schemaField entities when the parent
@@ -155,13 +161,17 @@ _SKIPPED_TIMESERIES_ASPECTS: FrozenSet[str] = frozenset(
 )
 
 # Registry-derived on every instance, so references to them are never missing.
-_ALWAYS_PRESENT_REF_TYPES: FrozenSet[str] = frozenset(
-    {"dataType", "entityType", "schemaField"}
-)
+_ALWAYS_PRESENT_REF_TYPES: FrozenSet[str] = frozenset({"dataType", "entityType"})
 # Referenced types whose presence on the source is checked after export, to
 # add custom prerequisites or recognise bootstrapped ones.
 _RESOLVED_REF_TYPES: FrozenSet[str] = frozenset(
-    {*PREREQUISITE_ENTITY_TYPES, "ownershipType"}
+    {*PREREQUISITE_ENTITY_TYPES, "ownershipType", "structuredProperty"}
+)
+# Referenced types added to the pack when the source defines them: the server
+# rejects a record whose platform, lifecycle stage or structured property
+# definition is missing.
+_AUTO_INCLUDED_REF_TYPES: FrozenSet[str] = frozenset(
+    {*PREREQUISITE_ENTITY_TYPES, "structuredProperty"}
 )
 _SYSTEM_ACTORS: FrozenSet[str] = frozenset(
     {
@@ -185,6 +195,7 @@ _SCROLL_PAGE_SIZE = 500
 _VERSION_HASH_LENGTH = 12
 
 SKIP_SOFT_DELETED = "soft-deleted"
+SKIP_UNMODELED_TYPE = "entity type this CLI does not model"
 SKIP_NOT_FOUND = "not on the server (stale search hit)"
 SKIP_BOOTSTRAPPED = "server-bootstrapped"
 SKIP_DERIVED_SCHEMA_FIELD = "derived schemaField (recreated from its dataset)"
@@ -347,7 +358,25 @@ def is_excluded_by_default(entity_type: str) -> bool:
 
 
 def default_entity_types(specs: EntityAspectSpecs) -> List[str]:
-    return sorted(t for t in specs.entity_aspects if not is_excluded_by_default(t))
+    """The server's types a default export enumerates.
+
+    Types this CLI has no model for (newer than the CLI, or DataHub Cloud
+    only) are left out: their aspects cannot be read back into a pack.
+    """
+    return sorted(
+        t
+        for t in specs.entity_aspects
+        if not is_excluded_by_default(t) and t in KEY_ASPECTS
+    )
+
+
+def unmodeled_entity_types(specs: EntityAspectSpecs) -> List[str]:
+    """The server's types a default export leaves out because the CLI lacks them."""
+    return sorted(
+        t
+        for t in specs.entity_aspects
+        if not is_excluded_by_default(t) and t not in KEY_ASPECTS
+    )
 
 
 def resolve_entity_types(graph: ExportGraph, search: SearchFilters) -> List[str]:
@@ -507,6 +536,11 @@ def read_entity(
             return _EntityRead([], SKIP_SOFT_DELETED)
 
     entity_type = guess_entity_type(urn)
+    if entity_type not in KEY_ASPECTS:
+        # The client drops aspects it has no class for, so an entity of a type
+        # this CLI does not model would keep only shared aspects (status,
+        # ownership) and lose its own.
+        return _EntityRead([], SKIP_UNMODELED_TYPE)
     key_name = _key_aspect_name(entity_type)
     non_key = [m for m in mcps if m.aspectName != key_name]
     if not non_key and not graph.exists(urn):
@@ -544,7 +578,7 @@ def _prune_group_membership(
             continue
         kept = [g for g in groups if g in exported]
         report.pruned_memberships += len(groups) - len(kept)
-        if kept:
+        if kept or _text(record, "aspectName") == CorpGroupInfoClass.ASPECT_NAME:
             payload[list_field] = kept
             result.append(record)
     return result
@@ -700,6 +734,13 @@ def find_missing_refs(
     for record in records:
         source = _text(record, "entityUrn")
         for ref in _record_refs(record):
+            if _safe_entity_type(ref) == SchemaFieldUrn.ENTITY_TYPE:
+                # A field exists only while its dataset does, so the dataset is
+                # what must be exported or present, even if the field is.
+                try:
+                    ref = SchemaFieldUrn.from_string(ref).parent
+                except InvalidUrnError:
+                    continue
             if (
                 ref in exported
                 or ref in present
@@ -729,11 +770,13 @@ def _resolve_referenced(
     graph: ExportGraph,
     records: Sequence[JsonDict],
     report: ExportReport,
+    resolved: FrozenSet[str] = frozenset(),
 ) -> _Prerequisites:
-    """Add custom platforms / lifecycle stages the export references.
+    """Add referenced custom platforms, lifecycle stages and structured properties.
 
     The server bootstraps the standard ones; a custom one must exist on the
-    target before anything that references it is validated.
+    target before anything that references it is validated. URNs in
+    ``resolved`` were looked up by an earlier pass and are not read again.
     """
     exported = {_text(r, "entityUrn") for r in records}
     candidates = sorted(
@@ -741,7 +784,9 @@ def _resolve_referenced(
             ref
             for r in records
             for ref in _record_refs(r)
-            if ref not in exported and _safe_entity_type(ref) in _RESOLVED_REF_TYPES
+            if ref not in exported
+            and ref not in resolved
+            and _safe_entity_type(ref) in _RESOLVED_REF_TYPES
         }
     )
     added: List[JsonDict] = []
@@ -760,7 +805,7 @@ def _resolve_referenced(
             if _is_bootstrapped(mcps):
                 present.add(urn)
                 continue
-            if entity_type not in PREREQUISITE_ENTITY_TYPES:
+            if entity_type not in _AUTO_INCLUDED_REF_TYPES:
                 continue
             entity = read_entity(graph, urn, report, explicit=True)
         except Exception as e:
@@ -822,6 +867,17 @@ def export_entities(
 
     prerequisites = _resolve_referenced(graph, entity_records, report)
     entity_records.extend(prerequisites.records)
+    if prerequisites.records:
+        # An auto-included structured property can name custom platforms in
+        # allowedPlatforms that nothing else references; GMS checks they
+        # exist. Platforms and stages reference nothing further, so one more
+        # pass is enough.
+        first_pass = frozenset(
+            prerequisites.present | {_text(r, "entityUrn") for r in entity_records}
+        )
+        second = _resolve_referenced(graph, entity_records, report, resolved=first_pass)
+        entity_records.extend(second.records)
+        prerequisites.present |= second.present
     exported = {_text(r, "entityUrn") for r in entity_records}
     entity_records = _prune_group_membership(entity_records, exported, report)
 
@@ -915,7 +971,7 @@ def build_index(
         "files": entries,
     }
     if partial:
-        index["partial"] = True
+        index[PARTIAL_FIELD] = True
     return index
 
 
@@ -975,6 +1031,10 @@ def write_pack(
         content_hash.update(pack_file.path.encode() + b"\0" + data)
         total_bytes += len(data)
 
+    if partial:
+        # The loader's cache keys on the version, so a partial export and a
+        # complete one of the same data must not share it.
+        content_hash.update(f"{PARTIAL_FIELD}\0".encode())
     version = pack_version or content_hash.hexdigest()[:_VERSION_HASH_LENGTH]
     index = build_index(result.files, version, reference_timestamp, partial)
     (out_dir / INDEX_FILE).write_text(json.dumps(index, indent=2) + "\n")
