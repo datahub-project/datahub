@@ -70,6 +70,8 @@ _EXISTING_FIELD_PATTERN = re.compile(
 )
 _UNVERIFIED_FIELD_MARKER = "Unable to verify Elasticsearch field"
 _VERSIONED_FIELD_PREFIX = "_versioned."
+# The logical value types StructuredPropertyUtils names a versioned field by.
+_LOGICAL_VALUE_TYPES = frozenset({"string", "date", "number", "urn", "rich_text"})
 
 # URNs per batched definition read when listing the server's properties.
 _LIVE_READ_BATCH_SIZE = 100
@@ -100,6 +102,9 @@ class PropertyRename:
     new_urn: str
     old_qualified_name: str
     new_qualified_name: str
+    # With both set, the property has a versioned search field to rewrite too.
+    version: Optional[str] = None
+    value_type: Optional[str] = None
 
     @property
     def old_id(self) -> str:
@@ -119,8 +124,7 @@ def _aspect_body(record: Dict[str, object]) -> object:
     value = aspect.get(SERIALIZED_VALUE_FIELD)
     if (
         isinstance(value, str)
-        and aspect.get(SERIALIZED_CONTENT_TYPE_FIELD, JSON_CONTENT_TYPE)
-        == JSON_CONTENT_TYPE
+        and aspect.get(SERIALIZED_CONTENT_TYPE_FIELD) == JSON_CONTENT_TYPE
     ):
         try:
             return json.loads(value)
@@ -163,10 +167,41 @@ def pack_property_definition(record: object) -> Optional[PackPropertyDefinition]
     )
 
 
-def _field_matches(qualified_name: str, version: Optional[str], es_field: str) -> bool:
+def _logical_value_type(value_type: str) -> str:
+    """The type segment of a versioned field (StructuredPropertyUtils)."""
+    type_id = value_type.rsplit(":", 1)[-1]
+    if type_id.startswith("datahub."):
+        type_id = type_id.split(".")[1]
+    type_id = type_id.lower()
+    return type_id if type_id in _LOGICAL_VALUE_TYPES else "unknown"
+
+
+def _versioned_field(
+    qualified_name: str, version: Optional[str], value_type: Optional[str]
+) -> Optional[str]:
+    """The versioned search field of a definition, if it has one we can name."""
+    if not version or value_type is None:
+        return None
+    normalized = qualified_name.replace(".", "_")
+    return (
+        f"{_VERSIONED_FIELD_PREFIX}{normalized}.{version}."
+        f"{_logical_value_type(value_type)}"
+    )
+
+
+def _field_matches(
+    qualified_name: str,
+    version: Optional[str],
+    value_type: Optional[str],
+    es_field: str,
+) -> bool:
     """Whether a definition maps to es_field (StructuredPropertyUtils)."""
     normalized = qualified_name.replace(".", "_")
     if version:
+        versioned = _versioned_field(qualified_name, version, value_type)
+        if versioned is not None:
+            return es_field == versioned
+        # Without a value type, any type of this name and version may own it.
         return es_field.startswith(f"{_VERSIONED_FIELD_PREFIX}{normalized}.{version}.")
     return es_field == normalized
 
@@ -177,9 +212,10 @@ class UrnRemapper:
     Rewritten are string values and map keys that equal a renamed URN, a URN
     embedded as a whole component of another URN (``(...,<urn>,...)``), and
     string values naming the property's search field
-    (``structuredProperties.<id>``). JSON-string aspects are parsed and
-    rewritten the same way. Free text, and URNs that only share a prefix with
-    a renamed one, are left alone.
+    (``structuredProperties.<id>``, or the versioned field path
+    ``structuredProperties._versioned.<name>.<version>.<type>``). JSON-string
+    aspects are parsed and rewritten the same way. Free text, and URNs that
+    only share a prefix with a renamed one, are left alone.
     """
 
     def __init__(self, renames: Sequence[PropertyRename]) -> None:
@@ -191,6 +227,15 @@ class UrnRemapper:
             for r in renames
             for suffix in _FILTER_SUBFIELD_SUFFIXES
         }
+        for r in renames:
+            old_field = _versioned_field(r.old_qualified_name, r.version, r.value_type)
+            new_field = _versioned_field(r.new_qualified_name, r.version, r.value_type)
+            if old_field is None or new_field is None:
+                continue
+            for suffix in _FILTER_SUBFIELD_SUFFIXES:
+                self._filter_fields[f"{_FILTER_FIELD_PREFIX}{old_field}{suffix}"] = (
+                    f"{_FILTER_FIELD_PREFIX}{new_field}{suffix}"
+                )
         self._renamed = {r.new_urn: r for r in renames}
         alternatives = "|".join(
             re.escape(urn) for urn in sorted(self._urns, key=len, reverse=True)
@@ -262,19 +307,14 @@ class UrnRemapper:
 
 
 def _candidate(definition: PackPropertyDefinition, number: int) -> PropertyRename:
-    if number == 0:
-        return PropertyRename(
-            old_urn=definition.urn,
-            new_urn=definition.urn,
-            old_qualified_name=definition.qualified_name,
-            new_qualified_name=definition.qualified_name,
-        )
-    suffix = f"{RENAME_SUFFIX}{number}"
+    suffix = f"{RENAME_SUFFIX}{number}" if number else ""
     return PropertyRename(
         old_urn=definition.urn,
         new_urn=f"{definition.urn}{suffix}",
         old_qualified_name=definition.qualified_name,
         new_qualified_name=f"{definition.qualified_name}{suffix}",
+        version=definition.version,
+        value_type=definition.value_type,
     )
 
 
@@ -296,6 +336,8 @@ def _rejection(error: OperationalError, qualified_name: str) -> _Rejection:
         match is not None
         and match.group("qualified_name") == qualified_name
         # A failed mapping lookup is transient, never a reason to rename.
+        # Defensive: today the validator returns one message or the other for
+        # an item, and the lookup failure text does not match the pattern.
         and _UNVERIFIED_FIELD_MARKER not in message
     ):
         es_field = match.group("field")
@@ -330,6 +372,9 @@ class PlannedRenames:
     # Properties removed from the server earlier, with the URN a load would
     # create them as if their search field is still in the index.
     likely: List[PropertyRename] = field(default_factory=list)
+    # Soft-deleted properties, which a load always creates under this URN:
+    # GMS rejects every write to a soft-deleted definition.
+    soft_deleted: List[PropertyRename] = field(default_factory=list)
     new_count: int = 0
 
 
@@ -353,10 +398,16 @@ class PropertyRenameResolver:
     _live_definitions: Optional[Dict[str, StructuredPropertyDefinitionClass]] = field(
         default=None, init=False
     )
+    # Reads are sequential GETs, and the same URN is probed by the existing-copy
+    # search, the rename loop and the announcement, so each is read once.
+    _server_traces: Dict[str, _Traces] = field(default_factory=dict, init=False)
+    _pack_urn_set: Optional[Set[str]] = field(default=None, init=False)
 
     @property
     def _pack_urns(self) -> Set[str]:
-        return {d.urn for d in self.definitions}
+        if self._pack_urn_set is None:
+            self._pack_urn_set = {d.urn for d in self.definitions}
+        return self._pack_urn_set
 
     def resolve(self) -> List[PropertyRename]:
         renames: List[PropertyRename] = []
@@ -374,25 +425,37 @@ class PropertyRenameResolver:
         """
         plan = PlannedRenames()
         for definition in self.definitions:
-            if self._server_definition(definition.urn) is not None:
+            if (
+                not self._traces(definition.urn).soft_deleted
+                and self._server_definition(definition.urn) is not None
+            ):
                 continue
             existing = self.find_existing_copy(definition)
             if existing is not None:
                 plan.reused.append(existing)
                 continue
-            if not self._traces(definition.urn).exists:
+            traces = self._traces(definition.urn)
+            if not traces.exists:
                 plan.new_count += 1
                 continue
-            for number in range(1, _MAX_RENAME_NUMBER + 1):
-                candidate = _candidate(definition, number)
-                if (
-                    candidate.new_urn not in self._pack_urns
-                    and self._server_definition(candidate.new_urn) is None
-                    and not self._traces(candidate.new_urn).exists
-                ):
-                    plan.likely.append(candidate)
-                    break
+            candidate = self._next_free_candidate(definition)
+            if candidate is not None:
+                planned = plan.soft_deleted if traces.soft_deleted else plan.likely
+                planned.append(candidate)
         return plan
+
+    def _next_free_candidate(
+        self, definition: PackPropertyDefinition
+    ) -> Optional[PropertyRename]:
+        for number in range(1, _MAX_RENAME_NUMBER + 1):
+            candidate = _candidate(definition, number)
+            if (
+                candidate.new_urn not in self._pack_urns
+                and self._server_definition(candidate.new_urn) is None
+                and not self._traces(candidate.new_urn).exists
+            ):
+                return candidate
+        return None
 
     def _server_definition(
         self, urn: str
@@ -404,11 +467,14 @@ class PropertyRenameResolver:
         return self._server_definitions[urn]
 
     def _traces(self, urn: str) -> _Traces:
-        status = self.graph.get_aspect(urn, StatusClass)
-        if status is not None and status.removed:
-            return _Traces(soft_deleted=True)
-        key = self.graph.get_aspect(urn, StructuredPropertyKeyClass)
-        return _Traces(key_only=key is not None)
+        if urn not in self._server_traces:
+            status = self.graph.get_aspect(urn, StatusClass)
+            if status is not None and status.removed:
+                self._server_traces[urn] = _Traces(soft_deleted=True)
+            else:
+                key = self.graph.get_aspect(urn, StructuredPropertyKeyClass)
+                self._server_traces[urn] = _Traces(key_only=key is not None)
+        return self._server_traces[urn]
 
     def _is_copy_of(
         self,
@@ -438,6 +504,10 @@ class PropertyRenameResolver:
                 if self._traces(candidate.new_urn).exists:
                     continue
                 return None
+            # A soft-unloaded copy keeps its definition, but GMS rejects any
+            # write to it, so it cannot be reused.
+            if self._traces(candidate.new_urn).soft_deleted:
+                continue
             if self._is_copy_of(definition, candidate, server_definition):
                 return candidate
         return None
@@ -446,7 +516,10 @@ class PropertyRenameResolver:
         self, definition: PackPropertyDefinition
     ) -> Optional[PropertyRename]:
         try:
-            if self._server_definition(definition.urn) is not None:
+            # GMS rejects every write to the definition of a soft-deleted
+            # property, so a default unload's leftover cannot be loaded over.
+            soft_deleted = self._traces(definition.urn).soft_deleted
+            if not soft_deleted and self._server_definition(definition.urn) is not None:
                 # An update: GMS does not check the field of an existing property.
                 return None
         except Exception as e:
@@ -456,6 +529,14 @@ class PropertyRenameResolver:
                 f"before loading ({e}). It is loaded as it is."
             )
             return None
+        if soft_deleted and not self.allow_rename:
+            raise click.ClickException(
+                f"Cannot load structured property {definition.urn}: it was "
+                "soft-deleted earlier, and DataHub does not change a soft-deleted "
+                "property. Without --no-rename-colliding-properties it is loaded "
+                "under a new URN. To load it under its own URN, hard-delete it "
+                f"(datahub datapack unload --hard), then {_REINDEX_REMEDY}."
+            )
 
         if self.allow_rename:
             existing = self._read(definition, self.find_existing_copy)
@@ -468,6 +549,8 @@ class PropertyRenameResolver:
             return None
         for number in range(0, _MAX_RENAME_NUMBER + 1):
             candidate = _candidate(definition, number)
+            if number == 0 and soft_deleted:
+                continue
             if number > 0:
                 if candidate.new_urn in self._pack_urns:
                     continue
@@ -475,7 +558,11 @@ class PropertyRenameResolver:
                     candidate.new_urn, self._server_definition
                 )
                 if server_definition is not None:
-                    if self._is_copy_of(definition, candidate, server_definition):
+                    if not self._read_urn(
+                        candidate.new_urn, self._traces
+                    ).soft_deleted and self._is_copy_of(
+                        definition, candidate, server_definition
+                    ):
                         self._announce_reuse(definition, candidate)
                         return candidate
                     continue
@@ -487,7 +574,7 @@ class PropertyRenameResolver:
             if rejection is None:
                 if number == 0:
                     return None
-                self._announce_rename(definition, candidate)
+                self._announce_rename(definition, candidate, soft_deleted)
                 return candidate
             if rejection.es_field is None:
                 if number == 0:
@@ -562,6 +649,7 @@ class PropertyRenameResolver:
             logger.debug("Creating %s failed", candidate.new_urn, exc_info=True)
             return _Rejection(es_field=None, message=str(e))
         self._server_definitions.pop(candidate.new_urn, None)
+        self._server_traces.pop(candidate.new_urn, None)
         return None
 
     def _check_residual(
@@ -615,8 +703,20 @@ class PropertyRenameResolver:
         )
 
     def _announce_rename(
-        self, definition: PackPropertyDefinition, candidate: PropertyRename
+        self,
+        definition: PackPropertyDefinition,
+        candidate: PropertyRename,
+        soft_deleted: bool,
     ) -> None:
+        if soft_deleted:
+            click.echo(
+                f"Structured property {definition.urn} is loaded as "
+                f"{candidate.new_urn}: it was soft-deleted earlier, and DataHub "
+                "does not change a soft-deleted property. References in the pack "
+                "now point to the new URN. To keep the original URN, hard-delete "
+                f"it (datahub datapack unload --hard), then {_REINDEX_REMEDY}."
+            )
+            return
         click.echo(
             f"Structured property {definition.urn} is loaded as "
             f"{candidate.new_urn}: its search field is still in the index because "
@@ -628,12 +728,15 @@ class PropertyRenameResolver:
     def _live_owner(self, candidate: PropertyRename, es_field: str) -> Optional[str]:
         for other in self.definitions:
             if other.urn != candidate.old_urn and _field_matches(
-                other.qualified_name, other.version, es_field
+                other.qualified_name, other.version, other.value_type, es_field
             ):
                 return f"{other.urn} in this pack"
         for urn, server_definition in self._live().items():
             if urn != candidate.new_urn and _field_matches(
-                server_definition.qualifiedName, server_definition.version, es_field
+                server_definition.qualifiedName,
+                server_definition.version,
+                server_definition.valueType,
+                es_field,
             ):
                 return urn
         return None

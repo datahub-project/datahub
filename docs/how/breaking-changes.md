@@ -15,6 +15,12 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Search V3 long queries run a no-fuzzy rung first
+
+System update now writes version 20 of the shipped search templates. With Search V3 keyword reads on, a full-text search of four or more tokens runs `urn:li:searchTemplate:fulltext-plain` before `urn:li:searchTemplate:fulltext`. That template is `fulltext` with zero fuzzy edits, so none of its words get a typo-tolerant clause. If it finds a hit, the page is served from it and the fuzzy query does not run. A long query that also matched a near spelling of one of its words can therefore return fewer results than before, and its total can be smaller. A long query with no hit continues to `fulltext`, which matches near spellings as before. Lineage pages follow the same ladder. Scroll, browse, and queries of fewer than four tokens are unchanged.
+
+**Action:** none for the shipped templates. A custom template whose ladder reaches `light` also runs `fulltext-plain` for long queries.
+
 ### CLI: `datahub datapack load` and `unload` stop with an error in more cases, and load records need this CLI version ([#21937](https://github.com/datahub-project/datahub/pull/21937))
 
 **Affected:** anyone who loads or unloads data packs with `datahub datapack`, especially from scripts.
@@ -24,9 +30,9 @@ the one you are on and the one you are moving to, not just the target.
 - `datahub datapack unload` exits with an error when rolling back a load fails. Before, it could exit as if it had succeeded. The loads it did not roll back stay recorded, so you can run `unload` again to retry.
 - An unload without `--hard` keeps the pack's load record. The entities are soft-deleted, and `unload --hard` can still remove them later.
 - Load records written by this CLI version cannot be read by older versions. A downgraded CLI cannot unload packs that this version loaded. Running an older CLI's `load` for a pack that this version loaded replaces the load record, so the loads this version recorded can no longer be unloaded.
-- `datahub datapack load` checks every record before it writes anything. If a record refers to a kind of entity the server does not have, or this CLI cannot read a record, the load stops without writing, and `load --dry-run` exits with an error. Before, the load wrote what the server accepted.
+- `datahub datapack load` checks every record before it writes anything. If a record in the pack's regular files refers to a kind of entity the server does not have, or this CLI cannot read it, the load stops without writing, and `load --dry-run` exits with an error. Before, the load wrote what the server accepted. Records whose entity type or aspect the server does not register are still dropped and counted, not stopped on, and a record this CLI cannot read in a Cloud-only file is sent as written with a warning.
 
-**Action:** make scripts that call `datahub datapack unload` or `datahub datapack load --dry-run` handle a non-zero exit. Do not mix CLI versions for data packs on one machine. Unload packs before you downgrade the CLI, or upgrade it again to unload them. If a load now stops, fix the records it names, or move records that need DataHub Cloud into the pack's Cloud-only files.
+**Action:** make scripts that call `datahub datapack unload` or `datahub datapack load` (with or without `--dry-run`) handle a non-zero exit. Do not mix CLI versions for data packs on one machine. Unload packs before you downgrade the CLI, or upgrade it again to unload them. If a load now stops, fix the records it names, or move records that need DataHub Cloud into the pack's Cloud-only files.
 
 ### Search V2 entity indices are rebuilt once to drop stored embeddings
 

@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import (
     BinaryIO,
@@ -59,7 +60,11 @@ from datahub.cli.datapack.loader import (
     unload_pack,
 )
 from datahub.cli.datapack.models import DataPackInfo, LoadStatus, TrustTier
-from datahub.cli.datapack.property_renames import PropertyRename, UrnRemapper
+from datahub.cli.datapack.property_renames import (
+    PropertyRename,
+    UrnRemapper,
+    _field_matches,
+)
 from datahub.configuration.common import OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.config import DatahubClientConfig
@@ -1125,6 +1130,40 @@ class TestIndexFileResolution:
         assert len(entries) == 2
         assert all(e.path.exists() for e in entries)
 
+    @pytest.mark.parametrize("partial", [True, False])
+    def test_partial_pack_is_announced(
+        self,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+        partial: bool,
+    ) -> None:
+        from datahub.cli.datapack.loader import _resolve_index_file
+
+        (tmp_path / "data.json").write_text(json.dumps([{"entityType": "dataset"}]))
+        index = {"files": ["data.json"], **({"partial": True} if partial else {})}
+        index_file = tmp_path / "index.json"
+        index_file.write_text(json.dumps(index))
+
+        pack = DataPackInfo(name="test", description="t", url=f"file://{index_file}")
+        with patch("datahub.cli.datapack.loader.CACHE_DIR", str(tmp_path / "cache")):
+            _resolve_index_file(index_file, pack, no_cache=False)
+
+        assert ("--allow-partial" in capsys.readouterr().out) is partial
+
+    def test_partial_pack_with_no_files_is_announced(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from datahub.cli.datapack.loader import _resolve_index_file
+
+        index_file = tmp_path / "index.json"
+        index_file.write_text(json.dumps({"files": [], "partial": True}))
+
+        pack = DataPackInfo(name="test", description="t", url=f"file://{index_file}")
+        with patch("datahub.cli.datapack.loader.CACHE_DIR", str(tmp_path / "cache")):
+            _resolve_index_file(index_file, pack, no_cache=False)
+
+        assert "--allow-partial" in capsys.readouterr().out
+
     def test_index_with_wait_for_completion(self, tmp_path: pathlib.Path) -> None:
         from datahub.cli.datapack.loader import _resolve_index_file
 
@@ -1657,6 +1696,27 @@ class TestCertificationAttribution:
         assert body["current"]["certified"]["actor"] == "urn:li:corpuser:admin"
         assert properties["aspect"]["json"]["actor"] == "urn:li:corpuser:datahub"
         assert not _attribute_certification_records(data, "urn:li:corpuser:admin")
+
+    def test_rewrites_certification_stamps_in_json_strings(self) -> None:
+        body = {
+            "current": {"certified": {"time": 0, "actor": "urn:li:corpuser:datahub"}},
+            "lastModified": {"time": 0, "actor": "urn:li:corpuser:datahub"},
+        }
+        record: Dict[str, object] = {
+            "entityType": "dataset",
+            "entityUrn": "urn:li:dataset:a",
+            "changeType": "UPSERT",
+            "aspectName": "certification",
+            "aspect": {"value": json.dumps(body), "contentType": "application/json"},
+        }
+
+        assert _attribute_certification_records([record], "urn:li:corpuser:admin")
+
+        aspect = record["aspect"]
+        assert isinstance(aspect, dict)
+        rewritten = json.loads(aspect["value"])
+        assert rewritten["lastModified"]["actor"] == "urn:li:corpuser:admin"
+        assert rewritten["current"]["certified"]["actor"] == "urn:li:corpuser:admin"
 
 
 def _mcp(urn: str, aspect_name: str, body: Dict[str, object]) -> Dict[str, object]:
@@ -2314,6 +2374,142 @@ class TestFailedLoadRecord:
         assert record is not None
         assert [run.run_id for run in record.all_runs] == ["run-1"]
 
+    @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
+    @patch("datahub.cli.datapack.loader._generate_run_id")
+    def test_reload_does_not_adopt_a_run_without_a_server(
+        self,
+        mock_run_id: MagicMock,
+        mock_ingest: MagicMock,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        # A run from an older CLI may belong to any server; reusing it would
+        # relabel it and hide it from an unload of the server it loaded into.
+        record_path = tmp_path / "loads" / "demo.json"
+        record_path.parent.mkdir(parents=True)
+        _write_json(
+            record_path,
+            {
+                "pack_name": "demo",
+                "run_id": "run-legacy",
+                "loaded_at": "2026-01-01T00:00:00+00:00",
+                "pack_url": "https://example.com/data.json",
+            },
+        )
+        mock_run_id.return_value = "run-a"
+
+        load_pack_into_datahub(
+            self._pack(), [IndexFileEntry(_write_json(tmp_path / "d.json", []))]
+        )
+
+        assert mock_ingest.call_args.args[2] == "run-a"
+        record = get_load_record("demo")
+        assert record is not None
+        assert [(run.run_id, run.server) for run in record.all_runs] == [
+            ("run-a", SERVER_A),
+            ("run-legacy", None),
+        ]
+
+    def test_unload_keeps_a_run_recorded_during_the_rollback(self) -> None:
+        save_load_record(self._pack(), "run-1", server=SERVER_A)
+
+        def _rollback_while_another_load_starts(*args: object) -> object:
+            save_load_record(self._pack(), "run-b", server=SERVER_B)
+            return ([], 1, 1, 1, 0, [])
+
+        with (
+            patch(
+                "datahub.cli.datapack.loader.DataHubGraph",
+                return_value=self._graph(SERVER_A),
+            ),
+            patch(
+                "datahub.cli.cli_utils.post_rollback_endpoint",
+                side_effect=_rollback_while_another_load_starts,
+            ),
+        ):
+            unload_pack("demo", hard=True)
+
+        record = get_load_record("demo")
+        assert record is not None
+        assert [run.run_id for run in record.all_runs] == ["run-b"]
+
+    def test_unload_keeps_a_reload_recorded_during_the_rollback(self) -> None:
+        save_load_record(
+            self._pack(), "run-1", server=SERVER_A, loaded_at="2026-01-01T00:00:00"
+        )
+
+        def _rollback_while_the_pack_reloads(*args: object) -> object:
+            # A reload of the same server reuses the run ID.
+            save_load_record(
+                self._pack(),
+                "run-1",
+                status=LoadStatus.IN_PROGRESS,
+                server=SERVER_A,
+                loaded_at="2026-01-02T00:00:00",
+            )
+            return ([], 1, 1, 1, 0, [])
+
+        with (
+            patch(
+                "datahub.cli.datapack.loader.DataHubGraph",
+                return_value=self._graph(SERVER_A),
+            ),
+            patch(
+                "datahub.cli.cli_utils.post_rollback_endpoint",
+                side_effect=_rollback_while_the_pack_reloads,
+            ),
+        ):
+            unload_pack("demo", hard=True)
+
+        record = get_load_record("demo")
+        assert record is not None
+        [run] = record.all_runs
+        assert run.run_id == "run-1"
+        assert run.status == LoadStatus.IN_PROGRESS
+
+    def test_concurrent_saves_keep_every_run(self) -> None:
+        run_ids = [f"run-{i}" for i in range(20)]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(
+                pool.map(
+                    lambda run_id: save_load_record(
+                        self._pack(), run_id, server=SERVER_A
+                    ),
+                    run_ids,
+                )
+            )
+
+        record = get_load_record("demo")
+        assert record is not None
+        assert sorted(run.run_id for run in record.all_runs) == sorted(run_ids)
+
+    def test_record_from_a_newer_cli_is_copied_before_rewrite(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        loads = tmp_path / "loads"
+        loads.mkdir()
+        newer = {
+            "pack_name": "demo",
+            "run_id": "run-1",
+            "loaded_at": "2026-01-01T00:00:00+00:00",
+            "pack_url": "https://example.com/data.json",
+            "server": SERVER_A,
+            "status": "paused",
+            "checkpoint": {"file": 3},
+        }
+        _write_json(loads / "demo.json", newer)
+
+        save_load_record(self._pack(), "run-2", server=SERVER_A)
+
+        copies = list(loads.glob("demo.json.newer-*"))
+        assert len(copies) == 1
+        assert json.loads(copies[0].read_text()) == newer
+        record = get_load_record("demo")
+        assert record is not None
+        assert [run.run_id for run in record.all_runs] == ["run-2", "run-1"]
+
+        save_load_record(self._pack(), "run-3", server=SERVER_A)
+        assert len(list(loads.glob("demo.json.newer-*"))) == 1
+
 
 class TestDryRun:
     @pytest.fixture(autouse=True)
@@ -2545,6 +2741,15 @@ class FakePropertyServer:
         assert isinstance(mcp.aspect, StructuredPropertyDefinitionClass)
         assert mcp.entityUrn is not None
         qualified_name = mcp.aspect.qualifiedName
+        if mcp.entityUrn in self.soft_deleted:
+            raise OperationalError(
+                "Unable to emit metadata to DataHub GMS",
+                {
+                    "status": 422,
+                    "message": "Cannot mutate a soft deleted Structured "
+                    "Property Definition",
+                },
+            )
         es_field = qualified_name.replace(".", "_")
         live_fields = {
             d.qualifiedName.replace(".", "_") for d in self.definitions.values()
@@ -2836,6 +3041,62 @@ class TestStructuredPropertyReload:
         mock_run.assert_not_called()
 
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_soft_deleted_property_is_loaded_under_a_new_urn(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # The definition is still stored, but GMS rejects any write to it, and
+        # the rejection names no search field.
+        server.definitions[PROP] = _definition(PROP, "demo.retention")
+        server.soft_deleted.add(PROP)
+        renamed: Dict[str, str] = {}
+
+        self._ingest(_property_pack(tmp_path), renamed)
+
+        assert renamed == {PROP: PROP_COPY}
+        assert [m.entityUrn for m in server.emitted] == [PROP_COPY]
+        assert "soft-deleted earlier" in capsys.readouterr().out
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_soft_deleted_copy_is_not_reused(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        # Both the original and its first copy were soft-unloaded; each keeps
+        # its definition, and GMS rejects writes to either.
+        server.definitions[PROP] = _definition(PROP, "demo.retention")
+        server.definitions[PROP_COPY] = _definition(PROP_COPY, "demo.retention_reload1")
+        server.soft_deleted.update({PROP, PROP_COPY})
+        renamed: Dict[str, str] = {}
+
+        self._ingest(_property_pack(tmp_path), renamed)
+
+        assert renamed == {PROP: f"{PROP}_reload2"}
+        assert [m.entityUrn for m in server.emitted] == [f"{PROP}_reload2"]
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_soft_deleted_property_without_rename_fails_with_guidance(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        server.keys.add(PROP)
+        server.soft_deleted.add(PROP)
+
+        with pytest.raises(click.ClickException) as excinfo:
+            self._ingest(_property_pack(tmp_path), rename=False)
+
+        assert "soft-deleted" in excinfo.value.message
+        assert server.emitted == []
+        mock_run.assert_not_called()
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     def test_pack_without_structured_properties_makes_no_property_calls(
         self,
         mock_run: MagicMock,
@@ -2940,18 +3201,22 @@ class TestStructuredPropertyDryRun:
         ):
             yield
 
+    @pytest.mark.parametrize("soft_deleted", [True, False])
     @pytest.mark.parametrize("rename", [True, False])
     @patch("datahub.cli.datapack.loader._resolve_refs_on_server")
     def test_reports_likely_renames_without_writing(
         self,
         mock_refs: MagicMock,
         rename: bool,
+        soft_deleted: bool,
         tmp_path: pathlib.Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         server = FakePropertyServer()
         server.keys.add(PROP)
-        server.soft_deleted.add(PROP)
+        if soft_deleted:
+            # A soft-deleted property is always renamed: certain, not likely.
+            server.soft_deleted.add(PROP)
         pack = DataPackInfo(
             name="demo", description="t", url="https://example.com/index.json"
         )
@@ -2975,7 +3240,11 @@ class TestStructuredPropertyDryRun:
             )
 
         output = capsys.readouterr().out
-        assert f"{PROP} was removed from this server earlier" in output
+        if soft_deleted:
+            assert f"{PROP} was soft-deleted on this server" in output
+            assert "If its search field" not in output
+        else:
+            assert f"{PROP} was removed from this server earlier" in output
         if rename:
             assert f"would be loaded as {PROP_COPY}" in output
         else:
@@ -2984,6 +3253,80 @@ class TestStructuredPropertyDryRun:
         mock_run.assert_not_called()
         assert [e.path.read_text() for e in entries] == before
         assert get_load_record("demo") is None
+
+    @patch("datahub.cli.datapack.loader._resolve_refs_on_server")
+    def test_skips_properties_the_server_cannot_accept(
+        self,
+        mock_refs: MagicMock,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        server = FakePropertyServer()
+        server.keys.add(PROP)
+        server.soft_deleted.add(PROP)
+        # The load drops definitions this server has no aspect for.
+        specs = EntityAspectSpecs(entity_aspects={"structuredProperty": {"status"}})
+
+        with (
+            patch(
+                "datahub.cli.datapack.loader._probe_server",
+                return_value=_ServerProbe(
+                    reachable=True, specs=specs, graph=MagicMock(wraps=server)
+                ),
+            ),
+            patch("datahub.cli.datapack.loader._run_pipeline_for_file"),
+        ):
+            load_pack_into_datahub(
+                DataPackInfo(
+                    name="demo", description="t", url="https://example.com/index.json"
+                ),
+                _property_pack(tmp_path),
+                dry_run=True,
+            )
+
+        output = capsys.readouterr().out
+        assert "was removed from this server earlier" not in output
+        assert "would be loaded as" not in output
+
+
+@pytest.mark.parametrize(
+    "version, value_type, es_field, expected",
+    [
+        pytest.param(None, None, "demo_retention", True, id="unversioned"),
+        pytest.param(
+            "1",
+            "urn:li:dataType:datahub.string",
+            "_versioned.demo_retention.1.string",
+            True,
+            id="same-type",
+        ),
+        pytest.param(
+            "1",
+            "urn:li:dataType:datahub.number",
+            "_versioned.demo_retention.1.string",
+            False,
+            id="other-type",
+        ),
+        pytest.param(
+            "1",
+            None,
+            "_versioned.demo_retention.1.string",
+            True,
+            id="type-unknown",
+        ),
+        pytest.param(
+            "2",
+            "urn:li:dataType:datahub.string",
+            "_versioned.demo_retention.1.string",
+            False,
+            id="other-version",
+        ),
+    ],
+)
+def test_field_matches_versioned_fields_by_type(
+    version: Optional[str], value_type: Optional[str], es_field: str, expected: bool
+) -> None:
+    assert _field_matches("demo.retention", version, value_type, es_field) is expected
 
 
 class TestUrnRemapper:
@@ -3034,6 +3377,25 @@ class TestUrnRemapper:
     )
     def test_leaves_near_misses_alone(self, value: object) -> None:
         assert self._remap(value) == value
+
+    def test_rewrites_versioned_filter_field(self) -> None:
+        rename = PropertyRename(
+            old_urn=PROP,
+            new_urn=PROP_COPY,
+            old_qualified_name="demo.retention",
+            new_qualified_name="demo.retention_reload1",
+            version="1",
+            value_type="urn:li:dataType:datahub.string",
+        )
+        old = "structuredProperties._versioned.demo_retention.1.string.keyword"
+        record = _mcp("urn:li:dataHubView:v", "dataHubViewInfo", {"field": old})
+
+        updated = UrnRemapper([rename]).remap_record(record)
+
+        assert isinstance(updated, dict)
+        assert updated["aspect"]["json"]["field"] == (
+            "structuredProperties._versioned.demo_retention_reload1.1.string.keyword"
+        )
 
     def test_rewrites_json_string_aspect_and_identity(self) -> None:
         rename = PropertyRename(

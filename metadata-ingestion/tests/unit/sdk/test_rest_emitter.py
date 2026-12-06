@@ -2,7 +2,7 @@ import json
 import os
 import time
 import warnings
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 from unittest.mock import ANY, MagicMock, Mock, PropertyMock, patch
 
@@ -1093,15 +1093,21 @@ class TestDataHubRestEmitter:
     ):
         """After the lag clears, a record still pending keeps the normal backoff."""
         sleeps: List[float] = []
-        # rest_emitter.time is this module's time, so keep the real sleep.
-        real_sleep = time.sleep
+        # A fake clock that moves 20ms per sleep and never otherwise, so the
+        # 10ms grace runs out at the first sleep whatever CI's timing, while
+        # the backoff sleeps stay far from the 10s timeout.
+        clock = [datetime(2026, 1, 1)]
 
         def _sleep(seconds: float) -> None:
             sleeps.append(seconds)
-            real_sleep(0.02)  # let the patched 10ms grace run out
+            clock[0] += timedelta(milliseconds=20)
+
+        fake_datetime = Mock(wraps=datetime)
+        fake_datetime.now.side_effect = lambda: clock[0]
 
         with (
             patch("datahub.emitter.rest_emitter.time.sleep", side_effect=_sleep),
+            patch("datahub.emitter.rest_emitter.datetime", fake_datetime),
             patch(
                 "datahub.emitter.rest_emitter.TRACE_SEARCH_VISIBILITY_GRACE",
                 timedelta(milliseconds=10),

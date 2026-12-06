@@ -191,6 +191,68 @@ class TestAspectTimestampPaths:
         assert details[0]["createdAt"] == 1500
         assert shifted[1]["aspect"]["json"]["createdAt"] == 1000
 
+    def test_partition_start_moves_only_on_timeseries_or_unknown_aspects(
+        self,
+    ) -> None:
+        partition: Dict[str, object] = {
+            "partitionSpec": {
+                "timePartition": {
+                    "startTimeMillis": 1000,
+                    "length": {"multiple": 1, "unit": "DAY"},
+                }
+            }
+        }
+        profile = _mcp("datasetProfile", partition)
+        serialized_profile = {
+            "aspectName": "datasetProfile",
+            "aspect": {
+                "contentType": "application/json",
+                "value": json.dumps(partition),
+            },
+        }
+        unknown = _mcp("someCloudOnlyRunEvent", partition)
+        properties = _mcp("datasetProperties", partition)
+        mce_profile = {
+            "proposedSnapshot": {
+                "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
+                    "urn": "urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)",
+                    "aspects": [
+                        {"com.linkedin.pegasus2avro.dataset.DatasetProfile": partition}
+                    ],
+                }
+            }
+        }
+
+        shifted = _walk_and_shift(
+            [profile, unknown, properties, mce_profile, serialized_profile],
+            delta_ms=500,
+        )
+
+        def start(body: Dict) -> int:
+            return body["partitionSpec"]["timePartition"]["startTimeMillis"]
+
+        def length(body: Dict) -> Dict:
+            return body["partitionSpec"]["timePartition"]["length"]
+
+        assert start(shifted[0]["aspect"]["json"]) == 1500
+        assert length(shifted[0]["aspect"]["json"]) == {"multiple": 1, "unit": "DAY"}
+        serialized = json.loads(shifted[4]["aspect"]["value"])
+        assert start(serialized) == 1500
+        assert length(serialized) == {"multiple": 1, "unit": "DAY"}
+        assert start(shifted[1]["aspect"]["json"]) == 1500
+        assert start(shifted[2]["aspect"]["json"]) == 1000
+        snapshot = shifted[3]["proposedSnapshot"][
+            "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot"
+        ]
+        assert (
+            start(
+                snapshot["aspects"][0][
+                    "com.linkedin.pegasus2avro.dataset.DatasetProfile"
+                ]
+            )
+            == 1500
+        )
+
     def test_serialized_aspect_value_and_mce_snapshot(self) -> None:
         serialized = {
             "aspectName": "assertionRunSummary",
@@ -237,7 +299,8 @@ class TestAspectTimestampPaths:
         assert properties["created"] == {"time": 1500}
         assert properties["customProperties"] == {"created": "1000"}
         assert deprecation["decommissionTime"] == 1500
-        assert list(iter_shifted_timestamps([serialized, mce])) == [1000, 1000, 1000]
+        # The planned decommission time moves but is not a reference candidate.
+        assert list(iter_shifted_timestamps([serialized, mce])) == [1000, 1000]
 
 
 def test_pack_declared_paths_shift_fields_the_table_does_not_know() -> None:

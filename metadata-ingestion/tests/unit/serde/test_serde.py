@@ -217,6 +217,37 @@ def test_file_source_without_parse_aspects_sends_the_aspect_as_written(
     assert json.loads(mcp.aspect.value) == aspect
 
 
+def test_file_source_without_parse_aspects_keeps_patches_patches(
+    tmp_path: pathlib.Path,
+) -> None:
+    json_path = tmp_path / "mcp.json"
+    patch_ops = [{"op": "add", "path": "/description", "value": "d"}]
+    json_path.write_text(
+        json.dumps(
+            [
+                {
+                    "entityType": "dataset",
+                    "entityUrn": mce_builder.make_dataset_urn("hive", "db.table"),
+                    "changeType": "PATCH",
+                    "aspectName": "datasetProperties",
+                    "aspect": {"json": patch_ops},
+                }
+            ]
+        )
+    )
+    source = GenericFileSource(
+        ctx=PipelineContext(run_id="file-source-raw-patch"),
+        config=FileSourceConfig(path=str(json_path), parse_aspects=False),
+    )
+
+    [workunit] = source.get_workunits_internal()
+    mcp = workunit.metadata
+    assert isinstance(mcp, models.MetadataChangeProposalClass)
+    assert mcp.aspect is not None
+    assert mcp.aspect.contentType == "application/json-patch+json"
+    assert json.loads(mcp.aspect.value) == patch_ops
+
+
 @pytest.mark.parametrize(
     "json_filename",
     [

@@ -171,6 +171,20 @@ class TestCloudFilesIndex:
                 no_cache=False,
             )
 
+    def test_malformed_entry_is_rejected(self, tmp_path: pathlib.Path) -> None:
+        _write(tmp_path / "a.json", [])
+        index_path = _write(
+            tmp_path / "index.json",
+            {"files": ["a.json", {"file": "03-data.json"}]},
+        )
+
+        with pytest.raises(click.ClickException, match="03-data.json"):
+            _resolve_index_file(
+                index_path,
+                DataPackInfo(name="p", description="t", url=f"file://{index_path}"),
+                no_cache=False,
+            )
+
 
 @patch("datahub.cli.datapack.loader._check_referential_integrity", return_value=[])
 @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
@@ -250,6 +264,21 @@ class TestSchemaDownshift:
         assert split.unknown_entity_types == {CLOUD_TYPE: 2}
         assert split.skipped_counts == {"dataset/exampleCloudAspect": 1}
         assert split.dropped == 3
+
+    def test_entity_types_match_case_insensitively(self) -> None:
+        # GMS resolves "corpUser" to the registered "corpuser".
+        record = {
+            "entityType": "corpUser",
+            "entityUrn": "urn:li:corpUser:pk.alice",
+            "changeType": "UPSERT",
+            "aspectName": "corpUserKey",
+            "aspect": {"json": {"username": "pk.alice"}},
+        }
+
+        split = _split_by_schema([record], SPECS)
+
+        assert split.kept == [record]
+        assert split.dropped == 0
 
 
 @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
@@ -339,6 +368,18 @@ class TestPreflight:
                 # of an unregistered entity type, may reference Cloud entities.
                 _mcp(DATASET, "exampleCloudAspect", {"monitor": CLOUD_URN}),
                 _mcp(CLOUD_URN, "exampleCloudInfo", {"entity": DATASET}),
+                # GMS resolves "corpUser" to the registered "corpuser".
+                _mcp(
+                    DATASET,
+                    "status",
+                    {
+                        "removed": False,
+                        "lastModified": {
+                            "time": 1,
+                            "actor": "urn:li:corpUser:restEmitter",
+                        },
+                    },
+                ),
             ],
         )
 
@@ -478,7 +519,8 @@ class TestRecordsPassThroughUnchanged:
                         "structuredProperties",
                         "certification",
                         "exampleNewAspect",
-                    }
+                    },
+                    "incident": {"incidentInfo"},
                 }
             ),
             delta_ms=500,
@@ -565,6 +607,18 @@ class TestRecordsPassThroughUnchanged:
             "exampleNewField": "kept",
         }
         assert sent["exampleNewAspect"]["value"] == {"score": 3}
+
+    def test_unparseable_record_is_sent_unchanged(
+        self, requests_mock: Mocker, tmp_path: pathlib.Path
+    ) -> None:
+        record = _incident(incident_type="EXAMPLE_CLOUD_VALUE")
+
+        self._load(tmp_path, [record])
+
+        sent_value = _sent_aspects(requests_mock)["incidentInfo"]["value"]
+        assert isinstance(sent_value, dict)
+        assert sent_value["type"] == "EXAMPLE_CLOUD_VALUE"
+        assert sent_value["entities"] == [DATASET]
 
     def test_mce_files_still_load(
         self, requests_mock: Mocker, tmp_path: pathlib.Path
