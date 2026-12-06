@@ -71,7 +71,7 @@ how to disable replication.
   dataset names from the server's own fields (e.g. `database.schema.table`). Use
   `server_overrides` to refine `env` / `platform_instance` (for every contract, or for one
   with `contract: <id>`, so one server name can be DEV in one contract and PROD in another;
-  a `contract` that no contract read in the run has is reported),
+  overrides whose `contract` matches no contract read in the run are reported),
   or `physical_urn_overrides`
   (keyed by contract id, then `schema[]` entry name) for explicit URNs. Binding affects only
   the `logicalParent` link.
