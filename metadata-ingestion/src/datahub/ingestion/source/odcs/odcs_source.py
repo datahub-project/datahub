@@ -55,6 +55,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     has_object_reference,
     iter_schema_rules,
     odcs_data_contract_id_urn,
+    odcs_data_contract_urn,
     odcs_to_assertion_mcps,
     odcs_to_data_contract_mcps,
     odcs_to_data_product_output_port_mcps,
@@ -68,6 +69,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_to_sla_freshness_assertion_mcps,
     physical_column_paths,
     redact_url_credentials,
+    schema_entry_key,
     substitute_object_placeholder,
     unconvertible_latency_slas,
     unlinked_support_channels,
@@ -490,6 +492,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
         self._existing_contracts_unchecked_reported = False
+        # Physical table urn -> the id-keyed contract urn written to it this run.
+        self._physical_contract_claims: Dict[str, str] = {}
         # Every contract id read this run, to report contract-scoped
         # server_overrides that name none of them.
         self._contract_ids_read: Set[str] = set()
@@ -1154,6 +1158,11 @@ class ODCSSource(StatefulIngestionSourceBase):
     def _process_document(
         self, raw_dict: dict, raw_text: str, *, source_uri: str, source_file: str
     ) -> Iterable[MetadataWorkUnit]:
+        # Recorded before validation, so a skipped contract's server_overrides
+        # aren't reported as naming no contract.
+        raw_id = raw_dict.get("id")
+        if isinstance(raw_id, str):
+            self._contract_ids_read.add(raw_id.strip())
         if not self._validate(raw_dict, source_uri):
             self.report.contracts_skipped += 1
             return
@@ -1198,7 +1207,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._report_sla_and_support(contract, source_uri)
         self._report_lossy_mappings(raw_dict, contract, source_uri)
 
-        self._contract_ids_read.add(contract.id)
+        self._contract_ids_read.add(contract.id.strip())
         overrides = self.config.physical_urn_overrides.get(contract.id)
         if overrides:
             schema_names = {entry.name for entry in contract.schema_ or []}
@@ -1947,7 +1956,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             {
                 m.contract
                 for m in self.config.server_overrides
-                if m.contract is not None and m.contract not in self._contract_ids_read
+                if m.contract is not None
+                and m.contract.strip() not in self._contract_ids_read
             }
         )
         if unmatched:
@@ -2008,6 +2018,18 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract_urn = odcs_data_contract_id_urn(
             contract, binding.schema_entry, self.config.data_contract_urn_prefix
         )
+        if not contract_urn_part(contract.id) or not contract_urn_part(
+            schema_entry_key(binding.schema_entry)
+        ):
+            self.report.warning(
+                title="ODCS data contract urn has an empty part",
+                message="The contract id, or the schema entry's id and name, are empty, "
+                "so no data contract was emitted for this schema entry. Its dataset "
+                "and assertions were.",
+                context=f"file={source_uri} contract={contract.id!r} "
+                f"schema_index={binding.index}",
+            )
+            return
         if assertions.is_empty:
             self.report.data_contracts_skipped_no_assertions += 1
             return
@@ -2077,6 +2099,29 @@ class ODCSSource(StatefulIngestionSourceBase):
         """Whether the bound table can take this contract. DataHub shows one
         contract per dataset, so none is added beside another live one: a
         hand-written contract, one made in the UI, or another source's."""
+        claimed = self._physical_contract_claims.get(table_urn)
+        if claimed is not None and claimed != contract_urn:
+            self.report.data_contracts_skipped_existing_contract += 1
+            self.report.warning(
+                title="Physical table already has a data contract",
+                message="Another ODCS schema entry bound to this table wrote its data "
+                "contract earlier in this run, and DataHub shows one per dataset, so "
+                "this one was not written. Its assertions were.",
+                context=f"file={source_uri} table={table_urn} urn={contract_urn} "
+                f"existing={claimed}",
+            )
+            return False
+        if not self._no_other_live_contract(table_urn, contract_urn, source_uri):
+            return False
+        self._physical_contract_claims[table_urn] = contract_urn
+        return True
+
+    def _no_other_live_contract(
+        self, table_urn: str, contract_urn: str, source_uri: str
+    ) -> bool:
+        # The same ODCS contract's earlier urn for this entry (its schema entry
+        # gained or changed an id) is its own, and stale removal retires it.
+        own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
         graph = self.ctx.graph
         if graph is None:
             if not self._existing_contracts_unchecked_reported:
@@ -2098,6 +2143,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     direction=RelationshipDirection.INCOMING,
                 )
                 if related.urn != contract_urn
+                and not related.urn.startswith(own_prefix)
             ]
             aspects_by_urn = (
                 graph.get_entities(
@@ -2134,11 +2180,18 @@ class ODCSSource(StatefulIngestionSourceBase):
             live.append(urn)
         if live:
             self.report.data_contracts_skipped_existing_contract += 1
+            dataset_keyed = odcs_data_contract_urn(table_urn) in live
             self.report.warning(
                 title="Physical table already has a data contract",
                 message="DataHub shows one data contract per dataset, so this one was "
                 "not written. Its assertions were. Remove the other contract to let "
-                "this one be written.",
+                "this one be written."
+                + (
+                    " The dataset-keyed one may be the contract an earlier run wrote "
+                    "with emit_physical_data_contract, or one written with the SDK."
+                    if dataset_keyed
+                    else ""
+                ),
                 context=f"file={source_uri} table={table_urn} urn={contract_urn} "
                 f"existing={', '.join(sorted(live))}",
             )

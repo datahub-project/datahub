@@ -312,7 +312,12 @@ def _overrides_for_contract(
 ) -> List[ServerMapping]:
     """The mappings that apply to the contract: its own, then those for every
     contract, so the first match is the most specific."""
-    own = [m for m in overrides if m.contract is not None and m.contract == contract.id]
+    contract_id = contract.id.strip()
+    own = [
+        m
+        for m in overrides
+        if m.contract is not None and m.contract.strip() == contract_id
+    ]
     return own + [m for m in overrides if m.contract is None]
 
 

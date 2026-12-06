@@ -713,6 +713,52 @@ def test_contract_scoped_server_override_for_no_contract_warns(
     assert list(warning.context) == ["contracts=['test-contract-l']"]
 
 
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        pytest.param("id: test-contract-1", "id: '  '", id="contract-id"),
+        pytest.param("  - name: t\n", "  - name: ''\n", id="schema-name"),
+    ],
+)
+def test_empty_urn_part_emits_no_contract(
+    tmp_path: pathlib.Path, old: str, new: str
+) -> None:
+    contract_file = _write(
+        tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY.replace(old, new)
+    )
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert not _contract_workunits(workunits)
+    assert any(
+        w.title == "ODCS data contract urn has an empty part"
+        for w in src.report.warnings
+    )
+
+
+def test_server_override_for_a_skipped_contract_is_not_reported(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A contract that fails validation was still read."""
+    contract_file = _write(
+        tmp_path / "c.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("kind: DataContract", "kind: NotAContract"),
+    )
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        strict_validation=True,
+        server_overrides=[
+            {"server": "prod-postgres", "env": "DEV", "contract": "test-contract-1 "}
+        ],
+    )
+    list(src.get_workunits_internal())
+    assert not any(
+        w.title == "server_overrides contracts match no contract"
+        for w in src.report.warnings
+    )
+
+
 def test_id_keyed_contract_per_schema_entry(tmp_path: pathlib.Path) -> None:
     body = _VALID_CONTRACT_BODY + (
         "  - name: u\n"
@@ -1019,6 +1065,60 @@ def test_table_without_another_live_contract_gets_this_one(
     [props] = _aspects_of(workunits, DataContractPropertiesClass)
     assert props.entity == _PHYSICAL_URN
     assert src.report.data_contracts_skipped_existing_contract == 0
+
+
+def test_earlier_urn_of_the_same_contract_does_not_block_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The entry's urn from before it gained an id is its own, not another's."""
+    graph = _graph_with_table_contracts(
+        {"urn:li:dataContract:test-contract-1/old-name": _live_contract()}
+    )
+    src = _bound_with_graph(tmp_path, graph)
+    workunits = list(src.get_workunits_internal())
+
+    [props] = _aspects_of(workunits, DataContractPropertiesClass)
+    assert props.entity == _PHYSICAL_URN
+    assert src.report.data_contracts_skipped_existing_contract == 0
+
+
+def test_dataset_keyed_contract_on_the_table_is_named_in_the_warning(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _graph_with_table_contracts(
+        {odcs_data_contract_urn(_PHYSICAL_URN): _live_contract()}
+    )
+    src = _bound_with_graph(tmp_path, graph)
+    workunits = list(src.get_workunits_internal())
+
+    assert not _aspects_of(workunits, DataContractPropertiesClass)
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Physical table already has a data contract"
+    ]
+    assert "emit_physical_data_contract" in (warning.message or "")
+
+
+def test_two_entries_bound_to_one_table_in_a_run_write_one_contract(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: test-contract-2"),
+    )
+    src = _make_source(
+        tmp_path,
+        graph=_graph_with_table_contracts({}),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    [props] = _aspects_of(workunits, DataContractPropertiesClass)
+    assert props.entity == _PHYSICAL_URN
+    assert src.report.data_contracts_skipped_existing_contract == 1
 
 
 def test_unreadable_table_contracts_fail_without_writing_one(

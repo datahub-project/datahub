@@ -425,6 +425,23 @@ def test_server_override_for_the_contract_wins_over_one_for_the_server() -> None
     assert urn.endswith(",QA)")
 
 
+def test_server_override_contract_ignores_surrounding_whitespace() -> None:
+    contract = _make_contract(
+        contract_id="c1 ",
+        servers=[
+            {"server": "srv", "type": "postgres", "database": "db", "schema": "s"}
+        ],
+        schema=[{"name": "t1", "physicalName": "tbl"}],
+    )
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(server_overrides=[{"server": "srv", "env": "DEV", "contract": " c1"}]),
+    )
+    urn = bindings[0].physical_urn
+    assert urn is not None
+    assert urn.endswith(",DEV)")
+
+
 def test_id_keyed_contract_urn_uses_the_schema_entry_id() -> None:
     contract = _make_contract(
         contract_id="orders",
