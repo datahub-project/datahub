@@ -1633,7 +1633,7 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
     component.setConfig(new StringMap(Map.of("window", "0")));
     store(SEARCH_TEMPLATE_FULLTEXT_URN, template);
     expire();
-    TemplateSearch pageSized = templateSearch(v3Config());
+    TemplateSearch pageSized = templateSearch(deferred);
     assertEquals(pageSized.requests().size(), 1, pageSized.requests().toString());
     assertTrue(includes(pageSized.requests().get(0)).contains("name"));
     assertFalse(pageSized.names().isEmpty());
