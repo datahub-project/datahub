@@ -335,6 +335,11 @@ class ExportReport:
     # value only a newer server defines), exported as read: (urn, aspect).
     # They go to the Cloud-only file.
     uninterpretable: List[Tuple[str, str]] = field(default_factory=list)
+    # The same records as objects, so that one timeseries value the model
+    # cannot parse moves alone, not every value of its aspect. Matched by
+    # identity: --replace-actor and group pruning edit records in place after
+    # they are read, which would change a match by value.
+    uninterpretable_records: List[JsonDict] = field(default_factory=list)
     # Audit stamps whose actor was replaced, per replaced actor.
     replaced_actors: Counter[str] = field(default_factory=Counter)
 
@@ -659,13 +664,15 @@ def serialize_raw_aspect(
         # holds a record it cannot parse, but sends one in a Cloud-only file.
         logger.debug("Exporting %s %s as read", urn, aspect_name, exc_info=True)
         report.uninterpretable.append((urn, aspect_name))
-        return {
+        as_read: JsonDict = {
             "entityType": guess_entity_type(urn),
             "entityUrn": urn,
             "changeType": ChangeTypeClass.UPSERT,
             "aspectName": aspect_name,
             "aspect": {"json": pre_json_transform(value)},
         }
+        report.uninterpretable_records.append(as_read)
+        return as_read
     modeled = _aspect_json(record)
     # The simplified serialization writes union arms with Rest.li names, as
     # the server does, so both sides compare in the same shape.
@@ -1295,7 +1302,7 @@ def export_entities(
         files = _split_cloud_records(
             files,
             options.cloud_entity_types,
-            uninterpretable=frozenset(report.uninterpretable),
+            uninterpretable=frozenset(id(r) for r in report.uninterpretable_records),
         )
 
     all_records = [r for f in files for r in f.records]
@@ -1368,7 +1375,7 @@ def needs_cloud(record: JsonDict, cloud_entity_types: FrozenSet[str]) -> bool:
 def _cloud_only_records(
     records: Sequence[JsonDict],
     cloud_entity_types: FrozenSet[str],
-    uninterpretable: AbstractSet[Tuple[str, str]],
+    uninterpretable: AbstractSet[int],
 ) -> Set[int]:
     """ids of the records that must load only on DataHub Cloud.
 
@@ -1394,8 +1401,7 @@ def _cloud_only_records(
     moved = {
         id(r)
         for r in records
-        if needs_cloud(r, cloud_entity_types)
-        or (_text(r, "entityUrn"), _text(r, "aspectName")) in uninterpretable
+        if needs_cloud(r, cloud_entity_types) or id(r) in uninterpretable
     }
     while True:
         for urn in whole_entities:
@@ -1419,7 +1425,7 @@ def _split_cloud_records(
     files: Sequence[PackFile],
     cloud_entity_types: FrozenSet[str],
     *,
-    uninterpretable: AbstractSet[Tuple[str, str]],
+    uninterpretable: AbstractSet[int],
 ) -> List[PackFile]:
     """Move Cloud-only records out of the base files into waited Cloud files.
 
