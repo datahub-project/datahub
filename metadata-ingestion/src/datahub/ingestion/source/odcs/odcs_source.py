@@ -1777,7 +1777,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         # No hand-written contract shares an id-keyed urn, so ODCS owns it
         # wherever it points.
         contract_urn = odcs_data_contract_id_urn(
-            contract, binding.schema_entry.name, self.config.data_contract_urn_prefix
+            contract, binding.schema_entry, self.config.data_contract_urn_prefix
         )
         if assertions.is_empty:
             self.report.data_contracts_skipped_no_assertions += 1
@@ -1789,7 +1789,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.warning(
                 title="ODCS schema entries share a data contract urn",
                 message="The last one read replaces the other's data contract. Give "
-                "each contract a unique id and each schema entry a unique name.",
+                "each contract a unique id and each schema entry a unique id or name.",
                 context=f"urn={contract_urn} entries={prior}, {entry}",
             )
         id_file = self._seen_contract_ids.setdefault(
@@ -1799,7 +1799,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.info(
                 title="ODCS contract id used by more than one file",
                 message="Their schema entries keep separate data contracts while "
-                "their names differ.",
+                "their ids or names differ.",
                 context=f"id={contract.id} files={id_file}, {source_uri}",
                 log=False,
             )
@@ -1808,7 +1808,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                 title="ODCS data contract urn too long",
                 message="DataHub limits urns to 512 bytes once URL-encoded, so no data "
                 "contract was emitted for this schema entry. Its dataset and "
-                "assertions were. Shorten the contract id, schema name or prefix.",
+                "assertions were. Shorten the contract id, schema entry id or name, "
+                "or prefix.",
                 context=f"file={source_uri} urn={contract_urn}",
             )
             return
@@ -1823,12 +1824,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 context=f"file={source_uri} bytes={raw_bytes}",
             )
             raw_contract = None
-        entity_urn = binding.logical_urn
-        if physical_urn is not None and self._physical_contract_enabled:
-            entity_urn = physical_urn
+        # The contract stays with its assertions, on the logical dataset; the
+        # config refuses emit_physical_data_contract in this mode.
         yield from self._emit_data_contract(
             contract,
-            entity_urn,
+            binding.logical_urn,
             assertions,
             is_primary_source=True,
             contract_urn=contract_urn,

@@ -19,6 +19,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     build_schema_metadata,
     business_term_urn,
     duplicate_latency_slas,
+    odcs_data_contract_id_urn,
     odcs_to_assertion_mcps,
     odcs_to_data_contract_mcps,
     odcs_to_data_product_urn,
@@ -377,6 +378,76 @@ def test_server_override_refines_env_instance_and_platform() -> None:
     assert "urn:li:dataPlatform:redshift" in urn
     assert "inst1." in urn
     assert urn.endswith(",DEV)")
+
+
+def test_server_override_for_one_contract() -> None:
+    """One server name can be DEV in one contract and PROD in another."""
+    servers = [{"server": "srv", "type": "postgres", "database": "db", "schema": "s"}]
+    schema = [{"name": "t1", "physicalName": "tbl"}]
+    config = _config(
+        server_overrides=[
+            {"server": "srv", "env": "PROD"},
+            {"server": "srv", "env": "DEV", "contract": "dev-contract"},
+        ]
+    )
+    envs = {}
+    for contract_id in ("dev-contract", "prod-contract"):
+        contract = _make_contract(
+            contract_id=contract_id, servers=servers, schema=schema
+        )
+        urn = odcs_to_physical_bindings(contract, config)[0].physical_urn
+        assert urn is not None
+        envs[contract_id] = urn.rsplit(",", 1)[1].rstrip(")")
+    assert envs == {"dev-contract": "DEV", "prod-contract": "PROD"}
+
+
+def test_server_override_for_the_contract_wins_over_one_for_the_server() -> None:
+    """A contract's catch-all is more specific than a mapping for every contract."""
+    contract = _make_contract(
+        contract_id="c1",
+        servers=[
+            {"server": "srv", "type": "postgres", "database": "db", "schema": "s"}
+        ],
+        schema=[{"name": "t1", "physicalName": "tbl"}],
+    )
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(
+            server_overrides=[
+                {"server": "srv", "env": "PROD"},
+                {"server": "*", "match_any": True, "env": "QA", "contract": "c1"},
+                {"server": "*", "match_any": True, "env": "DEV", "contract": "c2"},
+            ]
+        ),
+    )
+    urn = bindings[0].physical_urn
+    assert urn is not None
+    assert urn.endswith(",QA)")
+
+
+def test_id_keyed_contract_urn_uses_the_schema_entry_id() -> None:
+    contract = _make_contract(
+        contract_id="orders",
+        schema=[{"id": "orders_tbl", "name": "orders", "physicalName": "o"}],
+    )
+    assert (
+        odcs_data_contract_id_urn(contract, _first_schema(contract), "acme/repo")
+        == "urn:li:dataContract:acme/repo/orders/orders_tbl"
+    )
+
+
+@pytest.mark.parametrize("schema_id", [None, "", "  "])
+def test_id_keyed_contract_urn_falls_back_to_the_schema_name(
+    schema_id: Optional[str],
+) -> None:
+    entry: Dict[str, Any] = {"name": "orders", "physicalName": "o"}
+    if schema_id is not None:
+        entry["id"] = schema_id
+    contract = _make_contract(contract_id="orders", schema=[entry])
+    assert (
+        odcs_data_contract_id_urn(contract, _first_schema(contract), None)
+        == "urn:li:dataContract:orders/orders"
+    )
 
 
 def test_server_override_to_unmapped_platform_leaves_unbound_with_reason() -> None:

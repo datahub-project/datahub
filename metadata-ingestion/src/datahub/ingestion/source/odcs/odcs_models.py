@@ -357,6 +357,8 @@ class ODCSProperty(ODCSBaseModel):
 
 
 class ODCSSchemaObject(ODCSBaseModel):
+    # ODCS v3.1+ stable id (StableId); v3.0.x schema objects have none.
+    id: Optional[str] = None
     name: str
     physicalName: Optional[str] = None
     physicalType: Optional[str] = None
@@ -371,6 +373,7 @@ class ODCSSchemaObject(ODCSBaseModel):
     dataGranularityDescription: Optional[str] = None
     context: Optional[ODCSContext] = None
 
+    _lenient_id = field_validator("id", mode="before")(_str_or_none)
     _lenient_deprecated = field_validator("deprecated", mode="before")(_bool_or_none)
     _lenient_grain = field_validator("dataGranularityDescription", mode="before")(
         _str_or_none
@@ -570,7 +573,7 @@ LENIENT_FIELDS_BY_MODEL: Dict[type, Tuple[str, ...]] = {
     ODCSVerifiedStatement: ("answer",),
     ODCSEnumValue: ("label", "description"),
     ODCSSynonym: ("status",),
-    ODCSSchemaObject: ("deprecated", "dataGranularityDescription", "context"),
+    ODCSSchemaObject: ("id", "deprecated", "dataGranularityDescription", "context"),
     ODCSProperty: (
         "deprecated",
         "synonyms",

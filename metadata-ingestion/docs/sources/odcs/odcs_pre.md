@@ -53,22 +53,25 @@ how to disable replication.
   dataset it governs, so with `emit_physical_data_contract` two contracts bound to one table,
   or an ODCS contract and a hand-written one, become one entity. Set
   `data_contract_urn: id` to key each `schema[]` entry's contract as
-  `urn:li:dataContract:<id>/<schema name>`, with `data_contract_urn_prefix: <org>/<repo>` in
-  front if ids are only unique within a repository. Characters DataHub reserves in URNs are
-  percent-encoded, and so is a `/` inside the id or schema name. Each entry with at least one
+  `urn:li:dataContract:<id>/<schema entry>`, with `data_contract_urn_prefix: <org>/<repo>` in
+  front if ids are only unique within a repository. The schema entry part is the entry's
+  `id` (ODCS v3.1+), which the spec keeps stable across versions, else its `name`; give
+  entries an `id` so renaming one keeps its contract. Characters DataHub reserves in URNs are
+  percent-encoded, and so is a `/` inside the id or schema entry part. Each entry with at least one
   assertion, and a URN within DataHub's 512-byte limit once URL-encoded, then has a single
   contract that ODCS owns and stale removal manages, holding the
   full ODCS YAML in `rawContract`, with any `user:password@` in URLs redacted. It goes on the
-  physical table when
-  `emit_physical_data_contract` is on and the entry is bound, otherwise on the logical
-  dataset. Switching an existing source to `id` replaces the dataset-keyed contracts on its
+  logical dataset, with its assertions; `emit_physical_data_contract` is refused in this
+  mode, since it would move the contract onto the physical table without them. Switching an existing source to `id` replaces the dataset-keyed contracts on its
   logical datasets, which stale removal soft-deletes on the next run. A dataset-keyed
   contract an earlier run wrote on a physical table is left in place.
 - **Physical binding is derived from the contract itself.** The spec requires
   `servers[].type`; the source maps supported types (postgres, mysql, snowflake, bigquery,
   redshift, databricks, sqlserver, trino, glue, iceberg) to DataHub platforms and composes fully-qualified
   dataset names from the server's own fields (e.g. `database.schema.table`). Use
-  `server_overrides` to refine `env` / `platform_instance`, or `physical_urn_overrides`
+  `server_overrides` to refine `env` / `platform_instance` (for every contract, or for one
+  with `contract: <id>`, so one server name can be DEV in one contract and PROD in another),
+  or `physical_urn_overrides`
   (keyed by contract id, then `schema[]` entry name) for explicit URNs. Binding affects only
   the `logicalParent` link.
 - **Derived physical URNs are verified by default.** With a DataHub graph available
