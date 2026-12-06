@@ -450,6 +450,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._seen_contract_urns: Dict[str, str] = {}
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
+        # Every contract id read this run, to report contract-scoped
+        # server_overrides that name none of them.
+        self._contract_ids_read: Set[str] = set()
         # Per-run cache for graph existence checks (one lookup per unique URN).
         self._urn_exists_cache: Dict[str, bool] = {}
         # Per-run cache of the persisted `logicalParent` target already on each
@@ -1155,6 +1158,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._report_sla_and_support(contract, source_uri)
         self._report_lossy_mappings(raw_dict, contract, source_uri)
 
+        self._contract_ids_read.add(contract.id)
         overrides = self.config.physical_urn_overrides.get(contract.id)
         if overrides:
             schema_names = {entry.name for entry in contract.schema_ or []}
@@ -1738,6 +1742,23 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.config.emit_physical_data_contract and self.config.emit_logical_parent
         )
 
+    def _report_unmatched_contract_overrides(self) -> None:
+        unmatched = sorted(
+            {
+                m.contract
+                for m in self.config.server_overrides
+                if m.contract is not None and m.contract not in self._contract_ids_read
+            }
+        )
+        if unmatched:
+            self.report.warning(
+                title="server_overrides contracts match no contract",
+                message="These server_overrides entries name a contract id that no "
+                "contract read in this run has, so they applied to nothing. Check for "
+                "typos or renamed ids.",
+                context=f"contracts={unmatched}",
+            )
+
     def _emit_contracts(
         self,
         contract: ODCSContract,
@@ -1777,7 +1798,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         # No hand-written contract shares an id-keyed urn, so ODCS owns it
         # wherever it points.
         contract_urn = odcs_data_contract_id_urn(
-            contract, binding.schema_entry.name, self.config.data_contract_urn_prefix
+            contract, binding.schema_entry, self.config.data_contract_urn_prefix
         )
         if assertions.is_empty:
             self.report.data_contracts_skipped_no_assertions += 1
@@ -1789,7 +1810,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.warning(
                 title="ODCS schema entries share a data contract urn",
                 message="The last one read replaces the other's data contract. Give "
-                "each contract a unique id and each schema entry a unique name.",
+                "each contract a unique id and each schema entry a unique id or name.",
                 context=f"urn={contract_urn} entries={prior}, {entry}",
             )
         id_file = self._seen_contract_ids.setdefault(
@@ -1799,7 +1820,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.info(
                 title="ODCS contract id used by more than one file",
                 message="Their schema entries keep separate data contracts while "
-                "their names differ.",
+                "their ids or names differ.",
                 context=f"id={contract.id} files={id_file}, {source_uri}",
                 log=False,
             )
@@ -1808,7 +1829,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                 title="ODCS data contract urn too long",
                 message="DataHub limits urns to 512 bytes once URL-encoded, so no data "
                 "contract was emitted for this schema entry. Its dataset and "
-                "assertions were. Shorten the contract id, schema name or prefix.",
+                "assertions were. Shorten the contract id, schema entry id or name, "
+                "or prefix.",
                 context=f"file={source_uri} urn={contract_urn}",
             )
             return
@@ -1823,12 +1845,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 context=f"file={source_uri} bytes={raw_bytes}",
             )
             raw_contract = None
-        entity_urn = binding.logical_urn
-        if physical_urn is not None and self._physical_contract_enabled:
-            entity_urn = physical_urn
+        # The contract stays with its assertions, on the logical dataset; the
+        # config refuses emit_physical_data_contract in this mode.
         yield from self._emit_data_contract(
             contract,
-            entity_urn,
+            binding.logical_urn,
             assertions,
             is_primary_source=True,
             contract_urn=contract_urn,
@@ -2318,6 +2339,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 self.report.files_skipped.append(uri)
                 self.report.contracts_skipped += 1
 
+        self._report_unmatched_contract_overrides()
         # After all contracts are read, so a product named by several gets one patch.
         yield from self._emit_data_product_output_ports()
 
