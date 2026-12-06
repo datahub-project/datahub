@@ -2,6 +2,7 @@ import json
 import pathlib
 import random
 import re
+import time
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple, TypeVar
 from unittest.mock import patch
@@ -22,6 +23,7 @@ from datahub.cli.datapack.exporter import (
     SKIP_BOOTSTRAPPED,
     SKIP_DERIVED_SCHEMA_FIELD,
     SKIP_NOT_FOUND,
+    SKIP_UNMODELED_TYPE,
     TIMESERIES_FILE,
     ExportOptions,
     ExportReport,
@@ -30,16 +32,21 @@ from datahub.cli.datapack.exporter import (
     SearchFilters,
     VersionRequirement,
     _cloud_files,
+    _prune_group_membership,
     _replace_actors,
     build_index,
     build_pack,
+    default_entity_types,
     derive_reference_timestamp,
+    find_missing_refs,
     needs_cloud,
     order_records,
     serialize_raw_aspect,
     source_version_requirement,
+    unmodeled_entity_types,
     write_pack,
 )
+from datahub.cli.datapack.loader import _file_url_path
 from datahub.cli.datapack.models import DataPackInfo
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.serialization_helper import pre_json_transform
@@ -446,6 +453,59 @@ def test_credentials_settings_and_role_grants_are_never_exported() -> None:
     assert result.report.pruned_memberships == 1
 
 
+def test_nested_groups_outside_the_pack_are_pruned_but_group_info_kept() -> None:
+    record = MetadataChangeProposalWrapper(
+        entityUrn=GROUP,
+        aspect=CorpGroupInfoClass(admins=[], members=[], groups=[OUTSIDE_GROUP]),
+    ).to_obj(simplified_structure=True)
+    report = ExportReport()
+
+    kept = _prune_group_membership([record], {GROUP}, report)
+
+    assert len(kept) == 1
+    assert json_at(kept[0], "aspect", "json", "groups") == []
+    assert report.pruned_memberships == 1
+
+
+def test_field_refs_are_missing_only_when_their_dataset_is() -> None:
+    doc: JsonDict = {
+        "entityUrn": DS_OTHER,
+        "aspectName": "upstreamLineage",
+        "aspect": {"json": {"fineGrainedLineages": [{"upstreams": [FIELD]}]}},
+    }
+
+    assert find_missing_refs([doc], present={HIVE}) == {DS: {DS_OTHER}}
+    assert find_missing_refs([doc], present={HIVE, DS}) == {}
+
+
+def test_exported_field_does_not_stand_in_for_its_dataset() -> None:
+    field_doc: JsonDict = {
+        "entityUrn": FIELD,
+        "aspectName": "documentation",
+        "aspect": {"json": {"documentations": []}},
+    }
+    doc: JsonDict = {
+        "entityUrn": DS_OTHER,
+        "aspectName": "upstreamLineage",
+        "aspect": {"json": {"fineGrainedLineages": [{"upstreams": [FIELD]}]}},
+    }
+
+    assert find_missing_refs([doc, field_doc], present={HIVE}) == {DS: {DS_OTHER}}
+
+
+def test_default_types_leave_out_types_the_cli_does_not_model() -> None:
+    specs = EntityAspectSpecs(
+        entity_aspects={
+            "dataset": {"datasetKey"},
+            "exampleCloudOnlyType": {"exampleCloudOnlyTypeKey"},
+            "dataHubSecret": {"dataHubSecretValue"},
+        }
+    )
+
+    assert default_entity_types(specs) == ["dataset"]
+    assert unmodeled_entity_types(specs) == ["exampleCloudOnlyType"]
+
+
 def test_explicit_urns_report_skips_and_keep_key_only_entities() -> None:
     graph = FakeGraph()
     missing_tag = "urn:li:tag:pk.nope"
@@ -458,13 +518,73 @@ def test_explicit_urns_report_skips_and_keep_key_only_entities() -> None:
     )
 
     assert graph.scrolled_types == []
-    assert result.entity_counts == {"dataset": 1, "tag": 1}
+    # The structured property the dataset references is added with it.
+    assert result.entity_counts == {"dataset": 1, "tag": 1, "structuredProperty": 1}
+    assert PROP in result.report.auto_included
     assert f"{TAG_KEY_ONLY}#tagKey" in _keys(result, DATA_FILE)
     assert all("systemMetadata" not in r for r in _records(result))
     assert len(result.report.warnings) == 2
     assert any(DS_DELETED in w for w in result.report.warnings)
     assert any(missing_tag in w for w in result.report.warnings)
-    assert set(result.missing_refs) == {TAG, PROP, USER}
+    assert set(result.missing_refs) == {TAG, USER}
+
+
+def test_auto_included_property_brings_its_allowed_platforms() -> None:
+    other_platform = "urn:li:dataPlatform:pkother"
+    graph = FakeGraph()
+    graph.entities[other_platform] = [
+        _mcp(other_platform, DataPlatformInfoClass("pkother", "OTHERS", "."))
+    ]
+    graph.entities[PROP] = [
+        _mcp(
+            PROP,
+            StructuredPropertyDefinitionClass(
+                qualifiedName="pk.tier",
+                valueType="urn:li:dataType:datahub.string",
+                entityTypes=["urn:li:entityType:datahub.dataset"],
+                allowedPlatforms=[CUSTOM_PLATFORM, other_platform],
+            ),
+        )
+    ]
+
+    # Only the property references the second platform.
+    result = build_pack(graph, ExportOptions(explicit_urns=[DS]))
+
+    assert PROP in result.report.auto_included
+    assert other_platform in result.report.auto_included
+    assert f"{other_platform}#dataPlatformInfo" in _keys(result, PREREQUISITES_FILE)
+    assert other_platform not in result.missing_refs
+
+
+def test_entity_of_an_unmodeled_type_is_skipped_even_with_shared_aspects() -> None:
+    unmodeled = "urn:li:exampleCloudOnlyType:pk.check"
+    graph = FakeGraph()
+    # The client keeps the shared aspects it models and drops the type's own.
+    graph.entities[unmodeled] = [_mcp(unmodeled, StatusClass(removed=False))]
+
+    result = build_pack(graph, ExportOptions(explicit_urns=[unmodeled]))
+
+    assert _records(result) == []
+    assert result.report.skipped == {SKIP_UNMODELED_TYPE: 1}
+
+
+def test_partial_export_gets_its_own_version(tmp_path: pathlib.Path) -> None:
+    result = build_pack(FakeGraph(), ExportOptions(explicit_urns=[DS]))
+
+    def version(out: str, partial: bool) -> str:
+        return write_pack(
+            result,
+            tmp_path / out,
+            name="pk",
+            pack_version=None,
+            reference_timestamp=PROFILE_TIME,
+            description=None,
+            tags=[],
+            versions=VersionRequirement(),
+            partial=partial,
+        ).version
+
+    assert version("a", partial=False) != version("b", partial=True)
 
 
 @pytest.mark.parametrize(
@@ -509,6 +629,25 @@ def test_reference_timestamp_uses_the_loaders_shift_rules() -> None:
         "aspect": {"json": {"lastPassedAtMillis": 11}},
     }
     assert derive_reference_timestamp([*records, summary]) == 11
+
+
+def test_future_decommission_time_does_not_drive_the_reference() -> None:
+    now = int(time.time() * 1000)
+    year_ahead = now + 365 * 24 * 60 * 60 * 1000
+    deprecation: Dict[str, object] = {
+        "aspectName": "deprecation",
+        "aspect": {
+            "json": {
+                "deprecated": True,
+                "note": "",
+                "actor": "urn:li:corpuser:a",
+                "decommissionTime": year_ahead,
+            }
+        },
+        "systemMetadata": {"lastObserved": now},
+    }
+
+    assert derive_reference_timestamp([deprecation]) == now
 
 
 def _write(
@@ -729,11 +868,43 @@ def test_publish_writes_pack_and_try_it_command(tmp_path: pathlib.Path) -> None:
         DATA_FILE,
         REGISTRY_ENTRY_FILE,
     }
-    assert f"--url 'file://{out.resolve()}/{INDEX_FILE}'" in result.output
+    index_url = (out.resolve() / INDEX_FILE).as_uri()
+    assert f"--url {index_url}" in result.output
+    # The printed URL is percent-encoded and the loader decodes it back.
+    assert "%20" in index_url
+    assert _file_url_path(index_url) == out.resolve() / INDEX_FILE
     assert "--no-cache" in result.output
     assert "Dropped sensitive aspects" in result.output
     entry = json.loads((out / REGISTRY_ENTRY_FILE).read_text())
     assert entry["min_server_version"] == "1.9.0"
+
+
+def test_publish_with_an_empty_urn_file_exports_nothing(tmp_path: pathlib.Path) -> None:
+    urn_file = tmp_path / "urns.txt"
+    urn_file.write_text("\n")
+    out = tmp_path / "pk"
+
+    result = _publish(
+        FakeGraph(), ["pk", "--urn-file", str(urn_file), "--output-dir", str(out)]
+    )
+
+    assert result.exit_code == 2
+    assert "lists no URNs" in result.output
+    assert not out.exists()
+
+
+def test_publish_exports_the_urns_in_a_urn_file(tmp_path: pathlib.Path) -> None:
+    urn_file = tmp_path / "urns.txt"
+    urn_file.write_text(f"# datasets\n  {DS}  \n\n{TAG}\n")
+    out = tmp_path / "pk"
+
+    result = _publish(
+        FakeGraph(), ["pk", "--urn-file", str(urn_file), "--output-dir", str(out)]
+    )
+
+    assert result.exit_code == 0, result.output
+    urns = {r["entityUrn"] for r in json.loads((out / DATA_FILE).read_text())}
+    assert {DS, TAG} <= urns
 
 
 def test_publish_fails_without_writing_unless_allow_partial(

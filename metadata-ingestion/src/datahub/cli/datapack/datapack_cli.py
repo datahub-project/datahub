@@ -8,7 +8,7 @@ import shlex
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Dict, FrozenSet, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 import click
 
@@ -18,6 +18,7 @@ from datahub.cli.datapack.exporter import (
     INDEX_FILE,
     REGISTRY_ENTRY_FILE,
     SENSITIVE_ASPECTS,
+    ExportGraph,
     ExportOptions,
     ExportReport,
     ExportResult,
@@ -30,6 +31,7 @@ from datahub.cli.datapack.exporter import (
     read_urn_file,
     resolve_entity_types,
     source_version_requirement,
+    unmodeled_entity_types,
     validate_min_version,
     validate_pack_name,
     write_pack,
@@ -475,9 +477,7 @@ def publish(
     search = SearchFilters(
         entity_types=list(entity_type), platform=platform, env=env, query=query
     )
-    explicit_urns = list(urns) + (
-        read_urn_file(pathlib.Path(urn_file)) if urn_file else []
-    )
+    explicit_urns = _explicit_urns(urns, urn_file)
     if explicit_urns and not search.is_empty():
         raise click.UsageError(
             "--urn/--urn-file cannot be combined with "
@@ -499,10 +499,7 @@ def publish(
 
     unfiltered = not explicit_urns and search.is_empty() and pattern is None
     if not explicit_urns:
-        try:
-            search.entity_types = resolve_entity_types(graph, search)
-        except ValueError as e:
-            raise click.ClickException(str(e)) from e
+        search.entity_types = _entity_types_to_enumerate(graph, search)
 
     if unfiltered and not yes:
         excluded = ", ".join(sorted(EXCLUDED_BY_DEFAULT))
@@ -600,7 +597,7 @@ def publish(
             err=True,
         )
 
-    index_url = f"file://{out_path.resolve() / INDEX_FILE}"
+    index_url = (out_path.resolve() / INDEX_FILE).as_uri()
     click.echo(
         f"\nTest it on an empty instance:\n"
         f"  datahub datapack load {name} --url {shlex.quote(index_url)}"
@@ -611,6 +608,32 @@ def publish(
         f"  3. Submit a PR adding the entry to "
         f"metadata-ingestion/src/datahub/cli/datapack/resources/registry.json"
     )
+
+
+def _entity_types_to_enumerate(graph: ExportGraph, search: SearchFilters) -> List[str]:
+    """The --entity-type list, or the server's types this CLI can export."""
+    default_types = not search.entity_types
+    try:
+        types = resolve_entity_types(graph, search)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
+    specs = graph.get_entity_aspect_specs() if default_types else None
+    unmodeled = unmodeled_entity_types(specs) if specs else []
+    if unmodeled:
+        click.echo(
+            "Not exported: types this CLI does not model "
+            f"({', '.join(unmodeled)}). To export them, name them with "
+            "--entity-type and pass --include-unmodeled-aspects."
+        )
+    return types
+
+
+def _explicit_urns(urns: Sequence[str], urn_file: Optional[str]) -> List[str]:
+    file_urns = read_urn_file(pathlib.Path(urn_file)) if urn_file else []
+    if urn_file and not file_urns and not urns:
+        # Falling through would export every entity instead of none.
+        raise click.BadParameter(f"{urn_file} lists no URNs.", param_hint="--urn-file")
+    return list(urns) + file_urns
 
 
 def _echo_nothing_exported(found: int, report: ExportReport) -> None:

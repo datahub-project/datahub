@@ -27,6 +27,7 @@ from typing import (
 
 from datahub.cli.datapack.loader import (
     CLOUD_FILES_FIELD,
+    PARTIAL_FIELD,
     aspect_payload,
     collect_urn_refs,
     reference_entity_types,
@@ -50,6 +51,7 @@ from datahub.metadata.schema_classes import (
     KEY_ASPECTS,
     BrowsePathsV2Class,
     ChangeTypeClass,
+    CorpGroupInfoClass,
     DomainPropertiesClass,
     GlossaryNodeInfoClass,
     GroupMembershipClass,
@@ -57,6 +59,8 @@ from datahub.metadata.schema_classes import (
     StatusClass,
     _Aspect,
 )
+from datahub.metadata.urns import SchemaFieldUrn
+from datahub.utilities.urns.error import InvalidUrnError
 from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
@@ -162,6 +166,9 @@ SENSITIVE_ASPECTS: Mapping[str, str] = {
 _MEMBERSHIP_LIST_FIELDS: Mapping[str, str] = {
     GroupMembershipClass.ASPECT_NAME: "groups",
     NativeGroupMembershipClass.ASPECT_NAME: "nativeGroups",
+    # Deprecated nested-group list; the group's other info is kept even when
+    # every listed group is dropped.
+    CorpGroupInfoClass.ASPECT_NAME: "groups",
 }
 
 # Aspects SchemaFieldSideEffect writes on schemaField entities when the parent
@@ -181,13 +188,17 @@ _SKIPPED_TIMESERIES_ASPECTS: FrozenSet[str] = frozenset(
 )
 
 # Registry-derived on every instance, so references to them are never missing.
-_ALWAYS_PRESENT_REF_TYPES: FrozenSet[str] = frozenset(
-    {"dataType", "entityType", "schemaField"}
-)
+_ALWAYS_PRESENT_REF_TYPES: FrozenSet[str] = frozenset({"dataType", "entityType"})
 # Referenced types whose presence on the source is checked after export, to
 # add custom prerequisites or recognise bootstrapped ones.
 _RESOLVED_REF_TYPES: FrozenSet[str] = frozenset(
-    {*PREREQUISITE_ENTITY_TYPES, "ownershipType"}
+    {*PREREQUISITE_ENTITY_TYPES, "ownershipType", "structuredProperty"}
+)
+# Referenced types added to the pack when the source defines them: the server
+# rejects a record whose platform, lifecycle stage or structured property
+# definition is missing.
+_AUTO_INCLUDED_REF_TYPES: FrozenSet[str] = frozenset(
+    {*PREREQUISITE_ENTITY_TYPES, "structuredProperty"}
 )
 _SYSTEM_ACTORS: FrozenSet[str] = frozenset(
     {
@@ -211,6 +222,7 @@ _SCROLL_PAGE_SIZE = 500
 _VERSION_HASH_LENGTH = 12
 
 SKIP_SOFT_DELETED = "soft-deleted"
+SKIP_UNMODELED_TYPE = "entity type this CLI does not model"
 SKIP_NOT_FOUND = "not on the server (stale search hit)"
 SKIP_BOOTSTRAPPED = "server-bootstrapped"
 SKIP_DERIVED_SCHEMA_FIELD = "derived schemaField (recreated from its dataset)"
@@ -402,7 +414,25 @@ def is_excluded_by_default(entity_type: str) -> bool:
 
 
 def default_entity_types(specs: EntityAspectSpecs) -> List[str]:
-    return sorted(t for t in specs.entity_aspects if not is_excluded_by_default(t))
+    """The server's types a default export enumerates.
+
+    Types this CLI has no model for (newer than the CLI, or DataHub Cloud
+    only) are left out: their aspects cannot be read back into a pack.
+    """
+    return sorted(
+        t
+        for t in specs.entity_aspects
+        if not is_excluded_by_default(t) and t in KEY_ASPECTS
+    )
+
+
+def unmodeled_entity_types(specs: EntityAspectSpecs) -> List[str]:
+    """The server's types a default export leaves out because the CLI lacks them."""
+    return sorted(
+        t
+        for t in specs.entity_aspects
+        if not is_excluded_by_default(t) and t not in KEY_ASPECTS
+    )
 
 
 def resolve_entity_types(graph: ExportGraph, search: SearchFilters) -> List[str]:
@@ -667,10 +697,20 @@ def read_entity(
             return _EntityRead([], SKIP_SOFT_DELETED)
 
     entity_type = guess_entity_type(urn)
+    modeled = entity_type in KEY_ASPECTS
+    if not modeled and not include_unmodeled_aspects:
+        # The type's own aspects are unmodeled and would be dropped, leaving
+        # only shared ones (status, ownership).
+        return _EntityRead([], SKIP_UNMODELED_TYPE)
     key_name = _key_aspect_name(entity_type)
     non_key = [a for a in aspects if a.name != key_name]
-    if not non_key and not graph.exists(urn):
-        return _EntityRead([], SKIP_NOT_FOUND)
+    if not non_key:
+        # exists() needs the key class, which a type this CLI does not model
+        # lacks, so its key-only read cannot be confirmed.
+        if not modeled:
+            return _EntityRead([], SKIP_UNMODELED_TYPE)
+        if not graph.exists(urn):
+            return _EntityRead([], SKIP_NOT_FOUND)
     if not explicit and _is_bootstrapped(aspects):
         return _EntityRead([], SKIP_BOOTSTRAPPED)
     if (
@@ -716,7 +756,7 @@ def _prune_group_membership(
             continue
         kept = [g for g in groups if g in exported]
         report.pruned_memberships += len(groups) - len(kept)
-        if kept:
+        if kept or _text(record, "aspectName") == CorpGroupInfoClass.ASPECT_NAME:
             payload[list_field] = kept
             result.append(record)
     return result
@@ -896,6 +936,13 @@ def find_missing_refs(
     for record in records:
         source = _text(record, "entityUrn")
         for ref in _record_refs(record):
+            if _safe_entity_type(ref) == SchemaFieldUrn.ENTITY_TYPE:
+                # A field exists only while its dataset does, so the dataset is
+                # what must be exported or present, even if the field is.
+                try:
+                    ref = SchemaFieldUrn.from_string(ref).parent
+                except InvalidUrnError:
+                    continue
             if (
                 ref in exported
                 or ref in present
@@ -928,12 +975,15 @@ def _resolve_referenced(
     *,
     include_unmodeled_aspects: bool,
     exclude_aspects: FrozenSet[str],
+    resolved: FrozenSet[str] = frozenset(),
 ) -> _Prerequisites:
-    """Add custom platforms / lifecycle stages the export references.
+    """Add referenced custom platforms, lifecycle stages and structured properties.
 
     The server bootstraps the standard ones; a custom one must exist on the
     target before anything that references it is validated. They are read
     with the export's aspect options, like the entities that reference them.
+    URNs in ``resolved`` were looked up by an earlier pass and are not read
+    again.
     """
     exported = {_text(r, "entityUrn") for r in records}
     candidates = sorted(
@@ -941,7 +991,9 @@ def _resolve_referenced(
             ref
             for r in records
             for ref in _record_refs(r)
-            if ref not in exported and _safe_entity_type(ref) in _RESOLVED_REF_TYPES
+            if ref not in exported
+            and ref not in resolved
+            and _safe_entity_type(ref) in _RESOLVED_REF_TYPES
         }
     )
     added: List[JsonDict] = []
@@ -960,7 +1012,7 @@ def _resolve_referenced(
             if _is_bootstrapped(aspects):
                 present.add(urn)
                 continue
-            if entity_type not in PREREQUISITE_ENTITY_TYPES:
+            if entity_type not in _AUTO_INCLUDED_REF_TYPES:
                 continue
             entity = read_entity(
                 graph,
@@ -978,6 +1030,42 @@ def _resolve_referenced(
             added.extend(entity.records)
             report.auto_included.append(urn)
     return _Prerequisites(records=added, present=present)
+
+
+def _resolve_all_referenced(
+    graph: ExportGraph,
+    records: Sequence[JsonDict],
+    report: ExportReport,
+    options: ExportOptions,
+) -> _Prerequisites:
+    """The prerequisites of records, and those of the prerequisites themselves.
+
+    An auto-included structured property can name custom platforms in
+    allowedPlatforms that nothing else references; GMS checks they exist.
+    Platforms and stages reference nothing further, so one more pass is enough.
+    """
+    first = _resolve_referenced(
+        graph,
+        records,
+        report,
+        include_unmodeled_aspects=options.include_unmodeled_aspects,
+        exclude_aspects=options.exclude_aspects,
+    )
+    if not first.records:
+        return first
+    with_first = [*records, *first.records]
+    second = _resolve_referenced(
+        graph,
+        with_first,
+        report,
+        include_unmodeled_aspects=options.include_unmodeled_aspects,
+        exclude_aspects=options.exclude_aspects,
+        resolved=frozenset(first.present | {_text(r, "entityUrn") for r in with_first}),
+    )
+    return _Prerequisites(
+        records=first.records + second.records,
+        present=first.present | second.present,
+    )
 
 
 def _safe_entity_type(urn: str) -> Optional[str]:
@@ -1041,13 +1129,7 @@ def export_entities(
                 )
             )
 
-    prerequisites = _resolve_referenced(
-        graph,
-        entity_records,
-        report,
-        include_unmodeled_aspects=options.include_unmodeled_aspects,
-        exclude_aspects=options.exclude_aspects,
-    )
+    prerequisites = _resolve_all_referenced(graph, entity_records, report, options)
     entity_records.extend(prerequisites.records)
     if options.replace_actors:
         for record in entity_records + timeseries:
@@ -1342,7 +1424,7 @@ def build_index(
             aspect: sorted(paths) for aspect, paths in sorted(time_shift_paths.items())
         }
     if partial:
-        index["partial"] = True
+        index[PARTIAL_FIELD] = True
     return index
 
 
@@ -1402,6 +1484,10 @@ def write_pack(
         content_hash.update(pack_file.path.encode() + b"\0" + data)
         total_bytes += len(data)
 
+    if partial:
+        # The loader's cache keys on the version, so a partial export and a
+        # complete one of the same data must not share it.
+        content_hash.update(f"{PARTIAL_FIELD}\0".encode())
     version = pack_version or content_hash.hexdigest()[:_VERSION_HASH_LENGTH]
     index = build_index(
         result.files, version, reference_timestamp, partial, result.time_shift_paths
