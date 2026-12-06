@@ -430,11 +430,17 @@ class PropertyRenameResolver:
                 and self._server_definition(definition.urn) is not None
             ):
                 continue
-            existing = self.find_existing_copy(definition)
+            traces = self._traces(definition.urn)
+            # Without renaming, resolve() fails on a soft-deleted property
+            # before it looks for a copy, so the copy is never used.
+            existing = (
+                self.find_existing_copy(definition)
+                if self.allow_rename or not traces.soft_deleted
+                else None
+            )
             if existing is not None:
                 plan.reused.append(existing)
                 continue
-            traces = self._traces(definition.urn)
             if not traces.exists:
                 plan.new_count += 1
                 continue
@@ -541,7 +547,7 @@ class PropertyRenameResolver:
         if self.allow_rename:
             existing = self._read(definition, self.find_existing_copy)
             if existing is not None:
-                self._announce_reuse(definition, existing)
+                self._announce_reuse(definition, existing, soft_deleted)
                 return existing
 
         prepared = self.prepare(copy.deepcopy(definition.record))
@@ -563,7 +569,7 @@ class PropertyRenameResolver:
                     ).soft_deleted and self._is_copy_of(
                         definition, candidate, server_definition
                     ):
-                        self._announce_reuse(definition, candidate)
+                        self._announce_reuse(definition, candidate, soft_deleted)
                         return candidate
                     continue
                 if self._read_urn(candidate.new_urn, self._traces).exists:
@@ -692,8 +698,21 @@ class PropertyRenameResolver:
             return "a property with this field was deleted earlier"
 
     def _announce_reuse(
-        self, definition: PackPropertyDefinition, candidate: PropertyRename
+        self,
+        definition: PackPropertyDefinition,
+        candidate: PropertyRename,
+        soft_deleted: bool,
     ) -> None:
+        if soft_deleted:
+            click.echo(
+                f"Structured property {definition.urn} is loaded as "
+                f"{candidate.new_urn}, the copy an earlier load created: it was "
+                "soft-deleted earlier, and DataHub does not change a soft-deleted "
+                "property. References in the pack now point to the copy. To keep "
+                "the original URN, hard-delete it (datahub datapack unload --hard), "
+                f"then {_REINDEX_REMEDY}."
+            )
+            return
         click.echo(
             f"Structured property {definition.urn} is loaded as "
             f"{candidate.new_urn}, the copy an earlier load created because the "
@@ -799,9 +818,15 @@ def resolve_property_renames(
 
 
 def plan_property_renames(
-    graph: DataHubGraph, definitions: Sequence[PackPropertyDefinition]
+    graph: DataHubGraph,
+    definitions: Sequence[PackPropertyDefinition],
+    allow_rename: bool = True,
 ) -> PlannedRenames:
     """What a load would do with the pack's properties, using reads only."""
     return PropertyRenameResolver(
-        graph=graph, definitions=definitions, run_id="", prepare=lambda r: r
+        graph=graph,
+        definitions=definitions,
+        run_id="",
+        prepare=lambda r: r,
+        allow_rename=allow_rename,
     ).plan()
