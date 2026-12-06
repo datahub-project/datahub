@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from datahub.cli.datapack.loader import IndexFileEntry
+from datahub.cli.datapack.models import DataPackInfo, TrustTier
 from datahub.ingestion.source.demo_data import DemoDataConfig, DemoDataSource
 
 
@@ -46,8 +47,6 @@ class TestDemoDataSource:
         self, mock_trust, mock_download, mock_get_pack, mock_ingest
     ):
         """Default config resolves 'bootstrap' pack from registry."""
-        from datahub.cli.datapack.models import DataPackInfo, TrustTier
-
         mock_pack = DataPackInfo(
             name="bootstrap",
             description="test",
@@ -102,8 +101,6 @@ class TestDemoDataSource:
         self, mock_trust, mock_download, mock_get_pack, mock_ingest
     ):
         """Time-shifting is invoked when no_time_shift=False and pack has reference_timestamp."""
-        from datahub.cli.datapack.models import DataPackInfo, TrustTier
-
         mock_pack = DataPackInfo(
             name="test",
             description="test",
@@ -134,8 +131,6 @@ class TestDemoDataSource:
         self, mock_trust, mock_download, mock_get_pack, mock_ingest
     ):
         """Default config (no_time_shift=True) skips time-shifting."""
-        from datahub.cli.datapack.models import DataPackInfo, TrustTier
-
         mock_pack = DataPackInfo(
             name="test",
             description="test",
@@ -164,8 +159,6 @@ class TestDemoDataSource:
     def test_as_of_passed_to_ingest(
         self, mock_trust, mock_download, mock_get_pack, mock_ingest
     ):
-        from datahub.cli.datapack.models import DataPackInfo, TrustTier
-
         mock_get_pack.return_value = DataPackInfo(
             name="test",
             description="test",
@@ -196,8 +189,6 @@ class TestDemoDataSource:
     def test_server_and_token_passed_as_client_config(
         self, mock_trust, mock_download, mock_get_pack, mock_ingest
     ):
-        from datahub.cli.datapack.models import DataPackInfo, TrustTier
-
         mock_get_pack.return_value = DataPackInfo(
             name="bootstrap",
             description="test",
@@ -228,8 +219,6 @@ class TestDemoDataSource:
     def test_token_without_server_is_passed(
         self, mock_trust, mock_download, mock_get_pack, mock_ingest
     ):
-        from datahub.cli.datapack.models import DataPackInfo, TrustTier
-
         mock_get_pack.return_value = DataPackInfo(
             name="bootstrap",
             description="test",
@@ -251,13 +240,32 @@ class TestDemoDataSource:
 
     @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
     @patch("datahub.cli.datapack.registry.get_pack")
+    @patch("datahub.cli.datapack.loader.download_pack", return_value=[])
+    @patch("datahub.cli.datapack.loader.check_trust")
+    def test_renaming_colliding_properties_can_be_turned_off(
+        self,
+        mock_trust: MagicMock,
+        mock_download: MagicMock,
+        mock_get_pack: MagicMock,
+        mock_ingest: MagicMock,
+    ) -> None:
+        mock_get_pack.return_value = DataPackInfo(
+            name="bootstrap", description="test", url="https://example.com/b.json"
+        )
+
+        DemoDataSource(MagicMock(), DemoDataConfig())
+        assert mock_ingest.call_args.kwargs["rename_colliding_properties"]
+
+        DemoDataSource(MagicMock(), DemoDataConfig(rename_colliding_properties=False))
+        assert not mock_ingest.call_args.kwargs["rename_colliding_properties"]
+
+    @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
+    @patch("datahub.cli.datapack.registry.get_pack")
     @patch("datahub.cli.datapack.loader.download_pack")
     @patch("datahub.cli.datapack.loader.check_trust")
     def test_get_workunits_and_report(
         self, mock_trust, mock_download, mock_get_pack, mock_ingest
     ):
-        from datahub.cli.datapack.models import DataPackInfo, TrustTier
-
         mock_get_pack.return_value = DataPackInfo(
             name="bootstrap",
             description="test",
