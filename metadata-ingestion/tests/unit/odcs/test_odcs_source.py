@@ -623,18 +623,17 @@ def test_id_keyed_contract_holds_the_odcs_document(tmp_path: pathlib.Path) -> No
     assert props.rawContract == _VALID_CONTRACT_BODY
 
 
-def test_prefixed_contract_goes_on_the_physical_table_only(
+def test_prefixed_contract_stays_with_its_assertions(
     tmp_path: pathlib.Path,
 ) -> None:
-    """One ODCS-owned contract per schema entry: on the physical table when
-    opted in, never a second entity-keyed copy beside it."""
+    """One ODCS-owned contract per schema entry, on the dataset its assertions
+    target, never a second entity-keyed copy beside it."""
     contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
     src = _make_source(
         tmp_path,
         path=str(contract_file),
         data_contract_urn="id",
         data_contract_urn_prefix="acme/contracts/",
-        emit_physical_data_contract=True,
     )
     workunits = list(src.get_workunits_internal())
 
@@ -645,7 +644,31 @@ def test_prefixed_contract_goes_on_the_physical_table_only(
     assert contract_wu.is_primary_source is True
     props = _mcp(contract_wu).aspect
     assert isinstance(props, DataContractPropertiesClass)
-    assert props.entity == _physical_urn_of(workunits)
+    assert props.entity == _logical_urn_of(workunits)
+
+
+def test_physical_data_contract_is_refused_for_id_keyed_contracts(
+    tmp_path: pathlib.Path,
+) -> None:
+    """It would move the contract onto the table without its assertions."""
+    with pytest.raises(ValidationError, match="emit_physical_data_contract"):
+        _make_source(tmp_path, data_contract_urn="id", emit_physical_data_contract=True)
+
+
+def test_id_keyed_contract_keeps_its_urn_when_a_schema_entry_is_renamed(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The schema entry's ODCS id names the contract, not its name."""
+    urns = []
+    for name in ("t", "renamed"):
+        body = _VALID_CONTRACT_BODY.replace(
+            "  - name: t\n", f"  - id: orders_tbl\n    name: {name}\n"
+        )
+        contract_file = _write(tmp_path / "c.odcs.yaml", body)
+        src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+        [contract_wu] = _contract_workunits(list(src.get_workunits_internal()))
+        urns.append(_mcp(contract_wu).entityUrn)
+    assert urns == ["urn:li:dataContract:test-contract-1/orders_tbl"] * 2
 
 
 def test_id_keyed_contract_per_schema_entry(tmp_path: pathlib.Path) -> None:
