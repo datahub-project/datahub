@@ -2106,8 +2106,9 @@ class ODCSSource(StatefulIngestionSourceBase):
             # No properties: hard-deleted while the relationship index still links it.
             if DataContractPropertiesClass.ASPECT_NAME not in aspects:
                 continue
-            status = aspects.get(StatusClass.ASPECT_NAME)
-            if status is not None and status[0].removed:
+            entry = aspects.get(StatusClass.ASPECT_NAME)
+            status = entry[0] if entry is not None else None
+            if isinstance(status, StatusClass) and status.removed:
                 continue
             live.append(urn)
         if live:
