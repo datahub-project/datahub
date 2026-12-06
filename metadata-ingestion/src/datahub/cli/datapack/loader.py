@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -9,11 +10,12 @@ import os
 import pathlib
 import re
 import shutil
+import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import BinaryIO, Dict, Iterator, List, Optional, Sequence, Set
+from typing import BinaryIO, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -550,6 +552,56 @@ def _runs_on_server(run: RecordedRun, server: str) -> bool:
     )
 
 
+def _recorded_on_server(run: RecordedRun, server: str) -> bool:
+    """Whether the run is known to have loaded into this server."""
+    return run.server is not None and _normalize_server(
+        run.server
+    ) == _normalize_server(server)
+
+
+# What msvcrt.locking raises when the byte is still locked after its retries.
+_LOCK_CONTENTION_ERRNOS = frozenset({errno.EACCES, errno.EDEADLK})
+
+
+@contextlib.contextmanager
+def _load_record_lock(pack_name: str) -> Iterator[None]:
+    """Hold an exclusive lock on the pack's load record across processes.
+
+    Every read-modify-write of the record runs under it, so a load and an
+    unload of the same pack, or two loads into different servers, cannot drop
+    each other's runs.
+    """
+    path = _load_record_path(pack_name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(f"{path.name}.lock"), "a+b") as handle:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(0)
+            # LK_LOCK gives up after ten one-second retries; keep waiting while
+            # another process holds the lock, and fail on any other error.
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as e:
+                    if e.errno not in _LOCK_CONTENTION_ERRNOS:
+                        raise
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def _run_to_reload(pack_name: str, server: str) -> Optional[RecordedRun]:
     """The newest recorded run of the pack on this server, for a reload to reuse.
 
@@ -560,11 +612,17 @@ def _run_to_reload(pack_name: str, server: str) -> Optional[RecordedRun]:
     rows, and rolling back the old run finds them but skips them because the
     row now names the new run. Keys keep the first run's ID, so the entity
     is not owned by either run and a hard rollback keeps it.
+
+    A run recorded without a server is not reused: it may belong to another
+    server, and reusing it would relabel it with this one. It stays recorded,
+    so an unload here still rolls it back with the new run.
     """
     record = get_load_record(pack_name)
     if record is None:
         return None
-    return next((run for run in record.all_runs if _runs_on_server(run, server)), None)
+    return next(
+        (run for run in record.all_runs if _recorded_on_server(run, server)), None
+    )
 
 
 def save_load_record(
@@ -577,11 +635,10 @@ def save_load_record(
 ) -> None:
     """Record a load run of a pack for unload support.
 
-    The record on disk is re-read immediately before the write and its other
-    runs are kept, so a reload or a load into another server does not drop
-    runs that are still in DataHub. There is no lock: two loads of the same
-    pack writing at the same moment can still lose one run. A record that
-    cannot be read is moved aside rather than overwritten.
+    The record is re-read and rewritten under the pack's record lock and its
+    other runs are kept, so a reload, a load into another server or an unload
+    running at the same time does not drop runs that are still in DataHub. A
+    record that cannot be read is moved aside rather than overwritten.
     """
     run = RecordedRun(
         run_id=run_id,
@@ -590,15 +647,20 @@ def save_load_record(
         loaded_at=loaded_at or datetime.now(timezone.utc).isoformat(),
     )
     path = _load_record_path(pack.name)
-    try:
-        existing = _read_load_record(path)
-    except _UnreadableLoadRecordError:
-        _set_aside_unreadable_record(path)
-        existing = None
-    others = [r for r in existing.all_runs if r.run_id != run_id] if existing else []
-    _write_load_record(
-        _record_from_runs(pack.name, pack.url, pack.sha256, [run, *others])
-    )
+    with _load_record_lock(pack.name):
+        try:
+            existing = _read_load_record(path)
+        except _UnreadableLoadRecordError:
+            _set_aside_unreadable_record(path)
+            existing = None
+        if existing is not None:
+            _keep_newer_record_copy(path)
+        others = (
+            [r for r in existing.all_runs if r.run_id != run_id] if existing else []
+        )
+        _write_load_record(
+            _record_from_runs(pack.name, pack.url, pack.sha256, [run, *others])
+        )
 
 
 def _record_from_runs(
@@ -690,6 +752,57 @@ def _set_aside_unreadable_record(path: pathlib.Path) -> None:
         "Load record %s could not be read (it may have been written by a newer "
         "DataHub CLI). Moved it to %s so the runs it lists are not lost; unload "
         "them with a CLI that can read it.",
+        path,
+        target,
+    )
+
+
+# A record a newer CLI wrote is copied to <pack>.json.newer-<UTC time> before
+# this CLI rewrites it.
+_NEWER_COPY_INFIX = ".newer-"
+
+
+def _written_by_newer_cli(data: object) -> bool:
+    """Whether a raw record has fields or statuses this CLI does not know."""
+    if not isinstance(data, dict):
+        return False
+    known_statuses = {s.value for s in LoadStatus}
+
+    def unknown(entry: object, model_fields: Set[str]) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        status = entry.get("status")
+        return bool(entry.keys() - model_fields) or (
+            isinstance(status, str) and status not in known_statuses
+        )
+
+    runs = data.get("previous_runs")
+    return unknown(data, set(LoadRecord.model_fields)) or (
+        isinstance(runs, list)
+        and any(unknown(run, set(RecordedRun.model_fields)) for run in runs)
+    )
+
+
+def _keep_newer_record_copy(path: pathlib.Path) -> None:
+    """Copy a record a newer CLI wrote before this CLI rewrites it.
+
+    This CLI drops fields it does not know and stores unknown statuses as
+    "unknown", so the rewrite loses what the newer CLI recorded. The copy keeps
+    it. Call with the record lock held.
+    """
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return
+    if not _written_by_newer_cli(data):
+        return
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    target = path.with_name(f"{path.name}{_NEWER_COPY_INFIX}{stamp}")
+    shutil.copy2(path, target)
+    logger.warning(
+        "Load record %s was written by a newer DataHub CLI and has details this "
+        "version does not keep. Saved a copy to %s.",
         path,
         target,
     )
@@ -806,8 +919,7 @@ def aspect_payload(mcp: Dict[str, object]) -> object:
     value = aspect.get(SERIALIZED_VALUE_FIELD)
     if (
         isinstance(value, str)
-        and aspect.get(SERIALIZED_CONTENT_TYPE_FIELD, JSON_CONTENT_TYPE)
-        == JSON_CONTENT_TYPE
+        and aspect.get(SERIALIZED_CONTENT_TYPE_FIELD) == JSON_CONTENT_TYPE
     ):
         try:
             return json.loads(value)
@@ -1251,12 +1363,31 @@ def _attribute_certification_records(data: List[object], actor_urn: str) -> bool
         if not isinstance(aspect, dict):
             continue
         body = aspect.get("json")
-        if not isinstance(body, dict):
+        if isinstance(body, dict):
+            changed = _attribute_certification(body, actor_urn) or changed
             continue
-        changed = _set_audit_actor(body.get("lastModified"), actor_urn) or changed
-        current = body.get("current")
-        if isinstance(current, dict):
-            changed = _set_audit_actor(current.get("certified"), actor_urn) or changed
+        # Exported MCPs carry the aspect as a JSON string.
+        value = aspect.get(SERIALIZED_VALUE_FIELD)
+        if (
+            not isinstance(value, str)
+            or aspect.get(SERIALIZED_CONTENT_TYPE_FIELD) != JSON_CONTENT_TYPE
+        ):
+            continue
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(decoded, dict) and _attribute_certification(decoded, actor_urn):
+            aspect[SERIALIZED_VALUE_FIELD] = json.dumps(decoded)
+            changed = True
+    return changed
+
+
+def _attribute_certification(body: Dict[str, object], actor_urn: str) -> bool:
+    changed = _set_audit_actor(body.get("lastModified"), actor_urn)
+    current = body.get("current")
+    if isinstance(current, dict):
+        changed = _set_audit_actor(current.get("certified"), actor_urn) or changed
     return changed
 
 
@@ -1588,8 +1719,9 @@ def _report_dry_run(
         records = _read_pack_records(entry.path, entry.display_name)
         if records is None:
             click.echo(
-                "  Not a JSON array of records; it would be passed to the "
-                "file source unchanged."
+                "  Not a JSON array of records; it would skip the schema check "
+                "and be passed to the file source with only the time shift "
+                "applied."
             )
             continue
         references.add(records)
@@ -1684,7 +1816,8 @@ def load_pack_into_datahub(
         record_status(LoadStatus.FAILED)
         click.echo(
             f"Load of '{pack.name}' failed (run_id={run_id}). Data written so "
-            f"far can be removed with: datahub datapack unload {pack.name}",
+            f"far can be removed with: datahub datapack unload {pack.name} --hard "
+            "(a soft unload leaves reloaded entities soft-deleted)",
             err=True,
         )
         raise
@@ -1756,6 +1889,48 @@ def _load_record_for_unload(pack_name: str) -> LoadRecord:
     )
 
 
+# A recorded run as the unload read it. A reload reuses the run ID but
+# records a new start time, so its entry does not match one rolled back.
+_RunKey = Tuple[str, Optional[str], Optional[str]]
+
+
+def _run_key(run: RecordedRun) -> _RunKey:
+    return (run.run_id, run.server, run.loaded_at)
+
+
+def _update_record_after_rollback(
+    pack_name: str, rolled_back: Set[_RunKey], soft_unloaded: Set[_RunKey]
+) -> None:
+    """Drop hard-unloaded runs from the record and mark soft-unloaded ones.
+
+    The record is re-read under the record lock rather than rewritten from the
+    copy read when the unload started, so a run another load recorded while
+    the rollback ran is kept, including a reload of this server under the
+    same run ID.
+    """
+    path = _load_record_path(pack_name)
+    with _load_record_lock(pack_name):
+        record = _read_load_record(path)
+        if record is None:
+            return
+        _keep_newer_record_copy(path)
+        remaining = [
+            r.model_copy(update={"status": LoadStatus.SOFT_UNLOADED})
+            if _run_key(r) in soft_unloaded
+            else r
+            for r in record.all_runs
+            if _run_key(r) not in rolled_back
+        ]
+        if remaining:
+            _write_load_record(
+                _record_from_runs(
+                    record.pack_name, record.pack_url, record.pack_sha256, remaining
+                )
+            )
+        else:
+            remove_load_record(pack_name)
+
+
 def unload_pack(
     pack_name: str,
     hard: bool = False,
@@ -1793,8 +1968,8 @@ def unload_pack(
     graph.test_connection()
     targets = _runs_to_unload(record, pack_name, server)
 
-    rolled_back: Set[str] = set()
-    soft_unloaded: Set[str] = set()
+    rolled_back: Set[_RunKey] = set()
+    soft_unloaded: Set[_RunKey] = set()
     total_entities = 0
     total_aspects = 0
     total_unsafe = 0
@@ -1828,24 +2003,10 @@ def unload_pack(
         # leaves the entities' key aspects stamped with the run, so the run
         # stays recorded for a later hard unload or reload.
         if hard:
-            rolled_back.add(run.run_id)
+            rolled_back.add(_run_key(run))
         else:
-            soft_unloaded.add(run.run_id)
-        remaining = [
-            r.model_copy(update={"status": LoadStatus.SOFT_UNLOADED})
-            if r.run_id in soft_unloaded
-            else r
-            for r in record.all_runs
-            if r.run_id not in rolled_back
-        ]
-        if remaining:
-            _write_load_record(
-                _record_from_runs(
-                    record.pack_name, record.pack_url, record.pack_sha256, remaining
-                )
-            )
-        else:
-            remove_load_record(pack_name)
+            soft_unloaded.add(_run_key(run))
+        _update_record_after_rollback(pack_name, rolled_back, soft_unloaded)
 
     click.echo(
         f"Unload complete: {total_entities} entities affected, "
