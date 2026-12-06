@@ -15,6 +15,15 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### dbt Ingestion column lineage keeps the model's column casing ([#20242](https://github.com/datahub-project/datahub/pull/20242))
+
+**(Ingestion / dbt)** On target platforms with case-insensitive column names (such as BigQuery
+or Snowflake), dbt column-level lineage now restores known, unambiguous downstream column names to match the
+schema instead of being lowercased. Before, those edges pointed at fields that don't exist in the schema,
+so the lineage tab didn't show column edges for them. This only applies when `convert_column_urns_to_lowercase`
+is set to `false`.
+**Action**: none. The corrected lineage appears on the next ingestion run.
+
 ### Search V3 long queries run a no-fuzzy rung first
 
 System update now writes version 20 of the shipped search templates. With Search V3 keyword reads on, a full-text search of four or more tokens runs `urn:li:searchTemplate:fulltext-plain` before `urn:li:searchTemplate:fulltext`. That template is `fulltext` with zero fuzzy edits, so none of its words get a typo-tolerant clause. If it finds a hit, the page is served from it and the fuzzy query does not run. A long query that also matched a near spelling of one of its words can therefore return fewer results than before, and its total can be smaller. A long query with no hit continues to `fulltext`, which matches near spellings as before. Lineage pages follow the same ladder. Scroll, browse, and queries of fewer than four tokens are unchanged.
