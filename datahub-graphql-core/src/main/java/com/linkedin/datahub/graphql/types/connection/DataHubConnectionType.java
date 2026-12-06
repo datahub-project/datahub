@@ -1,6 +1,5 @@
 package com.linkedin.datahub.graphql.types.connection;
 
-import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
@@ -8,6 +7,7 @@ import com.linkedin.datahub.graphql.generated.DataHubConnection;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.resolvers.connection.ConnectionMapper;
+import com.linkedin.datahub.graphql.resolvers.connection.ConnectionUtils;
 import com.linkedin.datahub.graphql.util.AspectUtils;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
@@ -27,10 +27,8 @@ import javax.annotation.Nonnull;
 public class DataHubConnectionType
     implements com.linkedin.datahub.graphql.types.EntityType<DataHubConnection, String> {
 
-  static final Set<String> ASPECTS_TO_FETCH =
-      ImmutableSet.of(
-          Constants.DATAHUB_CONNECTION_DETAILS_ASPECT_NAME,
-          Constants.DATA_PLATFORM_INSTANCE_ASPECT_NAME);
+  static final Set<String> ASPECTS_TO_FETCH = ConnectionUtils.MAPPED_CONNECTION_ASPECTS;
+
   private final EntityClient _entityClient;
   private final SecretService _secretService;
 

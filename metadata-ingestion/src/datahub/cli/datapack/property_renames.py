@@ -124,8 +124,7 @@ def _aspect_body(record: Dict[str, object]) -> object:
     value = aspect.get(SERIALIZED_VALUE_FIELD)
     if (
         isinstance(value, str)
-        and aspect.get(SERIALIZED_CONTENT_TYPE_FIELD, JSON_CONTENT_TYPE)
-        == JSON_CONTENT_TYPE
+        and aspect.get(SERIALIZED_CONTENT_TYPE_FIELD) == JSON_CONTENT_TYPE
     ):
         try:
             return json.loads(value)
