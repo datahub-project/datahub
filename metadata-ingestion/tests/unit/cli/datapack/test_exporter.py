@@ -61,6 +61,7 @@ from datahub.metadata.schema_classes import (
     CorpUserCredentialsClass,
     CorpUserInfoClass,
     CorpUserSettingsClass,
+    DataHubRoleInfoClass,
     DataPlatformInfoClass,
     DatasetProfileClass,
     DatasetPropertiesClass,
@@ -1319,3 +1320,109 @@ def test_time_shift_paths_go_to_the_index_and_count_for_the_reference() -> None:
     index = build_index(result.files, "1", 5, time_shift_paths=result.time_shift_paths)
     assert index["time_shift_paths"] == {"exampleRunEvent": ["result.example.atMs"]}
     assert "time_shift_paths" not in build_index(result.files, "1", 5)
+
+
+def test_built_in_roles_are_not_missing_but_unknown_roles_are() -> None:
+    admin = "urn:li:dataHubRole:Admin"
+    editor = "urn:li:dataHubRole:Editor"
+    unknown = "urn:li:dataHubRole:pk.unknown"
+    graph = FakeGraph()
+    graph.entities[admin] = [
+        _mcp(
+            admin,
+            DataHubRoleInfoClass(name="Admin", description="a"),
+            "bootstrap-roles-v1",
+        )
+    ]
+    # Edited on the source after bootstrap: still built in on every server.
+    graph.entities[editor] = [
+        _mcp(editor, DataHubRoleInfoClass(name="Editor", description="edited"))
+    ]
+    graph.raw_extras[DS] = {
+        "datasetProperties": {"exampleRoles": [admin, editor, unknown]}
+    }
+
+    result = build_pack(graph, ExportOptions(explicit_urns=[DS, TAG, PROP, USER]))
+
+    assert result.missing_refs == {unknown: {DS}}
+    assert not any(r["entityUrn"] in (admin, editor) for r in _records(result))
+
+
+def _recent_reference_warnings(result: ExportResult) -> List[str]:
+    return [w for w in result.report.warnings if "--reference-timestamp" in w]
+
+
+def test_reference_stamped_near_the_export_is_reported_with_its_path() -> None:
+    recent = int(time.time() * 1000) - 60 * 60 * 1000
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {
+        "ownership": {
+            # An equal number in a field the time shift does not move comes
+            # first; the warning must still name the timestamp field.
+            "owners": [
+                {
+                    "owner": USER,
+                    "type": "CUSTOM",
+                    "typeUrn": OTYPE_SYSTEM,
+                    "exampleSequence": recent,
+                }
+            ],
+            "lastModified": {"time": recent, "actor": USER},
+        }
+    }
+
+    result = build_pack(graph, ExportOptions(explicit_urns=[DS]))
+
+    assert result.reference_timestamp == recent
+    [warning] = _recent_reference_warnings(result)
+    assert DS in warning
+    assert "ownership" in warning
+    assert "lastModified.time" in warning
+    assert "exampleSequence" not in warning
+
+
+def test_old_reference_is_not_reported() -> None:
+    result = build_pack(FakeGraph(), ExportOptions(explicit_urns=[DS]))
+    assert result.reference_timestamp == STAMP_TIME
+    assert _recent_reference_warnings(result) == []
+
+
+def test_reference_far_after_the_export_is_reported() -> None:
+    future = int(time.time() * 1000) + 3 * 24 * 60 * 60 * 1000
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {
+        "ownership": {
+            "owners": [{"owner": USER, "type": "CUSTOM", "typeUrn": OTYPE_SYSTEM}],
+            "lastModified": {"time": future, "actor": USER},
+        }
+    }
+
+    result = build_pack(graph, ExportOptions(explicit_urns=[DS]))
+
+    [warning] = _recent_reference_warnings(result)
+    assert "lastModified.time" in warning
+    assert "past" in warning
+
+
+def test_reference_warning_survives_non_finite_numbers() -> None:
+    recent = int(time.time() * 1000) - 60 * 60 * 1000
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {
+        "ownership": {
+            "owners": [
+                {
+                    "owner": USER,
+                    "type": "CUSTOM",
+                    "typeUrn": OTYPE_SYSTEM,
+                    "exampleScore": float("nan"),
+                    "exampleLimit": float("inf"),
+                }
+            ],
+            "lastModified": {"time": recent, "actor": USER},
+        }
+    }
+
+    result = build_pack(graph, ExportOptions(explicit_urns=[DS]))
+
+    [warning] = _recent_reference_warnings(result)
+    assert "lastModified.time" in warning
