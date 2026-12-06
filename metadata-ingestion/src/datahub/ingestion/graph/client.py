@@ -17,6 +17,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     NamedTuple,
     Optional,
     Sequence,
@@ -720,10 +721,29 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         filter: Dict[str, Any],
         limit: int = 10,
     ) -> List[Aspect]:
+        return [
+            aspect_type.from_obj(value, tuples=False)
+            for value in self.get_timeseries_values_raw(
+                entity_urn, aspect_type.ASPECT_NAME, filter, limit
+            )
+        ]
+
+    def get_timeseries_values_raw(
+        self,
+        entity_urn: str,
+        aspect_name: str,
+        filter: Mapping[str, object],
+        limit: int = 10,
+    ) -> List[Dict[str, object]]:
+        """Timeseries values as the server returned them, without typing.
+
+        Unlike get_timeseries_values, fields the SDK's model does not define
+        are kept.
+        """
         query_body = {
             "urn": entity_urn,
             "entity": guess_entity_type(entity_urn),
-            "aspect": aspect_type.ASPECT_NAME,
+            "aspect": aspect_name,
             "limit": limit,
             "filter": filter,
         }
@@ -731,18 +751,16 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         resp: Dict = self._post_generic(end_point, query_body)
 
         values: Optional[List] = resp.get("value", {}).get("values")
-        aspects: List[Aspect] = []
+        raw_values: List[Dict[str, object]] = []
         for value in values or []:
             aspect_json: str = value.get("aspect", {}).get("value")
             if aspect_json:
-                aspects.append(
-                    aspect_type.from_obj(json.loads(aspect_json), tuples=False)
-                )
+                raw_values.append(json.loads(aspect_json))
             else:
                 raise GraphError(
-                    f"Failed to find {aspect_type} in response {aspect_json}"
+                    f"Failed to find {aspect_name} in response {aspect_json}"
                 )
-        return aspects
+        return raw_values
 
     def get_entity_raw(
         self, entity_urn: str, aspects: Optional[List[str]] = None
