@@ -13,6 +13,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import StructuredLogEntry
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.openapi import RelatedEntity
 from datahub.ingestion.source.common.object_store_files import FileSizeExceededError
 from datahub.ingestion.source.odcs import odcs_source
 from datahub.ingestion.source.odcs.odcs_config import ODCSSourceConfig
@@ -895,6 +896,117 @@ def test_one_server_contract_binds_to_its_physical_table(
     [props] = _aspects_of(workunits, DataContractPropertiesClass)
     assert props.entity == _PHYSICAL_URN
     assert src.report.physical_first_bindings == 1
+
+
+_OWN_CONTRACT_URN = "urn:li:dataContract:test-contract-1/t"
+_OTHER_CONTRACT_URN = "urn:li:dataContract:hand-written"
+
+
+def _graph_with_table_contracts(
+    contracts: Dict[str, Dict[str, Any]], fail: bool = False
+) -> Any:
+    """A graph where the physical table exists and has these contracts, keyed by
+    urn, each mapped to its aspects by name."""
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    if fail:
+        graph.get_related_entities.side_effect = RuntimeError("gms hiccup")
+    graph.get_related_entities.return_value = [
+        RelatedEntity(urn=urn, relationship_type="ContractFor") for urn in contracts
+    ]
+    graph.get_entities.side_effect = lambda entity_name, urns, aspects: {
+        urn: {name: (aspect, None) for name, aspect in contracts[urn].items()}
+        for urn in urns
+    }
+    return graph
+
+
+def _bound_with_graph(tmp_path: pathlib.Path, graph: Any) -> ODCSSource:
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    return _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+    )
+
+
+def _live_contract(removed: bool = False) -> Dict[str, Any]:
+    return {
+        "dataContractProperties": DataContractPropertiesClass(entity=_PHYSICAL_URN),
+        "status": StatusClass(removed=removed),
+    }
+
+
+def test_table_with_another_contract_gets_no_second_one(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _graph_with_table_contracts({_OTHER_CONTRACT_URN: _live_contract()})
+    src = _bound_with_graph(tmp_path, graph)
+    workunits = list(src.get_workunits_internal())
+
+    assert not _aspects_of(workunits, DataContractPropertiesClass)
+    assert _assertion_entities(workunits) == {_PHYSICAL_URN}
+    assert src.report.data_contracts_skipped_existing_contract == 1
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Physical table already has a data contract"
+    ]
+    assert any(_OTHER_CONTRACT_URN in c for c in warning.context)
+
+
+@pytest.mark.parametrize(
+    "contracts",
+    [
+        pytest.param({}, id="none"),
+        pytest.param(
+            {_OTHER_CONTRACT_URN: _live_contract(removed=True)}, id="soft-deleted"
+        ),
+        pytest.param({_OTHER_CONTRACT_URN: {}}, id="hard-deleted"),
+        pytest.param({_OWN_CONTRACT_URN: _live_contract()}, id="its-own"),
+    ],
+)
+def test_table_without_another_live_contract_gets_this_one(
+    tmp_path: pathlib.Path, contracts: Dict[str, Dict[str, Any]]
+) -> None:
+    src = _bound_with_graph(tmp_path, _graph_with_table_contracts(contracts))
+    workunits = list(src.get_workunits_internal())
+
+    [props] = _aspects_of(workunits, DataContractPropertiesClass)
+    assert props.entity == _PHYSICAL_URN
+    assert src.report.data_contracts_skipped_existing_contract == 0
+
+
+def test_unreadable_table_contracts_fail_without_writing_one(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A failure, so stale removal keeps what earlier runs wrote."""
+    graph = _graph_with_table_contracts({}, fail=True)
+    src = _bound_with_graph(tmp_path, graph)
+    workunits = list(src.get_workunits_internal())
+
+    assert not _aspects_of(workunits, DataContractPropertiesClass)
+    assert _assertion_entities(workunits) == {_PHYSICAL_URN}
+    assert any(
+        f.title == "Could not read the physical table's data contracts"
+        for f in src.report.failures
+    )
+
+
+def test_table_contracts_unchecked_without_a_graph_is_noted(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _physical_first_source(tmp_path, _VALID_CONTRACT_BODY)
+    workunits = list(src.get_workunits_internal())
+
+    assert _aspects_of(workunits, DataContractPropertiesClass)
+    assert any(
+        i.title == "Existing data contracts on physical tables not checked"
+        for i in src.report.infos
+    )
 
 
 def test_several_servers_keep_the_logical_dataset(tmp_path: pathlib.Path) -> None:

@@ -53,7 +53,11 @@ how to disable replication.
   an assertion's history when rules are renamed or reordered. This requires
   `data_contract_urn: id`, so the contract cannot replace a
   hand-written one on the same table, and `emit_logical_parent`, the switch for writing onto
-  physical tables. When a one-server entry stops having a logical dataset, the
+  physical tables. DataHub shows one data contract per dataset, so when the table already
+  has another live contract (hand-written, made in the UI, or another source's), the data
+  contract is not written and a warning names both; the assertions still are. This is
+  checked with a DataHub connection; a failed check is a failure, so stale removal keeps
+  what earlier runs wrote, and without a connection the contract is written unchecked. When a one-server entry stops having a logical dataset, the
   `logicalParent` link an earlier run wrote from the table to it is cleared.
   Column assertions on the table use each property's `physicalName`, matched against the
   table's columns in DataHub (exactly, or ignoring case when only one column fits). Without a

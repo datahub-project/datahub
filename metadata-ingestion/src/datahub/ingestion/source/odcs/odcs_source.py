@@ -29,6 +29,7 @@ from datahub.ingestion.api.source import (
     SourceCapability,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.openapi import RelationshipDirection
 from datahub.ingestion.source.aws.s3_util import is_s3_uri
 from datahub.ingestion.source.common.object_store_files import (
     FileSizeExceededError,
@@ -125,6 +126,7 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
 )
 from datahub.metadata.schema_classes import (
     AiContextClass,
+    DataContractPropertiesClass,
     DataProductPropertiesClass,
     DomainPropertiesClass,
     DomainsClass,
@@ -135,6 +137,7 @@ from datahub.metadata.schema_classes import (
     StatusClass,
 )
 from datahub.metadata.urns import (
+    DataContractUrn,
     DataPlatformUrn,
     DataProductUrn,
     DatasetUrn,
@@ -314,6 +317,8 @@ MAX_URN_BYTES = 512
 # Kept well under the default Kafka message size, since every schema entry of
 # a file stores the whole file.
 MAX_RAW_CONTRACT_BYTES = 1_000_000
+# A data contract's relationship to the dataset it governs.
+_CONTRACT_FOR_RELATIONSHIP = "ContractFor"
 
 
 class _PhysicalColumns:
@@ -376,6 +381,7 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     schema_assertions_emitted: int = 0
     data_contracts_emitted: int = 0
     data_contracts_skipped_no_assertions: int = 0
+    data_contracts_skipped_existing_contract: int = 0
     physical_first_bindings: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
@@ -483,6 +489,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._seen_contract_urns: Dict[str, str] = {}
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
+        self._existing_contracts_unchecked_reported = False
         # Per-run cache for graph existence checks (one lookup per unique URN).
         self._urn_exists_cache: Dict[str, bool] = {}
         # Per-run cache of the persisted `logicalParent` target already on each
@@ -2029,6 +2036,10 @@ class ODCSSource(StatefulIngestionSourceBase):
         # bind_to_physical_dataset bound them there, else on the logical dataset.
         entity_urn = binding.logical_urn
         if physical_urn is not None and on_physical:
+            if not self._physical_table_takes_contract(
+                physical_urn, contract_urn, source_uri
+            ):
+                return
             entity_urn = physical_urn
         yield from self._emit_data_contract(
             contract,
@@ -2038,6 +2049,79 @@ class ODCSSource(StatefulIngestionSourceBase):
             contract_urn=contract_urn,
             raw_contract=raw_contract,
         )
+
+    def _physical_table_takes_contract(
+        self, table_urn: str, contract_urn: str, source_uri: str
+    ) -> bool:
+        """Whether the bound table can take this contract. DataHub shows one
+        contract per dataset, so none is added beside another live one: a
+        hand-written contract, one made in the UI, or another source's."""
+        graph = self.ctx.graph
+        if graph is None:
+            if not self._existing_contracts_unchecked_reported:
+                self._existing_contracts_unchecked_reported = True
+                self.report.info(
+                    title="Existing data contracts on physical tables not checked",
+                    message="No DataHub graph is available (e.g. file sink), so data "
+                    "contracts were written to physical tables without checking for "
+                    "one already there.",
+                    log=False,
+                )
+            return True
+        try:
+            others = [
+                related.urn
+                for related in graph.get_related_entities(
+                    entity_urn=table_urn,
+                    relationship_types=[_CONTRACT_FOR_RELATIONSHIP],
+                    direction=RelationshipDirection.INCOMING,
+                )
+                if related.urn != contract_urn
+            ]
+            aspects_by_urn = (
+                graph.get_entities(
+                    entity_name=DataContractUrn.ENTITY_TYPE,
+                    urns=others,
+                    aspects=[
+                        DataContractPropertiesClass.ASPECT_NAME,
+                        StatusClass.ASPECT_NAME,
+                    ],
+                )
+                if others
+                else {}
+            )
+        except Exception as e:
+            # A failure, so stale removal keeps what earlier runs wrote.
+            self.report.failure(
+                title="Could not read the physical table's data contracts",
+                message="No data contract was written to the table in this run. Its "
+                "assertions were.",
+                context=f"file={source_uri} table={table_urn}",
+                exc=e,
+            )
+            return False
+        live = []
+        for urn in others:
+            aspects = aspects_by_urn.get(urn, {})
+            # No properties: hard-deleted while the relationship index still links it.
+            if DataContractPropertiesClass.ASPECT_NAME not in aspects:
+                continue
+            status = aspects.get(StatusClass.ASPECT_NAME)
+            if status is not None and status[0].removed:
+                continue
+            live.append(urn)
+        if live:
+            self.report.data_contracts_skipped_existing_contract += 1
+            self.report.warning(
+                title="Physical table already has a data contract",
+                message="DataHub shows one data contract per dataset, so this one was "
+                "not written. Its assertions were. Remove the other contract to let "
+                "this one be written.",
+                context=f"file={source_uri} table={table_urn} urn={contract_urn} "
+                f"existing={', '.join(sorted(live))}",
+            )
+            return False
+        return True
 
     def _emit_data_contract(
         self,
