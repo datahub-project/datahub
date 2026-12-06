@@ -72,6 +72,7 @@ from datahub.ingestion.source.sql.sql_common import (
 from datahub.ingestion.source.sql.sql_config import (
     BasicSQLAlchemyConfig,
 )
+from datahub.ingestion.source.sql.sql_connection_claims import FingerprintQuery
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.sql.sql_utils import (
     gen_database_key,
@@ -1668,6 +1669,13 @@ class OracleSource(SQLAlchemySource):
             oracledb.defaults.config_dir = ""
 
         return super().test_connection(config_dict)
+
+    def get_connection_fingerprint_query(self) -> Optional[FingerprintQuery]:
+        return FingerprintQuery(
+            kind="oracle:dbid",
+            sql="SELECT dbid FROM v$database",
+            hint="Grant SELECT on V_$DATABASE (or SELECT_CATALOG_ROLE) to record it.",
+        )
 
     def get_db_name(self, inspector: Inspector) -> str:
         """

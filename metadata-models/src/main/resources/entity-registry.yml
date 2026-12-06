@@ -427,6 +427,13 @@ entities:
       - deprecation
       - status
       - icebergWarehouseInfo
+  - name: dataPlatformConnection
+    category: internal
+    doc: A connection that a client can observe, and the platform instance it is claimed for.
+    keyAspect: dataPlatformConnectionKey
+    aspects:
+      - dataPlatformConnectionInfo
+      - status
   - name: mlModel
     category: core
     keyAspect: mlModelKey

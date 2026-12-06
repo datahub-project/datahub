@@ -1,0 +1,133 @@
+package com.linkedin.metadata.aspect.validation;
+
+import com.datahub.context.OperationFingerprint;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
+import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.batch.BatchItem;
+import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.connectionregistry.ConnectionKeys;
+import java.util.Collection;
+import java.util.Objects;
+import java.util.stream.Stream;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+import lombok.Getter;
+import lombok.Setter;
+import lombok.experimental.Accessors;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Enforces the two invariants of a connection claim ({@code dataPlatformConnectionInfo}).
+ *
+ * <ul>
+ *   <li>The entity id is the hash of the claim's own platform, namespace and scope, so a claim can
+ *       only be stored under the key it describes. Without this, one entity could hold a claim for
+ *       another connection and consumers hashing their namespace would never find it.
+ *   <li>A claim for a different instance replaces the stored one only when it has higher precedence
+ *       (operator over connector over legacy-map import), or when the stored claim is a retired
+ *       alias being taken over by an active claim. Two connectors of equal precedence that disagree
+ *       are rejected, so the first claim keeps resolving and the losing run reports it.
+ * </ul>
+ */
+@Setter
+@Getter
+@Slf4j
+@Accessors(chain = true)
+public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator {
+
+  @Nonnull private AspectPluginConfig config;
+
+  @Override
+  protected Stream<AspectValidationException> validateProposedAspects(
+      OperationFingerprint operationContext,
+      @Nonnull Collection<? extends BatchItem> mcpItems,
+      @Nonnull RetrieverContext retrieverContext) {
+    return Stream.empty();
+  }
+
+  @Override
+  protected Stream<AspectValidationException> validatePreCommitAspects(
+      OperationFingerprint operationContext,
+      @Nonnull Collection<ChangeMCP> changeMCPs,
+      @Nonnull RetrieverContext retrieverContext) {
+    return changeMCPs.stream().map(this::validateItem).filter(Objects::nonNull);
+  }
+
+  @Nullable
+  private AspectValidationException validateItem(@Nonnull ChangeMCP item) {
+    DataPlatformConnectionInfo proposed = item.getAspect(DataPlatformConnectionInfo.class);
+    if (proposed == null) {
+      return null;
+    }
+
+    String expectedId =
+        ConnectionKeys.connectionId(
+            proposed.getPlatform().getId(),
+            proposed.getConnectionNamespace(),
+            proposed.hasScope() ? proposed.getScope() : null);
+    String actualId = item.getUrn().getId();
+    if (!expectedId.equals(actualId)) {
+      return AspectValidationException.forItem(
+          item,
+          String.format(
+              "Connection id %s does not match the claim's platform, namespace and scope (expected %s)",
+              actualId, expectedId));
+    }
+
+    if (item.getPreviousRecordTemplate() == null) {
+      return null;
+    }
+    DataPlatformConnectionInfo previous = item.getPreviousAspect(DataPlatformConnectionInfo.class);
+    if (previous == null || sameInstance(previous, proposed)) {
+      return null;
+    }
+
+    if (precedence(proposed.getOrigin()) > precedence(previous.getOrigin())) {
+      return null;
+    }
+    if (previous.getState() == DataPlatformConnectionClaimState.RETIRED
+        && proposed.getState() == DataPlatformConnectionClaimState.ACTIVE) {
+      return null;
+    }
+    return AspectValidationException.forItem(
+        item,
+        String.format(
+            "Connection %s is already claimed for %s by %s; a %s claim for %s cannot replace it",
+            proposed.getConnectionNamespace(),
+            describeInstance(previous),
+            previous.getOrigin(),
+            proposed.getOrigin(),
+            describeInstance(proposed)));
+  }
+
+  private static boolean sameInstance(
+      @Nonnull DataPlatformConnectionInfo a, @Nonnull DataPlatformConnectionInfo b) {
+    return Objects.equals(a.getInstance(), b.getInstance());
+  }
+
+  private static String describeInstance(@Nonnull DataPlatformConnectionInfo info) {
+    Urn instance = info.getInstance();
+    return instance == null ? "no instance" : instance.toString();
+  }
+
+  static int precedence(@Nonnull DataPlatformConnectionClaimOrigin origin) {
+    switch (origin) {
+      case OPERATOR:
+        return 3;
+      case CONNECTOR:
+      case FINGERPRINT_MATCH:
+        return 2;
+      case LEGACY_MAP_IMPORT:
+        return 1;
+      default:
+        // An origin this server does not know yet can never displace a known claim.
+        return 0;
+    }
+  }
+}

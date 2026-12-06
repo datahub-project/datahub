@@ -122,6 +122,7 @@ public class Constants {
   public static final String EXECUTION_REQUEST_ENTITY_NAME = "dataHubExecutionRequest";
   public static final String NOTEBOOK_ENTITY_NAME = "notebook";
   public static final String DATA_PLATFORM_INSTANCE_ENTITY_NAME = "dataPlatformInstance";
+  public static final String DATA_PLATFORM_CONNECTION_ENTITY_NAME = "dataPlatformConnection";
   public static final String ACCESS_TOKEN_ENTITY_NAME = "dataHubAccessToken";
   public static final String DATA_HUB_UPGRADE_ENTITY_NAME = "dataHubUpgrade";
   public static final String INVITE_TOKEN_ENTITY_NAME = "inviteToken";
@@ -298,6 +299,11 @@ public class Constants {
   public static final String DATA_PLATFORM_INSTANCE_KEY_ASPECT_NAME = "dataPlatformInstanceKey";
   public static final String DATA_PLATFORM_INSTANCE_PROPERTIES_ASPECT_NAME =
       "dataPlatformInstanceProperties";
+
+  // DataPlatformConnection
+  public static final String DATA_PLATFORM_CONNECTION_KEY_ASPECT_NAME = "dataPlatformConnectionKey";
+  public static final String DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME =
+      "dataPlatformConnectionInfo";
 
   // PlatformResource
   public static final String PLATFORM_RESOURCE_INFO_ASPECT_NAME = "platformResourceInfo";

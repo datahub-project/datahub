@@ -26,6 +26,7 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import SourceCapability
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
 from datahub.ingestion.source.common.subtypes import (
     BIContainerSubTypes,
     DatasetSubTypes,
@@ -615,6 +616,13 @@ class LookMLSource(StatefulIngestionSourceBase):
                 ) from err
 
         self.manifest_constants: Dict[str, "LookerConstant"] = {}
+        self.platform_instance_resolver: Optional[PlatformInstanceResolver] = None
+        if self.source_config.resolve_platform_instances_from_registry:
+            resolver = PlatformInstanceResolver.from_graph(
+                ctx.graph, report=self.reporter.platform_instance_registry
+            )
+            if resolver.has_claims:
+                self.platform_instance_resolver = resolver
 
     @property
     def _is_model_scoped_view_naming(self) -> bool:
@@ -1076,6 +1084,7 @@ class LookMLSource(StatefulIngestionSourceBase):
                 looker_client=self.looker_client,
                 source_config=self.source_config,
                 reporter=self.reporter,
+                platform_instance_resolver=self.platform_instance_resolver,
             )
 
             if connection_definition is None:

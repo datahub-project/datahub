@@ -323,6 +323,8 @@ datahub-kafka = [
 
 datahub-lineage-file = []
 
+datahub-lineage-ghosts = []
+
 datahub-lite = [
     "fastapi>=0.133.0,<0.142.0",
     "starlette>=1.3.1,<2.0.0",
@@ -1922,6 +1924,7 @@ ldap = "datahub.ingestion.source.ldap:LDAPSource"
 looker = "datahub.ingestion.source.looker.looker_source:LookerDashboardSource"
 lookml = "datahub.ingestion.source.looker.lookml_source:LookMLSource"
 datahub-gc = "datahub.ingestion.source.gc.datahub_gc:DataHubGcSource"
+datahub-lineage-ghosts = "datahub.ingestion.source.lineage_ghosts.lineage_ghosts:LineageGhostsSource"
 datahub-debug = "datahub.ingestion.source.debug.datahub_debug:DataHubDebugSource"
 datahub-documents = "datahub.ingestion.source.datahub_documents.datahub_documents_source:DataHubDocumentsSource"
 datahub-apply = "datahub.ingestion.source.apply.datahub_apply:DataHubApplySource"
