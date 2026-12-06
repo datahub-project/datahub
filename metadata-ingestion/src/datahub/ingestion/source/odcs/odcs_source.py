@@ -2080,8 +2080,14 @@ class ODCSSource(StatefulIngestionSourceBase):
         # bind_to_physical_dataset bound them there, else on the logical dataset.
         entity_urn = binding.logical_urn
         if physical_urn is not None and on_physical:
+            # The urn this entry had before it gained an id, keyed by its name.
+            name_keyed_urn = odcs_data_contract_id_urn(
+                contract,
+                binding.schema_entry.model_copy(update={"id": None}),
+                self.config.data_contract_urn_prefix,
+            )
             if not self._physical_table_takes_contract(
-                physical_urn, contract_urn, source_uri
+                physical_urn, contract_urn, name_keyed_urn, source_uri
             ):
                 return
             entity_urn = physical_urn
@@ -2095,7 +2101,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         )
 
     def _physical_table_takes_contract(
-        self, table_urn: str, contract_urn: str, source_uri: str
+        self, table_urn: str, contract_urn: str, earlier_urn: str, source_uri: str
     ) -> bool:
         """Whether the bound table can take this contract. DataHub shows one
         contract per dataset, so none is added beside another live one: a
@@ -2124,7 +2130,9 @@ class ODCSSource(StatefulIngestionSourceBase):
                         direction=RelationshipDirection.INCOMING,
                     )
                 ]
-                live = self._other_live_contracts(graph, contract_urn, linked)
+                live = self._other_live_contracts(
+                    graph, [contract_urn, earlier_urn], linked
+                )
             except Exception as e:
                 # A failure, so stale removal keeps what earlier runs wrote.
                 self.report.failure(
@@ -2172,16 +2180,11 @@ class ODCSSource(StatefulIngestionSourceBase):
 
     @staticmethod
     def _other_live_contracts(
-        graph: DataHubGraph, contract_urn: str, linked: List[str]
+        graph: DataHubGraph, own_urns: List[str], linked: List[str]
     ) -> List[str]:
-        # The same ODCS contract's earlier urn for this entry (its schema entry
-        # gained or changed an id) is its own, and stale removal retires it.
-        own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
-        others = [
-            urn
-            for urn in linked
-            if urn != contract_urn and not urn.startswith(own_prefix)
-        ]
+        # own_urns: this entry's urn, and the one it had before it gained an id,
+        # which stale removal retires.
+        others = [urn for urn in linked if urn not in own_urns]
         if not others:
             return []
         aspects_by_urn = graph.get_entities(

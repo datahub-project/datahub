@@ -55,10 +55,11 @@ how to disable replication.
   hand-written one on the same table, and `emit_logical_parent`, the switch for writing onto
   physical tables. DataHub shows one data contract per dataset, so when the table already
   has another live contract (hand-written, made in the UI, another source's, or another
-  `schema[]` entry's from the same run), the data contract is not written and a warning
+  `schema[]` entry's, including one in the same contract or the same run), the data contract is not written and a warning
   names both; the assertions still are, and a contract an earlier run wrote there is kept,
-  not stale-removed. The same entry's contract under an earlier URN, from
-  before the entry had an `id`, does not count. This is
+  not stale-removed. The entry's own contract from before it had an `id`, keyed by its
+  name, does not count. One left under an `id` it no longer has does, until stale removal
+  or you delete it. This is
   checked with a DataHub connection; a failed check is a failure, so stale removal keeps
   what earlier runs wrote, and without a connection the contract is written unchecked. When a one-server entry stops having a logical dataset, the
   `logicalParent` link an earlier run wrote from the table to it is cleared.
@@ -101,10 +102,11 @@ how to disable replication.
   contract an earlier run wrote on a physical table with `emit_physical_data_contract` is
   not removed, and as another live contract it keeps the new one off that table, with a
   warning, until you delete it.
-- **`rawContract` holds the whole contract file.** Every contract written from a file
-  stores all of it, not only its own `schema[]` entry, so anyone who can view one of those
-  contracts in DataHub can read the full file. Keep secrets out of contract files: only
-  `user:password@` in URLs is redacted.
+- **`rawContract` holds the whole contract file.** With `data_contract_urn: id`, each
+  `schema[]` entry's contract stores all of the file, not only its own entry, so anyone who
+  can view one of those contracts in DataHub can read the full file. Keep secrets out of
+  contract files: only `user:password@` in URLs is redacted. A file too large for one aspect
+  is left out, with a warning.
 - **Physical binding is derived from the contract itself.** The spec requires
   `servers[].type`; the source maps supported types (postgres, mysql, snowflake, bigquery,
   redshift, databricks, sqlserver, trino, glue, iceberg) to DataHub platforms and composes fully-qualified
