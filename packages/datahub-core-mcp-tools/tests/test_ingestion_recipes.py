@@ -36,6 +36,9 @@ def test_literal_secret_paths_flags_only_literal_credentials() -> None:
                 "connection_string": "postgresql://reader:${PG_PASSWORD}@db:5432/app",
                 "jdbc_url": "jdbc:postgresql://reader:hunter2@db:5432/app",
                 "odbc": "Server=db;Database=app;Uid=reader;Pwd=hunter2;",
+                "pwd": "hunter2",
+                "connect_uri": "snowflake://acct/db?user=reader&password=hunter2",
+                "connect_ref": "snowflake://acct/db?password=${SF_PASSWORD}&role=r",
                 "api_token": "${API_TOKEN:-fallback}",
                 "meta_sync_token_expires_in": 3600,
                 "token": "${API_TOKEN}",
@@ -54,6 +57,8 @@ def test_literal_secret_paths_flags_only_literal_credentials() -> None:
         "source.config.sqlalchemy_uri",
         "source.config.jdbc_url",
         "source.config.odbc",
+        "source.config.pwd",
+        "source.config.connect_uri",
         "source.config.api_token",
         "source.config.options.connect_args.client_secret",
         "sink.config.servers[0].api_key",
@@ -170,6 +175,12 @@ def test_secret_references_validate_without_this_servers_environment(
     result = validate_recipe(recipe)
 
     assert "server-value" not in str(result)
+
+
+def test_a_reference_in_a_boolean_field_validates() -> None:
+    result = validate_recipe(FILE_RECIPE + "    count_all_before_starting: ${COUNT}\n")
+
+    assert result["valid"] is True, result["errors"]
 
 
 def test_literal_credentials_make_a_recipe_invalid() -> None:
