@@ -218,8 +218,21 @@ public class MCLBatchKafkaListener
           // Process with each hook
           for (MetadataChangeLogHook hook : hooks) {
             final String hookName = hook.getClass().getSimpleName();
-            // Version snapshots are inert: only hooks that opt in see their events.
-            final List<MetadataChangeLog> hookMcls = MetadataChangeLogHook.visibleTo(hook, mcls);
+            // Version snapshots are inert: only hooks that opt in see their events. A failure here
+            // skips this hook only, like a failure inside it.
+            final List<MetadataChangeLog> hookMcls;
+            try {
+              hookMcls = MetadataChangeLogHook.visibleTo(hook, mcls);
+            } catch (RuntimeException e) {
+              sliceContext
+                  .getMetricUtils()
+                  .ifPresent(
+                      metricUtils ->
+                          metricUtils.increment(
+                              this.getClass(), hookName + "_batch_failure", mcls.size()));
+              log.error("Failed to select the MCLs for hook {}", hookName, e);
+              continue;
+            }
             if (hookMcls.isEmpty()) {
               continue;
             }
