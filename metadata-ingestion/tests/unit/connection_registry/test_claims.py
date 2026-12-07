@@ -169,6 +169,29 @@ def test_recipe_can_move_its_own_claim_to_another_instance() -> None:
     assert info.claimedBy == ["sf-prod"]
 
 
+def test_connector_cannot_move_an_operator_claim_it_is_listed_on() -> None:
+    graph = _FakeGraph()
+    report = ConnectionClaimReport()
+    claim_connections(
+        graph,
+        [_claim("prod_a")],
+        report,
+        pipeline_name=None,
+        origin=DataPlatformConnectionClaimOriginClass.OPERATOR,
+    )
+    # Confirming the operator's claim lists the connector on it and keeps its origin.
+    _run(graph, _claim("prod_a"))
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.origin == DataPlatformConnectionClaimOriginClass.OPERATOR
+    assert stored.claimedBy == ["sf-prod"]
+
+    report = _run(graph, _claim("prod_b"))
+
+    assert len(report.claims_rejected) == 1
+    assert list(report.claims_failed) == []
+    assert graph.store[_claim("prod_a").key.urn][0].instance == stored.instance
+
+
 def test_claim_shared_with_another_pipeline_cannot_be_moved() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a"), pipeline="sf-prod")
