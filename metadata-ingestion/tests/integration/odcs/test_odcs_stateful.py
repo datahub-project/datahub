@@ -192,9 +192,10 @@ def _two_runs(
     tmp_path: pathlib.Path,
     graph: MagicMock,
     runs: List[Tuple[str, Dict[str, Any]]],
+    reports: Optional[List[Any]] = None,
 ) -> List[pathlib.Path]:
     """Runs the pipeline once per (contract body, extra config) and returns
-    each run's output file."""
+    each run's output file; each run's source report goes in `reports`."""
     contract_dir = tmp_path / "contracts"
     contract_dir.mkdir()
     outputs = []
@@ -206,7 +207,11 @@ def _two_runs(
         for index, (body, extra_config) in enumerate(runs):
             (contract_dir / "c.odcs.yaml").write_text(body, encoding="utf-8")
             output = tmp_path / f"run{index}.json"
-            run_and_get_pipeline(_pipeline_config(contract_dir, output, extra_config))
+            pipeline = run_and_get_pipeline(
+                _pipeline_config(contract_dir, output, extra_config)
+            )
+            if reports is not None:
+                reports.append(pipeline.source.get_report())
             outputs.append(output)
     return outputs
 
@@ -429,8 +434,9 @@ def test_unbinding_a_table_removes_its_terms(
         "bind_to_physical_dataset": True,
     }
     unbound = {**_RETENTION_CONFIG, "data_contract_urn": "id"}
+    reports: List[Any] = []
     out1, out2 = _two_runs(
-        tmp_path, mock_datahub_graph, [(body, bound), (body, unbound)]
+        tmp_path, mock_datahub_graph, [(body, bound), (body, unbound)], reports
     )
 
     physical_urn = (
@@ -442,6 +448,8 @@ def test_unbinding_a_table_removes_its_terms(
     term = "urn:li:glossaryTerm:Retention.1Year"
     assert _term_patches(out1) == {physical_urn: [term]}
     assert _term_patches(out2) == {logical_urn: [term], physical_urn: []}
+    removed = [i for i in reports[1].infos if i.title == "ODCS glossary terms removed"]
+    assert len(removed) == 1 and physical_urn in removed[0].context[0]
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
@@ -519,10 +527,12 @@ def test_unbinding_a_table_removes_the_contract_description(
         "    physicalName: orders\n    description: One row per order.\n",
     )
     bound = {"data_contract_urn": "id", "bind_to_physical_dataset": True}
+    reports: List[Any] = []
     out1, out2 = _two_runs(
         tmp_path,
         mock_datahub_graph,
         [(body, bound), (body, {"data_contract_urn": "id"})],
+        reports,
     )
 
     physical_urn = (
@@ -538,3 +548,38 @@ def test_unbinding_a_table_removes_the_contract_description(
     )
     [removed] = _documentation_ops(out2)[physical_urn]
     assert removed["op"] == "remove" and contract_key in removed["path"]
+    assert _removed_descriptions(reports[1]) == [physical_urn]
+
+
+def _removed_descriptions(report: Any) -> List[str]:
+    return [
+        context.split(" ")[0].removeprefix("entity=")
+        for info in report.infos
+        if info.title == "ODCS description removed"
+        for context in info.context
+    ]
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_clearing_the_contract_description_is_reported(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    plain = _contract_body(_SCHEMA_ORDERS)
+    described = plain.replace(
+        "    physicalName: orders\n",
+        "    physicalName: orders\n    description: One row per order.\n",
+    )
+    bound = {"data_contract_urn": "id", "bind_to_physical_dataset": True}
+    reports: List[Any] = []
+    _, out2 = _two_runs(
+        tmp_path, mock_datahub_graph, [(described, bound), (plain, bound)], reports
+    )
+
+    physical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.orders,PROD)"
+    )
+    [removed] = _documentation_ops(out2)[physical_urn]
+    assert removed["op"] == "remove"
+    assert _removed_descriptions(reports[0]) == []
+    assert _removed_descriptions(reports[1]) == [physical_urn]
