@@ -67,7 +67,9 @@ versions:
   - commit: 9506f310ed17c4f7c4ec942fb5a4aadce6152629
     summary: Add superseded_by, bundle metadata, and extension-key rules.
   - commit: f097ae8ef309be3fafbe5cd2db21f135ac2d6bd1
-    summary: Remove draft suffix and then the RFC 2119 binding sentence.
+    summary: Remove draft suffix.
+  - commit: 527e81aff55992be21507e97004286789126f88c
+    summary: Remove the RFC 2119 binding sentence.
   sources:
   - https://github.com/open-knowledge-format/open-knowledge-format/commit/9506f310ed17c4f7c4ec942fb5a4aadce6152629
   - https://github.com/open-knowledge-format/open-knowledge-format/commit/f097ae8ef309be3fafbe5cd2db21f135ac2d6bd1
@@ -847,6 +849,8 @@ examples:
   rules: '0.3'
   expected_paths:
     tables/orders.md:resource: references/orders.json
+    tables/orders.md:sources[0].resource: references/orders.json
+    tables/orders.md:sources[1].resource: references/order policy.json
 commit_metadata:
   f097ae8ef309be3fafbe5cd2db21f135ac2d6bd1:
     date: '2026-11-18'
@@ -892,7 +896,7 @@ checks:
   source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L127-L135
 - rule: type required for concepts; non-concept files allowed in 0.3
   source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L112-L157
-- rule: 'Timestamp forms: July 0.2 date, edited 0.2 offset, 0.3 either'
+- rule: 'Timestamp forms: July 0.2 dates or datetimes by field, edited 0.2 offset, 0.3 either'
   sources:
   - https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/SPEC.md#L421-L433
   - https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md#L284-L285

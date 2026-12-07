@@ -15,16 +15,21 @@ import yaml
 from generate import REPO, ROOT, mapping, sequence, string
 
 
+def canonical_repository(remote: str) -> str:
+    match = re.fullmatch(r'(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)([^/]+/[^/]+?)(?:\.git)?/?', remote)
+    return f'https://github.com/{match[1]}' if match else remote.removesuffix('.git')
+
+
 def verify(standard: str, upstream: Path, related: list[Path] | None = None) -> None:
     config = mapping(yaml.safe_load((ROOT / 'versions' / f'{standard}.yaml').read_text()))
 
-    clones = {string(config['repository']): upstream}
+    clones = {canonical_repository(string(config['repository'])): upstream}
     for clone in related or []:
-        remote = subprocess.check_output(['git', '-C', str(clone), 'config', '--get', 'remote.origin.url']).decode().strip().removesuffix('.git')
-        clones[remote] = clone
+        remote = subprocess.check_output(['git', '-C', str(clone), 'config', '--get', 'remote.origin.url']).decode().strip()
+        clones[canonical_repository(remote)] = clone
 
     def git(*args: str, repository: str | None = None) -> bytes:
-        clone = clones[repository or string(config['repository'])]
+        clone = clones[canonical_repository(repository or string(config['repository']))]
         return subprocess.check_output(['git', '-C', str(clone), *args])
 
     snapshots = sequence(config['snapshots'])
@@ -52,7 +57,7 @@ def verify(standard: str, upstream: Path, related: list[Path] | None = None) -> 
     commit_repositories: dict[str, str] = {}
     repositories = [string(config['repository'])] + [string(repo) for repo in sequence(config.get('other_repositories', []))]
     for repository in repositories:
-        if repository not in clones:
+        if canonical_repository(repository) not in clones:
             raise ValueError(f'Missing read-only clone for {repository}; pass --related-upstream')
         urls = sorted(set(re.findall(re.escape(repository) + r'/(?:blob|tree|commit)/[^\s)\]<>]+', text)))
         for url in urls:

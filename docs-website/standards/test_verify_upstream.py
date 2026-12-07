@@ -40,6 +40,26 @@ class UpstreamVerificationTest(unittest.TestCase):
     def write_config(self) -> None:
         (self.root / 'versions/test.yaml').write_text(yaml.safe_dump(self.config))
 
+    def test_related_clones_match_ssh_and_https_remotes(self) -> None:
+        repository = 'https://github.com/example/related'
+        related = self.root / 'related'
+        self.config['other_repositories'] = [repository]
+        (self.root / 'page.md').write_text(f'{repository}/blob/{self.sha}/SPEC.md')
+        self.write_config()
+        for prefix in ('git@github.com:', 'ssh://git@github.com/', 'https://github.com/'):
+            for suffix in ('', '.git'):
+                remote = f'{prefix}example/related{suffix}'
+                with (
+                    self.subTest(remote=remote),
+                    patch.object(verify_upstream.subprocess, 'check_output', side_effect=[
+                        remote.encode(), b'{}', b'',
+                        b'tree 0\ncommitter Example <e@example.com> 1796644800 +0000\n\nAdd schema\n',
+                    ]) as git,
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    verify_upstream.verify('test', self.root, [related])
+                self.assertIn(call(['git', '-C', str(related), 'cat-file', '-e', f'{self.sha}:SPEC.md']), git.call_args_list)
+
     def test_links_strip_queries_and_fragments_before_parsing_targets(self) -> None:
         (self.root / 'page.md').write_text('\n'.join([
             f'{self.repository}/commit/{self.sha}#diff-123',

@@ -26,23 +26,46 @@ class OkfTest(unittest.TestCase):
                 frontmatter(text)
 
     def test_timestamp_rules_changed_without_a_version_bump(self) -> None:
-        self.assertTrue(timestamp_valid("2026-06-11T09:00:00", "0.1"))
-        self.assertTrue(timestamp_valid("2026-07-24T09:00:00", "0.2-original"))
+        self.assertTrue(timestamp_valid("2026-06-11T09:00:00", "0.1", field="timestamp"))
+        self.assertTrue(timestamp_valid("2026-07-24T09:00:00", "0.2-original", field="generated.at"))
         for value in ("2026-09-23", date(2026, 9, 23)):
-            self.assertTrue(timestamp_valid(value, "0.2-original"))
-            self.assertFalse(timestamp_valid(value, "0.2-offset"))
-            self.assertTrue(timestamp_valid(value, "0.3"))
+            self.assertTrue(timestamp_valid(value, "0.2-original", field="stale_after"))
+            self.assertFalse(timestamp_valid(value, "0.2-offset", field="stale_after"))
+            self.assertTrue(timestamp_valid(value, "0.3", field="stale_after"))
         for value in ("2026-09-23T12:00:00+05:30", datetime(2026, 9, 23, tzinfo=timezone.utc)):
-            self.assertTrue(timestamp_valid(value, "0.3"))
-            self.assertTrue(timestamp_valid(value, "0.2-offset"))
+            self.assertTrue(timestamp_valid(value, "0.3", field="generated.at"))
+            self.assertTrue(timestamp_valid(value, "0.2-offset", field="generated.at"))
         for value in ("2026-09-23T12:00:00", "2026-02-30", "2026-12-07T25:00:00Z", "2026-12-07T00:00:00+25:00", 42):
-            self.assertFalse(timestamp_valid(value, "0.3"))
+            self.assertFalse(timestamp_valid(value, "0.3", field="generated.at"))
+
+    def test_july_timestamp_forms_depend_on_the_field(self) -> None:
+        date_fields = ["stale_after: {value}", "sources: [{last_modified: {value}}]",
+                       "usage_window: {from: {value}}", "usage_window: {to: {value}}",
+                       "sources: [{usage_window: {from: {value}}}]", "sources: [{usage_window: {to: {value}}}]"]
+        datetime_fields = ["generated: {at: {value}}", "verified: [{at: {value}}]"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for template in date_fields + datetime_fields:
+                for value in ("2026-07-24", "2026-07-24T09:00:00", "2026-07-24T09:00:00Z"):
+                    with self.subTest(field=template, value=value):
+                        (root / "orders.md").write_text("---\ntype: Table\n" + template.replace("{value}", value) + "\n---\n")
+                        valid = (template in date_fields) == (value == "2026-07-24")
+                        self.assertEqual(not check_bundle(root, "0.2-original").errors, valid)
 
     def test_page_example_also_works_with_offset_requiring_02_tools(self) -> None:
         root = generate.ROOT / "examples/okf/minimal"
-        for pin in ("0.2-original", "0.2-offset", "0.3"):
+        for pin in ("0.2-offset", "0.3"):
             with self.subTest(pin=pin):
                 self.assertFalse(check_bundle(root, pin, require_version=True).errors)
+
+    def test_fixture_version_must_be_quoted_even_when_yaml_resolves_a_string(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for value in ('"0.3"', "'0.3'", "v0.3", "!!str 0.3", "0.3", '""'):
+                with self.subTest(value=value):
+                    (root / "index.md").write_text(f"---\nokf_version: {value}\n---\n")
+                    self.assertFalse(check_bundle(root, "0.3").errors)
+                    self.assertEqual(not check_bundle(root, "0.3", require_version=True).errors, value in ('"0.3"', "'0.3'"))
 
     def test_runtime_is_required_only_for_attested_computations(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -98,7 +121,7 @@ class OkfTest(unittest.TestCase):
             (root / "tables").mkdir()
             file = root / "tables/orders.md"
             file.write_text("---\ntype: Table\ncomputation: ../references/orders.sql\nexecutor: {resource: sibling.md}\nattester: {resource: /references/check.py}\n---\n")
-            expected = {"tables/orders.md:computation": "references/orders.sql", "tables/orders.md:executor.resource": "tables/sibling.md", "tables/orders.md:attester.resource": "references/check.py"}
+            expected = {"tables/orders.md:computation": "references/orders.sql", "tables/orders.md:executor[0].resource": "tables/sibling.md", "tables/orders.md:attester[0].resource": "references/check.py"}
             self.assertEqual(check_bundle(root, "0.3").paths, expected)
             self.assertFalse(check_bundle(root, "0.3").errors)  # Missing targets stay valid.
             self.assertEqual(resolve_path(root, file, "other%20concept.md#part"), root / "tables/other concept.md")
@@ -109,6 +132,18 @@ class OkfTest(unittest.TestCase):
             (root / "secret.md").symlink_to(secret)
             (root / ".hidden.md").write_text(secret.read_text())
             self.assertFalse(check_bundle(root, "0.3").errors)
+
+    def test_repeated_path_families_preserve_every_entry_and_source_scope_descriptors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tables").mkdir()
+            families = ("sources", "executor", "attester")
+            fields = {family: [{"resource": "../references/first%20file.md"}, {"resource": "sibling.md"}] for family in families}
+            fields["sources"].append({"resource": "all queries in project X"})
+            (root / "tables/orders.md").write_text("---\ntype: Table\n" + yaml.safe_dump(fields) + "---\n")
+            expected = {f"tables/orders.md:{family}[{index}].resource": target
+                        for family in families for index, target in enumerate(("references/first file.md", "tables/sibling.md"))}
+            self.assertEqual(check_bundle(root, "0.3").paths, expected)
 
     def test_generation_detects_stale_blocks_and_invalid_examples(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -129,6 +164,12 @@ class OkfTest(unittest.TestCase):
                 self.assertEqual(page.read_text(), stale)
                 self.assertTrue(generate.generate("okf", check=False))
                 self.assertTrue(generate.generate("okf", check=True))
+                example = root / "examples/okf/metadata-0.3/tables/orders.md"
+                original = example.read_text()
+                example.write_text(original.replace("  - resource: ../references/orders.json", "  - resource: wrong.json"))
+                with self.assertRaises(ValueError):
+                    generate.generate("okf", check=True)
+                example.write_text(original)
                 example = root / "examples/okf/offset-0.2/orders.md"
                 example.write_text('---\ntype: Table\nstale_after: "2026-09-23"\n---\n')
                 with self.assertRaises(ValueError):

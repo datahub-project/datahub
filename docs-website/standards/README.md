@@ -97,7 +97,10 @@ The OKF manifest selects `checker: okf`. Its reviewed field facts and sources
 come from prose, rather than a machine-discovered schema. Update them together.
 `checks/okf.py` checks frontmatter mappings, concept classification, timestamp
 syntax, reserved-file restrictions, log dates, and file-relative paths. It keeps
-`0.2-original` separate from the offset-requiring `0.2-offset` text. Version 0.3
+`0.2-original` separate from the offset-requiring `0.2-offset` text. The July 0.2
+text uses dates for `stale_after`, `sources[].last_modified`, and `usage_window`
+endpoints, and datetimes with optional offsets for `generated.at` and
+`verified[].at`. Version 0.3
 accepts RFC 3339 dates or offset datetimes. The loader uses YAML 1.2 core scalar
 rules, preserves implicit dates as text, and rejects duplicate keys.
 

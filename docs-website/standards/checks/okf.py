@@ -55,7 +55,7 @@ CoreLoader.add_implicit_resolver("tag:yaml.org,2002:int", re.compile(r"^[-+]?(?:
 CoreLoader.add_implicit_resolver("tag:yaml.org,2002:float", re.compile(r"^[-+]?(?:(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?|[0-9]+[eE][-+]?[0-9]+|\.(?:inf|Inf|INF))$|^\.(?:nan|NaN|NAN)$"), list("-+0123456789."))
 
 
-def frontmatter(text: str) -> dict[str, object] | None:
+def frontmatter(text: str, *, require_quoted_version: bool = False) -> dict[str, object] | None:
     # 0.1 L118-L120; 0.3 L129-L131: exact opening/closing delimiters.
     lines = text.splitlines()
     if not lines or lines[0] != "---":
@@ -64,9 +64,16 @@ def frontmatter(text: str) -> dict[str, object] | None:
         end = lines.index("---", 1)
     except ValueError as error:
         raise ValueError("Unclosed frontmatter") from error
-    value: object = yaml.load("\n".join(lines[1:end]), Loader=CoreLoader)
+    raw = "\n".join(lines[1:end])
+    value: object = yaml.load(raw, Loader=CoreLoader)
     if not isinstance(value, dict):
         raise ValueError("Frontmatter must be a YAML mapping")
+    if require_quoted_version and "okf_version" in value:
+        node = yaml.compose(raw, Loader=CoreLoader)
+        assert isinstance(node, yaml.MappingNode)
+        for key, scalar in node.value:
+            if key.value == "okf_version" and (not isinstance(scalar, yaml.ScalarNode) or scalar.style not in {"'", '"'}):
+                raise ValueError("Docs fixture policy: okf_version must be a quoted string")
     return value
 
 
@@ -81,18 +88,24 @@ def items(value: object) -> list[object]:
     return value if isinstance(value, list) else [value]
 
 
-def timestamp_valid(value: object, pin: str, *, legacy: bool = False) -> bool:
+def july_date_field(field: str) -> bool:
+    # July 0.2 §5.1 and §5.5 use dates; §5.2 uses datetimes without requiring an offset.
+    return field == "stale_after" or field.endswith(".last_modified") or field.startswith("usage_window.") or ".usage_window." in field
+
+
+def timestamp_valid(value: object, pin: str, *, field: str) -> bool:
     if isinstance(value, (datetime, date)):
         value = value.isoformat()
     if not isinstance(value, str):
         return False
-    # 0.1 L158; original 0.2 L424-L428; offset 0.2 L284-L285;
-    # 0.3 L242-L250. Original 0.2 explicitly used dates for stale_after.
-    allow_date = pin in {"0.2-original", "0.3"} and not legacy
+    # 0.1 L158; original 0.2 §5.1, §5.2, §5.5; offset 0.2 L284-L285; 0.3 L242-L250.
+    date_only = pin == "0.2-original" and july_date_field(field)
     try:
-        if allow_date and re.fullmatch(DATE, value):
+        if (date_only or pin == "0.3") and re.fullmatch(DATE, value):
             date.fromisoformat(value)
             return True
+        if date_only:
+            return False
         if pin in {"0.1", "0.2-original"} and re.match(DATE + "[Tt]", value):
             datetime.fromisoformat(value.upper().replace("Z", "+00:00"))
             return True
@@ -158,7 +171,7 @@ def check_bundle(root: Path, pin: str, *, require_version: bool = False) -> Resu
             continue
         name = relative.as_posix()
         try:
-            values = frontmatter(file.read_text(encoding="utf-8"))
+            values = frontmatter(file.read_text(encoding="utf-8"), require_quoted_version=require_version and name == "index.md")
             if file.name == "index.md":
                 # 0.1 L278, L392-L396; original 0.2 L509-L510, L773-L775;
                 # 0.3 L444, L461-L479: root exception; nested indexes have none.
@@ -189,17 +202,17 @@ def check_bundle(root: Path, pin: str, *, require_version: bool = False) -> Resu
             for key, value in timestamps(values, pin):
                 if pin == "0.3" and absent(value):
                     continue
-                if not timestamp_valid(value, pin, legacy=pin == "0.1"):
-                    form = {"0.1": "an ISO 8601 datetime", "0.2-original": "a date or ISO 8601 datetime", "0.2-offset": "an offset datetime", "0.3": "a date or offset datetime"}[pin]
+                if not timestamp_valid(value, pin, field=key):
+                    form = {"0.1": "an ISO 8601 datetime", "0.2-original": "a date (YYYY-MM-DD)" if july_date_field(key) else "an ISO 8601 datetime", "0.2-offset": "an offset datetime", "0.3": "a date or offset datetime"}[pin]
                     result.errors.append(f"{name}: {key} needs {form}")
             if pin == "0.3":
                 candidates = [(key, values.get(key)) for key in ("resource", "computation", "superseded_by")]
                 for family in ("sources", "executor", "attester"):
-                    for entry in items(values.get(family)):
+                    for index, entry in enumerate(items(values.get(family))):
                         if isinstance(entry, dict):
-                            candidates.append((f"{family}.resource", entry.get("resource")))
+                            candidates.append((f"{family}[{index}].resource", entry.get("resource")))
                 for key, value in candidates:
-                    if isinstance(value, str) and value and not (key == "sources.resource" and " " in value):
+                    if isinstance(value, str) and value and not (key.startswith("sources[") and " " in value):
                         target = resolve_path(root, file, value)
                         result.paths[f"{name}:{key}"] = target.relative_to(root.resolve()).as_posix() if target else "external"
             # 0.2 L590-L593; 0.3 L520: runtime required for this concept type.
