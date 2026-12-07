@@ -9,6 +9,7 @@ import {
     OkfFrontmatterEntry,
     OkfValue,
     flattenOkfEntries,
+    formatOkfDate,
     formatOkfScalar,
     getOkfActorName,
     getOkfReferenceKind,
@@ -21,7 +22,6 @@ import {
 import RelatedEntityPill from '@app/entityV2/document/summary/RelatedEntityPill';
 import { HoverCardOwnershipRole } from '@app/sharedV2/hoverCard/EntityHoverCard';
 import ActorPill from '@app/sharedV2/owners/ActorPill';
-import { toLocalDateString } from '@app/sharedV2/time/timeUtils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Entity } from '@types';
@@ -88,10 +88,10 @@ const TooltipLines = styled.div`
     gap: ${spacing.xxsm};
 `;
 
+// Values show as written. Only actor fields (see formatOkfActor) drop the `human:` / `agent:` prefix.
 function formatOkfString(value: string): string {
     const time = parseOkfTimestamp(value);
-    if (time !== undefined) return toLocalDateString(time);
-    return getOkfActorName(value);
+    return time !== undefined ? formatOkfDate(time) : value;
 }
 
 function joinWithCommas(nodes: React.ReactNode[]): React.ReactNode[] {
@@ -180,7 +180,9 @@ function OkfNamedLink({ link }: { link: NamedLinkTarget }) {
 
 // Who generated or verified something: a person or a system, shown by name and never looked up as a reference.
 function formatOkfActor(value: OkfValue): string {
-    return typeof value === 'string' ? getOkfActorName(value) : formatOkfScalar(value);
+    if (typeof value === 'string') return getOkfActorName(value);
+    if (Array.isArray(value) && value.length) return value.map(formatOkfActor).join(', ');
+    return formatOkfScalar(value);
 }
 
 function OkfActorText({ value }: { value: OkfValue }) {
@@ -387,19 +389,22 @@ function OkfSystemActor({ actor, role, dataTestId }: ActorPillProps) {
 
 function OkfPersonPill({ actor, role, dataTestId }: ActorPillProps) {
     const { t } = useTranslation('entity.types');
-    const { user, inDataHub } = useOkfActor(actor);
+    const { user, inDataHub, checked } = useOkfActor(actor);
     const pill = (
         <PillAlign data-testid={dataTestId} data-in-datahub={inDataHub}>
             <ActorPill actor={user} hideLink={!inDataHub} hideHoverCard={!inDataHub} ownershipRole={role} />
         </PillAlign>
     );
     if (inDataHub) return pill;
+    const roleText = role && [role.name, role.description].filter(Boolean).join(' ');
+    // Say they aren't in DataHub only once the lookup answered; while it runs, or if it failed, show just the role.
+    if (!checked) return roleText ? <Tooltip title={roleText}>{pill}</Tooltip> : pill;
     return (
         <Tooltip
             title={
                 <TooltipLines>
                     <span>{t('document.okf.verifierNotInDataHub', { name: user.username })}</span>
-                    {role && <span>{[role.name, role.description].filter(Boolean).join(' ')}</span>}
+                    {roleText && <span>{roleText}</span>}
                 </TooltipLines>
             }
         >

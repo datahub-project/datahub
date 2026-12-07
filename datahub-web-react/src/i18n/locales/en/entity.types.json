@@ -163,7 +163,7 @@
     "document.noChangeHistoryEmpty": "No change history yet!",
     "document.noContentPlaceholder": "No content",
     "document.okf.hideRawYaml": "Hide raw YAML",
-    "document.okf.referenceNotFound": "Nothing in DataHub matches {{value}}. It may not have been ingested yet.",
+    "document.okf.referenceNotFound": "No document you can open in DataHub matches {{value}}. It may not be ingested yet, or you may not have access.",
     "document.okf.showLess": "Show less",
     "document.okf.showMore": "+{{count}} more",
     "document.okf.showMoreText": "Show more",

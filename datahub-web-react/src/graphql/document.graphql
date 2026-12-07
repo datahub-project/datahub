@@ -378,8 +378,9 @@ mutation importDocumentsFromFiles($input: ImportDocumentsFromFilesInput!) {
     }
 }
 
-# Finds the documents an OKF card's field values refer to, by the declared `id:` or the concept path.
-query getOkfReferencedDocuments($ids: [String!]!, $count: Int!) {
+# Finds the documents an OKF card's field values refer to, by the declared `id:` or the concept path. Ids are only
+# unique within a bundle, so matches are limited to the referring document's bundle (location and root path).
+query getOkfReferencedDocuments($ids: [String!]!, $bundleLocation: String!, $bundleRootPath: String!, $count: Int!) {
     searchAcrossEntities(
         input: {
             types: [DOCUMENT]
@@ -387,8 +388,20 @@ query getOkfReferencedDocuments($ids: [String!]!, $count: Int!) {
             start: 0
             count: $count
             orFilters: [
-                { and: [{ field: "okfDeclaredId", values: $ids }] }
-                { and: [{ field: "okfConceptId", values: $ids }] }
+                {
+                    and: [
+                        { field: "okfDeclaredId", values: $ids }
+                        { field: "okfBundleLocation", values: [$bundleLocation] }
+                        { field: "okfBundleRootPath", values: [$bundleRootPath] }
+                    ]
+                }
+                {
+                    and: [
+                        { field: "okfConceptId", values: $ids }
+                        { field: "okfBundleLocation", values: [$bundleLocation] }
+                        { field: "okfBundleRootPath", values: [$bundleRootPath] }
+                    ]
+                }
             ]
         }
     ) {
@@ -400,6 +413,10 @@ query getOkfReferencedDocuments($ids: [String!]!, $count: Int!) {
                     okfProperties {
                         conceptId
                         declaredId
+                        bundle {
+                            location
+                            rootPath
+                        }
                     }
                 }
             }

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
     buildOkfSourceUrl,
     flattenOkfEntries,
+    formatOkfDate,
     getOkfActorName,
     getOkfActorUserUrn,
     getOkfReferenceCandidates,
@@ -59,6 +60,20 @@ describe('parseOkfTimestamp', () => {
         expect(parseOkfTimestamp('next quarter')).toBeUndefined();
         expect(parseOkfTimestamp('06/30/2026')).toBeUndefined();
         expect(parseOkfTimestamp(20260630)).toBeUndefined();
+    });
+
+    it('treats only ISO 8601 date-times as dates, so text with a "T" stays text', () => {
+        expect(parseOkfTimestamp('Tier 2')).toBeUndefined();
+        expect(parseOkfTimestamp('Terraform 1.5')).toBeUndefined();
+        expect(parseOkfTimestamp('2026-06-30T25:00')).toBeUndefined();
+        expect(parseOkfTimestamp('2026-06-30T12:00:00+02:00')).toBe(Date.UTC(2026, 5, 30, 10));
+    });
+});
+
+describe('formatOkfDate', () => {
+    it('shows a date-only value as the day written, in any timezone', () => {
+        const written = new Date(Date.UTC(2026, 5, 30)).toLocaleDateString(undefined, { timeZone: 'UTC' });
+        expect(formatOkfDate(Date.UTC(2026, 5, 30))).toBe(written);
     });
 });
 

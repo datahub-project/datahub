@@ -60,23 +60,43 @@ export function formatOkfScalar(value: OkfValue): string {
 }
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+// ISO 8601 date-time only. Anything looser goes to Date.parse, which browsers read differently ("Tier 2" becomes a
+// 2001 date in Chrome), so it stays text.
+const ISO_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?$/;
+const DAY_MS = 86_400_000;
 
-/** Parses an OKF timestamp: a date-only value (`2026-06-30`, start of that day in UTC) or a full date-time. */
+function utcDay(year: number, month: number, day: number): number | undefined {
+    const time = Date.UTC(year, month - 1, day);
+    const date = new Date(time);
+    // Reject impossible dates such as 2026-02-30, which Date.UTC would roll over.
+    const valid = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+    return valid ? time : undefined;
+}
+
+/** Parses an OKF timestamp: a date-only value (`2026-06-30`, start of that day in UTC) or an ISO 8601 date-time. */
 export function parseOkfTimestamp(value: OkfValue | undefined): number | undefined {
     if (typeof value !== 'string') return undefined;
     const text = value.trim();
     const dateOnly = DATE_ONLY.exec(text);
     if (dateOnly) {
         const [year, month, day] = dateOnly.slice(1).map(Number);
-        const time = Date.UTC(year, month - 1, day);
-        const date = new Date(time);
-        // Reject impossible dates such as 2026-02-30, which Date.UTC would roll over.
-        const valid = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
-        return valid ? time : undefined;
+        return utcDay(year, month, day);
     }
-    if (!text.includes('T')) return undefined;
+    const dateTime = ISO_DATE_TIME.exec(text);
+    if (!dateTime) return undefined;
+    const [year, month, day] = dateTime.slice(1, 4).map(Number);
+    if (utcDay(year, month, day) === undefined) return undefined;
     const time = Date.parse(text);
     return Number.isNaN(time) ? undefined : time;
+}
+
+/**
+ * Formats an OKF timestamp as a date. A date-only value is stored as UTC midnight, so it is shown in UTC: the day
+ * written in the file, in every timezone. A real time of day is shown in the viewer's timezone.
+ */
+export function formatOkfDate(timeMs: number): string {
+    const date = new Date(timeMs);
+    return timeMs % DAY_MS === 0 ? date.toLocaleDateString(undefined, { timeZone: 'UTC' }) : date.toLocaleDateString();
 }
 
 export type OkfStaleness =

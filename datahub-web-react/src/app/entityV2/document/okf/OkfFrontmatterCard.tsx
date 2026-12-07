@@ -14,6 +14,7 @@ import { useOkfReferences } from '@app/entityV2/document/okf/OkfFrontmatterCard.
 import {
     OKF_DEFAULT_STATUS,
     buildOkfSourceUrl,
+    formatOkfDate,
     getOkfActorName,
     getOkfStaleness,
     getOkfTableEntries,
@@ -23,7 +24,6 @@ import {
     toOkfTitleCase,
 } from '@app/entityV2/document/okf/OkfFrontmatterCard.utils';
 import { ErrorBoundary } from '@app/sharedV2/ErrorHandling/ErrorBoundary';
-import { toLocalDateString } from '@app/sharedV2/time/timeUtils';
 
 import { OkfProperties } from '@types';
 
@@ -121,7 +121,7 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
         () => [frontmatter.id, okfProperties?.conceptId].filter((id): id is string => typeof id === 'string'),
         [frontmatter.id, okfProperties?.conceptId],
     );
-    const references = useOkfReferences(entries, ownIds);
+    const references = useOkfReferences(entries, okfProperties?.bundle, ownIds);
 
     // An okfProperties aspect without `raw` means the document is not (or no longer) an OKF concept.
     if (!okfProperties?.raw) return null;
@@ -136,7 +136,7 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
         : t('document.okf.statusTooltip.other', { status });
     let staleTooltip: string | undefined;
     if (staleness.state === 'stale') {
-        staleTooltip = t('document.okf.staleSince', { date: toLocalDateString(staleness.staleAfter) });
+        staleTooltip = t('document.okf.staleSince', { date: formatOkfDate(staleness.staleAfter) });
     } else if (staleness.state === 'unreadable') {
         staleTooltip = t('document.okf.staleUnreadable', { value: staleness.rawValue });
     }
@@ -165,7 +165,7 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
                           actor={verification.stamp.by}
                           role={{
                               name: t('document.okf.verifiedOnLabel'),
-                              description: toLocalDateString(verification.stamp.at),
+                              description: formatOkfDate(verification.stamp.at),
                           }}
                           dataTestId="okf-verifier"
                       />
@@ -206,8 +206,8 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
                 <Tooltip
                     title={t('document.okf.verifiedStaleTooltip', {
                         actor: getOkfActorName(verification.stamp.by),
-                        verifiedDate: toLocalDateString(verification.stamp.at),
-                        generatedDate: generatedAt ? toLocalDateString(generatedAt) : '',
+                        verifiedDate: formatOkfDate(verification.stamp.at),
+                        generatedDate: generatedAt ? formatOkfDate(generatedAt) : '',
                     })}
                 >
                     <span>

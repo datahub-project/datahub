@@ -222,13 +222,19 @@ describe('OkfFrontmatterCard', () => {
         const datasetUrn = 'urn:li:dataset:(urn:li:dataPlatform:snowflake,db.public.orders,PROD)';
         entitiesState.entities = [
             { urn: 'urn:li:document:net-revenue', type: EntityType.Document, info: { title: 'Net revenue' } },
+            { urn: 'urn:li:document:other-repo-guide', type: EntityType.Document, info: { title: 'Other repo guide' } },
             { urn: datasetUrn, type: EntityType.Dataset, name: 'orders', properties: { name: 'orders' } },
         ] as unknown as Entity[];
         const mocks = [
             {
                 request: {
                     query: GetOkfReferencedDocumentsDocument,
-                    variables: { ids: ['metric:net-revenue', 'guide:missing', 'table:refunds'], count: 6 },
+                    variables: {
+                        ids: ['metric:net-revenue', 'guide:missing', 'table:refunds'],
+                        bundleLocation: 'https://github.com/acme/knowledge',
+                        bundleRootPath: '.',
+                        count: 6,
+                    },
                 },
                 result: {
                     data: {
@@ -245,6 +251,30 @@ describe('OkfFrontmatterCard', () => {
                                             __typename: 'OkfProperties',
                                             conceptId: 'metrics/net-revenue',
                                             declaredId: 'metric:net-revenue',
+                                            bundle: {
+                                                __typename: 'OkfBundle',
+                                                location: 'https://github.com/acme/knowledge',
+                                                rootPath: '.',
+                                            },
+                                        },
+                                    },
+                                },
+                                {
+                                    // Same id in another repo: must never be linked.
+                                    __typename: 'SearchResult',
+                                    entity: {
+                                        __typename: 'Document',
+                                        urn: 'urn:li:document:other-repo-guide',
+                                        type: 'DOCUMENT',
+                                        okfProperties: {
+                                            __typename: 'OkfProperties',
+                                            conceptId: 'guides/missing',
+                                            declaredId: 'guide:missing',
+                                            bundle: {
+                                                __typename: 'OkfBundle',
+                                                location: 'https://github.com/other-org/knowledge',
+                                                rootPath: '.',
+                                            },
                                         },
                                     },
                                 },
@@ -278,6 +308,7 @@ describe('OkfFrontmatterCard', () => {
         // References DataHub has nothing for stay visible but are flagged as missing.
         const missing = screen.getAllByTestId('okf-missing-reference').map((element) => element.textContent);
         expect(missing).toEqual(['guide:missing', 'table:refunds']);
+        expect(screen.queryByText('Other repo guide')).not.toBeInTheDocument();
         // A name plus one link shows as the name, linked.
         expect(screen.getByRole('link', { name: 'Monthly close' }).getAttribute('href')).toContain(
             'urn:li:document:net-revenue',
@@ -331,6 +362,26 @@ describe('OkfFrontmatterCard', () => {
         expect(table).not.toHaveTextContent(note);
         fireEvent.click(screen.getByTestId('okf-text-toggle'));
         expect(table).toHaveTextContent(note);
+    });
+
+    it('keeps ordinary values as written: no date parsing of free text, no prefix stripping outside actor fields', () => {
+        renderCard(buildOkf({ frontmatter: JSON.stringify({ tier: 'Tier 2', handle: 'user:svc-loader' }) }));
+        const table = screen.getByTestId('okf-frontmatter-table');
+        expect(table).toHaveTextContent('Tier 2');
+        expect(table).toHaveTextContent('user:svc-loader');
+        expect(table).not.toHaveTextContent('2001');
+    });
+
+    it("doesn't say a verifier is outside DataHub while the user lookup is still running", () => {
+        renderCard(buildOkf(), [
+            {
+                request: { query: GetUsersDocument, variables: { urns: ['urn:li:corpuser:alice'] } },
+                delay: 100_000,
+                result: { data: { entities: [] } },
+            },
+        ]);
+        fireEvent.mouseEnter(screen.getByTestId('okf-verifier'));
+        expect(screen.queryByText(/isn't a DataHub user/)).not.toBeInTheDocument();
     });
 
     it('shows an unknown status as written', () => {

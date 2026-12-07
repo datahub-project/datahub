@@ -1,6 +1,6 @@
 import React from 'react';
 
-import OkfFrontmatterCard from '@app/entityV2/document/okf/OkfFrontmatterCard';
+import LazyOkfFrontmatterCard from '@app/entityV2/document/okf/LazyOkfFrontmatterCard';
 import { ExternalDocumentInlineContentSection } from '@app/entityV2/document/preview/ExternalDocumentInlineContentSection';
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import SummaryTab from '@app/entityV2/summary/SummaryTab';
@@ -16,7 +16,7 @@ export default function ExternalDocumentInlineSummaryTab() {
             properties={{
                 preContent: (
                     <>
-                        <OkfFrontmatterCard key={urn} okfProperties={document?.okfProperties} />
+                        <LazyOkfFrontmatterCard key={urn} okfProperties={document?.okfProperties} />
                         <ExternalDocumentInlineContentSection />
                     </>
                 ),
