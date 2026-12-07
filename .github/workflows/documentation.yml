@@ -83,7 +83,7 @@ jobs:
           junit-file-globs: "docs-website/sphinx/test-results/*.xml"
       - name: Build Docs
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.event_name == 'push' && secrets.GITHUB_TOKEN || '' }}
         run: |
           ./gradlew --info docs-website:build
 
