@@ -16,8 +16,10 @@ import com.datahub.authentication.AuthenticationContext;
 import com.datahub.plugins.auth.authorization.Authorizer;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.aspect.GetTimeseriesAspectValuesResponse;
+import com.linkedin.aspect.IngestProposalBatchResponse;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.entity.EntityResponseArray;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
 import com.linkedin.metadata.aspect.EnvelopedAspectArray;
 import com.linkedin.metadata.aspect.VersionedAspect;
@@ -27,6 +29,7 @@ import com.linkedin.metadata.authorization.SensitiveAspectAuthUtil;
 import com.linkedin.metadata.authorization.TimeseriesAuthUtil;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.IngestResult;
+import com.linkedin.metadata.entity.PersistedAspects;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
@@ -58,6 +61,7 @@ import java.time.Clock;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -74,6 +78,8 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
   private static final String ACTION_GET_TIMESERIES_ASPECT = "getTimeseriesAspectValues";
   private static final String ACTION_INGEST_PROPOSAL = "ingestProposal";
   private static final String ACTION_INGEST_PROPOSAL_BATCH = "ingestProposalBatch";
+  private static final String ACTION_INGEST_PROPOSAL_BATCH_RETURNING_WRITTEN =
+      "ingestProposalBatchReturningWritten";
   private static final String ACTION_GET_COUNT = "getCount";
   private static final String PARAM_ENTITY = "entity";
   private static final String PARAM_ASPECT = "aspect";
@@ -267,7 +273,11 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
     } else {
       asyncBool = Boolean.parseBoolean(async);
     }
-    return ingestProposals(List.of(metadataChangeProposal), asyncBool);
+    return ingestProposals(
+        List.of(metadataChangeProposal),
+        asyncBool,
+        ACTION_INGEST_PROPOSAL,
+        (batch, results) -> skippedOrSuccess(batch));
   }
 
   @Action(name = ACTION_INGEST_PROPOSAL_BATCH)
@@ -284,13 +294,41 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
             asyncBool = Boolean.parseBoolean(async);
         }
 
-        return ingestProposals(Arrays.asList(metadataChangeProposals), asyncBool);
+        return ingestProposals(
+            Arrays.asList(metadataChangeProposals),
+            asyncBool,
+            ACTION_INGEST_PROPOSAL,
+            (batch, results) -> skippedOrSuccess(batch));
+  }
+
+  /**
+   * Ingests the proposals synchronously and returns the aspects this call committed, so the caller
+   * does not have to read them back. Authorization and validation are the same as ingestProposalBatch.
+   * The response only holds what the caller just proposed, as stored.
+   */
+  @Action(name = ACTION_INGEST_PROPOSAL_BATCH_RETURNING_WRITTEN)
+  @Nonnull
+  @WithSpan
+  public Task<IngestProposalBatchResponse> ingestProposalBatchReturningWritten(
+      @ActionParam(PARAM_PROPOSALS) @Nonnull MetadataChangeProposal[] metadataChangeProposals)
+      throws URISyntaxException {
+    return ingestProposals(
+        Arrays.asList(metadataChangeProposals),
+        false,
+        ACTION_INGEST_PROPOSAL_BATCH_RETURNING_WRITTEN,
+        (batch, results) ->
+            new IngestProposalBatchResponse()
+                .setWritten(
+                    new EntityResponseArray(
+                        PersistedAspects.fromIngestResults(results).values())));
   }
 
 
-  private Task<String> ingestProposals(
+  private <T> Task<T> ingestProposals(
           @Nonnull List<MetadataChangeProposal> metadataChangeProposals,
-          boolean asyncBool)
+          boolean asyncBool,
+          @Nonnull String actionName,
+          @Nonnull BiFunction<AspectsBatchImpl, List<IngestResult>, T> toResponse)
   throws URISyntaxException {
     Authentication authentication = AuthenticationContext.getAuthentication();
     String actorUrnStr = authentication.getActor().toUrnStr();
@@ -300,7 +338,7 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
                                                      .collect(Collectors.toSet());
     final OperationContext opContext = RestliUtils.asSession(
               systemOperationContext, RequestContext.builder().buildRestli(actorUrnStr, getContext(),
-                    ACTION_INGEST_PROPOSAL, entityTypes)
+                    actionName, entityTypes)
                   .withUsageOperation(UsageOperation.METADATA_INGEST)
                   .withUsageQuantity(metadataChangeProposals.size()), _authorizer, authentication, true);
 
@@ -354,15 +392,19 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
         List<IngestResult> results =
                 _entityService.ingestProposal(opContext, batch, asyncBool);
 
-        // Clients read this value: RestliEntityClient matches the "success" prefix of a batch
-        // written without some of its proposals. Keep the format.
-        if (!batch.getRejectedProposals().isEmpty()) {
-          return String.format("%s; skipped %d invalid proposal(s): %s", RESTLI_SUCCESS,
-              batch.getRejectedProposals().size(), batch.describeRejectedProposals());
-        }
-        return RESTLI_SUCCESS;
+        return toResponse.apply(batch, results);
       },
         MetricRegistry.name(this.getClass(), "ingestProposal"));
+  }
+
+  // Clients read this value: RestliEntityClient matches the "success" prefix of a batch
+  // written without some of its proposals. Keep the format.
+  private static String skippedOrSuccess(@Nonnull AspectsBatchImpl batch) {
+    if (!batch.getRejectedProposals().isEmpty()) {
+      return String.format("%s; skipped %d invalid proposal(s): %s", RESTLI_SUCCESS,
+          batch.getRejectedProposals().size(), batch.describeRejectedProposals());
+    }
+    return RESTLI_SUCCESS;
   }
 
   @Action(name = ACTION_GET_COUNT)
