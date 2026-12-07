@@ -346,7 +346,12 @@ def _claim_one(
             and existing.instance != desired.instance
             and existing.state == DataPlatformConnectionClaimStateClass.ACTIVE
             and _precedence(existing.origin) >= _precedence(origin)
-            and not _is_only_claimant(existing, pipeline_name)
+            # Only at equal precedence, as on the server: a connector listed on an
+            # operator's claim it once confirmed must not move it.
+            and not (
+                _precedence(existing.origin) == _precedence(origin)
+                and _is_only_claimant(existing, pipeline_name)
+            )
         ):
             # The server would reject it too; checking first gives a clearer report.
             report.claims_rejected.append(
@@ -400,9 +405,12 @@ def _release_one(
     report: ConnectionClaimReport,
     pipeline_name: str,
 ) -> None:
+    namespace = urn
+
     def build(
         existing: Optional[DataPlatformConnectionInfoClass],
     ) -> Optional[DataPlatformConnectionInfoClass]:
+        nonlocal namespace
         # The registry cache can lag behind the claim, so re-check what it says.
         if (
             existing is None
@@ -410,6 +418,7 @@ def _release_one(
             or pipeline_name not in existing.claimedBy
         ):
             return None
+        namespace = existing.connectionNamespace
         released = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
         released.claimedBy = [p for p in existing.claimedBy if p != pipeline_name]
         if not released.claimedBy:
@@ -418,7 +427,7 @@ def _release_one(
 
     released, error = _write_versioned(graph, urn, build)
     if error is not None:
-        report.claims_failed.append(f"{urn}: {error}")
+        report.claims_failed.append(f"{namespace}: {error}")
     elif released is not None and released.claimedBy:
         report.claims_released.append(released.connectionNamespace)
     elif released is not None:
