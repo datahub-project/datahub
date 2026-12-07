@@ -6,11 +6,11 @@ import static com.linkedin.metadata.Constants.UI_SOURCE;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
@@ -18,7 +18,6 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.events.metadata.ChangeType;
-import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.entity.ebean.EbeanAspectDao;
@@ -34,6 +33,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import java.util.concurrent.CompletableFuture;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -63,10 +63,9 @@ public class EntityServiceImplPreprocessEventTest {
   }
 
   @Test
-  public void testReplayForASnapshotUrnIsStampedOnlyWithSnapshottingOn() {
+  public void testReplayIsStampedOnlyWithSnapshottingOn() {
     final Urn snapshotUrn =
         UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)");
-    final Urn headUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)");
     final OperationContext opContext =
         io.datahubproject.test.metadata.context.TestOperationContexts
             .systemContextNoSearchAuthorization();
@@ -81,19 +80,15 @@ public class EntityServiceImplPreprocessEventTest {
             mockPreProcessHooks,
             new EntityServiceConfiguration().setEntitySnapshotting(true),
             mock(MetricUtils.class));
-    VersionSnapshotMarkers.clearCache();
-    VersionSnapshotMarkers.remember(snapshotUrn, headUrn);
-    try {
+
+    try (MockedStatic<VersionSnapshotMarkers> markers = mockStatic(VersionSnapshotMarkers.class)) {
       final MetadataChangeLog off = replayOf(snapshotUrn);
       entityService.alwaysProduceMCLAsync(opContext, snapshotUrn, aspectSpec, off);
-      assertFalse(VersionSnapshotMarker.hasMarker(off.getSystemMetadata()));
+      markers.verify(() -> VersionSnapshotMarkers.stampChangeLog(any(), any(), any()), never());
 
       final MetadataChangeLog on = replayOf(snapshotUrn);
       snapshottingOn.alwaysProduceMCLAsync(opContext, snapshotUrn, aspectSpec, on);
-      assertTrue(VersionSnapshotMarker.isSnapshotWrite(snapshotUrn, on.getSystemMetadata()));
-      assertEquals(VersionSnapshotMarker.headOf(on.getSystemMetadata()), headUrn);
-    } finally {
-      VersionSnapshotMarkers.clearCache();
+      markers.verify(() -> VersionSnapshotMarkers.stampChangeLog(opContext, snapshotUrn, on));
     }
   }
 
