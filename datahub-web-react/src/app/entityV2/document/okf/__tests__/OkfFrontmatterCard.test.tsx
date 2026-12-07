@@ -310,6 +310,29 @@ describe('OkfFrontmatterCard', () => {
         expect(screen.queryByTestId('okf-missing-reference')).not.toBeInTheDocument();
     });
 
+    it('shows the first five items of a long list and expands the rest on demand', () => {
+        const aliases = Array.from({ length: 12 }, (_, i) => `alias ${i + 1}`);
+        renderCard(buildOkf({ frontmatter: JSON.stringify({ aliases }) }));
+        const table = screen.getByTestId('okf-frontmatter-table');
+
+        expect(table).toHaveTextContent('alias 1, alias 2, alias 3, alias 4, alias 5');
+        expect(table).not.toHaveTextContent('alias 6');
+        fireEvent.click(screen.getByText('+7 more'));
+        expect(table).toHaveTextContent('alias 12');
+        fireEvent.click(screen.getByText('Show less'));
+        expect(table).not.toHaveTextContent('alias 6');
+    });
+
+    it('clips long text values with a Show more toggle', () => {
+        const note = 'word '.repeat(80).trim();
+        renderCard(buildOkf({ frontmatter: JSON.stringify({ note }) }));
+        const table = screen.getByTestId('okf-frontmatter-table');
+
+        expect(table).not.toHaveTextContent(note);
+        fireEvent.click(screen.getByTestId('okf-text-toggle'));
+        expect(table).toHaveTextContent(note);
+    });
+
     it('shows an unknown status as written', () => {
         renderCard(buildOkf({ status: 'Experimental' }));
         expect(screen.getByTestId('okf-status-pill')).toHaveTextContent('Experimental');

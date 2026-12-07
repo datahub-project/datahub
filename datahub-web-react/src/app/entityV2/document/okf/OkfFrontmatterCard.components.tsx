@@ -1,5 +1,5 @@
-import { Link, Text, Tooltip, spacing } from '@components';
-import React from 'react';
+import { Button, Link, Text, Tooltip, spacing } from '@components';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory } from 'react-router';
 import styled from 'styled-components';
@@ -46,6 +46,17 @@ const Item = styled.div`
 const Value = styled.dd`
     margin: 0;
     overflow-wrap: anywhere;
+`;
+
+// How many items of a list show before the "+N more" toggle.
+const OKF_LIST_PREVIEW_COUNT = 5;
+// How many characters of a long text value show before "Show more".
+const OKF_TEXT_PREVIEW_LENGTH = 240;
+
+// Sits inline after the last item, at the same size as the values around it.
+const ListToggle = styled(Button)`
+    display: inline;
+    font-size: inherit;
 `;
 
 const StackedValues = styled.div`
@@ -118,7 +129,27 @@ function OkfStringValue({ value, references }: { value: string; references: OkfR
     const entity = references.resolve(text);
     if (entity) return <RelatedEntityPill entity={entity} size="sm" />;
     if (references.isMissing(text)) return <MissingReference value={text} />;
-    return <>{formatOkfString(text)}</>;
+    return <OkfLongText text={formatOkfString(text)} />;
+}
+
+// Long free text is clipped like long lists, so one paragraph can't take over the card.
+function OkfLongText({ text }: { text: string }) {
+    const { t } = useTranslation('entity.types');
+    const [expanded, setExpanded] = useState(false);
+    if (text.length <= OKF_TEXT_PREVIEW_LENGTH) return <>{text}</>;
+    return (
+        <>
+            {expanded ? text : `${text.slice(0, OKF_TEXT_PREVIEW_LENGTH).trimEnd()}…`}{' '}
+            <ListToggle
+                variant="link"
+                size="sm"
+                onClick={() => setExpanded((value) => !value)}
+                data-testid="okf-text-toggle"
+            >
+                {expanded ? t('document.okf.showLess') : t('document.okf.showMoreText')}
+            </ListToggle>
+        </>
+    );
 }
 
 const NAME_KEYS = ['name', 'title', 'label'];
@@ -165,13 +196,7 @@ function OkfInlineValue({ value, references }: { value: OkfValue; references: Ok
     if (typeof value === 'string') return <OkfStringValue value={value} references={references} />;
     if (Array.isArray(value)) {
         if (!value.length) return <>—</>;
-        const items = value.map((item, index) => (
-            // eslint-disable-next-line react/no-array-index-key -- frontmatter list items have no identity
-            <OkfInlineValue key={index} value={item} references={references} />
-        ));
-        // Entity pills already read as separate items, so a list with any pills wraps as a row with no commas.
-        const hasPill = value.some((item) => typeof item === 'string' && !!references.resolve(item));
-        return hasPill ? <PillRow>{items}</PillRow> : <>{joinWithCommas(items)}</>;
+        return <OkfInlineList value={value} references={references} />;
     }
     if (isPlainObject(value)) {
         const parts = Object.entries(value);
@@ -204,22 +229,83 @@ function OkfValueView({ value, references }: { value: OkfValue; references: OkfR
     const stacked =
         Array.isArray(value) &&
         value.some((item) => Array.isArray(item) || (isPlainObject(item) && !getNamedLink(item, references)));
-    if (stacked) {
-        return (
-            <StackedValues>
-                {value.map((item, index) => (
-                    // eslint-disable-next-line react/no-array-index-key -- frontmatter list items have no identity
-                    <Text key={index} type="span" size="sm" color="text">
-                        <OkfInlineValue value={item} references={references} />
-                    </Text>
-                ))}
-            </StackedValues>
-        );
-    }
+    if (stacked) return <OkfStackedList value={value as OkfValue[]} references={references} />;
     return (
         <Text type="span" size="sm" color="text">
             <OkfInlineValue value={value} references={references} />
         </Text>
+    );
+}
+
+/**
+ * A long list shows its first few items and a "+N more" toggle, so one big frontmatter list can't push the rest of
+ * the card (and the document) off screen. View raw YAML still shows everything.
+ */
+function useListPreview<T>(items: T[]) {
+    const [expanded, setExpanded] = useState(false);
+    const hiddenCount = items.length - OKF_LIST_PREVIEW_COUNT;
+    const visible = expanded || hiddenCount <= 0 ? items : items.slice(0, OKF_LIST_PREVIEW_COUNT);
+    return { visible, hiddenCount, expanded, toggle: () => setExpanded((value) => !value) };
+}
+
+function OkfListToggle({
+    hiddenCount,
+    expanded,
+    onToggle,
+}: {
+    hiddenCount: number;
+    expanded: boolean;
+    onToggle: () => void;
+}) {
+    const { t } = useTranslation('entity.types');
+    if (hiddenCount <= 0) return null;
+    return (
+        <ListToggle variant="link" size="sm" onClick={onToggle} data-testid="okf-list-toggle">
+            {expanded ? t('document.okf.showLess') : t('document.okf.showMore', { count: hiddenCount })}
+        </ListToggle>
+    );
+}
+
+function OkfInlineList({ value, references }: { value: OkfValue[]; references: OkfReferenceResolver }) {
+    const { visible, hiddenCount, expanded, toggle } = useListPreview(value);
+    const items = visible.map((item, index) => (
+        // eslint-disable-next-line react/no-array-index-key -- frontmatter list items have no identity
+        <OkfInlineValue key={index} value={item} references={references} />
+    ));
+    const toggleControl = <OkfListToggle hiddenCount={hiddenCount} expanded={expanded} onToggle={toggle} />;
+    // Entity pills already read as separate items, so a list with any pills wraps as a row with no commas.
+    const hasPill = value.some((item) => typeof item === 'string' && !!references.resolve(item));
+    if (hasPill) {
+        return (
+            <PillRow>
+                {items}
+                {toggleControl}
+            </PillRow>
+        );
+    }
+    return (
+        <>
+            {joinWithCommas(items)}
+            {hiddenCount > 0 && ' '}
+            {toggleControl}
+        </>
+    );
+}
+
+function OkfStackedList({ value, references }: { value: OkfValue[]; references: OkfReferenceResolver }) {
+    const { visible, hiddenCount, expanded, toggle } = useListPreview(value);
+    return (
+        <StackedValues>
+            {visible.map((item, index) => (
+                // eslint-disable-next-line react/no-array-index-key -- frontmatter list items have no identity
+                <Text key={index} type="span" size="sm" color="text">
+                    <OkfInlineValue value={item} references={references} />
+                </Text>
+            ))}
+            <span>
+                <OkfListToggle hiddenCount={hiddenCount} expanded={expanded} onToggle={toggle} />
+            </span>
+        </StackedValues>
     );
 }
 
