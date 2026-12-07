@@ -136,7 +136,8 @@ public class FabricTypeNameCompatTest {
                   + "\"env\":\"%s\"}"));
 
   /** Built-in envs used for search document snapshots; every symbol is covered by M1. */
-  private static final List<String> DOCUMENT_ENVS = List.of("PROD", "DEV", "CERT");
+  /** Built-in envs plus a custom one, which the generated getters read as {@code $UNKNOWN}. */
+  private static final List<String> DOCUMENT_ENVS = List.of("PROD", "DEV", "CERT", "QA_EU");
 
   private OperationContext opContext;
   private EntityRegistry entityRegistry;
@@ -232,9 +233,12 @@ public class FabricTypeNameCompatTest {
     return MAPPER.convertValue(node, new TypeReference<Map<String, Object>>() {});
   }
 
-  /** A searchable built-in env is indexed as that same string. A non-searchable env is omitted. */
+  /**
+   * A searchable env, built-in or custom, is indexed as that same string. A non-searchable env is
+   * omitted.
+   */
   @Test
-  public void testBuiltInEnvIsIndexedAsItself() throws Exception {
+  public void testEnvIsIndexedAsItself() throws Exception {
     JsonNode documents = buildDocuments();
     for (Case c : CASES) {
       boolean searchable =
