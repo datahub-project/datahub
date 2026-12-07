@@ -101,7 +101,7 @@ public class HidePropertyValidatorTest {
           VALIDATOR
               .validateProposed(
                   OperationFingerprint.EMPTY,
-                  Set.of(hideAndShowInFiltersPatch(alternateValidation)),
+                  Set.of(invalidSettingsPatch(alternateValidation)),
                   mock(RetrieverContext.class),
                   null)
               .count(),
@@ -162,8 +162,11 @@ public class HidePropertyValidatorTest {
         .build();
   }
 
-  /** A PATCH setting isHidden and showInSearchFilters, as the write path or a raw proposal. */
-  static BatchItem hideAndShowInFiltersPatch(boolean alternateValidation) {
+  /**
+   * A PATCH setting isHidden, showInSearchFilters and showAsAssetBadge, as the write path or a raw
+   * proposal.
+   */
+  static BatchItem invalidSettingsPatch(boolean alternateValidation) {
     GenericJsonPatch.PatchOp hide = new GenericJsonPatch.PatchOp();
     hide.setOp("add");
     hide.setPath("/isHidden");
@@ -172,6 +175,10 @@ public class HidePropertyValidatorTest {
     showInFilters.setOp("add");
     showInFilters.setPath("/showInSearchFilters");
     showInFilters.setValue(true);
+    GenericJsonPatch.PatchOp showAsBadge = new GenericJsonPatch.PatchOp();
+    showAsBadge.setOp("add");
+    showAsBadge.setPath("/showAsAssetBadge");
+    showAsBadge.setValue(true);
     MetadataChangeProposal mcp =
         new MetadataChangeProposal()
             .setEntityUrn(TEST_PROPERTY_URN)
@@ -180,7 +187,9 @@ public class HidePropertyValidatorTest {
             .setChangeType(ChangeType.PATCH)
             .setAspect(
                 GenericRecordUtils.serializePatch(
-                    GenericJsonPatch.builder().patch(List.of(hide, showInFilters)).build(),
+                    GenericJsonPatch.builder()
+                        .patch(List.of(hide, showInFilters, showAsBadge))
+                        .build(),
                     new ObjectMapper()));
     return alternateValidation
         ? ProposedItem.builder()

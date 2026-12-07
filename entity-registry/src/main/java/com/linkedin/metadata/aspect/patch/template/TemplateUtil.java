@@ -217,42 +217,20 @@ public class TemplateUtil {
     DataSchema current = schema;
     for (int i = 1; i < segments.length; i++) {
       String segment = decodeValue(segments[i]);
-      DataSchema deref = current.getDereferencedDataSchema();
-      switch (deref.getType()) {
-        case RECORD:
-          RecordDataSchema.Field field = ((RecordDataSchema) deref).getField(segment);
-          if (field == null) {
-            return false;
-          }
-          current = field.getType();
-          if (i == 1 && arrayPrimaryKeys.containsKey(segment)) {
-            DataSchema fieldSchema = current.getDereferencedDataSchema();
-            if (fieldSchema instanceof ArrayDataSchema) {
-              // Keyed array: the key segments stand in for the index.
-              i += Math.max(1, arrayPrimaryKeys.get(segment).size());
-              if (i >= segments.length) {
-                return true;
-              }
-              current = ((ArrayDataSchema) fieldSchema).getItems();
-            }
-          }
-          break;
-        case MAP:
-          current = ((MapDataSchema) deref).getValues();
-          break;
-        case ARRAY:
-          current = ((ArrayDataSchema) deref).getItems();
-          break;
-        case UNION:
-          DataSchema member = ((UnionDataSchema) deref).getTypeByMemberKey(segment);
-          if (member == null) {
-            return false;
-          }
-          current = member;
-          break;
-        default:
-          // A primitive, enum or fixed value has no children.
-          return false;
+      current = childSchema(current, segment);
+      if (current == null) {
+        return false;
+      }
+      DataSchema fieldSchema = current.getDereferencedDataSchema();
+      if (i == 1
+          && arrayPrimaryKeys.containsKey(segment)
+          && fieldSchema instanceof ArrayDataSchema) {
+        // Keyed array: the key segments stand in for the index.
+        i += Math.max(1, arrayPrimaryKeys.get(segment).size());
+        if (i >= segments.length) {
+          return true;
+        }
+        current = ((ArrayDataSchema) fieldSchema).getItems();
       }
     }
     return true;

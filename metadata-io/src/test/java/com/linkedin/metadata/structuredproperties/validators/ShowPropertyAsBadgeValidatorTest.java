@@ -227,7 +227,7 @@ public class ShowPropertyAsBadgeValidatorTest {
           VALIDATOR
               .validateProposed(
                   OperationFingerprint.EMPTY,
-                  Set.of(HidePropertyValidatorTest.hideAndShowInFiltersPatch(alternateValidation)),
+                  Set.of(HidePropertyValidatorTest.invalidSettingsPatch(alternateValidation)),
                   retrieverContext,
                   null)
               .count(),
@@ -244,6 +244,24 @@ public class ShowPropertyAsBadgeValidatorTest {
                 new StructuredPropertySettings(),
                 new StructuredPropertySettings().setShowAsAssetBadge(true))),
         1);
+  }
+
+  /** A PATCH that turns the badge on with no competing badge passes pre-commit. */
+  @Test
+  public void testAppliedPatchAddingFirstBadgeAllowed() {
+    Mockito.when(
+            mockSearchRetriever.scroll(
+                Mockito.eq(Collections.singletonList(STRUCTURED_PROPERTY_ENTITY_NAME)),
+                Mockito.any(Filter.class),
+                Mockito.eq(null),
+                Mockito.eq(10)))
+        .thenReturn(new ScrollResult().setEntities(new SearchEntityArray()));
+    Assert.assertEquals(
+        preCommitCount(
+            HidePropertyValidatorTest.appliedPatch(
+                new StructuredPropertySettings(),
+                new StructuredPropertySettings().setShowAsAssetBadge(true))),
+        0);
   }
 
   /** A property that already showed its badge must not be blocked by an unrelated patch. */

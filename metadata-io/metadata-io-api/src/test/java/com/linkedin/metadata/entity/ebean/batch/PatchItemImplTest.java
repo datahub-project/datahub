@@ -759,6 +759,33 @@ public class PatchItemImplTest {
         removed.getRecordTemplate(), new SubTypes().setTypeNames(new StringArray("Table")));
   }
 
+  @Test
+  public void testMoveAndCopyOnAspectWithoutTemplate() {
+    SubTypes stored = new SubTypes().setTypeNames(new StringArray("View", "Table"));
+    assertEquals(
+        patchFor(
+                SUB_TYPES_ASPECT_NAME,
+                "[{\"op\":\"move\",\"from\":\"/typeNames/0\",\"path\":\"/typeNames/-\"}]")
+            .applyPatch(stored, aspectRetriever)
+            .getRecordTemplate(),
+        new SubTypes().setTypeNames(new StringArray("Table", "View")));
+    assertEquals(
+        patchFor(
+                SUB_TYPES_ASPECT_NAME,
+                "[{\"op\":\"copy\",\"from\":\"/typeNames/1\",\"path\":\"/typeNames/0\"}]")
+            .applyPatch(stored, aspectRetriever)
+            .getRecordTemplate(),
+        new SubTypes().setTypeNames(new StringArray("Table", "View", "Table")));
+    // A source path the aspect does not have is rejected like an unknown target path.
+    assertThrows(
+        ValidationException.class,
+        () ->
+            patchFor(
+                    SUB_TYPES_ASPECT_NAME,
+                    "[{\"op\":\"copy\",\"from\":\"/noSuchField\",\"path\":\"/typeNames/0\"}]")
+                .applyPatch(stored, aspectRetriever));
+  }
+
   /**
    * A patch to a path the aspect does not have is rejected rather than trimmed away. This is the
    * path a field-level tag on the non-editable schema produces ({@code schemaFieldInfo} only exists

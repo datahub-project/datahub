@@ -97,6 +97,23 @@ public class TemplateUtilTest {
   }
 
   @Test
+  public void testUnknownPathsChecksMoveAndCopySource() {
+    JsonPatch patch =
+        Json.createPatch(
+            Json.createArrayBuilder()
+                .add(
+                    Json.createObjectBuilder()
+                        .add("op", "copy")
+                        .add("from", "/noSuchField")
+                        .add("path", "/description"))
+                .build());
+
+    Assert.assertEquals(
+        TemplateUtil.unknownPaths(patch, new DatasetProperties().schema(), Map.of()),
+        List.of("/noSuchField"));
+  }
+
+  @Test
   public void testUnknownPathsWithKeyedArray() {
     JsonPatch patch =
         Json.createPatch(

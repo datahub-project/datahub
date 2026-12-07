@@ -1,5 +1,7 @@
 package com.linkedin.metadata.aspect.validation;
 
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
+
 import com.datahub.authorization.EntityFieldType;
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
@@ -184,7 +186,9 @@ public class PolicyFieldTypeValidator extends AspectPayloadValidator {
       @Nullable PolicyMatchFilter after,
       @Nullable PolicyMatchFilter before,
       ValidationExceptionCollection exceptions) {
-    Set<String> stored = criteriaFields(before);
+    // Stored unknown field types are kept only while unknown enums are tolerated, as at the request
+    // stage (StoredAspectValues.any).
+    Set<String> stored = handling().toleratesUnknownEnum() ? criteriaFields(before) : Set.of();
     criteriaFields(after).stream()
         .filter(field -> !VALID_ENTITY_FIELD_TYPES.contains(field) && !stored.contains(field))
         .forEach(field -> exceptions.addException(item, invalidFieldTypeMessage(field)));

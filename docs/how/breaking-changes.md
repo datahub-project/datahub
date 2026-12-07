@@ -22,8 +22,9 @@ PATCH used to fail with a server error. This covers aspects defined in model plu
 aspects such as `subTypes`, `container` and `schemaMetadata`. A patch to a path that the aspect
 does not have is rejected (HTTP 400, or 422 on Rest.li), so a change is never dropped silently. For
 example, `for_field(..., editable=False).add_tag(...)` in the Python SDK targets a path that
-`schemaMetadata` does not have, and it still fails: use the default `editable=True`. Invalid
-patches on these aspects return client errors (4xx) instead of server errors.
+`schemaMetadata` does not have, and it still fails: use the default `editable=True`. A patch on
+these aspects that fails validation or cannot be applied returns a client error (4xx) instead of
+a server error.
 
 ### dbt Ingestion column lineage keeps the model's column casing ([#20242](https://github.com/datahub-project/datahub/pull/20242))
 

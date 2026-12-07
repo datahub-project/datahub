@@ -15,6 +15,7 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -480,6 +481,18 @@ public class PolicyFieldTypeValidatorTest {
         preCommitCount(
             appliedPatch(createPolicyInfoWithFilter("FIELD_FROM_NEWER_BUILD", "x"), patched)),
         0);
+  }
+
+  /** With unknown enums not tolerated, a stored unknown field type is rejected, as on UPSERT. */
+  @Test
+  public void testAppliedPatchKeepingStoredFieldTypeRejectedWhenStrict() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    DataHubPolicyInfo patched = createPolicyInfoWithFilter("FIELD_FROM_NEWER_BUILD", "x");
+    patched.setDescription("updated");
+    assertEquals(
+        preCommitCount(
+            appliedPatch(createPolicyInfoWithFilter("FIELD_FROM_NEWER_BUILD", "x"), patched)),
+        1);
   }
 
   /** Non-patch writes are checked once, at the request stage. */
