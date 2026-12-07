@@ -66,6 +66,9 @@ public class TraceServiceImplTest {
           Instant.now().toEpochMilli() + 1000);
   private static final String TEST_TRACE_ID =
       SystemTelemetryContext.TRACE_ID_GENERATOR.generateTraceId();
+  // A W3C trace ID propagated from outside DataHub (e.g. by a service mesh): its first 16 hex
+  // chars are random, not epoch micros, so it carries no usable timestamp.
+  private static final String EXTERNAL_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
   protected static final String ASPECT_NAME = "status";
   protected static final String TIMESERIES_ASPECT_NAME = "datasetProfile";
   protected static final Urn TEST_URN =
@@ -154,10 +157,6 @@ public class TraceServiceImplTest {
     assertTrue(status.isSuccess());
   }
 
-  // A W3C trace ID propagated from outside DataHub (e.g. by a service mesh): its first 16 hex
-  // chars are random, not epoch micros, so it carries no usable timestamp.
-  private static final String EXTERNAL_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
-
   @Test
   public void testTraceWithExternalW3CTraceId() throws Exception {
     Map<Urn, List<String>> aspectNames =
@@ -203,19 +202,9 @@ public class TraceServiceImplTest {
 
   @Test
   public void testTraceWithExternalW3CTraceIdDoesNotOrderOtherWrites() throws Exception {
-    // The stored aspect carries another trace ID. Without a timestamp on the requested trace, it
-    // can't be called historic or a no-op, and the search write can't be confirmed either.
-    TraceServiceImpl graceService =
-        TraceServiceImpl.builder()
-            .entityRegistry(operationContext.getEntityRegistry())
-            .systemMetadataService(systemMetadataService)
-            .entityService(entityService)
-            .mcpTraceReader(mcpTraceReader)
-            .mcpFailedTraceReader(mcpFailedTraceReader)
-            .searchCommitGraceMillis(60_000)
-            .build();
-    // One request covers both cases: an aspect written by this trace and one last written by
-    // another trace.
+    // One request covers both an aspect written by this trace and one last written by another
+    // trace. Without a timestamp on the requested trace, the other write can't be ordered against
+    // it, so that aspect is neither historic nor a no-op.
     String otherAspect = "ownership";
     Map<Urn, List<String>> aspectNames =
         Collections.singletonMap(TEST_URN, List.of(ASPECT_NAME, otherAspect));
@@ -226,17 +215,33 @@ public class TraceServiceImplTest {
     when(entityService.getEntitiesV2(any(), anyString(), anySet(), anySet(), anyBoolean()))
         .thenReturn(Collections.singletonMap(TEST_URN, mixed));
 
-    Map<Urn, Map<String, TraceStatus>> unmatched =
-        graceService.trace(operationContext, EXTERNAL_TRACE_ID, aspectNames, false, true);
+    Map<Urn, Map<String, TraceStatus>> result =
+        traceService.trace(operationContext, EXTERNAL_TRACE_ID, aspectNames, false, true);
 
     assertEquals(
-        unmatched.get(TEST_URN).get(ASPECT_NAME).getPrimaryStorage().getWriteStatus(),
+        result.get(TEST_URN).get(ASPECT_NAME).getPrimaryStorage().getWriteStatus(),
         TraceWriteStatus.ACTIVE_STATE);
-    TraceStatus status = unmatched.get(TEST_URN).get(otherAspect);
+    TraceStatus status = result.get(TEST_URN).get(otherAspect);
     assertEquals(status.getPrimaryStorage().getWriteStatus(), TraceWriteStatus.UNKNOWN);
     assertEquals(status.getSearchStorage().getWriteStatus(), TraceWriteStatus.UNKNOWN);
+    verifyNoInteractions(mcpTraceReader, mcpFailedTraceReader);
+  }
 
-    // Primary write found by its trace ID, but search still holds another trace's write.
+  @Test
+  public void testTraceWithExternalW3CTraceIdSearchHoldsOtherWrite() throws Exception {
+    // Primary storage has this trace's write, but search still holds another trace's write. With a
+    // search commit grace period configured, the search status is still UNKNOWN, not historic.
+    TraceServiceImpl graceService =
+        TraceServiceImpl.builder()
+            .entityRegistry(operationContext.getEntityRegistry())
+            .systemMetadataService(systemMetadataService)
+            .entityService(entityService)
+            .mcpTraceReader(mcpTraceReader)
+            .mcpFailedTraceReader(mcpFailedTraceReader)
+            .searchCommitGraceMillis(60_000)
+            .build();
+    Map<Urn, List<String>> aspectNames =
+        Collections.singletonMap(TEST_URN, Collections.singletonList(ASPECT_NAME));
     when(entityService.getEntitiesV2(any(), anyString(), anySet(), anySet(), anyBoolean()))
         .thenReturn(
             Collections.singletonMap(TEST_URN, entityResponseWithTraceId(EXTERNAL_TRACE_ID)));
@@ -250,15 +255,10 @@ public class TraceServiceImplTest {
             any(OperationContext.class), eq(TEST_URN), anyList(), eq(true)))
         .thenReturn(Collections.singletonList(otherWrite));
 
-    Map<Urn, Map<String, TraceStatus>> searchUnconfirmed =
-        graceService.trace(
-            operationContext,
-            EXTERNAL_TRACE_ID,
-            Collections.singletonMap(TEST_URN, Collections.singletonList(ASPECT_NAME)),
-            false,
-            true);
+    Map<Urn, Map<String, TraceStatus>> result =
+        graceService.trace(operationContext, EXTERNAL_TRACE_ID, aspectNames, false, true);
 
-    status = searchUnconfirmed.get(TEST_URN).get(ASPECT_NAME);
+    TraceStatus status = result.get(TEST_URN).get(ASPECT_NAME);
     assertEquals(status.getPrimaryStorage().getWriteStatus(), TraceWriteStatus.ACTIVE_STATE);
     assertEquals(status.getSearchStorage().getWriteStatus(), TraceWriteStatus.UNKNOWN);
     verifyNoInteractions(mcpTraceReader, mcpFailedTraceReader);
