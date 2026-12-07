@@ -270,8 +270,8 @@ class ODCSSourceConfig(
     emit_schema_assertion: bool = Field(
         default=True,
         description="Whether to emit one DATA_SCHEMA assertion per `schema[]` entry, pinning the "
-        "contract's declared schema on the logical dataset so schema drift is evaluable as a "
-        "contract violation.",
+        "contract's declared schema on the logical dataset (or the physical table with "
+        "`bind_to_physical_dataset`) so schema drift is evaluable as a contract violation.",
     )
     schema_assertion_compatibility: SchemaAssertionCompatibility = Field(
         default=SchemaAssertionCompatibility.SUPERSET,
@@ -363,7 +363,7 @@ class ODCSSourceConfig(
             raise ValueError(
                 "emit_physical_data_contract is not supported with data_contract_urn "
                 "ID: it would move the data contract onto the physical table without "
-                "its assertions. Use bind_to_physical_dataset, which moves both."
+                "its assertions. Drop it, or use bind_to_physical_dataset, which moves both."
             )
         return self
 
