@@ -412,7 +412,7 @@ SCENARIOS = {
             Run(
                 {
                     "c.yaml": _contract("c2"),
-                    "empty.yaml": _contract("c9").split("schema:")[0],
+                    "empty.yaml": _contract("c9").split("\nschema:")[0] + "\n",
                 }
             ),
         ],

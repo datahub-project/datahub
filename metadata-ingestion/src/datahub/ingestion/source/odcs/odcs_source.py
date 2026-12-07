@@ -2274,15 +2274,28 @@ class ODCSSource(StatefulIngestionSourceBase):
         else:
             self._physical_contract_claims[table_urn] = contract_urn
             return retiring
+        self._warn_table_has_contract(
+            message, source_uri, table_urn, contract_urn, existing
+        )
+        self._keep_unwritten(contract_urn, retiring, contract_urn in linked)
+        return None
+
+    def _warn_table_has_contract(
+        self,
+        message: str,
+        source_uri: str,
+        table_urn: str,
+        contract_urn: str,
+        existing: Iterable[str],
+        extra: str = "",
+    ) -> None:
         self.report.data_contracts_skipped_existing_contract += 1
         self.report.warning(
             title="Physical table already has a data contract",
             message=message,
             context=f"file={source_uri} table={table_urn} urn={contract_urn} "
-            f"existing={', '.join(sorted(existing))}",
+            f"existing={', '.join(sorted(existing))}{extra}",
         )
-        self._keep_unwritten(contract_urn, retiring, contract_urn in linked)
-        return None
 
     def _keep_unwritten(
         self, contract_urn: str, replacing: Set[str], linked: bool = False
@@ -2434,7 +2447,6 @@ class ODCSSource(StatefulIngestionSourceBase):
     def _report_still_held(
         self, contract_urn: str, held: _HeldContract, unread: List[str]
     ) -> None:
-        self.report.data_contracts_skipped_existing_contract += 1
         reason = self._held_reason(contract_urn, set(), bool(unread))
         claimed = self._physical_contract_claims.get(held.table_urn)
         existing = sorted(held.blockers)
@@ -2457,20 +2469,15 @@ class ODCSSource(StatefulIngestionSourceBase):
             "read; don't delete the kept contracts.",
         }
         message = messages.get(reason or "kept", messages["kept"])
-        context = (
-            f"file={held.source_uri} table={held.table_urn} urn={contract_urn} "
-            f"existing={', '.join(existing)}"
-        )
+        extra = ""
         if reason == "unread":
             for urn in self._unwritten_blockers(held):
                 self._keep_contract(urn)
-            context += f" unread={', '.join(unread[:5])}"
+            extra = f" unread={', '.join(unread[:5])}"
             if len(unread) > 5:
-                context += f" (+{len(unread) - 5} more)"
-        self.report.warning(
-            title="Physical table already has a data contract",
-            message=message,
-            context=context,
+                extra += f" (+{len(unread) - 5} more)"
+        self._warn_table_has_contract(
+            message, held.source_uri, held.table_urn, contract_urn, existing, extra
         )
         self._keep_unwritten(contract_urn, held.replacing, held.linked)
 
