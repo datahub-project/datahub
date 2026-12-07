@@ -74,6 +74,7 @@ public class SiblingsSearchResolver implements DataFetcher<CompletableFuture<Scr
     final QueryContext context = environment.getContext();
     final ScrollAcrossEntitiesInput input =
         bindArgument(environment.getArgument("input"), ScrollAcrossEntitiesInput.class);
+    SearchUtils.rejectEntityTypeNames(input.getEntityTypeNames());
 
     final List<EntityType> entityTypes = resolveEntityTypes(input);
 

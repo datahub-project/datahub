@@ -47,6 +47,7 @@ public class VersionsSearchResolver implements DataFetcher<CompletableFuture<Sea
     final QueryContext context = environment.getContext();
     final SearchAcrossEntitiesInput input =
         bindArgument(environment.getArgument("input"), SearchAcrossEntitiesInput.class);
+    SearchUtils.rejectEntityTypeNames(input.getEntityTypeNames());
 
     final Criterion versionSetFilter =
         CriterionUtils.buildCriterion(VERSION_SET_FIELD_NAME, Condition.EQUAL, entity.getUrn());

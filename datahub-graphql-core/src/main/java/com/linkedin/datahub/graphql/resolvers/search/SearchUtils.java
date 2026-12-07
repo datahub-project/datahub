@@ -197,6 +197,17 @@ public class SearchUtils {
   }
 
   /**
+   * For fields that share a search input but search a fixed set of entity types: {@code
+   * entityTypeNames} is not honoured there, so a request that sets it is rejected rather than
+   * silently ignored.
+   */
+  public static void rejectEntityTypeNames(@Nullable final List<String> entityTypeNames) {
+    if (entityTypeNames != null && !entityTypeNames.isEmpty()) {
+      throw new ValidationException("entityTypeNames is not supported by this field");
+    }
+  }
+
+  /**
    * Default autocomplete entity registry names from {@code
    * elasticsearch.search.autocompleteEntityTypes}.
    */

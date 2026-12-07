@@ -80,6 +80,14 @@ public class SearchUtilsTest {
         () -> SearchUtils.getSearchEntityNames(opContext, null, List.of("noSuchType")));
   }
 
+  @Test
+  public void testRejectEntityTypeNames() {
+    SearchUtils.rejectEntityTypeNames(null);
+    SearchUtils.rejectEntityTypeNames(List.of());
+    Assert.assertThrows(
+        ValidationException.class, () -> SearchUtils.rejectEntityTypeNames(List.of("dataset")));
+  }
+
   /** A registry with a plugin-defined type, a modelled stock type and an unmodelled stock type. */
   private static OperationContext registryContext() {
     EntityRegistry registry = Mockito.mock(EntityRegistry.class);
