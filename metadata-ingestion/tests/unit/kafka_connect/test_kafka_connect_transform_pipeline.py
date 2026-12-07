@@ -174,7 +174,7 @@ class TestRegexRouterPlugin:
         assert result == ["customer_events"]
 
     @patch(
-        "datahub.ingestion.source.kafka_connect.transform_plugins._java_pattern_class",
+        "datahub.ingestion.source.kafka_connect.transform_plugins.load_java_pattern_class",
         lambda: None,
     )
     def test_apply_forward_jpype_not_available(self) -> None:

@@ -15,7 +15,7 @@ import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from datahub.ingestion.source.kafka_connect.config_constants import (
     ConnectorConfigKeys,
@@ -24,11 +24,6 @@ from datahub.ingestion.source.kafka_connect.config_constants import (
 from datahub.ingestion.source.kafka_connect.java_regex import load_java_pattern_class
 
 logger = logging.getLogger(__name__)
-
-
-def _java_pattern_class() -> Optional[Any]:
-    """Return java.util.regex.Pattern, or None when no JVM can be started."""
-    return load_java_pattern_class()
 
 
 @dataclass
@@ -92,7 +87,7 @@ class RegexRouterPlugin(TransformPlugin):
 
     def apply_forward(self, topics: List[str], config: TransformConfig) -> List[str]:
         """Apply RegexRouter transform forward."""
-        java_pattern = _java_pattern_class()
+        java_pattern = load_java_pattern_class()
         if java_pattern is None:
             raise ValueError(
                 "RegexRouter transform requires JPype and JVM. "
@@ -178,7 +173,7 @@ class ByLogicalTableRouterPlugin(TransformPlugin):
         return transform_type in cls.SUPPORTED_TYPES
 
     def apply_forward(self, topics: List[str], config: TransformConfig) -> List[str]:
-        java_pattern = _java_pattern_class()
+        java_pattern = load_java_pattern_class()
         if java_pattern is None:
             raise ValueError(
                 "ByLogicalTableRouter transform requires JPype and JVM. "
