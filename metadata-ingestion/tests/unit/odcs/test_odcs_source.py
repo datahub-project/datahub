@@ -943,11 +943,32 @@ def test_numeric_schema_entry_id_keys_the_contract(tmp_path: pathlib.Path) -> No
 def test_physical_data_contract_flag_is_inert_without_contracts(
     tmp_path: pathlib.Path,
 ) -> None:
-    _make_source(
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(
         tmp_path,
+        path=str(contract_file),
         data_contract_urn="id",
         emit_data_contract=False,
         emit_physical_data_contract=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert workunits
+    assert not _contract_workunits(workunits)
+
+
+def test_off_spec_schema_entry_id_falls_back_to_its_name(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("  - name: t\n", "  - id: [x]\n    name: t\n")
+    assert body != _VALID_CONTRACT_BODY
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    [contract_wu] = _contract_workunits(list(src.get_workunits_internal()))
+
+    assert _mcp(contract_wu).entityUrn == "urn:li:dataContract:test-contract-1/t"
+    assert any(
+        w.title == "ODCS values dropped as off-spec" for w in src.report.warnings
     )
 
 
@@ -1444,6 +1465,7 @@ def test_numeric_id_of_a_skipped_contract_matches_its_server_override(
         server_overrides=[{"server": "prod-postgres", "env": "DEV", "contract": "42"}],
     )
     list(src.get_workunits_internal())
+    assert src.report.contracts_skipped == 1
 
     assert not any(
         w.title == "server_overrides contracts match no contract"

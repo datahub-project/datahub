@@ -352,6 +352,12 @@ class _PhysicalColumns:
         return candidates[0] if len(candidates) == 1 else None
 
 
+def _contract_urn_owner_prefix(contract_urn: str) -> str:
+    """The part of an id-keyed contract urn every schema entry of one ODCS
+    contract shares: `[prefix/]<id>/`."""
+    return contract_urn.rsplit("/", 1)[0] + "/"
+
+
 @dataclass
 class _HeldContract:
     """A data contract kept off its table only by contracts this source wrote
@@ -2212,6 +2218,16 @@ class ODCSSource(StatefulIngestionSourceBase):
                     context=f"{context} urn={urn}",
                     log=False,
                 )
+            elif urn in self._kept_contract_urns or urn in self._held_contracts:
+                # A contract this run couldn't write keeps the urn where an
+                # earlier run left it, so it isn't deleted here either.
+                self.report.info(
+                    title="Retired ODCS contract's urn kept by a contract not written",
+                    message="Another schema entry with this urn wasn't written in "
+                    "this run, so the data contract an earlier run wrote is kept.",
+                    context=f"{context} urn={urn}",
+                    log=False,
+                )
             # Only a contract that exists is deleted, so none is created just
             # to be removed; a failed lookup deletes nothing.
             elif self._urn_confirmed(urn):
@@ -2736,6 +2752,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         for contract_urn in set(built) - writing:
             # Built, then held back by another's failure: not written after all.
             self.report.data_contracts_emitted -= 1
+            self._emitted_contract_urns.discard(contract_urn)
             del built[contract_urn]
         return writing, built, failed
 
@@ -2862,7 +2879,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         written."""
         if urn in self._entry_contract_urns:
             return False
-        prefix = urn.rsplit("/", 1)[0] + "/"
+        prefix = _contract_urn_owner_prefix(urn)
         previous = self._previous_run_contract_urns()
         unwritten = self._unwritten_contract_urns | {
             u for u in self._held_contracts if u not in writing
@@ -2874,7 +2891,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         previous = self._previous_run_contract_urns()
         new_keys: Dict[str, List[str]] = {}
         for urn in sorted(self._unwritten_contract_urns - previous):
-            new_keys.setdefault(urn.rsplit("/", 1)[0] + "/", []).append(urn)
+            new_keys.setdefault(_contract_urn_owner_prefix(urn), []).append(urn)
         for prefix, urns in sorted(new_keys.items()):
             kept = {
                 urn
@@ -2951,7 +2968,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         """Linked contracts of this ODCS contract under a schema entry key it no
         longer has (an entry that gained or changed its id), which this run
         replaces: written by the previous run, with remove_stale_metadata on."""
-        own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
+        own_prefix = _contract_urn_owner_prefix(contract_urn)
         old_keys = {
             urn
             for urn in linked
@@ -2967,7 +2984,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         """After a failed lookup, keeps every contract this ODCS contract's
         previous run wrote, including an entry's old-key one, so stale removal
         can't leave the table without its contract."""
-        own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
+        own_prefix = _contract_urn_owner_prefix(contract_urn)
         earlier = {
             urn
             for urn in self._previous_run_contract_urns()
@@ -3080,10 +3097,14 @@ class ODCSSource(StatefulIngestionSourceBase):
         )
         if emitted_urn is None:
             return
+        # Built before it is counted, so a failure leaves it uncounted.
+        workunits = [
+            mcp.as_workunit(is_primary_source=is_primary_source)
+            for mcp in contract_mcps
+        ]
         self.report.data_contracts_emitted += 1
         self._emitted_contract_urns.add(emitted_urn)
-        for mcp in contract_mcps:
-            yield mcp.as_workunit(is_primary_source=is_primary_source)
+        yield from workunits
 
     def _record_data_product_asset(
         self, contract: ODCSContract, binding: PhysicalBinding, source_uri: str
