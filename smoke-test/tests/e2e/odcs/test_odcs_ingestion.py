@@ -309,7 +309,14 @@ def test_odcs_id_keyed_contract_on_the_physical_table(
             "fail_safe_threshold": 100.0,
         },
     }
-    cleanup: List[str] = [physical_urn, name_keyed, id_keyed, hand_written]
+    logical_urn = make_dataset_urn("odcs", f"{contract_id}.orders")
+    cleanup: List[str] = [
+        physical_urn,
+        logical_urn,
+        name_keyed,
+        id_keyed,
+        hand_written,
+    ]
 
     def run(entry_id: str = "") -> ODCSSourceReport:
         contract_file.write_text(

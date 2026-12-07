@@ -2047,9 +2047,6 @@ class ODCSSource(StatefulIngestionSourceBase):
                 f"schema_index={binding.index}",
             )
             return
-        if assertions.is_empty:
-            self.report.data_contracts_skipped_no_assertions += 1
-            return
         id_file = self._seen_contract_ids.setdefault(
             contract_urn_part(contract.id), source_uri
         )
@@ -2062,6 +2059,9 @@ class ODCSSource(StatefulIngestionSourceBase):
                 "datasets and assertions were emitted. Give each contract a unique id.",
                 context=f"id={contract.id} files={id_file}, {source_uri}",
             )
+            return
+        if assertions.is_empty:
+            self.report.data_contracts_skipped_no_assertions += 1
             return
         entry = f"{source_uri}#{binding.index}:{binding.schema_entry.name}"
         prior = self._seen_contract_urns.setdefault(contract_urn, entry)
@@ -2159,15 +2159,20 @@ class ODCSSource(StatefulIngestionSourceBase):
                     graph, {contract_urn} | retiring, linked
                 )
             except Exception as e:
-                # A failure, so stale removal keeps what earlier runs wrote.
+                # Not a failure, which would skip stale removal for the whole
+                # source on every run while the error lasts.
                 self.report.data_contracts_skipped_lookup_failed += 1
-                self.report.failure(
+                self.report.warning(
                     title="Could not read the physical table's data contracts",
-                    message="No data contract was written to the table in this run. "
-                    "Its assertions were.",
+                    message="No data contract was written to the table in this run, "
+                    "and one an earlier run wrote is kept. Its assertions were.",
                     context=f"file={source_uri} table={table_urn}",
                     exc=e,
                 )
+                if contract_urn in self._previous_run_contract_urns():
+                    self.stale_entity_removal_handler.add_entity_to_state(
+                        "", contract_urn
+                    )
                 return None
         claimed = self._physical_contract_claims.get(table_urn)
         if claimed is not None and claimed != contract_urn:
@@ -2218,6 +2223,10 @@ class ODCSSource(StatefulIngestionSourceBase):
         }
         if not retired:
             return set()
+        return retired & self._previous_run_contract_urns()
+
+    def _previous_run_contract_urns(self) -> Set[str]:
+        """Urns the previous run wrote, when stale removal is on; else none."""
         stateful = self.config.stateful_ingestion
         if not (stateful and stateful.enabled and stateful.remove_stale_metadata):
             return set()
@@ -2226,7 +2235,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 self.stale_entity_removal_handler.job_id, GenericCheckpointState
             )
             self._previous_run_urns = set(last.state.urns) if last else set()
-        return retired & self._previous_run_urns
+        return self._previous_run_urns
 
     @property
     def _schema_entry_id_used(self) -> bool:

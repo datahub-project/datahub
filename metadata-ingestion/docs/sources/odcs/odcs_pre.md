@@ -59,9 +59,12 @@ how to disable replication.
   names both; the assertions still are, and a contract an earlier run wrote there is kept,
   not stale-removed. When an entry gains or changes its `id`, the new contract replaces its
   contract under the old key, soft-deleted in the same run, if `remove_stale_metadata` is
-  on and the previous run wrote it; otherwise the old one blocks it until you delete it. This is
-  checked with a DataHub connection; a failed check is a failure, so stale removal keeps
-  what earlier runs wrote, and without a connection the contract is written unchecked. When a one-server entry stops having a logical dataset, the
+  on and the previous run wrote it; otherwise the old one blocks it until you delete it.
+  When a contract's `id` or `data_contract_urn_prefix` changes, its old contracts are left
+  to stale removal, and block the new ones until they are removed. This is
+  checked with a DataHub connection; a failed check is a warning, the table gets no new
+  contract in that run and keeps one an earlier run wrote, and without a connection the
+  contract is written unchecked. When a one-server entry stops having a logical dataset, the
   `logicalParent` link an earlier run wrote from the table to it is cleared.
   Column assertions on the table use each property's `physicalName`, matched against the
   table's columns in DataHub (exactly, or ignoring case when only one column fits). Without a

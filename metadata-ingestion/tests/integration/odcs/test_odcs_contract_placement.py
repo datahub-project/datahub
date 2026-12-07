@@ -69,7 +69,6 @@ class FakeDataHub:
         self.contracts: Dict[str, Dict[str, Any]] = {}
         self.checkpoints: Dict[str, MetadataChangeProposalWrapper] = {}
         self.fail_reads = False
-        self.fail_tables: List[str] = []
         graph = MagicMock()
         graph.__enter__.return_value = graph
         graph.get_config.return_value = {"statefulIngestionCapable": True}
@@ -132,7 +131,7 @@ class FakeDataHub:
         relationship_types: List[str],
         direction: RelationshipDirection,
     ) -> List[RelatedEntity]:
-        if self.fail_reads or entity_urn in self.fail_tables:
+        if self.fail_reads:
             raise RuntimeError("gms hiccup")
         # The relationship index still lists soft-deleted contracts.
         return [
@@ -160,6 +159,7 @@ class Run:
     files: Dict[str, str]
     before: Optional[Callable[[FakeDataHub], None]] = None
     stale_removal: bool = True
+    fail_safe_threshold: float = 100.0
 
 
 @dataclass
@@ -192,7 +192,7 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
                     "stateful_ingestion": {
                         "enabled": True,
                         "remove_stale_metadata": run.stale_removal,
-                        "fail_safe_threshold": 100.0,
+                        "fail_safe_threshold": run.fail_safe_threshold,
                     },
                 },
             },
@@ -201,7 +201,6 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
     )
     pipeline.run()
     datahub.fail_reads = False
-    datahub.fail_tables = []
     report = cast(ODCSSourceReport, pipeline.source.get_report())
     soft_deleted = datahub.apply(output)
     return Outcome(
@@ -324,7 +323,7 @@ SCENARIOS = {
             Run({"c.yaml": _contract()}),
             Run({"c.yaml": _contract()}, before=_fail_reads),
         ],
-        [Outcome(live=[OURS]), Outcome(live=[OURS], failed=True)],
+        [Outcome(live=[OURS]), Outcome(live=[OURS])],
     ),
 }
 
@@ -356,7 +355,7 @@ AT_MOST_ONE = {
         Run({"c.yaml": _contract(entries=["orders", "other@other"])}),
         Run(
             {"c.yaml": _contract(entries=["orders#ord", "other@other"])},
-            before=lambda d: d.fail_tables.append(OTHER_TABLE),
+            fail_safe_threshold=1.0,
         ),
     ],
     "two-files-share-a-contract-id": [

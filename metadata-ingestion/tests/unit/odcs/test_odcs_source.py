@@ -1226,10 +1226,9 @@ def test_two_entries_bound_to_one_table_in_a_run_write_one_contract(
     assert src.report.data_contracts_skipped_existing_contract == 1
 
 
-def test_unreadable_table_contracts_fail_without_writing_one(
+def test_unreadable_table_contracts_warn_without_writing_one(
     tmp_path: pathlib.Path,
 ) -> None:
-    """A failure, so stale removal keeps what earlier runs wrote."""
     graph = _graph_with_table_contracts({}, fail=True)
     src = _bound_with_graph(tmp_path, graph)
     workunits = list(src.get_workunits_internal())
@@ -1237,9 +1236,10 @@ def test_unreadable_table_contracts_fail_without_writing_one(
     assert not _aspects_of(workunits, DataContractPropertiesClass)
     assert _assertion_entities(workunits) == {_PHYSICAL_URN}
     assert any(
-        f.title == "Could not read the physical table's data contracts"
-        for f in src.report.failures
+        w.title == "Could not read the physical table's data contracts"
+        for w in src.report.warnings
     )
+    assert not src.report.failures
     assert src.report.data_contracts_skipped_lookup_failed == 1
 
 
