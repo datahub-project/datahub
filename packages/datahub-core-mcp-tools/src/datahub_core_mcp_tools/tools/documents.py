@@ -747,9 +747,11 @@ def search_documents(
         Optional[str], Field(validation_alias=arg_validation.FILTER_ALIASES)
     ] = None,
     num_results: Annotated[
-        int, Field(validation_alias=arg_validation.SIZE_ALIASES)
+        int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=0)
     ] = 10,
-    offset: Annotated[int, Field(validation_alias=arg_validation.OFFSET_ALIASES)] = 0,
+    offset: Annotated[
+        int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)
+    ] = 0,
 ) -> dict:
     """Search for documents stored in the customer's DataHub deployment.
 
@@ -926,11 +928,11 @@ def grep_documents(
         Field(validation_alias=arg_validation.DOCUMENT_URNS_ALIASES),
     ],
     pattern: str,
-    context_chars: int = 200,
+    context_chars: Annotated[int, Field(ge=0)] = 200,
     # No SIZE_ALIASES: the limit is per document, not a result count.
-    max_matches_per_doc: int = 5,
+    max_matches_per_doc: Annotated[int, Field(ge=1)] = 5,
     start_offset: Annotated[
-        int, Field(validation_alias=arg_validation.START_OFFSET_ALIASES)
+        int, Field(validation_alias=arg_validation.START_OFFSET_ALIASES, ge=0)
     ] = 0,
 ) -> dict:
     """Search within document content using regex patterns.

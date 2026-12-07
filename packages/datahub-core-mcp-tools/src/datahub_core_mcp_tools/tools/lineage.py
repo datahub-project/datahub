@@ -64,6 +64,9 @@ class LineageQuery:
     # server-side: slicing a fetched page by offset only discards rows already
     # fetched, so any offset >= max_results would return nothing.
     offset: int = 0
+    # The caller's View, so the nodes returned are those search would show. None
+    # when an explicitly named entity is being looked for (paths between two URNs).
+    view_urn: Optional[str] = None
 
 
 def degree_filter(max_hops: int) -> Filter:
@@ -94,6 +97,7 @@ def lineage_variables(request: LineageQuery, *, upstream: bool) -> JsonObject:
         "orFilters": compiled_filters,  # type: ignore[dict-item]
         "searchFlags": request_search_flags(DEFAULT_LINEAGE_SEARCH_FLAGS),
         "direction": "UPSTREAM" if upstream else "DOWNSTREAM",
+        "viewUrn": request.view_urn,
     }
 
 
@@ -373,6 +377,7 @@ def get_lineage(
         extra_filters=parsed_filter,
         query=query,
         offset=offset,
+        view_urn=resolve_view_urn(graphql_helpers.get_datahub_client()._graph),
     )
     direction = "upstreams" if upstream else "downstreams"
     direction_results = graphql_helpers.clean_gql_response(

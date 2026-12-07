@@ -504,11 +504,13 @@ def search(
         Optional[str], Field(validation_alias=arg_validation.FILTER_ALIASES)
     ] = None,
     num_results: Annotated[
-        int, Field(validation_alias=arg_validation.SIZE_ALIASES)
+        int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=0)
     ] = 10,
     sort_by: Optional[str] = None,
     sort_order: Optional[Literal["asc", "desc"]] = "desc",
-    offset: Annotated[int, Field(validation_alias=arg_validation.OFFSET_ALIASES)] = 0,
+    offset: Annotated[
+        int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)
+    ] = 0,
 ) -> dict[str, JsonValue]:
     """Search across DataHub entities using structured full-text search.
     Results are ordered by relevance and importance - examine top results first.
