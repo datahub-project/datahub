@@ -50,6 +50,27 @@ def test_base_url_without_a_scheme_is_rejected_with_an_example() -> None:
     assert "https://acme.qualytics.io/api" in message
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    ["http://acme.qualytics.io/api", "http://10.0.0.5:8000/api"],
+)
+def test_plain_http_base_url_is_rejected(base_url: str) -> None:
+    # The bearer token rides on every request to base_url.
+    with pytest.raises(ValidationError, match="must use https://"):
+        QualyticsSourceConfig.model_validate(_minimal(base_url=base_url))
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    ["http://localhost:8000/api", "http://127.0.0.1:8000/api", "http://[::1]:8000/api"],
+)
+def test_plain_http_base_url_is_allowed_on_loopback(base_url: str) -> None:
+    assert (
+        QualyticsSourceConfig.model_validate(_minimal(base_url=base_url)).base_url
+        == base_url
+    )
+
+
 def test_the_schema_accepts_the_relative_start_time_the_docs_promise() -> None:
     # Schema-driven validation (the ingestion UI, IDEs) reads the JSON schema, not the
     # runtime validator; a bare datetime field advertised date-time only.

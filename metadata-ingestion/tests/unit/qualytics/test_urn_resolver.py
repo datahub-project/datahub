@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from datahub.ingestion.source.qualytics import config as config_module
+from datahub.ingestion.source.common import data_platforms as data_platforms_module
 from datahub.ingestion.source.qualytics.config import QualyticsSourceConfig
 from datahub.ingestion.source.qualytics.models import (
     Container,
@@ -394,7 +394,9 @@ def test_a_typo_in_the_configured_platform_is_rejected_at_config_time(
     # the real one would make this test pass or skip depending on how DataHub was
     # installed. Patching keeps it testing our validator.
     monkeypatch.setattr(
-        config_module, "get_known_data_platforms", lambda: frozenset({"snowflake"})
+        data_platforms_module,
+        "get_known_data_platforms",
+        lambda: frozenset({"snowflake"}),
     )
 
     with pytest.raises(ValidationError) as exc:
@@ -413,7 +415,9 @@ def test_a_typo_in_the_configured_platform_is_rejected_at_config_time(
 
 def test_a_known_platform_passes_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        config_module, "get_known_data_platforms", lambda: frozenset({"snowflake"})
+        data_platforms_module,
+        "get_known_data_platforms",
+        lambda: frozenset({"snowflake"}),
     )
 
     config = QualyticsSourceConfig.model_validate(
@@ -435,7 +439,7 @@ def test_platform_validation_is_skipped_when_the_registry_is_unavailable(
     # subpackage, so datahub.json is missing from every released wheel and the
     # registry loads as None for pip-installed users. Blocking the run in that case
     # would make the connector unusable wherever validation happens to be impossible.
-    monkeypatch.setattr(config_module, "get_known_data_platforms", lambda: None)
+    monkeypatch.setattr(data_platforms_module, "get_known_data_platforms", lambda: None)
 
     config = QualyticsSourceConfig.model_validate(
         {
