@@ -5036,5 +5036,47 @@ public class ESIndexBuilderTest {
     assertEquals(
         ESIndexBuilder.describeStructuredPropertyField("structuredProperties.a.b.c.d"),
         "qualifiedName a.b.c.d (any '_' may be '.')");
+    assertEquals(
+        ESIndexBuilder.describeStructuredPropertyField(
+            "structuredProperties._versioned.Schema_schemaAsStringText.10000000000000.string.keyword"),
+        "qualifiedName Schema_schemaAsStringText (any '_' may be '.'), version 10000000000000,"
+            + " value type string, subfield keyword");
+    assertEquals(
+        ESIndexBuilder.describeStructuredPropertyField("structuredProperties.dataOwner.delimited"),
+        "qualifiedName dataOwner (any '_' may be '.'), subfield delimited");
+  }
+
+  /** A property whose name is a multi-field suffix: the name is not stripped as a subfield. */
+  @Test
+  void testDescribeStructuredPropertyNamedLikeAMultiField() {
+    for (String name : List.of("keyword", "delimited", "ngram")) {
+      assertEquals(
+          ESIndexBuilder.describeStructuredPropertyField("structuredProperties." + name),
+          "qualifiedName " + name + " (any '_' may be '.')");
+      assertEquals(
+          ESIndexBuilder.describeStructuredPropertyField(
+              "structuredProperties." + name + ".keyword"),
+          "qualifiedName " + name + " (any '_' may be '.'), subfield keyword");
+    }
+  }
+
+  @Test
+  void testSourcePath() {
+    // Multi-fields are indexed from their parent's _source entry.
+    assertEquals(ESIndexBuilder.sourcePath("name.keyword"), "name");
+    assertEquals(ESIndexBuilder.sourcePath("description.delimited"), "description");
+    assertEquals(ESIndexBuilder.sourcePath("urn.ngram"), "urn");
+    assertEquals(
+        ESIndexBuilder.sourcePath("structuredProperties.dataOwner.keyword"),
+        "structuredProperties.dataOwner");
+    // Anything else is its own _source path.
+    assertEquals(ESIndexBuilder.sourcePath("name"), "name");
+    assertEquals(ESIndexBuilder.sourcePath("owners.urn"), "owners.urn");
+    assertEquals(ESIndexBuilder.sourcePath(".keyword"), ".keyword");
+    // A structured property named like a multi-field is the property itself.
+    assertEquals(
+        ESIndexBuilder.sourcePath("structuredProperties.keyword"), "structuredProperties.keyword");
+    assertEquals(
+        ESIndexBuilder.sourcePath("structuredProperties.ngram"), "structuredProperties.ngram");
   }
 }

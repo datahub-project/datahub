@@ -1882,9 +1882,12 @@ public class ESIndexBuilder {
   @VisibleForTesting
   public static String sourcePath(String field) {
     int dot = field.lastIndexOf('.');
-    return dot > 0 && MULTI_FIELD_SUFFIXES.contains(field.substring(dot + 1))
-        ? field.substring(0, dot)
-        : field;
+    if (dot <= 0 || !MULTI_FIELD_SUFFIXES.contains(field.substring(dot + 1))) {
+      return field;
+    }
+    String parent = field.substring(0, dot);
+    // structuredProperties.keyword is a property named "keyword", not a multi-field of the object.
+    return "structuredProperties".equals(parent) ? field : parent;
   }
 
   private static final int LUCENE_MAX_TERM_BYTES = 32766;
