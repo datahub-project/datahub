@@ -69,6 +69,10 @@ class ServerMapping(ConfigModel):
         description="The value of `servers[].server` in the ODCS contract. "
         "If `match_any` is True, this is treated as a wildcard match for any server."
     )
+    contract: Optional[str] = Field(
+        default=None,
+        description="Apply this mapping to one contract only, by its ODCS `id`. It wins over mappings for every contract.",
+    )
     platform: Optional[str] = Field(
         default=None,
         description="Optional DataHub data platform identifier (e.g. `postgres`, `snowflake`). "
@@ -85,7 +89,7 @@ class ServerMapping(ConfigModel):
     )
     match_any: bool = Field(
         default=False,
-        description="Apply this mapping to any server no more specific mapping matches.",
+        description="Apply this mapping to any server no more specific mapping matches (with `contract`, any server of that contract).",
     )
 
     @field_validator("env")
@@ -173,7 +177,7 @@ class ODCSSourceConfig(
     )
     server_overrides: List[ServerMapping] = Field(
         default_factory=list,
-        description="Per-server overrides for physical binding: `env`, `platform_instance` or `platform` for a named `servers[].server`.",
+        description="Per-server overrides for physical binding: `env`, `platform_instance` or `platform` for a named `servers[].server`, for every contract or one (`contract`).",
     )
     # Deliberately NOT named `convert_urns_to_lowercase`: the pipeline-level
     # AutoLowercaseUrnsProcessor duck-types on that attribute name and would
@@ -299,6 +303,22 @@ class ODCSSourceConfig(
         return self
 
     @model_validator(mode="after")
+    def physical_data_contract_needs_entity_mode(self) -> "ODCSSourceConfig":
+        # It moves only the contract, leaving its assertions on the logical
+        # dataset; an id-keyed contract stays with its assertions.
+        if (
+            self.emit_data_contract
+            and self.emit_physical_data_contract
+            and self.data_contract_urn is DataContractUrnMode.ID
+        ):
+            raise ValueError(
+                "emit_physical_data_contract is not supported with data_contract_urn "
+                "ID: it would move the data contract onto the physical table without "
+                "its assertions. Use bind_to_physical_dataset, which moves both."
+            )
+        return self
+
+    @model_validator(mode="after")
     def data_contract_urn_prefix_needs_id_mode(self) -> "ODCSSourceConfig":
         if (
             self.data_contract_urn_prefix
@@ -346,7 +366,7 @@ class ODCSSourceConfig(
     )
     emit_physical_data_contract: bool = Field(
         default=False,
-        description="Also put the contract on the bound physical table. With the default `entity` urn this replaces a hand-written contract on that table. Requires `emit_logical_parent`.",
+        description="Also put the contract on the bound physical table. With the default `entity` urn this replaces a hand-written contract on that table. Requires `emit_logical_parent`. Not supported with `data_contract_urn: ID`; use `bind_to_physical_dataset`.",
     )
     bind_to_physical_dataset: bool = Field(
         default=False,
@@ -364,7 +384,7 @@ class ODCSSourceConfig(
     )
     data_contract_urn: DataContractUrnMode = Field(
         default=DataContractUrnMode.ENTITY,
-        description="How contract urns are keyed: `ENTITY` (default) on the dataset, or `ID` on the ODCS id and schema name.",
+        description="How contract urns are keyed: `ENTITY` (default) on the dataset, or `ID` on the ODCS id and the schema entry's `id`, else its name.",
     )
     data_contract_urn_prefix: Optional[str] = Field(
         default=None,
