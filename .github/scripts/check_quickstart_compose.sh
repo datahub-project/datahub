@@ -72,7 +72,8 @@ for expr in \
     '${DATAHUB_MAPPED_AI_PORT:-9005}' \
     '${DATAHUB_AI_MCP_ENABLED:-true}' \
     '${MCP_SERVER_ENABLED:-false}' \
-    '${DATAHUB_AI_IMAGE:-acryldata/datahub-ai-service}'; do
+    '${DATAHUB_AI_IMAGE:-acryldata/datahub-ai-service}' \
+    '${DATAHUB_AI_VERSION:-'; do
     if ! grep -qF -- "$expr" "$OUTPUT_FILE"; then
         echo "ERROR: $OUTPUT_FILE no longer contains $expr"
         MISSING=1
