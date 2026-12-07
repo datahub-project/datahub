@@ -87,8 +87,6 @@ import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.ListUrnsResult;
 import com.linkedin.metadata.run.AspectRowSummary;
 import com.linkedin.metadata.schemafields.sideeffects.SchemaFieldSideEffect;
-import com.linkedin.metadata.timeline.eventgenerator.EntityChangeEventGeneratorRegistry;
-import com.linkedin.metadata.timeline.eventgenerator.SchemaMetadataChangeEventGenerator;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.PegasusUtils;
 import com.linkedin.metadata.utils.StrictHandling;
@@ -1119,9 +1117,6 @@ public class EntityServiceImplTest {
                         .aspectName(SCHEMA_METADATA_ASPECT_NAME)
                         .build()))
             .build());
-    EntityChangeEventGeneratorRegistry generators = new EntityChangeEventGeneratorRegistry();
-    generators.register(SCHEMA_METADATA_ASPECT_NAME, new SchemaMetadataChangeEventGenerator());
-    sideEffect.setEntityChangeEventGeneratorRegistry(generators);
     return sideEffect;
   }
 

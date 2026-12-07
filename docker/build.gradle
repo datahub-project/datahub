@@ -646,6 +646,35 @@ task generateQuickstartComposeConfig {
     }
 }
 
+// Prints, as JSON, what the compose plugin passes to `docker compose` for each quickstart_configs
+// key (or only -PconfigKey=<key>). The plugin runs compose with the process env overlaid by
+// `environment`, so for a key set in both, `environment` wins.
+// Secret values are redacted. Read by .github/scripts/compose_env_snapshot.py.
+// Usage: ./gradlew :docker:printComposeSettings [-PconfigKey=<key>] -q
+tasks.register("printComposeSettings") {
+    doLast {
+        def configKey = project.findProperty('configKey')
+        if (configKey && !quickstart_configs[configKey]) {
+            throw new GradleException("Unknown quickstart config key: ${configKey}. Valid keys: ${quickstart_configs.keySet()}")
+        }
+        def keys = configKey ? [configKey] : quickstart_configs.keySet()
+        def settings = keys.collectEntries { key ->
+            def parameters = tasks.named("${key}ComposeUp").get().getComposeExecutor().get().parameters
+            def workingDir = parameters.dockerComposeWorkingDirectory.getOrElse(parameters.projectDirectory.get())
+            [(key): [
+                    workingDir: rootProject.projectDir.toPath().relativize(workingDir.asFile.toPath()).toString(),
+                    projectName: parameters.projectName.get(),
+                    composeFiles: parameters.useComposeFiles.get(),
+                    composeAdditionalArgs: parameters.composeAdditionalArgs.get(),
+                    environment: parameters.environment.get().collectEntries { k, v ->
+                        [(k): k ==~ /.*(SECRET|SIGNING_KEY|SALT)/ ? '<redacted>' : v?.toString()]
+                    }.sort(),
+            ]]
+        }
+        println(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(settings)))
+    }
+}
+
 // -PbuildModules=<comma separated module paths> narrows a build to a subset of
 // an image set's modules. CI uses it to bake only the images a pull request can
 // affect and reuse the rest from the last set that passed smoke tests on master
