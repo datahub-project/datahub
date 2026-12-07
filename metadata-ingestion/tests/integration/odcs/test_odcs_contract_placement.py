@@ -359,6 +359,66 @@ SCENARIOS = {
         ],
         [Outcome(live=[OURS]), Outcome(live=["urn:li:dataContract:c1/orders_v2"])],
     ),
+    "two-contracts-trade-tables": (
+        [
+            Run({"c.yaml": _contract(entries=["a", "b@other"])}),
+            Run({"c.yaml": _contract(entries=["a@other", "b"])}),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c1/a"]),
+            Outcome(live=["urn:li:dataContract:c1/b"]),
+        ],
+    ),
+    "held-blocker-read-later-moves-away": (
+        [
+            Run(
+                {
+                    "b.yaml": _contract("c1"),
+                    "d.yaml": _contract("c3", ["x@other"]),
+                }
+            ),
+            Run(
+                {
+                    "a.yaml": _contract("c2", ["new"]),
+                    "b.yaml": _contract("c1", ["orders@other"]),
+                }
+            ),
+        ],
+        [
+            Outcome(live=[OURS]),
+            Outcome(
+                live=["urn:li:dataContract:c2/new"],
+                soft_deleted=["urn:li:dataContract:c3/x"],
+            ),
+        ],
+    ),
+    "two-held-contracts-want-one-table": (
+        [
+            Run({"x.yaml": _contract("c1")}),
+            Run({"a.yaml": _contract("c2"), "b.yaml": _contract("c3")}),
+        ],
+        [
+            Outcome(live=[OURS]),
+            Outcome(
+                live=["urn:li:dataContract:c2/orders"], skipped=1, soft_deleted=[OURS]
+            ),
+        ],
+    ),
+    "contract-id-renamed-beside-a-contract-without-schema": (
+        [
+            Run({"c.yaml": _contract("c1")}),
+            Run(
+                {
+                    "c.yaml": _contract("c2"),
+                    "empty.yaml": _contract("c9").split("schema:")[0],
+                }
+            ),
+        ],
+        [
+            Outcome(live=[OURS]),
+            Outcome(live=["urn:li:dataContract:c2/orders"], soft_deleted=[OURS]),
+        ],
+    ),
     "lookup-fails-while-an-entry-gains-an-id": (
         [
             Run({"c.yaml": _contract()}),
