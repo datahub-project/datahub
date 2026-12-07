@@ -1,5 +1,8 @@
 from dataclasses import dataclass, field
 
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaimsReportMixin,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
 )
@@ -7,7 +10,7 @@ from datahub.utilities.lossy_collections import LossyList
 
 
 @dataclass
-class KafkaSourceReport(StaleEntityRemovalSourceReport):
+class KafkaSourceReport(StaleEntityRemovalSourceReport, ConnectionClaimsReportMixin):
     topics_scanned: int = 0
     filtered: LossyList[str] = field(default_factory=LossyList)
 
