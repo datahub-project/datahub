@@ -95,6 +95,9 @@ class _FaultyDataHub(FakeDataHub):
     def __init__(self) -> None:
         super().__init__()
         self.fail_tables: Set[str] = set()
+        # The warning titles of the last run, so a documented loss can be
+        # checked for its warning.
+        self.last_warnings: List[str] = []
 
     def _related(
         self,
@@ -188,7 +191,9 @@ def _one_run(
             # the reported-removal check sees everything the source reported.
             patch.object(LossyList, "__init__", _unbounded_lossy_init),
         ):
-            _run(tmp, datahub, index, Run(_render(run, reverse, clean)))
+            datahub.last_warnings = []
+            outcome = _run(tmp, datahub, index, Run(_render(run, reverse, clean)))
+            datahub.last_warnings = outcome.warnings
     except AssertionError as e:
         kind = (
             "unreported-removal"
@@ -244,6 +249,7 @@ def _check_run(
     before: Dict[str, List[str]],
     after: Dict[str, List[str]],
     run: Dict[str, Any],
+    warnings: List[str],
 ) -> List[Dict[str, Any]]:
     violations = []
     targets = _targets(run)
@@ -264,6 +270,7 @@ def _check_run(
                     "had": had,
                     "only_unreadable_binds_it": table not in readable,
                     "shared_urn": shared_urn,
+                    "shared_urn_reported": SHARED_URN_WARNING in warnings,
                 }
             )
         if len(had) <= 1 and len(has) >= 2:
@@ -338,7 +345,7 @@ def _play(
                     violations.append(
                         {"kind": kind, "detail": error[:300], "fault": fault}
                     )
-                for v in _check_run(before, after, run):
+                for v in _check_run(before, after, run, datahub.last_warnings):
                     violations.append({**v, "run": index, "fault": fault})
                 if not scenario["contested"]:
                     keys = _entry_keys(run)
@@ -354,6 +361,9 @@ def _play(
             for v in settled:
                 violations.append({**v, "run": len(plan) - 1, "fault": "none"})
     return violations, shapes
+
+
+SHARED_URN_WARNING = "ODCS schema entries share a data contract urn"
 
 
 def check(scenario: Dict[str, Any]) -> List[Dict[str, Any]]:
