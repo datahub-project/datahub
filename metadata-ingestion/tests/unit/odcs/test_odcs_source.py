@@ -2651,9 +2651,12 @@ def test_terms_on_a_table_this_run_never_looked_up_are_checked_first(
     removal checks it: a patch would bring a missing one back as a bare
     entity."""
     graph = _graph_with_table_contracts({})
+    table_reads: List[List[str]] = []
 
     def get_entities(entity_name: str, urns: List[str], aspects: List[str]) -> Any:
-        assert entity_name == "dataset" and aspects == ["datasetKey"]
+        if aspects != ["datasetKey"]:
+            return {}
+        table_reads.append(list(urns))
         if exists is None:
             raise RuntimeError("gms hiccup")
         return {} if not exists else {u: {"datasetKey": (None, None)} for u in urns}
@@ -2665,6 +2668,8 @@ def test_terms_on_a_table_this_run_never_looked_up_are_checked_first(
     )
     src, workunits = _stateful_term_source(tmp_path, graph, [dropped])
 
+    # The column's own table is the one checked.
+    assert table_reads == [[_OTHER_TABLE]]
     assert dropped.entity_urn not in _term_patches(workunits)
     assert (dropped in src._term_state.recorded_targets()) is kept
     assert any(i.title == info for i in src.report.infos)
