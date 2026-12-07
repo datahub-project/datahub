@@ -14,6 +14,8 @@ title = "DataHub betterleaks config"
 #                              whole subject is checking such values get masked
 #   test_password           -> metabase integration-test fixture (POSTGRES_PASSWORD / db user)
 #   Admin123!               -> metabase integration-test fixture (metabase admin login)
+#   PLANTEDvalue            -> fake private key in a credential-redaction test; its test name
+#                              lands in metadata-ingestion/tests/integration_test_weights.json
 #
 # matchesAny (regex) is used rather than containsAny: containsAny misses multi-line
 # matches (e.g. the multi-line RSA key block in archive.py).
@@ -27,6 +29,7 @@ filter.matchesAny(finding["match"], [
   "bXktc2VjcmV0LWpzb24",
   "test_password",
   "Admin123!",
+  "PLANTEDvalue",
 ])
 '''
 

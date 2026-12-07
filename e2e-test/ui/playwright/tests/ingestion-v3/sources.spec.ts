@@ -14,6 +14,15 @@ const SEARCH_SOURCE_2 = 'playwright v3 sources search banana';
 const FILTER_SOURCE = 'playwright v3 filter source';
 const FILTER_CLI_SOURCE = 'playwright v3 filter cli source';
 const FILTER_SEARCH = 'playwright v3 filter';
+const LAST_RUN_SEARCH = 'playwright v3 last run';
+const LAST_RUN_OLDER_SOURCE = 'playwright v3 last run older';
+const LAST_RUN_NEWER_SOURCE = 'playwright v3 last run newer';
+const LAST_RUN_SOURCE_URNS = [
+  'urn:li:dataHubIngestionSource:playwright-v3-last-run-older',
+  'urn:li:dataHubIngestionSource:playwright-v3-last-run-newer',
+];
+const PENDING_RUN_SOURCE = 'playwright v3 pending run';
+const PENDING_RUN_SOURCE_URN = 'urn:li:dataHubIngestionSource:playwright-v3-pending-run';
 
 test.use({ featureName: 'ingestion-v3' });
 
@@ -107,7 +116,7 @@ test.describe('ingestion sources', () => {
     await ingestionPage.sourcesTab.expectSourceStatusContains(EXECUTE_SOURCE, 'Success');
   });
 
-  test('search for an ingestion source', async () => {
+  test('search for an ingestion source', { tag: [DomainTag.Ingestion] }, async () => {
     // Quotes select the exact template, so the shared tokens do not keep the other source.
     const quotedName = `"${SEARCH_SOURCE_1}"`;
     await ingestionPage.sourcesTab.typeSearchQuery(quotedName);
@@ -118,7 +127,7 @@ test.describe('ingestion sources', () => {
     await ingestionPage.sourcesTab.clearSearch();
   });
 
-  test('filter ingestion sources by UI', async () => {
+  test('filter ingestion sources by UI', { tag: [DomainTag.Ingestion] }, async () => {
     await ingestionPage.sourcesTab.typeSearchQuery(FILTER_SEARCH);
     await ingestionPage.sourcesTab.expectSourceVisible(FILTER_SOURCE);
     await ingestionPage.sourcesTab.expectSourceVisible(FILTER_CLI_SOURCE);
@@ -131,7 +140,7 @@ test.describe('ingestion sources', () => {
     await ingestionPage.sourcesTab.expectSourceVisible(FILTER_SOURCE);
   });
 
-  test('view run details page', async ({ page }) => {
+  test('view run details page', { tag: [DomainTag.Ingestion] }, async ({ page }) => {
     // Source and its SUCCESS execution are pre-seeded via fixtures/data.json.
     await ingestionPage.sourcesTab.search(RUN_DETAILS_SOURCE);
     await ingestionPage.sourcesTab.expectSourceVisible(RUN_DETAILS_SOURCE);
@@ -148,7 +157,7 @@ test.describe('ingestion sources', () => {
     await ingestionPage.sourcesTab.expectSourceVisible(RUN_DETAILS_SOURCE);
   });
 
-  test('keep the list search after cancelling create source', async ({ page }) => {
+  test('keep the list search after cancelling create source', { tag: [DomainTag.Ingestion] }, async ({ page }) => {
     await ingestionPage.sourcesTab.search(SEARCH_SOURCE_1);
 
     await ingestionPage.sourcesTab.openCreateSourceModal();
@@ -156,5 +165,42 @@ test.describe('ingestion sources', () => {
 
     await expect(page).toHaveURL((url) => url.searchParams.get('query') === SEARCH_SOURCE_1);
     await ingestionPage.sourcesTab.expectSourceVisible(SEARCH_SOURCE_1);
+  });
+
+  test('sort ingestion sources by last run', { tag: [DomainTag.Ingestion] }, async () => {
+    await ingestionPage.sourcesTab.waitForLastRunsIndexed(LAST_RUN_SOURCE_URNS);
+    await ingestionPage.goto();
+    await ingestionPage.sourcesTab.typeSearchQuery(LAST_RUN_SEARCH);
+    // The search refetch replaces the header with a spinner; sort once the filtered rows are back.
+    await ingestionPage.sourcesTab.expectSourceVisible(LAST_RUN_OLDER_SOURCE);
+
+    await ingestionPage.sourcesTab.sortByLastRun();
+    await ingestionPage.sourcesTab.expectSourceOrder([LAST_RUN_OLDER_SOURCE, LAST_RUN_NEWER_SOURCE]);
+
+    await ingestionPage.sourcesTab.sortByLastRun();
+    await ingestionPage.sourcesTab.expectSourceOrder([LAST_RUN_NEWER_SOURCE, LAST_RUN_OLDER_SOURCE]);
+  });
+
+  test('filter ingestion sources by last run status', { tag: [DomainTag.Ingestion] }, async () => {
+    await ingestionPage.sourcesTab.waitForLastRunsIndexed(LAST_RUN_SOURCE_URNS);
+    await ingestionPage.goto();
+    await ingestionPage.sourcesTab.typeSearchQuery(LAST_RUN_SEARCH);
+    await ingestionPage.sourcesTab.expectSourceVisible(LAST_RUN_OLDER_SOURCE);
+
+    await ingestionPage.sourcesTab.selectResultStatusFilter('FAILURE');
+
+    await ingestionPage.sourcesTab.expectSourceVisible(LAST_RUN_NEWER_SOURCE);
+    await ingestionPage.sourcesTab.expectSourceNotVisible(LAST_RUN_OLDER_SOURCE);
+  });
+
+  test('show when a pending run was requested', { tag: [DomainTag.Ingestion] }, async () => {
+    await ingestionPage.sourcesTab.waitForLastRunsIndexed([PENDING_RUN_SOURCE_URN]);
+    await ingestionPage.goto();
+    await ingestionPage.sourcesTab.typeSearchQuery(PENDING_RUN_SOURCE);
+
+    await ingestionPage.sourcesTab.selectResultStatusFilter('PENDING');
+
+    await ingestionPage.sourcesTab.expectSourceVisible(PENDING_RUN_SOURCE);
+    await ingestionPage.sourcesTab.expectLastRunShown(PENDING_RUN_SOURCE);
   });
 });

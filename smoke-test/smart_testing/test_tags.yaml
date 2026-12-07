@@ -100,8 +100,9 @@ tests:
 
   - path: "tests/e2e/audit_events/audit_events_test.py"
     tags:
+      feature-user: [analytics, authorization]
       feature-dev: [mce-mcl-pipeline]
-      technical-layer: [kafka-events]
+      technical-layer: [kafka-events, openapi]
 
   # ── authorization/ ──────────────────────────────────────────
 
@@ -163,6 +164,12 @@ tests:
     tags:
       technical-layer: [cli]
       entity-scope: [dataset]
+
+  - path: "tests/e2e/cli/domain_cmd/test_domain_cmd.py"
+    tags:
+      feature-user: [domains]
+      feature-dev: [patch-semantics]
+      technical-layer: [cli]
 
   - path: "tests/e2e/cli/delete_cmd/test_timeseries_delete.py"
     tags:

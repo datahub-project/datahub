@@ -26,6 +26,7 @@ from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.sql.sqlalchemy_uri import parse_host_port
 from datahub.utilities.urns.urn import guess_entity_type
 from utilities import env_vars
+from utilities.backends import Capability, require_capability
 from utilities.consistency_utils import wait_for_writes_to_sync
 
 TIME: int = 1581407189000
@@ -198,10 +199,12 @@ def get_frontend_url():
 
 
 def get_kafka_broker_url():
+    require_capability(Capability.KAFKA)
     return env_vars.get_kafka_url() or "localhost:9092"
 
 
 def get_kafka_schema_registry():
+    require_capability(Capability.KAFKA)
     #  internal registry "http://localhost:8080/schema-registry/api/"
     return (
         env_vars.get_kafka_schema_registry_url()
@@ -222,6 +225,7 @@ def _metadata_db_tcp_reachable(host_port: str, default_port: int) -> bool:
 
 
 def get_db_type():
+    require_capability(Capability.SQL_DB)
     db_type = env_vars.get_db_type()
     if db_type:
         return db_type
@@ -499,7 +503,7 @@ def execute_graphql(
 
     response = _post(
         auth_session,
-        f"{auth_session.frontend_url()}/api/v2/graphql",
+        auth_session.graphql_url(),
         no_sync_wait=no_sync_wait,
         json=json_payload,
     )
@@ -897,7 +901,10 @@ def delete_urns_from_file(
 
     with open(filename) as f:
         d = json.load(f)
-        Parallel(n_jobs=10)(delayed(delete)(entry) for entry in d)
+        # Threads, not loky processes: deletes are I/O-bound, and process workers must
+        # pickle graph_client, which fails once the session-scoped client has cached
+        # its GraphQL schema (execute_graphql(strip_unsupported_fields=True)).
+        Parallel(n_jobs=10, prefer="threads")(delayed(delete)(entry) for entry in d)
 
     wait_for_writes_to_sync()
 
@@ -1033,7 +1040,9 @@ class TestSessionWrapper:
             self._gms_token = prebuilt_token
             self._gms_token_id = None  # externally-owned — never revoke
             self._frontend_url = self._gms_url  # /api/graphql works on GMS too
+            self._token_based = True
         else:
+            self._token_based = False
             self._frontend_url = get_frontend_url()
             self._gms_token_id, self._gms_token = self._generate_gms_token()
 
@@ -1088,6 +1097,12 @@ class TestSessionWrapper:
 
     def gms_url(self):
         return self._gms_url
+
+    def graphql_url(self):
+        # Token-based sessions have no frontend; GMS serves GraphQL at /api/graphql.
+        if getattr(self, "_token_based", False):
+            return f"{self._gms_url}/api/graphql"
+        return f"{self._frontend_url}/api/v2/graphql"
 
     def raw_post(self, url, **kwargs):
         """POST via the underlying session without the post-mutation sync wait.

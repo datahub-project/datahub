@@ -17,6 +17,7 @@ const ManageEnvironments = lazyNamed(
 );
 const ManagePosts = lazyDefault(() => import('@app/settingsV2/posts/ManagePosts'));
 const Features = lazyNamed(() => import('@app/settingsV2/features/Features'), 'Features');
+const PlatformAiSettings = lazyNamed(() => import('@app/settingsV2/platform/PlatformAiSettings'), 'PlatformAiSettings');
 
 /**
  * URL Paths for each settings page.
@@ -32,6 +33,7 @@ export const PATHS: SettingsPath[] = [
     { path: 'environments', content: <ManageEnvironments /> },
     { path: 'posts', content: <ManagePosts /> },
     { path: 'features', content: <Features /> },
+    { path: 'ai', content: <PlatformAiSettings /> },
     ...ADDITIONAL_PATHS,
 ];
 

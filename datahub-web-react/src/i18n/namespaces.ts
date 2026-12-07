@@ -48,6 +48,7 @@ export const NAMESPACES = [
     'modules',
     'onboarding',
     'settings.environments',
+    'settings.ai',
     'settings.features',
     'settings.page',
     'settings.permissions',

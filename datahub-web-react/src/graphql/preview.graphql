@@ -225,12 +225,24 @@ fragment entityPreview on Entity {
         platform {
             ...platformFields
         }
+        properties {
+            propertiesName: name
+        }
     }
     ... on MLModelGroup {
         origin
         env
         platform {
             ...platformFields
+        }
+        properties {
+            propertiesName: name
+        }
+    }
+    ... on StructuredPropertyEntity {
+        definition {
+            displayName
+            qualifiedName
         }
     }
     ... on Tag {

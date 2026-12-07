@@ -44,6 +44,7 @@ class DatasetSubTypes(StrEnum):
     EVENTBRIDGE_EVENT_BUS = "Event Bus"
     SEMANTIC_VIEW = "Semantic View"
     DYNAMIC_TABLE = "Dynamic Table"
+    INTERACTIVE_TABLE = "Interactive Table"
     API_ENDPOINT = "API Endpoint"
     SLACK_CHANNEL = "Slack Channel"
     PROJECTIONS = "Projections"
@@ -233,6 +234,7 @@ class MLAssetSubTypes(StrEnum):
     VERTEX_DATASET = "Dataset"
     VERTEX_PROJECT = "Project"
     VERTEX_PIPELINE = "Pipeline"
+    VERTEX_PIPELINE_RUN = "Pipeline Run"
     VERTEX_PIPELINE_TASK = "Task"
     VERTEX_PIPELINE_TASK_RUN = "Task Run"
 
