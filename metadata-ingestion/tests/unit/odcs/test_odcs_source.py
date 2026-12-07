@@ -4125,6 +4125,24 @@ slaProperties:
 """
 
 
+def test_latency_sla_freshness_assertion_goes_on_the_bound_table(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = (
+        _VALID_CONTRACT_BODY
+        + "slaProperties:\n  - property: latency\n    value: 1\n    unit: d\n"
+    )
+    src = _bound_with_graph(tmp_path, _graph_with_table_contracts({}), body)
+    workunits = list(src.get_workunits_internal())
+
+    [freshness] = [
+        i.freshnessAssertion
+        for i in _aspects_of(workunits, AssertionInfoClass)
+        if i.type == "FRESHNESS"
+    ]
+    assert freshness is not None and freshness.entity == _PHYSICAL_URN
+
+
 def test_latency_sla_emits_freshness_only_contract(tmp_path: pathlib.Path) -> None:
     contract_file = _write(tmp_path / "c.odcs.yaml", _FRESHNESS_ONLY_BODY)
     src = _make_source(tmp_path, path=str(contract_file), emit_schema_assertion=False)

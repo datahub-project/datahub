@@ -616,7 +616,15 @@ def odcs_to_physical_bindings(
     if not contract.schema_:
         return bindings
 
-    overrides = config.physical_urn_overrides.get(contract.id)
+    # Matched on the stripped id, as server_overrides' `contract` is.
+    overrides = next(
+        (
+            entries
+            for contract_id, entries in config.physical_urn_overrides.items()
+            if contract_id.strip() == contract.id.strip()
+        ),
+        None,
+    )
     resolved, server_refusal = _resolve_server(contract, config)
 
     for index, schema_entry in enumerate(contract.schema_):
