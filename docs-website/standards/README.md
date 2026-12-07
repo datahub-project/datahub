@@ -1,92 +1,67 @@
 # Standards documentation sources
 
-This folder holds version facts, unmodified upstream schemas, and examples for the
-pages under `docs/standards/`. `generateDocsDir.ts` excludes `docs-website/`, so this
-README and the source files do not become public docs pages.
+This folder holds reviewed version facts, unmodified upstream schemas, and
+examples for `docs/standards/`. It does not become part of the public docs site.
 
-Run commands below from the repository root. Python 3.11 or newer is supported.
-
-```bash
-uv run --with-requirements docs-website/standards/requirements.txt docs-website/standards/generate.py --standard ossie
-uv run --with-requirements docs-website/standards/requirements.txt docs-website/standards/generate.py --standard ossie --check
-```
-
-Run the focused generator and upstream-verifier regression checks with:
+Run these commands from the repository root with Python 3.11 or newer and the
+packages in `requirements.txt`:
 
 ```bash
-uv run --with-requirements docs-website/standards/requirements.txt python -m unittest discover -s docs-website/standards -p 'test_*.py'
+python docs-website/standards/generate.py
+python docs-website/standards/generate.py --standard ossie --check
+python -m unittest discover -s docs-website/standards -p 'test_*.py'
 ```
 
-Omit `--standard` to process every `versions/*.yaml` manifest. The generator checks
-schema checksums and schema validity, validates each declared example, and writes
-the version table, field diffs, current-format reference, example validation matrix,
-example blocks, grouped source list, and last-checked line
-between named HTML comment markers in the page. `--check` performs the same checks
-and fails if any generated block differs, without writing the page. It requires no
-upstream checkout or network access once Python dependencies are installed.
+Omit `--standard` to process every `versions/*.yaml` manifest. The generator
+checks schema checksums and schema validity, validates examples
+against their pins, identifies vendor-documented examples without a matching schema, and writes only the version table,
+embedded examples, and last-checked line. `--check` does the same checks without
+writing and fails if any generated block differs. No upstream checkout or
+network access is needed once the Python dependencies are installed.
 
 ## Updating a standard
 
-1. Read the upstream specification, change log, tags, and consumer documentation.
-   Update `versions/<standard>.yaml`: label, period, status and reason, defining
-   commits, important changes (breaking first, each with its commit), and sources.
-   Development labels can change shape without changing their number. Keep earlier
-   snapshots when readers may still use them. Do not create a schema for an
-   unreleased, planned version.
-2. Copy each new schema from a read-only upstream clone using a full commit SHA:
+1. Read the upstream spec, change log, tags, and tool documentation. Update the
+   version facts in `versions/<standard>.yaml`, including the reader-facing
+   `use` guidance. Preserve reviewed changes, sources, and commit metadata for
+   verification even though the page no longer prints a commit list.
+2. For a JSON Schema standard, copy each new schema byte-for-byte from a
+   read-only upstream clone at a full commit SHA:
 
    ```bash
    git -C /path/to/ossie show <full-sha>:core-spec/ossie-schema.json > docs-website/standards/schemas/ossie/<label>@<short-sha>.json
    shasum -a 256 docs-website/standards/schemas/ossie/<label>@<short-sha>.json
    ```
 
-   Record its full `commit`, `upstream_path`, `file`, `id`, `label`, and `sha256` in
-   `snapshots`, in chronological order. Preserve the bytes and upstream license
-   notices. Do not reformat or edit vendored schemas. Early Ossie snapshots use
-   `core-spec/osi-schema.json` instead. The `unversioned` snapshot is the first
-   schema, not the earlier specification text, which had no schema.
+   Record its `commit`, `upstream_path`, `file`, `id`, `label`, and `sha256`
+   under `snapshots`. Keep older pins when their validation behavior matters.
+   Early Ossie schemas use `core-spec/osi-schema.json`. Do not create a schema
+   for a planned release or reformat vendored files.
 
-3. Add or update YAML examples under `examples/<standard>/`. Each manifest entry
-   declares its `file` and `schema` snapshot ID. An optional page `marker` embeds
-   the example's YAML. All examples appear in the validation matrix. The example itself
-   keeps only standard fields. Validation rejects non-JSON values such as YAML
-   date objects and non-finite numbers before checking the JSON Schema. This is
-   structural validation; it does not run upstream scripts, semantic validators,
-   or database queries.
-   Set `current_schema` to the snapshot ID for the generated format reference and
-   `matrix_schemas` to the ordered snapshot IDs to compare. Include snapshots
-   sharing a version label when their validation behavior differs. Every example
-   must pass its own declared schema; failures against other matrix pins are
-   expected. The matrix shows “Only the version string differs” for version-only
-   failures. Otherwise it shows the first structural error and notes a version
-   mismatch when present.
-4. Update the handwritten migration guidance and compatibility claims. Set
-   `last_checked` and `upstream_commit` only after reviewing upstream. Commit dates
-   in the generated bibliography come from `commit_metadata`; `last_checked`
-   supplies the “Read <date>” suffix. Recheck product docs too.
-5. Regenerate, then run `--check` with the commands above. Run the repository's
-   Markdown, workflow, and sidebar formatting checks. If formatting changes a
-   generated table, fix the generator so regeneration and formatting agree.
-6. Verify commit and file links offline with `git cat-file -e <sha>:<path>` against
-   the upstream clone. Record every cited commit's date and subject under
-   `commit_metadata`, from `git show -s --format='%cs%n%s' <sha>`. Use the commit
-   date throughout the history, not the author date. Metadata is stored in the
-   manifest so normal generation and CI need no upstream clone. Verify schema
-   byte identity, all upstream links, and this metadata with:
+3. Add or update examples under `examples/<standard>/`. Ossie YAML entries
+   declare their `schema` snapshot ID. JSON examples set `language: json`.
+   A vendor-documented shape with no matching upstream schema declares a
+   `documentation` source instead; output labels it `DOCUMENTED`, never `PASS`.
+   An optional `marker` embeds the exact file. Validation rejects non-JSON values, including YAML date objects and
+   non-finite numbers, before checking the schema. It does not execute SQL or
+   run upstream code or semantic validators.
+   To embed YAML inside a runnable command, use a `template` containing exactly
+   one `{example}` placeholder and set `display_language` for the command fence.
+   Validation still checks the original example file before rendering the template.
+4. Update handwritten migration guidance, dated tool support, and the short,
+   grouped source list. Each version section keeps one `Source` link. Link the
+   upstream change log near the version table. Set `last_checked` and
+   `upstream_commit` after reviewing upstream and product docs.
+5. Regenerate, run both `--check` commands and the unit tests, and format the
+   changed Markdown through the repository's Gradle tasks. Run `--check` again
+   after formatting. Generated blocks must stay current after Prettier.
+6. Verify schema bytes, upstream links, and recorded commit metadata against
+   read-only clones with the commands below. `commit_metadata` records the
+   committer date and subject, not the author date. Review the diff.
 
-   ```bash
-   uv run --with-requirements docs-website/standards/requirements.txt docs-website/standards/verify_upstream.py --standard ossie --upstream /path/to/ossie
-   ```
+## Generated markers
 
-   Review the diff before committing.
-
-## Adding another standard
-
-Create `versions/<name>.yaml` following `versions/ossie.yaml`. Set `repository`,
-`page` (relative to the repository root), `last_checked`, `upstream_commit`,
-`versions`, `snapshots`, and `examples`. Each version records `label`, `period`,
-`status`, `reason`, `commits`, `changes`, `sources`, and its `schemas` snapshot IDs.
-The page needs exactly one marker pair per generated block:
+A page needs exactly one ordered pair for each generated block it uses:
 
 ```markdown
 <!-- generated:checked start -->
@@ -95,46 +70,22 @@ The page needs exactly one marker pair per generated block:
 <!-- generated:versions start -->
 <!-- generated:versions end -->
 
-<!-- generated:fields start -->
-<!-- generated:fields end -->
-
-<!-- generated:reference start -->
-<!-- generated:reference end -->
-
-<!-- generated:matrix start -->
-<!-- generated:matrix end -->
-
 <!-- generated:minimal start -->
 <!-- generated:minimal end -->
-
-<!-- generated:sources start -->
-<!-- generated:sources end -->
 ```
 
-Use each embedded example's declared marker name in place of `minimal`. Add the
-`reference` and `matrix` blocks when configuring `current_schema` and
-`matrix_schemas`. The field diff
-compares root properties and JSON Schema `$defs`, including inline properties and
-validation constraints. It omits descriptions, titles, examples, comments, schema
-IDs, and draft identifiers. It renders rules in plain words. The pinned links on
-each comparison provide the exact validation constraints. Unsupported rendering
-keywords fail generation so a new schema rule cannot silently disappear.
+Use each embedded example's declared marker in place of `minimal`. Field diffs,
+format references, validation matrices, and bibliographies are not generated.
 
-Breaking rows precede Added rows in every comparison. Removals, new requirements,
-and narrowed constraints are breaking. Optional additions and widened rules are
-added. Unambiguous removed and added siblings with the same rule appear as one
-rename, accounting for renamed definition references. Definitions with the same
-properties and unchanged parent rules can pair even when a child rule changes,
-provided at least one property rule remains unchanged. A whole-definition row
-includes its fields and replaces separate child rows. Ambiguous replacements remain
-separate and breaking. This classification cannot infer every semantic rename or
-semantic change in prose. A standard without JSON Schemas needs a different
-field-diff implementation.
+## Ossie schema attribution and verification
 
-## Ossie schema attribution
+The schemas are byte-for-byte copies from `apache/ossie` at the commits in
+`versions/ossie.yaml`. Upstream [LICENSE](schemas/ossie/LICENSE) and
+[NOTICE](schemas/ossie/NOTICE) accompany the Apache-2.0 schema code. This folder
+does not vendor the specification text, whose earlier license differed.
 
-The schema files were copied byte-for-byte from `apache/ossie` at the full commits
-recorded in `versions/ossie.yaml`. The upstream schema code is Apache-2.0 licensed.
-Upstream [LICENSE](schemas/ossie/LICENSE) and [NOTICE](schemas/ossie/NOTICE) accompany
-the copies. Specification text and docs had a different license before June 16,
-2026; this folder vendors schema files, not those earlier documents.
+```bash
+python docs-website/standards/verify_upstream.py \
+  --standard ossie --upstream /path/to/ossie \
+  --related-upstream /path/to/ossie-converters
+```

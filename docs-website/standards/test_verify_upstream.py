@@ -50,7 +50,7 @@ class UpstreamVerificationTest(unittest.TestCase):
         self.write_config()
         with (
             patch.object(verify_upstream.subprocess, 'check_output', side_effect=[
-                b'{}', b'', b'', b'', b'', b'2026-12-07\nAdd schema\n',
+                b'{}', b'', b'', b'', b'', b'tree 0\ncommitter Example <e@example.com> 1796644800 +0000\n\nAdd schema\n',
             ]) as git,
             contextlib.redirect_stdout(io.StringIO()),
         ):
@@ -61,7 +61,7 @@ class UpstreamVerificationTest(unittest.TestCase):
             call(['git', '-C', str(self.root), 'cat-file', '-e', f'{self.sha}^{{commit}}']),
             call(['git', '-C', str(self.root), 'cat-file', '-e', f'{self.sha}^{{commit}}']),
             call(['git', '-C', str(self.root), 'cat-file', '-e', 'v1:docs']),
-            call(['git', '-C', str(self.root), 'show', '-s', '--format=%cs%n%s', self.sha]),
+            call(['git', '-C', str(self.root), 'cat-file', 'commit', self.sha]),
         ])
 
     def test_invalid_pinned_commits_fail_before_running_git(self) -> None:

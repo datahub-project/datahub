@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import re
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -14,11 +15,17 @@ import yaml
 from generate import REPO, ROOT, mapping, sequence, string
 
 
-def verify(standard: str, upstream: Path) -> None:
+def verify(standard: str, upstream: Path, related: list[Path] | None = None) -> None:
     config = mapping(yaml.safe_load((ROOT / 'versions' / f'{standard}.yaml').read_text()))
 
-    def git(*args: str) -> bytes:
-        return subprocess.check_output(['git', '-C', str(upstream), *args])
+    clones = {string(config['repository']): upstream}
+    for clone in related or []:
+        remote = subprocess.check_output(['git', '-C', str(clone), 'config', '--get', 'remote.origin.url']).decode().strip().removesuffix('.git')
+        clones[remote] = clone
+
+    def git(*args: str, repository: str | None = None) -> bytes:
+        clone = clones[repository or string(config['repository'])]
+        return subprocess.check_output(['git', '-C', str(clone), *args])
 
     snapshots = sequence(config['snapshots'])
     metadata = mapping(config['commit_metadata'])
@@ -41,18 +48,41 @@ def verify(standard: str, upstream: Path) -> None:
 
     paths = [REPO / string(config['page']), ROOT / 'versions' / f'{standard}.yaml', ROOT / 'README.md']
     text = '\n'.join(path.read_text() for path in paths)
-    repository = re.escape(string(config['repository']))
-    urls = sorted(set(re.findall(repository + r'/(?:blob|tree|commit)/[^\s)]+', text)))
-    for url in urls:
-        clean_url = urlsplit(url)._replace(query='', fragment='').geturl()
-        _, ref, *rest = clean_url.removeprefix(string(config['repository']) + '/').split('/')
-        path = unquote('/'.join(rest))
-        target = f'{ref}:{path}' if path else f'{ref}^{{commit}}'
-        git('cat-file', '-e', target)
-    print(f'PASS {len(urls)} upstream commit/tag/path links: git cat-file -e succeeded for every target')
+    count = 0
+    commit_repositories: dict[str, str] = {}
+    repositories = [string(config['repository'])] + [string(repo) for repo in sequence(config.get('other_repositories', []))]
+    for repository in repositories:
+        if repository not in clones:
+            raise ValueError(f'Missing read-only clone for {repository}; pass --related-upstream')
+        urls = sorted(set(re.findall(re.escape(repository) + r'/(?:blob|tree|commit)/[^\s)\]<>]+', text)))
+        for url in urls:
+            clean_url = urlsplit(url)._replace(query='', fragment='').geturl()
+            _, ref, *rest = clean_url.removeprefix(repository + '/').split('/')
+            path = unquote('/'.join(rest))
+            target = f'{ref}:{path}' if path else f'{ref}^{{commit}}'
+            git('cat-file', '-e', target, repository=repository)
+            commit_repositories[ref] = repository
+            anchor = re.search(r'#L(\d+)(?:-L(\d+))?$', url)
+            if path and anchor:
+                length = len(git('cat-file', 'blob', f'{ref}:{path}', repository=repository).splitlines())
+                start, end = int(anchor[1]), int(anchor[2] or anchor[1])
+                if not 1 <= start <= end <= length:
+                    raise ValueError(f'Spec line anchor outside file: {url}')
+        count += len(urls)
+    print(f'PASS {count} upstream commit/tag/path links: git cat-file -e succeeded; line anchors in range')
 
     for sha, item in metadata.items():
-        date, subject = git('show', '-s', '--format=%cs%n%s', sha).decode().strip().split('\n', 1)
+        # cat-file reads only the object. git show can request absent blobs from a
+        # partial clone even for metadata-only output. Never fetch during checks.
+        raw = git('cat-file', 'commit', sha, repository=commit_repositories.get(sha)).decode()
+        match = re.search(r'^committer .* (\d+) ([+-]\d{4})$', raw, re.MULTILINE)
+        if match is None:
+            raise ValueError(f'Missing committer timestamp: {sha}')
+        stamp, offset = match.groups()
+        minutes = int(offset[1:3]) * 60 + int(offset[3:])
+        zone = timezone(timedelta(minutes=minutes if offset[0] == '+' else -minutes))
+        date = datetime.fromtimestamp(int(stamp), zone).date().isoformat()
+        subject = raw.split('\n\n', 1)[1].split('\n', 1)[0]
         if mapping(item) != {'date': date, 'subject': subject}:
             raise ValueError(f'Commit metadata differs: {sha}')
     print(f'PASS {len(metadata)} commit dates and subjects: identical to upstream committer metadata')
@@ -62,10 +92,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--standard', default='ossie')
     parser.add_argument('--upstream', required=True, type=Path, help='Read-only upstream Git checkout')
+    parser.add_argument('--related-upstream', action='append', type=Path, default=[], help='Additional read-only clone (repeat for multiple historical homes)')
     args = parser.parse_args()
     if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', args.standard):
         parser.error('--standard must be a lowercase name')
-    verify(args.standard, args.upstream)
+    verify(args.standard, args.upstream, args.related_upstream)
 
 
 if __name__ == '__main__':
