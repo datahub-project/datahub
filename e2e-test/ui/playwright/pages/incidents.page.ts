@@ -357,19 +357,19 @@ export class IncidentsPage extends BasePage {
     await this.filterBase.scrollIntoViewIfNeeded();
     await this.filterBase.click();
 
-    // The NestedSelect renders parent categories collapsed by default.
-    // The status options live under the "state" parent — expand it first so that
-    // the child option elements are rendered in the DOM before we try to click.
+    // NestedSelect renders a parent group collapsed unless one of its options is already
+    // selected; the default ACTIVE state filter makes the "state" group start expanded.
+    // Clicking the parent toggles it, so click only when the group is collapsed.
     const stateParent = this.page.getByTestId('parent-option-state');
     await stateParent.waitFor({ state: 'visible', timeout: 10000 });
     const childOption = this.childOption(status);
-    const childVisible = await childOption.isVisible().catch(() => false);
-    if (!childVisible) {
+    // Check attachment, not visibility: the children are in the DOM exactly when the group is
+    // expanded, while isVisible can report false for a few hundred ms while the popup animates in.
+    if ((await childOption.count()) === 0) {
       await stateParent.click();
     }
 
-    await childOption.waitFor({ state: 'visible', timeout: 10000 });
-    await childOption.click();
+    await this.clickDropdownOption(childOption);
     // Close the filter dropdown by clicking the base again.
     await this.filterBase.click();
   }
