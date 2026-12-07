@@ -174,6 +174,25 @@ public class AspectsBatchImplTest {
   }
 
   @Test
+  public void testBuildingKeepsFailsOnRejection() {
+    // Both builds keep the caller's choice; buildSkippingRejected goes through build.
+    assertTrue(
+        AspectsBatchImpl.builder()
+            .items(List.of())
+            .retrieverContext(retrieverContext)
+            .failsOnRejection(true)
+            .build(TestOperationContexts.systemContextNoSearchAuthorization())
+            .failsOnRejection());
+    assertTrue(
+        AspectsBatchImpl.builder()
+            .items(List.of())
+            .retrieverContext(retrieverContext)
+            .failsOnRejection(true)
+            .buildWithoutValidation()
+            .failsOnRejection());
+  }
+
+  @Test
   public void toUpsertBatchItemsChangeItemTest() {
     List<ChangeItemImpl> testItems =
         List.of(

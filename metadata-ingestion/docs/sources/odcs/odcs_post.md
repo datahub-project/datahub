@@ -118,8 +118,8 @@ contract, and two contracts bound to one table share it.
 With `id`:
 
 - `data_contract_urn_prefix` (e.g. `<org>/<repo>`) only needs ids to be unique per repository.
-- The schema entry part is the entry's `id` (ODCS v3.1+), which the spec keeps stable across
-  versions, else its `name`. Give entries an `id` so renaming one keeps its contract.
+- The schema entry part is the entry's `id` (ODCS v3.1+), which the spec asks to keep stable
+  across versions, else its `name`. Give entries an `id` so renaming one keeps its contract.
 - With `emit_data_contract` on, `emit_physical_data_contract` is refused, since it would move the contract onto the
   physical table without its assertions; `bind_to_physical_dataset` moves both.
 - Characters DataHub reserves in urns are percent-encoded, and so is a `/` inside the id or
@@ -144,18 +144,21 @@ With `id`:
 
 DataHub has no deprecated contract state, so ODCS `status` maps like this:
 
-| ODCS `status`              | Contract state | Logical dataset | Notes                                                                                                                                                                                                                                                                                                                                                                                           |
-| -------------------------- | -------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `active`                   | `ACTIVE`       | —               |                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `deprecated`               | `ACTIVE`       | Deprecated      | Still in force until retired.                                                                                                                                                                                                                                                                                                                                                                   |
-| `retired`                  | Not emitted    | Deprecated      | No assertions either. With `emit_data_contract` on, the contract an earlier run emitted is soft-deleted and reported at the end of the run (with a DataHub connection, or by stale removal), unless another contract in this run emits the same data contract urn or part of the run couldn't be read. A dataset-keyed contract on a physical table may be hand-written, so it's only reported. |
-| `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ODCS `status`              | Contract state | Logical dataset | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------- | -------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `active`                   | `ACTIVE`       | —               |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `deprecated`               | `ACTIVE`       | Deprecated      | Still in force until retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `retired`                  | Not emitted    | Deprecated      | No assertions either. With `emit_data_contract` on, the contract an earlier run emitted is soft-deleted and reported at the end of the run (with a DataHub connection, or by stale removal), unless another contract in this run emits the same data contract urn or part of the run couldn't be read. A contract already soft-deleted isn't sent again; restoring it in DataHub lasts until the next run, so set the status back to `active` to bring it back. A dataset-keyed contract on a physical table may be hand-written, so it's only reported. A retired contract adds nothing to its data product. |
+| `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 An active contract sharing the logical dataset with a deprecated or retired one in the same
-run wins without reading DataHub, unless its own schema entry sets `deprecated: true`. Once a
-contract is `active` again, the deprecation an earlier run set is cleared; a `draft`, unknown
-or missing status keeps it. That clear needs a DataHub connection, and its absence is
-reported. A deprecation set by hand in DataHub stays. A
+run wins without reading DataHub, unless its own schema entry sets `deprecated: true`. It
+never lifts a `deprecated: true` that any schema entry sets in the same run, whatever that
+contract's status. Once a contract is `active` again, the deprecation an earlier run set is
+cleared; a `draft`, unknown or missing status keeps it. That clear needs a DataHub connection,
+and its absence is reported. It covers a deprecation set by any ODCS contract, such as one that
+shared the dataset and is gone (when its id has no whitespace). Only ODCS's exact notes count:
+a deprecation set by hand in DataHub, or an ODCS note with text added, stays. A
 one-server contract bound to its table has no logical dataset to deprecate, so its status is
 only reported, never written onto the table. The status itself is kept in `odcs.status`.
 
@@ -299,7 +302,7 @@ left out of it.
 applies when it's contract-wide or its element names the table or one of its columns
 (`orders.created_at`); with several, the longest retention counts. The entry with the largest
 `min_days` not above it is used. A week is 7 days, a year 365 and a month a twelfth of a year,
-so 13 months is 395 days.
+so 13 months is about 395.4 days: a `min_days` of 395 matches it, 396 doesn't.
 
 ```yaml
 retention_glossary_terms:
@@ -378,13 +381,24 @@ only the terms that contract gave, so terms from people or other sources stay.
 
 - Physical column terms need a DataHub connection: the table's columns are read and matched by
   physical name, exactly or else ignoring case when only one column fits. Other columns, and a
-  table with no schema in DataHub, are reported instead of written.
-- With stateful ingestion, the run ends by removing the contract's terms from any column,
-  table or contract it no longer writes to (a dropped column, a retired or deleted contract, a
-  table no longer bound), unless a file or contract was skipped, no contract
-  was read, the run keeps no new state (`ignore_new_state`), or a table's columns couldn't be
-  read (those columns keep their terms). Each removal is reported with the entity and
-  attribution. Without stateful ingestion this cleanup doesn't happen, and that's reported.
+  table with no schema in DataHub, are reported instead of written. Properties matching the
+  same column have their terms merged onto it, with a warning. A measure isn't a column, so
+  the table gets none of its terms.
+- With stateful ingestion and `remove_stale_metadata` on (the default), the run ends by
+  removing the contract's terms from any column, table or contract it no longer writes to (a
+  dropped column, a retired or deleted contract, a table no longer bound). Each removal is
+  reported with the entity and attribution. Without stateful ingestion this cleanup doesn't
+  happen, and that's reported.
+- Nothing is removed when a file, path or contract couldn't be read, the run reported a
+  failure, no contract was read, the run keeps no new state (`ignore_new_state`), or
+  `remove_stale_metadata` is off. While a table's columns can't be read, or a property matches
+  none of them, the column terms that could be on it stay; its retention term still follows
+  the contract.
+- A logical dataset the run no longer writes keeps its terms, since stale removal soft-deletes
+  it. With a DataHub connection, a table is checked before its terms are removed: a missing
+  table gets no patch, which would bring it back as a bare entity, and one whose check fails
+  keeps its terms until a run can check it. Without a connection there's no check and the
+  patch is written.
 
 #### Owners and tags
 
@@ -447,6 +461,8 @@ lineage "output ports only" filter and the search preview read.
 - The asset is the physical table when the contract binds to one (it renders without the
   beta flag), otherwise the logical dataset. The contract itself is never the asset:
   `DataProductContains` takes datasets, jobs, dashboards and the like, not contracts.
+- A `retired` contract adds nothing; a membership an earlier run added is kept, reported as an
+  info.
 - The value resolves to a full `urn:li:dataProduct:...` value, then `urn:li:dataProduct:<value>`
   when that product exists, then an exact case-insensitive display-name match. A name like
   `Orders, Retail (EU)` can only match by name, since commas and parentheses can't appear in
@@ -509,8 +525,8 @@ Glossary terms are removed separately, see [Glossary terms](#glossary-terms).
 - **v3.2 coverage is partial.** Not yet mapped: schema-object `synonyms`, other
   `semanticType` uses, and server `encoding` and `workgroup`.
 - **`deprecated` keys.** Deleting a property's `deprecated` key doesn't undo an earlier run;
-  set `deprecated: false`. On a schema object, deleting the key clears the deprecation ODCS set,
-  with a DataHub connection.
+  set `deprecated: false`. On a schema object of an active contract, deleting the key clears
+  the deprecation an earlier ODCS run set, with a DataHub connection.
 - **Synonyms.** The contract replaces a field's synonyms. Deleting the key, or a list whose
   entries are all off-spec, keeps earlier ones; `[]`, or a list of only `status: deprecated`
   entries, clears them when the field's AI context can be read. With a DataHub connection the field's other AI context (instructions, examples) is kept, and the field is
