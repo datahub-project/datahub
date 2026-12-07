@@ -262,6 +262,90 @@
     } ]
   }, {
     "type" : "record",
+    "name" : "IngestProposalBatchResponse",
+    "namespace" : "com.linkedin.aspect",
+    "doc" : "The response of the ingestProposalBatchReturningWritten action.\n",
+    "fields" : [ {
+      "name" : "written",
+      "type" : {
+        "type" : "array",
+        "items" : {
+          "type" : "record",
+          "name" : "EntityResponse",
+          "namespace" : "com.linkedin.entity",
+          "doc" : "A DataHub 'entity', which is comprised of a set of latest aspects present for the aspect.\n",
+          "fields" : [ {
+            "name" : "entityName",
+            "type" : "string",
+            "doc" : "The entity name\n"
+          }, {
+            "name" : "urn",
+            "type" : "com.linkedin.common.Urn",
+            "doc" : "The entity urn\n"
+          }, {
+            "name" : "aspects",
+            "type" : {
+              "type" : "map",
+              "values" : {
+                "type" : "record",
+                "name" : "EnvelopedAspect",
+                "doc" : "An aspect, along with the metadata about it.\nCurrently, an aspect can be either of type 'timestamp' or 'versioned'.\n",
+                "fields" : [ {
+                  "name" : "name",
+                  "type" : "string",
+                  "doc" : "The name of the aspect\n"
+                }, {
+                  "name" : "type",
+                  "type" : {
+                    "type" : "enum",
+                    "name" : "AspectType",
+                    "doc" : "The type of a DataHub aspect",
+                    "symbols" : [ "VERSIONED", "TIMESERIES" ],
+                    "symbolDocs" : {
+                      "TIMESERIES" : "Designates an aspect that represents a point-in-time data point",
+                      "VERSIONED" : "Designates an aspect that has a monotonically increasing version number"
+                    }
+                  },
+                  "doc" : "The type of the aspect, either timeseries or versioned\n"
+                }, {
+                  "name" : "version",
+                  "type" : "long",
+                  "doc" : "The version of the aspect, only populated if type is 'VERSIONED'\n",
+                  "optional" : true
+                }, {
+                  "name" : "timestamp",
+                  "type" : "long",
+                  "doc" : "The timestamp of the aspect, only populated if type is 'TIMESTAMP'\n",
+                  "optional" : true
+                }, {
+                  "name" : "value",
+                  "type" : {
+                    "type" : "record",
+                    "name" : "Aspect",
+                    "doc" : "Placeholder PDL record to store the aspect in the response. By using this place-holder, metadata-service can return\nany type of aspect without having to define a single union class",
+                    "fields" : [ ]
+                  },
+                  "doc" : "The raw value of the aspect\n"
+                }, {
+                  "name" : "created",
+                  "type" : "com.linkedin.common.AuditStamp",
+                  "doc" : "The audit stamp detailing who the aspect was created by and when\n"
+                }, {
+                  "name" : "systemMetadata",
+                  "type" : "com.linkedin.mxe.SystemMetadata",
+                  "doc" : "The system metadata for this aspect\n",
+                  "optional" : true
+                } ]
+              }
+            },
+            "doc" : "A map of aspect name to aspect\n"
+          } ]
+        }
+      },
+      "doc" : "The aspects the call committed, as stored, one entry per entity that had at least one. This is\nnot a view of the entity: an aspect that the call did not commit, such as one a validator\ndropped, is absent, and an aspect that was not proposed is never present. A proposal that left\nthe stored aspect unchanged is not reported; a semantic no-op is reported with the stored\nvalue. Callers read back what is not reported.\n"
+    } ]
+  }, {
+    "type" : "record",
     "name" : "KafkaAuditHeader",
     "namespace" : "com.linkedin.avro2pegasus.events",
     "doc" : "This header records information about the context of an event as it is emitted into kafka and is intended to be used by the kafka audit application.  For more information see go/kafkaauditheader",
@@ -2622,7 +2706,7 @@
       "name" : "upstreamLineage",
       "schemaVersion" : 2
     }
-  }, {
+  }, "com.linkedin.entity.Aspect", "com.linkedin.entity.AspectType", "com.linkedin.entity.EntityResponse", "com.linkedin.entity.EnvelopedAspect", {
     "type" : "enum",
     "name" : "ChangeType",
     "namespace" : "com.linkedin.events.metadata",
@@ -2897,7 +2981,25 @@
       "name" : "email",
       "type" : "com.linkedin.common.EmailAddress",
       "doc" : "email of this group",
-      "optional" : true
+      "optional" : true,
+      "Searchable" : {
+        "fieldType" : "KEYWORD",
+        "queryByDefault" : true,
+        "v3" : {
+          "copyToOther" : true,
+          "mappings" : [ {
+            "type" : "KEYWORD"
+          }, {
+            "subfield" : "text",
+            "type" : "TEXT"
+          }, {
+            "subfield" : "stemmed",
+            "type" : "STEMMED"
+          } ],
+          "queryByDefault" : false,
+          "searchLabel" : "email"
+        }
+      }
     }, {
       "name" : "admins",
       "type" : {
@@ -2982,7 +3084,7 @@
     "Aspect" : {
       "EntityUrns" : [ "com.linkedin.common.CorpGroupUrn" ],
       "name" : "corpGroupInfo",
-      "schemaVersion" : 2
+      "schemaVersion" : 3
     }
   }, {
     "type" : "record",
@@ -3162,7 +3264,18 @@
         "fieldType" : "KEYWORD",
         "queryByDefault" : true,
         "v3" : {
-          "queryByDefault" : true
+          "copyToOther" : true,
+          "mappings" : [ {
+            "type" : "KEYWORD"
+          }, {
+            "subfield" : "text",
+            "type" : "TEXT"
+          }, {
+            "subfield" : "stemmed",
+            "type" : "STEMMED"
+          } ],
+          "queryByDefault" : false,
+          "searchLabel" : "email"
         }
       }
     }, {
@@ -5473,6 +5586,15 @@
           "default" : "unset"
         } ],
         "returns" : "string"
+      }, {
+        "name" : "ingestProposalBatchReturningWritten",
+        "javaMethodName" : "ingestProposalBatchReturningWritten",
+        "doc" : "Ingests the proposals synchronously and returns the aspects this call committed, so the caller\ndoes not have to read them back. Authorization and validation are the same as ingestProposalBatch.\nThe response only holds what the caller just proposed, as stored.",
+        "parameters" : [ {
+          "name" : "proposals",
+          "type" : "{ \"type\" : \"array\", \"items\" : \"com.linkedin.mxe.MetadataChangeProposal\" }"
+        } ],
+        "returns" : "com.linkedin.aspect.IngestProposalBatchResponse"
       }, {
         "name" : "restoreIndices",
         "javaMethodName" : "restoreIndices",

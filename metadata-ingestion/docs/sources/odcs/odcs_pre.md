@@ -61,11 +61,30 @@ how to disable replication.
   contract under the old key, soft-deleted and reported in the same run, if `remove_stale_metadata` is
   on, the previous run wrote it and no other live contract blocks the table; otherwise the
   old one blocks it until you delete it.
-  When a contract's `id` or `data_contract_urn_prefix` changes, its old contracts are left
-  to stale removal, and block the new ones until they are removed. This is
-  checked with a DataHub connection; a failed check is a warning, the table gets no new
-  contract in that run and keeps those an earlier run wrote, and without a connection the
-  contract is written unchecked. When a one-server entry stops having a logical dataset, the
+  With a DataHub connection, every data contract bound to a physical table is decided once
+  every file is read, all tables together, so a contract id or `data_contract_urn_prefix`
+  change, or entries moving between tables, doesn't depend on read order. A table held only
+  by contracts this source wrote in the previous run (which needs `remove_stale_metadata` on)
+  takes the new contract if this run moved those elsewhere or stopped writing them; the ones
+  no longer written are soft-deleted, both reported. A contract that isn't written, or fails
+  to build, keeps the one an earlier run wrote under its key and the old-key contracts it
+  would have replaced, and the contracts that would have moved off its table stay there.
+  When its key is new (the entry gained or changed its id, or is new), the contracts an
+  earlier run wrote for the same ODCS contract that no entry has now are kept too, on
+  whichever table they are, since one may be that entry's contract under its old key; a
+  warning names them, and stale removal removes them in the first run that writes the new
+  contract with nothing unread. A
+  contract keyed on an entry's `name` belongs to that entry once it has an `id`: another
+  entry on the same table waits for it rather than replacing it. Any other old key of the
+  same ODCS contract (an `id` that changed or was dropped) is replaced only in a run that
+  writes every one of that contract's entries with a new key.
+  If part of the run couldn't be read (a file, contract or path, a table's contracts, or the
+  run reported a failure), stale removal removes nothing in that run, the contracts on
+  tables it may still write are kept, and a warning names what couldn't be read; a table
+  whose contracts couldn't be looked up gets no new contract in that run. Without a
+  DataHub connection the contract is written unchecked. Two schema entries that share a data
+  contract urn are a configuration error: only one gets the contract, the table the other is
+  bound to may be left without one, and a warning names both. When a one-server entry stops having a logical dataset, the
   `logicalParent` link an earlier run wrote from the table to it is cleared.
   Column assertions on the table use each property's `physicalName`, matched against the
   table's columns in DataHub (exactly, or ignoring case when only one column fits). Without a
@@ -105,9 +124,12 @@ how to disable replication.
   or an ODCS contract and a hand-written one, become one entity. Set
   `data_contract_urn: id` to key each `schema[]` entry's contract as
   `urn:li:dataContract:<id>/<schema entry>`, with `data_contract_urn_prefix: <org>/<repo>` in
-  front if ids are only unique within a repository. Ids must be unique among the files a
-  source reads: only the first file read that writes data contracts with an id gets them, and the
-  others are reported. The schema entry part is the entry's
+  front if ids are only unique within a repository. Keep ids unique among the files a source
+  reads. Files that share an id keep separate data contracts while their entries' keys
+  differ, reported as an info; with `bind_to_physical_dataset` only the first file read with
+  an id whose entries have assertions gets its data contracts (even when a table one of its
+  entries binds already has another contract, so that entry gets none), the contracts an earlier run wrote for
+  the others are kept, and a warning names the files. The schema entry part is the entry's
   `id` (ODCS v3.1+), which the spec keeps stable across versions, else its `name`; give
   entries an `id` so renaming one keeps its contract. Characters DataHub reserves in URNs are
   percent-encoded, and so is a `/` inside the id or schema entry part. Each entry with at least one

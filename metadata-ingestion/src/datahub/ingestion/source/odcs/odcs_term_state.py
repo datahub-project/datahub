@@ -40,6 +40,9 @@ class ODCSTermStateHandler(
         self.pipeline_name = pipeline_name
         self.run_id = run_id
         self._job_id = JobId("odcs_glossary_term_targets")
+        self._previous: Optional[List[TermTarget]] = None
+        # Set when the previous run's targets could not be read.
+        self.read_error: Optional[Exception] = None
         self.state_provider.register_stateful_ingestion_usecase_handler(self)
 
     @property
@@ -69,12 +72,20 @@ class ODCSTermStateHandler(
             current.state.targets.append(target)
 
     def previous_targets(self) -> List[TermTarget]:
+        """The targets the previous run recorded. Empty when they can't be read
+        (see `read_error`), so nothing is carried over or removed."""
         if not self.is_checkpointing_enabled():
             return []
-        last = self.state_provider.get_last_checkpoint(
-            self.job_id, ODCSTermCheckpointState
-        )
-        return list(last.state.targets) if last is not None else []
+        if self._previous is None:
+            try:
+                last = self.state_provider.get_last_checkpoint(
+                    self.job_id, ODCSTermCheckpointState
+                )
+                self._previous = list(last.state.targets) if last is not None else []
+            except Exception as e:
+                self.read_error = e
+                self._previous = []
+        return self._previous
 
     def keep_previous(self, attribution: str, entity_urn_prefix: str) -> None:
         """Carries over the earlier targets of one attribution whose entity urn
