@@ -2005,7 +2005,9 @@ public class SpringStandardPluginConfiguration {
                 .build());
   }
 
+  /** Only with version snapshots on; once on, the flag is never turned off. */
   @Bean
+  @ConditionalOnProperty(name = "featureFlags.entitySnapshotting", havingValue = "true")
   public MutationHook versionSnapshotMarkerMutator() {
     return new VersionSnapshotMarkerMutator()
         .setConfig(VersionSnapshotMarkerMutator.defaultConfig());
