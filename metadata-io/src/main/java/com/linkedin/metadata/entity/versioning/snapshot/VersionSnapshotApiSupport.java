@@ -70,7 +70,7 @@ public final class VersionSnapshotApiSupport {
 
   /**
    * The version set {@code liveUrn} already belongs to, which a create must also be authorized to
-   * UPDATE (a set is authorized as its HEAD); null before the first snapshot, when the set is new.
+   * UPDATE on the set's own URN; null before the first snapshot, when the set is new.
    *
    * <p>Pass the result to the create as {@link VersionSnapshotRequest#authorizedVersionSet()}: the
    * create refuses with HEAD_MODIFIED when HEAD's set changed after this read (for example a
