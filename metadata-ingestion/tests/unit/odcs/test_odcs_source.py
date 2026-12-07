@@ -52,6 +52,7 @@ from datahub.metadata.schema_classes import (
     GlossaryTermKeyClass,
     InstitutionalMemoryClass,
     LogicalParentClass,
+    MetadataChangeProposalClass,
     NumberTypeClass,
     OtherSchemaClass,
     OwnershipClass,
@@ -2022,8 +2023,9 @@ def test_terms_under_an_entrys_old_key_stay_while_its_table_cannot_be_checked(
     removals = [
         op["path"]
         for wu in workunits
-        if getattr(wu.metadata, "aspectName", None) == "glossaryTerms"
-        and not isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        if isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.aspectName == "glossaryTerms"
+        and wu.metadata.aspect is not None
         for op in json.loads(wu.metadata.aspect.value)["patch"]
         if not op["value"]
     ]
