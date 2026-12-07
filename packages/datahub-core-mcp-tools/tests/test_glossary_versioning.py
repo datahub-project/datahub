@@ -124,6 +124,32 @@ def test_versions_by_version_set_urn(graph: MagicMock) -> None:
     )
 
 
+def test_a_long_history_is_read_page_by_page(graph: MagicMock) -> None:
+    def page(**kwargs: object) -> dict:
+        variables = cast(dict, kwargs["variables"])
+        start, count = variables["start"], variables["count"]
+        results = [
+            {"entity": {"urn": f"{TERM_A_URN}_{i}"}}
+            for i in range(start, min(start + count, 120))
+        ]
+        return {
+            "versionSet": {
+                "urn": VERSION_SET_URN,
+                "versionsSearch": {"total": 120, "searchResults": results},
+            }
+        }
+
+    graph.execute_graphql.side_effect = page
+
+    result = get_glossary_term_versions(VERSION_SET_URN)
+
+    assert result["total"] == 120
+    assert [v["urn"] for v in result["versions"]] == [
+        f"{TERM_A_URN}_{i}" for i in range(120)
+    ]
+    assert "note" not in result
+
+
 def test_version_history_includes_unpublished_drafts(graph: MagicMock) -> None:
     # A new version starts in the hidden DRAFT stage, which search skips by default.
     graph.execute_graphql.return_value = VERSIONS_SEARCH_RESPONSE
@@ -189,6 +215,7 @@ def test_a_version_set_is_checked_by_its_own_key_aspect(graph: MagicMock) -> Non
     [
         ("urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)", "unsupported URN"),
         ("Revenue", "must be a DataHub URN"),
+        ("urn:li:versionSet:(orders,dataset)", "not a version set of glossary terms"),
     ],
 )
 def test_other_urns_are_tool_errors(graph: MagicMock, urn: str, message: str) -> None:
