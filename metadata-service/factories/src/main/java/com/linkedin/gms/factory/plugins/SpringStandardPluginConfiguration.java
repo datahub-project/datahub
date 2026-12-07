@@ -1841,11 +1841,12 @@ public class SpringStandardPluginConfiguration {
                 .build());
   }
 
-  /** Only with version snapshots on; once on, the flag is never turned off. */
+  /** Enabled only with version snapshots on; once on, the flag is never turned off. */
   @Bean
-  @ConditionalOnProperty(name = "featureFlags.entitySnapshotting", havingValue = "true")
-  public MutationHook versionSnapshotMarkerMutator() {
+  public MutationHook versionSnapshotMarkerMutator(ConfigurationProvider configurationProvider) {
     return new VersionSnapshotMarkerMutator()
-        .setConfig(VersionSnapshotMarkerMutator.defaultConfig());
+        .setConfig(
+            VersionSnapshotMarkerMutator.config(
+                configurationProvider.getFeatureFlags().isEntitySnapshotting()));
   }
 }

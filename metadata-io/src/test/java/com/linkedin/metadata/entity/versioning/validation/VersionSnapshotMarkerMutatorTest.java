@@ -1,7 +1,5 @@
 package com.linkedin.metadata.entity.versioning.validation;
 
-import static com.linkedin.metadata.Constants.APP_SOURCE;
-import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -14,7 +12,7 @@ import static org.testng.Assert.assertTrue;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
-import com.linkedin.data.template.StringMap;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
@@ -25,7 +23,6 @@ import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
-import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -42,7 +39,7 @@ public class VersionSnapshotMarkerMutatorTest {
   private static final String KEY_ASPECT = "datasetKey";
 
   private final VersionSnapshotMarkerMutator mutator =
-      new VersionSnapshotMarkerMutator().setConfig(VersionSnapshotMarkerMutator.defaultConfig());
+      new VersionSnapshotMarkerMutator().setConfig(VersionSnapshotMarkerMutator.config(true));
   private AspectRetriever aspectRetriever;
   private RetrieverContext retrieverContext;
 
@@ -77,12 +74,6 @@ public class VersionSnapshotMarkerMutatorTest {
     return item;
   }
 
-  /** A context the snapshot engine marked exempt, as it passes to the entity service. */
-  private static OperationFingerprint exemptWriter() {
-    return VersionSnapshotWriters.markExempt(
-        TestOperationContexts.systemContextNoSearchAuthorization(), "test");
-  }
-
   private static OperationFingerprint writer(boolean systemAuth) {
     final OperationFingerprint ctx = mock(OperationFingerprint.class);
     when(ctx.isSystemAuth()).thenReturn(systemAuth);
@@ -94,31 +85,7 @@ public class VersionSnapshotMarkerMutatorTest {
   }
 
   @Test
-  public void testExemptWriterGetsMarkerAndHeadFromKeyRow() {
-    storeSnapshotKeyRow();
-    final ChangeMCP item = itemWith(new SystemMetadata());
-
-    final List<Pair<ChangeMCP, Boolean>> result = mutate(exemptWriter(), item);
-
-    assertTrue(result.get(0).getSecond());
-    assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, item.getSystemMetadata()));
-    assertEquals(VersionSnapshotMarker.headOf(item.getSystemMetadata()), HEAD);
-  }
-
-  @Test
-  public void testSystemUpdateWriteGetsMarker() {
-    storeSnapshotKeyRow();
-    final SystemMetadata systemUpdate = new SystemMetadata();
-    systemUpdate.setProperties(new StringMap(Map.of(APP_SOURCE, SYSTEM_UPDATE_SOURCE)));
-    final ChangeMCP item = itemWith(systemUpdate);
-
-    mutate(writer(true), item);
-
-    assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, item.getSystemMetadata()));
-  }
-
-  @Test
-  public void testOrdinaryWriterOfAWritableAspectGetsTheMarker() {
+  public void testOrdinaryWriterOfAWritableAspectGetsMarkerAndHeadFromKeyRow() {
     storeSnapshotKeyRow();
     final ChangeMCP item = itemWith(new SystemMetadata());
 
@@ -126,6 +93,17 @@ public class VersionSnapshotMarkerMutatorTest {
 
     assertTrue(result.get(0).getSecond());
     assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, item.getSystemMetadata()));
+    assertEquals(VersionSnapshotMarker.headOf(item.getSystemMetadata()), HEAD);
+  }
+
+  @Test
+  public void testDeletesAreNotMarked() {
+    storeSnapshotKeyRow();
+    final ChangeMCP item = itemWith(new SystemMetadata());
+    when(item.getChangeType()).thenReturn(ChangeType.DELETE);
+
+    assertTrue(mutate(writer(false), item).isEmpty());
+    assertFalse(VersionSnapshotMarker.hasMarker(item.getSystemMetadata()));
   }
 
   @Test
@@ -134,9 +112,7 @@ public class VersionSnapshotMarkerMutatorTest {
     when(item.getUrn()).thenReturn(HEAD);
     when(item.getSystemMetadata()).thenReturn(new SystemMetadata());
 
-    final List<Pair<ChangeMCP, Boolean>> result = mutate(writer(false), item);
-
-    assertFalse(result.get(0).getSecond());
+    assertTrue(mutate(writer(false), item).isEmpty());
     verify(aspectRetriever, never()).getLatestSystemAspects(any(OperationFingerprint.class), any());
   }
 
@@ -146,9 +122,7 @@ public class VersionSnapshotMarkerMutatorTest {
         .thenReturn(Map.of());
     final ChangeMCP item = itemWith(new SystemMetadata());
 
-    final List<Pair<ChangeMCP, Boolean>> result = mutate(exemptWriter(), item);
-
-    assertFalse(result.get(0).getSecond());
+    assertFalse(mutate(writer(false), item).get(0).getSecond());
     assertFalse(VersionSnapshotMarker.hasMarker(item.getSystemMetadata()));
   }
 }

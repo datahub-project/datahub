@@ -40,6 +40,12 @@ import lombok.experimental.Accessors;
 public class VersionSnapshotMarkerMutator extends MutationHook {
   @Nonnull private AspectPluginConfig config;
 
+  /** Runs after every other mutation hook, so they all see the write as the caller sent it. */
+  @Override
+  public int getPriority() {
+    return Integer.MIN_VALUE;
+  }
+
   @Override
   protected Stream<Pair<ChangeMCP, Boolean>> writeMutation(
       @Nonnull OperationFingerprint operationContext,
@@ -53,7 +59,8 @@ public class VersionSnapshotMarkerMutator extends MutationHook {
       }
     }
     if (candidates.isEmpty()) {
-      return changeMCPS.stream().map(item -> Pair.of(item, false));
+      // Callers only act on mutated items, so the common case returns none.
+      return Stream.empty();
     }
 
     final Map<Urn, SystemMetadata> keyRows =
@@ -103,7 +110,7 @@ public class VersionSnapshotMarkerMutator extends MutationHook {
           retrieverContext.getAspectRetriever().getLatestSystemAspects(operationContext, request);
       for (Urn urn : entry.getValue()) {
         final SystemAspect key = stored.getOrDefault(urn, Map.of()).get(keyAspect);
-        if (key != null && VersionSnapshotMarker.hasMarker(key.getSystemMetadata())) {
+        if (key != null && VersionSnapshotMarker.isSnapshotWrite(urn, key.getSystemMetadata())) {
           keyRows.put(urn, key.getSystemMetadata());
         }
       }
@@ -111,11 +118,15 @@ public class VersionSnapshotMarkerMutator extends MutationHook {
     return keyRows;
   }
 
-  /** Plugin configuration for this hook: all entities, all write operations. */
-  public static AspectPluginConfig defaultConfig() {
+  /**
+   * Plugin configuration for this hook: all entities, all write operations.
+   *
+   * @param enabled {@code featureFlags.entitySnapshotting}
+   */
+  public static AspectPluginConfig config(final boolean enabled) {
     return AspectPluginConfig.builder()
         .className(VersionSnapshotMarkerMutator.class.getName())
-        .enabled(true)
+        .enabled(enabled)
         .supportedOperations(List.of("*"))
         .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
         .build();
