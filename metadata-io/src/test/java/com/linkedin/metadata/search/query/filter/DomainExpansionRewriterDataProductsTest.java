@@ -5,9 +5,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -303,6 +305,77 @@ public class DomainExpansionRewriterDataProductsTest {
     assertEquals(values(domains), Set.of(PARENT, CHILD));
     assertEquals(dataProducts.fieldName(), DATA_PRODUCTS);
     assertEquals(values(dataProducts), Set.of(DP1, DP2));
+  }
+
+  /**
+   * The scroll fallback follows the scroll id to the next page and keeps a data product that
+   * appears on both pages once.
+   */
+  @Test
+  public void testScrollFallbackFollowsPages() {
+    doAnswer(
+            invocation -> {
+              Set<String> relationshipTypes = invocation.getArgument(4);
+              if (relationshipTypes.contains("IsPartOf")) {
+                return new RelatedEntitiesScrollResult(
+                    1,
+                    1,
+                    null,
+                    List.of(
+                        new RelatedEntities(
+                            "IsPartOf", CHILD, PARENT, RelationshipDirection.INCOMING, null)));
+              }
+              String scrollId = invocation.getArgument(7);
+              if (scrollId == null) {
+                return new RelatedEntitiesScrollResult(
+                    2,
+                    1,
+                    "page-2",
+                    List.of(
+                        new RelatedEntities(
+                            "AssociatedWith", DP1, PARENT, RelationshipDirection.OUTGOING, null)));
+              }
+              assertEquals(scrollId, "page-2");
+              return new RelatedEntitiesScrollResult(
+                  2,
+                  2,
+                  null,
+                  List.of(
+                      new RelatedEntities(
+                          "AssociatedWith", DP1, CHILD, RelationshipDirection.OUTGOING, null),
+                      new RelatedEntities(
+                          "AssociatedWith", DP2, CHILD, RelationshipDirection.OUTGOING, null)));
+            })
+        .when(graphRetriever)
+        .scrollRelatedEntities(
+            any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any());
+
+    QueryBuilder result =
+        rewrite(
+            rewriter(true, 100),
+            opContext,
+            Condition.DESCENDANTS_INCL,
+            QueryBuilders.termsQuery(DOMAINS, PARENT));
+
+    BoolQueryBuilder bool = (BoolQueryBuilder) result;
+    TermsQueryBuilder dataProducts = (TermsQueryBuilder) bool.should().get(1);
+    assertEquals(dataProducts.values().size(), 2);
+    assertEquals(values(dataProducts), Set.of(DP1, DP2));
+    ArgumentCaptor<String> scrollIds = ArgumentCaptor.forClass(String.class);
+    verify(graphRetriever, times(2))
+        .scrollRelatedEntities(
+            any(),
+            any(),
+            any(),
+            any(),
+            eq(Set.of("AssociatedWith")),
+            any(),
+            any(),
+            scrollIds.capture(),
+            anyInt(),
+            any(),
+            any());
+    assertEquals(scrollIds.getAllValues(), java.util.Arrays.asList(null, "page-2"));
   }
 
   @Test
