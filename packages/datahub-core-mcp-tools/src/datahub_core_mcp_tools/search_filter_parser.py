@@ -848,19 +848,7 @@ def _negate_filter(inner: Filter) -> Filter:
     if isinstance(inner, _Not):
         return inner.not_
     if isinstance(inner, _Or):
-        branches = list(inner.or_)
-        if _okf_without_status() in branches:
-            # okf_status = stable also matches OKF documents without a status.
-            # Its negation means "an OKF document with a status other than
-            # stable", so it must not pick up documents without a status, or
-            # documents that are not OKF at all.
-            branches.remove(_okf_without_status())
-            return F.and_(
-                *(_negate_filter(f) for f in branches),
-                F.custom_filter("okfStatus", "EXISTS", []),
-                _is_okf_document(),
-            )
-        return F.and_(*(_negate_filter(f) for f in branches))
+        return F.and_(*(_negate_filter(f) for f in inner.or_))
     if isinstance(inner, _And):
         return F.or_(*(_negate_filter(f) for f in inner.and_))
     return F.not_(inner)

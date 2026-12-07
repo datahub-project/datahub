@@ -738,8 +738,9 @@ def clean_get_entities_response(
     ``edited*`` keys; selects fields by ``sort_fn`` order, ``offset``, ``limit``
     and the schema token budget (``schemaFieldsTruncated`` says when that cut);
     caps view SQL, semantic-model and metric expressions, document contents,
-    assertion key/value lists and data contract members; and turns lastModified
-    stamps into dates.
+    assertion key/value lists and data contract members; turns lastModified
+    stamps into dates; and parses OKF frontmatter (``cap_okf_frontmatter``),
+    after ``clean_gql_response`` so the nulls and empty values inside it survive.
 
     ``selected_columns`` (``get_entities(schema_columns=...)``) keeps only the
     columns those names match, chosen from the whole schema before the budget,

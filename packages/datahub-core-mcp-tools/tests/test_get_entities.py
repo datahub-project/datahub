@@ -205,6 +205,8 @@ def test_an_okf_document_returns_its_okf_properties() -> None:
     assert result["okfProperties"]["conceptId"] == "guides/mau"
     assert result["okfProperties"]["frontmatter"] == {"id": "guide:mau", "tags": []}
     assert "okfProperties" not in str(result.get("omittedFields", []))
+    named = _run(FakeBackend(document), urns=DOCUMENT, fields=["okfProperties"])
+    assert named["okfProperties"]["conceptId"] == "guides/mau"
 
 
 def test_a_document_without_okf_frontmatter_has_no_okf_properties() -> None:

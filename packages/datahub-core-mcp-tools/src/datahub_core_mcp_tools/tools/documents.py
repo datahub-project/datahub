@@ -65,6 +65,8 @@ SUPPORTED FILTER FIELDS:
   (guide:mau). Ids are per bundle and a repository can hold several, so pin one
   with okf_bundle (repository URL) AND okf_bundle_root (root path, `.` for the
   repository root). okf_status = stable also matches OKF docs with no status.
+  != and NOT also match docs without OKF; add okf_type IS NOT NULL to keep only
+  OKF docs.
 - okf_stale_after: epoch ms, with >, <, or IS NULL (which also matches an
   unreadable stale_after, not only "never stale")
 - type is the ENTITY type, always document here: filter a document's own type
@@ -778,8 +780,8 @@ def search_documents(
     finds them. To read a matched document's full body, pass its URN to
     grep_documents().
 
-    OKF DOCUMENTS: a document ingested with OKF (Open Knowledge Format) frontmatter
-    carries okfProperties: type, status (none declared means stable), conceptId,
+    OKF DOCUMENTS: on DataHub 1.10.0+ (Cloud 2.5.0+), a document ingested with OKF
+    (Open Knowledge Format) frontmatter carries okfProperties: type, status (none declared means stable), conceptId,
     declaredId, description, staleAfter (epoch ms), bundle {location, rootPath,
     okfVersion} and the parsed frontmatter (left out, with frontmatterOmitted, when
     large). The query also finds a document by its OKF id: query="guide:mau".

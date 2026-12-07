@@ -102,6 +102,7 @@ _ALWAYS_PRESENT_FIELDS = frozenset(
         "deprecation",
         "relatedAssets",
         "parentDocument",
+        "okfProperties",
         "subTypes",
         "definition",
         "siblings",
@@ -783,7 +784,7 @@ class SchemaFieldsTool:
         `semanticModelProperties` (its alias and the owning model) with its identity.
         Each column's role and expression are `semanticFieldAnnotation`, returned with
         `schemaMetadata` or `schema_columns`. A document ingested with OKF frontmatter
-        includes `okfProperties`: type, status (none means stable), conceptId,
+        includes `okfProperties` (DataHub 1.10.0+, Cloud 2.5.0+): type, status (none means stable), conceptId,
         declaredId, description, staleAfter (epoch ms), bundle and the parsed
         frontmatter (left out, with `frontmatterOmitted`, when large).
 

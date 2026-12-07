@@ -106,16 +106,36 @@ def test_okf_status_stable_also_matches_okf_documents_without_status() -> None:
 @pytest.mark.parametrize(
     "filter_string", ["okf_status != stable", "NOT okf_status = stable"]
 )
-def test_negated_okf_status_stable_needs_another_declared_status(
+def test_negated_okf_status_stable_needs_a_declared_status_on_okf_documents(
     filter_string: str,
 ) -> None:
-    # Documents without a status (stable by default) and non-OKF documents stay out.
+    # Plain De Morgan, like every other field: an OKF document with another
+    # declared status, or an entity that is not an OKF document at all.
     assert _rules(filter_string) == [
         [
             _negated("okfStatus", ["stable"]),
             {"field": "okfStatus", "condition": "EXISTS", "values": []},
-            {"field": "okfConceptId", "condition": "EXISTS", "values": []},
-        ]
+        ],
+        [
+            _negated("okfStatus", ["stable"]),
+            {
+                "field": "okfConceptId",
+                "condition": "EXISTS",
+                "values": [],
+                "negated": True,
+            },
+        ],
+    ]
+
+
+def test_okf_status_stable_negates_inside_groups_and_twice() -> None:
+    assert _rules("NOT NOT okf_status = stable") == _rules("okf_status = stable")
+    # Non-OKF assets that are not on github still match: the status term does not
+    # add an OKF-only guard to the whole group.
+    assert _rules("NOT (okf_status = stable OR platform = github)") == [
+        [*clause, {**platform, "negated": True}]
+        for clause in _rules("okf_status != stable")
+        for platform in _rules("platform = github")[0]
     ]
 
 
