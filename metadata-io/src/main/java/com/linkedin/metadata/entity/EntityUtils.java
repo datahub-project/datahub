@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity;
 
 import static com.linkedin.metadata.Constants.*;
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
@@ -28,14 +29,20 @@ import com.linkedin.metadata.snapshot.Snapshot;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.metadata.utils.PegasusUtils;
 import com.linkedin.metadata.utils.RecordTemplateValidator;
+import com.linkedin.metadata.utils.UnknownDataGuard;
+import com.linkedin.metadata.utils.UnknownEntityUrnStripper;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
 import java.net.URISyntaxException;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -46,6 +53,10 @@ import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 public class EntityUtils {
+  private static final UnknownDataGuard UNKNOWN_DATA =
+      UnknownDataGuard.forSite(EntityUtils.class, "stored aspect of");
+  private static final UnknownDataGuard UNKNOWN_REFERENCES =
+      UnknownDataGuard.forSite(EntityUtils.class, "references to unknown entity types in");
 
   private EntityUtils() {}
 
@@ -78,17 +89,26 @@ public class EntityUtils {
     return auditStamp;
   }
 
-  public static void ingestChangeProposals(
+  /**
+   * Writes the proposals and fails when every one of them was rejected (for example an invalid
+   * urn), instead of reporting a write that did not happen.
+   *
+   * @return the entity service's results, one per written aspect
+   */
+  @Nonnull
+  public static List<IngestResult> ingestChangeProposals(
       @Nonnull OperationContext opContext,
       @Nonnull List<MetadataChangeProposal> changes,
       @Nonnull EntityService<?> entityService,
       @Nonnull Urn actor,
       @Nonnull Boolean async) {
-    entityService.ingestProposal(
+    return entityService.ingestProposal(
         opContext,
         AspectsBatchImpl.builder()
             .mcps(changes, getAuditStamp(actor), opContext.getRetrieverContext())
-            .build(opContext),
+            .build(opContext)
+            // A mutation must not report a write that did not happen.
+            .throwIfAllRejected(),
         async);
   }
 
@@ -187,8 +207,7 @@ public class EntityUtils {
   public static Optional<SystemAspect> toSystemAspect(
       @Nonnull OperationFingerprint operationContext,
       @Nonnull RetrieverContext retrieverContext,
-      @Nullable EntityAspect entityAspect,
-      boolean forUpdate) {
+      @Nullable EntityAspect entityAspect) {
     return Optional.ofNullable(entityAspect)
         .map(aspect -> toSystemAspects(operationContext, retrieverContext, List.of(aspect)))
         .filter(systemAspects -> !systemAspects.isEmpty())
@@ -264,26 +283,91 @@ public class EntityUtils {
       @Nonnull final RetrieverContext retrieverContext,
       @Nonnull Collection<EntityAspect> rawAspects) {
     EntityRegistry entityRegistry = retrieverContext.getAspectRetriever().getEntityRegistry();
+    final Optional<MetricUtils> metrics =
+        operationContext instanceof OperationContext opContext
+            ? opContext.getMetricUtils()
+            : Optional.empty();
 
-    // Build
+    // Build — skip rows whose entity or aspect is not in the current registry
+    // (can happen after a rollback when the older build encounters rows written by the newer one)
     List<SystemAspect> systemAspects =
         rawAspects.stream()
             .map(
                 raw -> {
                   Urn urn = UrnUtils.getUrn(raw.getUrn());
-                  AspectSpec aspectSpec =
-                      entityRegistry
-                          .getEntitySpec(urn.getEntityType())
-                          .getAspectSpec(raw.getAspect());
 
-                  // TODO: aspectSpec can be null here
-                  Preconditions.checkState(
-                      aspectSpec != null,
-                      String.format("Aspect %s could not be found", raw.getAspect()));
+                  // Also skips urns whose key references an unknown entity type (e.g. a schema
+                  // field of an entity type only a newer version has).
+                  if (!handling()
+                      .admitEvent(
+                          UNKNOWN_DATA,
+                          entityRegistry,
+                          metrics,
+                          urn,
+                          urn.getEntityType(),
+                          raw.getAspect())) {
+                    return null;
+                  }
+                  if (!handling().toleratesUnknownEntityAspect()) {
+                    // Strict handling fails on an unknown entity type or aspect, as before.
+                    final AspectSpec aspectSpec =
+                        handling()
+                            .entitySpecForData(entityRegistry, urn.getEntityType())
+                            .map(entitySpec -> entitySpec.getAspectSpec(raw.getAspect()))
+                            .orElse(null);
+                    Preconditions.checkState(
+                        aspectSpec != null,
+                        String.format("Aspect %s could not be found", raw.getAspect()));
+                  }
 
-                  return EntityAspect.EntitySystemAspect.builder().forUpdate(raw, entityRegistry);
+                  try {
+                    return EntityAspect.EntitySystemAspect.builder().forUpdate(raw, entityRegistry);
+                  } catch (RuntimeException conversionFailure) {
+                    // One row a newer version wrote must not fail the whole read; any other
+                    // conversion failure is still an error.
+                    if (!handling().toleratesUnknownData()
+                        || !isWrittenByNewerSchema(raw, urn, entityRegistry)) {
+                      throw conversionFailure;
+                    }
+                    UNKNOWN_DATA.skippedBecause(
+                        metrics,
+                        urn.getEntityType() + "/" + raw.getAspect() + "/unreadable",
+                        "it was written under a newer schema and can't be read here: "
+                            + conversionFailure.getMessage(),
+                        urn);
+                    return null;
+                  }
                 })
+            .filter(Objects::nonNull)
             .collect(Collectors.toList());
+
+    // Read Strip: references to entity types this registry doesn't know (written by a newer version
+    // before a rollback) are removed on read, so no reader (GraphQL, OpenAPI, Rest.li, hooks,
+    // read-modify-write) sees them. Writes keep the stored ones (see mergeStoredReferences).
+    systemAspects.forEach(
+        systemAspect -> {
+          if (systemAspect.getRecordTemplate() != null) {
+            final UnknownEntityUrnStripper.StripResult stripped =
+                handling().stripReporting(systemAspect.getRecordTemplate(), entityRegistry);
+            // Decided on the stored value, before the strip removes what would show it, so steps
+            // that can't validate the aspect can tell data from a newer version from a real error.
+            if (systemAspect instanceof EntityAspect.EntitySystemAspect entitySystemAspect) {
+              entitySystemAspect.setFromNewerVersion(
+                  stripped.referencedUnknownEntityType()
+                      || handling()
+                          .isWrittenByNewerSchema(
+                              systemAspect.getSystemMetadata(), systemAspect.getAspectSpec()));
+            }
+            final int removed = stripped.removed();
+            if (removed > 0) {
+              UNKNOWN_REFERENCES.skippedBecause(
+                  metrics,
+                  systemAspect.getAspectName(),
+                  removed + " removed on read from " + systemAspect.getAspectName(),
+                  systemAspect.getUrn());
+            }
+          }
+        });
 
     // Read Mutate
     Map<Pair<EntitySpec, AspectSpec>, List<ReadItem>> grouped =
@@ -301,20 +385,59 @@ public class EntityUtils {
         systemAspect ->
             RecordTemplateValidator.validateTrim(
                 systemAspect.getRecordTemplate(),
-                validationFailure ->
+                validationFailure -> {
+                  // Enum symbols or union members a newer version added don't bump the schema
+                  // version, so this failure is what shows the aspect came from that version.
+                  if (systemAspect instanceof EntityAspect.EntitySystemAspect entitySystemAspect
+                      && handling().failsOnlyOnValuesFromNewerVersion(validationFailure)) {
+                    entitySystemAspect.setFromNewerVersion(true);
+                  }
+                  if (handling().toleratesUnknownData()) {
+                    // After a rollback, every read of an aspect a newer version wrote can fail
+                    // here: log it once a minute per aspect, without the record.
+                    UNKNOWN_DATA.invalid(
+                        systemAspect.getAspectName(),
+                        systemAspect.getAspectName()
+                            + " against its schema: "
+                            + validationFailure.getMessages(),
+                        systemAspect.getUrn());
+                  } else {
                     log.warn(
                         String.format(
                             "Failed to validate record %s against its schema.",
-                            systemAspect.getRecordTemplate()))));
+                            systemAspect.getRecordTemplate()));
+                  }
+                }));
 
     // TODO consider applying write validation plugins
 
     return systemAspects;
   }
 
+  /** True when the stored row's system metadata carries a newer schema version than its spec. */
+  private static boolean isWrittenByNewerSchema(
+      @Nonnull final EntityAspect raw,
+      @Nonnull final Urn urn,
+      @Nonnull final EntityRegistry entityRegistry) {
+    if (raw.getSystemMetadata() == null) {
+      return false;
+    }
+    try {
+      final SystemMetadata systemMetadata =
+          RecordUtils.toRecordTemplate(SystemMetadata.class, raw.getSystemMetadata());
+      return handling()
+          .isWrittenByNewerSchema(
+              systemMetadata,
+              entityRegistry.findAspectSpec(urn.getEntityType(), raw.getAspect()).orElse(null));
+    } catch (RuntimeException unreadableSystemMetadata) {
+      return false;
+    }
+  }
+
   /**
    * Use the precalculated next version from system metadata if it exists, otherwise lookup the next
-   * version the normal way from the database
+   * version the normal way from the database. After repeated duplicate-key failures, use the larger
+   * of the stored system metadata version and {@code max(version) + 1}.
    *
    * @param txContext
    * @param aspectDao database access
@@ -329,44 +452,53 @@ public class EntityUtils {
       Map<String, Map<String, T>> latestAspects,
       Map<String, Set<String>> urnAspects) {
 
-    final Map<String, Map<String, Long>> precalculatedVersions;
-    final Map<String, Set<String>> missingAspectVersions;
-    if (txContext.shouldFallbackToDatabaseMaxVersion()) {
+    // The value handed to incrementBatchVersion, which adds one. Normally that is the stored
+    // system metadata version. After repeated duplicate-key failures the column max can sit below
+    // that version (a rollback keeps the latest row at column 0), so the fallback takes the
+    // larger of the two. getNextVersions already returns column max + 1, and the history row is
+    // inserted at max(old token, new token - 1), so using that returned value keeps the insert
+    // above every stored column.
+    boolean duplicateKeyFallback = txContext.shouldFallbackToDatabaseMaxVersion();
+    if (duplicateKeyFallback) {
       log.warn(
-          "Retry failures reached fallback threshold and last error was DuplicateKey ({}); using database max(version)+1",
+          "Retry failures reached fallback threshold and last error was DuplicateKey ({}); next version is the larger of the stored system metadata version and database max(version)+1",
           TransactionContext.DUPLICATE_KEY_MAX_VERSION_FALLBACK_AFTER_FAILURES);
-      precalculatedVersions = Map.of();
-      missingAspectVersions = urnAspects;
-    } else {
-      precalculatedVersions =
-          latestAspects.entrySet().stream()
-              .map(
-                  entry ->
-                      Map.entry(
-                          entry.getKey(), convertSystemAspectToNextVersionMap(entry.getValue())))
-              .filter(entry -> !entry.getValue().isEmpty())
-              .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
-
-      missingAspectVersions =
-          urnAspects.entrySet().stream()
-              .flatMap(
-                  entry ->
-                      entry.getValue().stream()
-                          .map(aspectName -> Pair.of(entry.getKey(), aspectName)))
-              .filter(
-                  urnAspectName ->
-                      !precalculatedVersions
-                          .getOrDefault(urnAspectName.getKey(), Map.of())
-                          .containsKey(urnAspectName.getValue()))
-              .collect(
-                  Collectors.groupingBy(
-                      Pair::getKey, Collectors.mapping(Pair::getValue, Collectors.toSet())));
     }
+
+    final Map<String, Map<String, Long>> precalculatedVersions =
+        latestAspects.entrySet().stream()
+            .map(
+                entry ->
+                    Map.entry(
+                        entry.getKey(), convertSystemAspectToNextVersionMap(entry.getValue())))
+            .filter(entry -> !entry.getValue().isEmpty())
+            .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+
+    final Map<String, Set<String>> missingAspectVersions =
+        duplicateKeyFallback
+            ? urnAspects
+            : urnAspects.entrySet().stream()
+                .flatMap(
+                    entry ->
+                        entry.getValue().stream()
+                            .map(aspectName -> Pair.of(entry.getKey(), aspectName)))
+                .filter(
+                    urnAspectName ->
+                        !precalculatedVersions
+                            .getOrDefault(urnAspectName.getKey(), Map.of())
+                            .containsKey(urnAspectName.getValue()))
+                .collect(
+                    Collectors.groupingBy(
+                        Pair::getKey, Collectors.mapping(Pair::getValue, Collectors.toSet())));
 
     Map<String, Map<String, Long>> databaseVersions =
         missingAspectVersions.isEmpty()
             ? Map.of()
             : aspectDao.getNextVersions(opContext, txContext, missingAspectVersions, true);
+
+    if (duplicateKeyFallback) {
+      return largerVersion(precalculatedVersions, databaseVersions);
+    }
 
     // stitch back together the precalculated and database versions
     return Stream.concat(
@@ -378,6 +510,27 @@ public class EntityUtils {
                 (m1, m2) ->
                     Stream.concat(m1.entrySet().stream(), m2.entrySet().stream())
                         .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue))));
+  }
+
+  /** Per aspect, the larger of the stored token and the database next version. */
+  private static Map<String, Map<String, Long>> largerVersion(
+      Map<String, Map<String, Long>> storedVersions,
+      Map<String, Map<String, Long>> databaseVersions) {
+    Map<String, Map<String, Long>> merged = new HashMap<>();
+    Stream.concat(storedVersions.keySet().stream(), databaseVersions.keySet().stream())
+        .distinct()
+        .forEach(
+            urn -> {
+              Map<String, Long> aspects = new HashMap<>();
+              storedVersions.getOrDefault(urn, Map.of()).forEach(aspects::put);
+              databaseVersions
+                  .getOrDefault(urn, Map.of())
+                  .forEach((aspect, version) -> aspects.merge(aspect, version, Math::max));
+              if (!aspects.isEmpty()) {
+                merged.put(urn, aspects);
+              }
+            });
+    return merged;
   }
 
   /**

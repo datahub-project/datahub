@@ -4,7 +4,17 @@ import logging
 import os
 from enum import Enum
 from functools import lru_cache
-from typing import Dict, List, MutableMapping, Optional, Sequence, Set, Union, cast
+from typing import (
+    Dict,
+    FrozenSet,
+    List,
+    MutableMapping,
+    Optional,
+    Sequence,
+    Set,
+    Union,
+    cast,
+)
 
 import looker_sdk
 import looker_sdk.rtl.requests_transport as looker_requests_transport
@@ -21,6 +31,7 @@ from looker_sdk.sdk.api40.models import (
     LookmlModel,
     LookmlModelExplore,
     LookWithQuery,
+    Project,
     Query,
     User,
     WriteQuery,
@@ -32,6 +43,28 @@ from datahub.configuration import ConfigModel
 from datahub.configuration.common import ConfigurationError, TransparentSecretStr
 
 logger = logging.getLogger(__name__)
+
+# What test_connection checks, beside get_available_permissions, so the
+# probe's `permissions` command reports against the same sets.
+BASIC_INGEST_REQUIRED_PERMISSIONS: FrozenSet[str] = frozenset(
+    {
+        # TODO: Make this a bit more granular.
+        "access_data",
+        "explore",
+        "manage_models",
+        "see_datagroups",
+        "see_lookml",
+        "see_lookml_dashboards",
+        "see_looks",
+        "see_pdts",
+        "see_queries",
+        "see_schedules",
+        "see_sql",
+        "see_user_dashboards",
+        "see_users",
+    }
+)
+USAGE_INGEST_REQUIRED_PERMISSIONS: FrozenSet[str] = frozenset({"see_system_activity"})
 
 
 class LookerQueryResponseFormat(Enum):
@@ -88,6 +121,7 @@ class LookerAPIStats(BaseModel):
     search_dashboards_calls: int = 0
     all_user_calls: int = 0
     generate_sql_query_calls: int = 0
+    project_calls: int = 0
 
 
 class _DataHubLookerApiSettings(looker_api_settings.ApiSettings):
@@ -281,6 +315,16 @@ class LookerAPI:
             model,
             explore_name,
             fields=self.__fields_mapper(fields) if fields else None,
+            transport_options=self.transport_options,
+        )
+
+    def project(self, project_id: str) -> Project:
+        self.client_stats.project_calls += 1
+        return self.client.project(
+            project_id,
+            fields=self.__fields_mapper(
+                ["git_remote_url", "git_production_branch_name"]
+            ),
             transport_options=self.transport_options,
         )
 

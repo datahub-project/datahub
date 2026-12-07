@@ -4,15 +4,15 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
-from datahub.configuration.common import AllowDenyPattern, ConfigModel
+from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.source_common import (
     EnvConfigMixin,
+    LowerCaseDatasetUrnConfigMixin,
     PlatformInstanceConfigMixin,
 )
 from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
-from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
 )
@@ -30,29 +30,16 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     IngestionLimits,
     MLMetadataDefaults,
+    TrainingJobTypes,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class PlatformDetail(ConfigModel):
-    """Platform instance configuration for external datasets referenced in Vertex AI lineage."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    platform_instance: Optional[str] = Field(
-        default=None,
-        description="Platform instance for URN generation. If not set, no platform instance in URN.",
-    )
-    env: str = Field(
-        default=DEFAULT_ENV,
-        description="Environment for all assets from this platform",
-    )
-    convert_urns_to_lowercase: bool = Field(
-        default=False,
-        description="Convert dataset names to lowercase. Set to true for Snowflake (which defaults to lowercase URNs). "
-        "Leave false for GCS, BigQuery, S3, and ABS.",
-    )
+class PlatformDetail(
+    PlatformInstanceConfigMixin, EnvConfigMixin, LowerCaseDatasetUrnConfigMixin
+):
+    """Platform instance, env and URN casing of one external platform whose datasets Vertex AI lineage references. Set convert_urns_to_lowercase to true for Snowflake, which lower-cases its URNs; leave it false for GCS, BigQuery, S3 and ABS."""
 
 
 class VertexAIConfig(
@@ -61,6 +48,11 @@ class VertexAIConfig(
     EnvConfigMixin,
     IncrementalLineageConfigMixin,
 ):
+    incremental_lineage: bool = Field(
+        default=False,
+        description="Has no effect for Vertex AI, because pipeline task lineage is always added to what is already in DataHub.",
+    )
+
     normalize_external_dataset_paths: bool = Field(
         default=False,
         description="Strip partition segments from external dataset paths (GCS/S3/ABS) to create stable dataset URNs. "
@@ -96,7 +88,7 @@ class VertexAIConfig(
     )
     include_training_jobs: bool = Field(
         default=True,
-        description="Ingest training jobs and related run events.",
+        description="Ingest training jobs and related run events. With include_pipelines on, this also decides whether job records are written for custom jobs that pipeline tasks ran.",
     )
     include_experiments: bool = Field(
         default=True,
@@ -104,7 +96,7 @@ class VertexAIConfig(
     )
     include_pipelines: bool = Field(
         default=True,
-        description="Ingest pipelines and tasks.",
+        description="Ingest pipelines and tasks. With this on, a custom job that a pipeline task ran is written as a job record under that task run instead of as a Training Job. This needs the CustomJob listing: `include_training_jobs` on, `CustomJob` allowed, and within `max_training_jobs_per_type`.",
     )
     include_evaluations: bool = Field(
         default=True,
@@ -148,7 +140,8 @@ class VertexAIConfig(
         le=IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE,
         description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Jobs are ordered by update_time "
         f"descending (most recently updated first). Default: {IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE}, "
-        f"Max: {IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE}. Set to None for unlimited (not recommended).",
+        f"Max: {IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE}. Set to None for unlimited (not recommended). "
+        "Custom jobs that pipeline tasks ran count toward this limit, although with include_pipelines on they are written as job records, not Training Jobs.",
     )
     max_experiments: Optional[int] = Field(
         default=IngestionLimits.DEFAULT_MAX_EXPERIMENTS,
@@ -206,13 +199,13 @@ class VertexAIConfig(
     regions: List[str] = Field(
         default_factory=list,
         description=(
-            "List of Vertex AI regions to scan. If empty and discover_regions is false, falls back to 'region'."
+            "List of Vertex AI regions to scan. If empty and discover_regions is false, falls back to 'region'. When discover_regions is true and discovery fails for a reason other than the API being off or the project being invalid, the listed regions the installed SDK can read are read instead, never 'global'."
         ),
     )
     discover_regions: bool = Field(
         default=False,
         description=(
-            "If true, discover available Vertex AI regions per project and scan all."
+            "If true, discover available Vertex AI regions per project and scan all. If discovery fails for a reason other than the API being off or the project being invalid, the regions listed in 'regions' (else 'region') that the installed SDK can read are read instead, never 'global'."
         ),
     )
     bucket_uri: Optional[str] = Field(
@@ -327,6 +320,18 @@ class VertexAIConfig(
                 "Must specify at least one of: 'region' (deprecated), 'regions', or 'discover_regions=true'."
             )
         return self
+
+    @property
+    def links_pipeline_backed_jobs(self) -> bool:
+        """Whether custom jobs that pipeline tasks ran are listed, held and written as job records under their task runs."""
+        return (
+            self.include_pipelines
+            and self.include_training_jobs
+            and self.training_job_type_pattern.allowed(TrainingJobTypes.CUSTOM_JOB)
+        )
+
+    def get_listed_regions(self) -> List[str]:
+        return self.regions or ([self.region] if self.region else [])
 
     def get_credentials(self) -> Optional[Dict[str, Any]]:
         if self.credential:

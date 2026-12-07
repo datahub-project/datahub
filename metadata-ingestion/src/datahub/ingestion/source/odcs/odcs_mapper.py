@@ -1,16 +1,32 @@
 import json
+import re
+import urllib.parse
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Set, Tuple, TypeGuard, Union
+from typing import (
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    TypeGuard,
+    Union,
+)
+from urllib.parse import urlparse
 
 from datahub.emitter.mce_builder import (
+    ALL_ENV_TYPES,
     datahub_guid,
     make_assertion_source,
     make_assertion_urn,
     make_data_platform_urn,
     make_data_product_urn,
     make_dataset_urn_with_platform_instance,
+    make_domain_urn,
     make_schema_field_urn,
     make_tag_urn,
+    make_term_urn,
     make_user_urn,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -24,6 +40,9 @@ from datahub.ingestion.source.odcs.odcs_config import (
 )
 from datahub.ingestion.source.odcs.odcs_constants import (
     ASSERTION_SCHEMA_COMPLIANCE,
+    ASSERTION_SLA_LATENCY,
+    AUTHDEF_TYPE_BUSINESS_DEFINITION,
+    CLASSIFICATION_TERM_PREFIX,
     LOGICAL_TYPE_MAP,
     METRIC_DUPLICATE_COUNT,
     METRIC_DUPLICATE_VALUES,
@@ -32,7 +51,9 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     METRIC_NULL_VALUES,
     METRIC_ROW_COUNT,
     METRIC_VALID_VALUES,
+    ODCS_ACTOR,
     OWNER_ROLE_MAP,
+    PLATFORM_GLUE,
     PLATFORM_NAME_PARTS,
     PROP_API_VERSION,
     PROP_ASSERTION,
@@ -53,6 +74,8 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     PROP_RULE_UNIT,
     PROP_SCHEMA_NAME,
     PROP_SCOPE,
+    PROP_SLA_DRIVER,
+    PROP_SLA_ELEMENT,
     PROP_SOURCE_FILE,
     PROP_STATUS,
     PROP_TENANT,
@@ -63,19 +86,31 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     RULE_TYPE_TEXT,
     SCOPE_PROPERTY,
     SCOPE_SCHEMA,
+    SEMANTIC_TYPE_MEASURE,
+    SERVER_TYPE_ICEBERG,
+    SLA_PROPERTY_LATENCY,
+    SLA_UNIT_TO_CALENDAR_INTERVAL,
+    SYNONYM_STATUS_DEPRECATED,
     UNIT_PERCENT,
     UNIT_ROWS,
+    VARIABLE_MARKER,
 )
 from datahub.ingestion.source.odcs.odcs_models import (
+    ODCSAuthoritativeDefinition,
+    ODCSContext,
     ODCSContract,
     ODCSDescription,
+    ODCSEnumValue,
     ODCSProperty,
     ODCSQualityArguments,
     ODCSQualityRule,
     ODCSSchemaObject,
     ODCSServer,
+    ODCSSlaProperty,
+    ODCSSupportItem,
 )
 from datahub.metadata.schema_classes import (
+    AiContextClass,
     AssertionInfoClass,
     AssertionStdOperatorClass,
     AssertionStdParameterClass,
@@ -90,6 +125,7 @@ from datahub.metadata.schema_classes import (
     DataPlatformInstanceClass,
     DataQualityContractClass,
     DatasetPropertiesClass,
+    DeprecationClass,
     EdgeClass,
     FieldAssertionInfoClass,
     FieldAssertionTypeClass,
@@ -98,7 +134,15 @@ from datahub.metadata.schema_classes import (
     FieldValuesAssertionClass,
     FieldValuesFailThresholdClass,
     FieldValuesFailThresholdTypeClass,
+    FixedIntervalScheduleClass,
+    FreshnessAssertionInfoClass,
+    FreshnessAssertionScheduleClass,
+    FreshnessAssertionScheduleTypeClass,
+    FreshnessAssertionTypeClass,
+    FreshnessContractClass,
     GlobalTagsClass,
+    GlossaryTermAssociationClass,
+    GlossaryTermsClass,
     InstitutionalMemoryClass,
     InstitutionalMemoryMetadataClass,
     LogicalParentClass,
@@ -122,8 +166,32 @@ from datahub.metadata.schema_classes import (
     VolumeAssertionInfoClass,
     VolumeAssertionTypeClass,
 )
-from datahub.metadata.urns import DataProductUrn
+from datahub.metadata.urns import (
+    DataContractUrn,
+    DataProductUrn,
+    DatasetUrn,
+    DomainUrn,
+    GlossaryTermUrn,
+)
 from datahub.specific.dataproduct import DataProductPatchBuilder
+from datahub.utilities.str_enum import StrEnum
+from datahub.utilities.urns.error import InvalidUrnError
+
+
+class RefusalKind(StrEnum):
+    UNMAPPABLE = "unmappable"
+    UNRESOLVED_VARIABLE = "unresolved_variable"
+    EXPLICITLY_UNBOUND = "explicitly_unbound"
+    NO_TABLE_NAME = "no_table_name"
+    INVALID_OVERRIDE = "invalid_override"
+
+
+@dataclass(frozen=True)
+class BindingRefusal:
+    """Why a schema entry was left without a physical binding."""
+
+    kind: RefusalKind
+    message: str
 
 
 @dataclass
@@ -140,8 +208,25 @@ class PhysicalBinding:
     schema_entry: ODCSSchemaObject
     logical_urn: str
     physical_urn: Optional[str]
-    unmapped_reason: Optional[str] = None
+    refusal: Optional[BindingRefusal] = None
     name_passthrough: bool = False
+    # The table as SQL names it: the URN's dataset name without a platform
+    # instance prefix. None when unbound, or when an override's name may start
+    # with an instance that the contract's server does not confirm.
+    table_name: Optional[str] = None
+
+    @property
+    def unmapped_reason(self) -> Optional[str]:
+        return self.refusal.message if self.refusal else None
+
+    @property
+    def refusal_kind(self) -> Optional[RefusalKind]:
+        return self.refusal.kind if self.refusal else None
+
+    @property
+    def unresolved_variable(self) -> bool:
+        # Reported as a warning, not as an unmappable server.
+        return self.refusal_kind is RefusalKind.UNRESOLVED_VARIABLE
 
 
 @dataclass
@@ -221,43 +306,135 @@ class ResolvedServer:
     mapping: Optional[ServerMapping]
 
 
+def _overrides_for_contract(
+    contract: ODCSContract, overrides: List[ServerMapping]
+) -> List[ServerMapping]:
+    """The mappings that apply to the contract: its own, then those for every
+    contract, so the first match is the most specific."""
+    own = [m for m in overrides if m.contract is not None and m.contract == contract.id]
+    return own + [m for m in overrides if m.contract is None]
+
+
 def _override_for_server(
-    server_name: str, overrides: List[ServerMapping]
+    server_name: str, contract: ODCSContract, overrides: List[ServerMapping]
 ) -> Optional[ServerMapping]:
-    named = next(
-        (m for m in overrides if not m.match_any and m.server == server_name), None
+    """Most specific first: the contract's mapping for the server, its
+    catch-all, then the mapping for the server and the catch-all for every
+    contract."""
+    applicable = _overrides_for_contract(contract, overrides)
+    for scoped in (True, False):
+        candidates = [m for m in applicable if (m.contract is not None) is scoped]
+        named = next(
+            (m for m in candidates if not m.match_any and m.server == server_name),
+            None,
+        )
+        if named is not None:
+            return named
+        catch_all = next((m for m in candidates if m.match_any), None)
+        if catch_all is not None:
+            return catch_all
+    return None
+
+
+# AWS Glue endpoints, including FIPS and China regions.
+_GLUE_ENDPOINT_HOST = re.compile(r"^glue(-fips)?\.[a-z0-9-]+\.amazonaws\.com(\.cn)?$")
+# A Glue Iceberg REST `warehouse` naming the account's default catalog.
+_AWS_ACCOUNT_ID = re.compile(r"^\d{12}$")
+
+
+def _unresolved_variable(what: str, value: object) -> BindingRefusal:
+    return BindingRefusal(
+        RefusalKind.UNRESOLVED_VARIABLE,
+        f"{what} '{value}' contains an unresolved ODCS variable; resolve it or "
+        "supply a physical_urn_overrides entry",
     )
-    if named is not None:
-        return named
-    return next((m for m in overrides if m.match_any), None)
+
+
+def _server_type(server: ODCSServer) -> str:
+    return (server.type or "").strip().lower()
+
+
+def _is_iceberg_server(server: ODCSServer) -> bool:
+    return _server_type(server) == SERVER_TYPE_ICEBERG
+
+
+def _url_host(url: str) -> str:
+    # A scheme-less `glue.<region>.amazonaws.com/iceberg` has no parsed host.
+    try:
+        return urlparse(url if "://" in url else f"//{url}").hostname or ""
+    except ValueError:
+        # Malformed (e.g. a stray bracket): an unknown host, not a fatal error.
+        return ""
+
+
+def _server_platform(server: ODCSServer) -> Union[str, BindingRefusal, None]:
+    """The DataHub platform for a server, a refusal, or None if unmapped.
+
+    An `iceberg` server whose REST catalog is AWS Glue's default catalog holds
+    tables the Glue connector catalogs, so it binds to `glue`; other Iceberg
+    catalogs bind to `iceberg`. A refusal means this server's platform cannot be
+    known, and stops the search: binding a later server in its place would link
+    the contract to a table it may not describe.
+    """
+    server_type = _server_type(server)
+    if VARIABLE_MARKER in server_type:
+        return _unresolved_variable(f"server '{server.server}' type", server.type)
+    if server_type != SERVER_TYPE_ICEBERG:
+        return SERVER_TYPE_TO_PLATFORM.get(server_type)
+    catalog_url = server.catalogUrl or ""
+    if VARIABLE_MARKER in catalog_url:
+        return _unresolved_variable(f"server '{server.server}' catalogUrl", catalog_url)
+    if not _GLUE_ENDPOINT_HOST.match(_url_host(catalog_url)):
+        return SERVER_TYPE_TO_PLATFORM.get(server_type)
+    # On a Glue catalog, `warehouse` selects the catalog the table lives in.
+    warehouse = (server.warehouse or "").strip()
+    if VARIABLE_MARKER in warehouse:
+        return _unresolved_variable(f"server '{server.server}' warehouse", warehouse)
+    if warehouse and not _AWS_ACCOUNT_ID.match(warehouse):
+        # e.g. `<account>:s3tablescatalog/<bucket>`: a federated catalog the
+        # Glue connector does not catalog.
+        return BindingRefusal(
+            RefusalKind.UNMAPPABLE,
+            f"server '{server.server}' warehouse '{warehouse}' names a Glue catalog "
+            "other than the account's default, which the Glue connector does not "
+            "catalog; supply a physical_urn_overrides entry",
+        )
+    return PLATFORM_GLUE
 
 
 def _resolve_server(
     contract: ODCSContract, config: ODCSSourceConfig
-) -> Tuple[Optional[ResolvedServer], Optional[str]]:
+) -> Tuple[Optional[ResolvedServer], Optional[BindingRefusal]]:
     """Pick the first contract server that maps to a DataHub platform.
 
     The platform comes from a matching `server_overrides` entry when it sets
-    one, else from the spec-required `servers[].type` via
-    SERVER_TYPE_TO_PLATFORM. Returns `(resolved, None)` on success or
-    `(None, reason)` when no server is mappable.
+    one, else from the spec-required `servers[].type` (see
+    _server_platform). Returns `(resolved, None)` on success or
+    `(None, refusal)` when no server is mappable or a server is refused.
     """
     if not contract.servers:
-        return None, "contract declares no servers[]"
+        return None, BindingRefusal(
+            RefusalKind.UNMAPPABLE, "contract declares no servers[]"
+        )
     unmappable: List[str] = []
     for server in contract.servers:
-        mapping = _override_for_server(server.server, config.server_overrides)
-        platform = (
-            mapping.platform if mapping is not None and mapping.platform else None
-        ) or SERVER_TYPE_TO_PLATFORM.get((server.type or "").strip().lower())
+        mapping = _override_for_server(server.server, contract, config.server_overrides)
+        if mapping is not None and mapping.platform:
+            platform: Optional[str] = mapping.platform
+        else:
+            choice = _server_platform(server)
+            if isinstance(choice, BindingRefusal):
+                return None, choice
+            platform = choice
         if platform:
             return ResolvedServer(
                 server=server, platform=platform, mapping=mapping
             ), None
         unmappable.append(f"{server.server} (type={server.type or 'missing'})")
-    return None, (
+    return None, BindingRefusal(
+        RefusalKind.UNMAPPABLE,
         "no servers[] entry maps to a DataHub platform; "
-        f"unmappable: {', '.join(unmappable)}"
+        f"unmappable: {', '.join(unmappable)}",
     )
 
 
@@ -266,32 +443,54 @@ def _compose_physical_name(
     server: ODCSServer,
     table: str,
     convert_to_lowercase: bool,
-) -> Tuple[Optional[str], Optional[str], bool]:
+) -> Tuple[Optional[str], Optional[BindingRefusal], bool]:
     """Compose the fully-qualified physical dataset name for a platform.
 
     Follows each platform connector's URN naming convention (postgres:
     `database.schema.table`, bigquery: `project.dataset.table`, ...). A `table`
     that already contains a dot is passed through as-is, on the assumption the
     contract author supplied a pre-qualified physicalName. Returns
-    `(name, None, passthrough)` on success or `(None, reason, False)` when the
+    `(name, None, passthrough)` on success or `(None, refusal, False)` when the
     name cannot be composed. Lowercasing applies only to platforms whose
     connectors lowercase by default (see LOWERCASE_BY_DEFAULT_PLATFORMS).
+    Values containing an unresolved `${...}` variable are refused.
     """
+    # ODCS v3.2 (RFC 0050) allows ${VAR} / ${VAR:-default} in any string. This
+    # source does not resolve them; composing one into a URN would bind the
+    # logical dataset to a dataset that does not exist.
+    if VARIABLE_MARKER in table:
+        return None, _unresolved_variable("physicalName", table), False
     lowercase = convert_to_lowercase and platform in LOWERCASE_BY_DEFAULT_PLATFORMS
     if "." in table:
         return table.lower() if lowercase else table, None, True
-    parts_spec = PLATFORM_NAME_PARTS.get(platform)
+    parts_spec = (
+        PLATFORM_NAME_PARTS[SERVER_TYPE_ICEBERG]
+        if _is_iceberg_server(server)
+        else PLATFORM_NAME_PARTS.get(platform)
+    )
     if parts_spec is None:
         return (
             None,
-            f"platform '{platform}' has no name-composition rule; supply a "
-            "fully-qualified dotted physicalName or a physical_urn_overrides entry",
+            BindingRefusal(
+                RefusalKind.UNMAPPABLE,
+                f"platform '{platform}' has no name-composition rule; supply a "
+                "fully-qualified dotted physicalName or a physical_urn_overrides "
+                "entry",
+            ),
             False,
         )
     values: List[str] = []
     missing: List[str] = []
     for attr in parts_spec:
         value = getattr(server, attr)
+        if value and VARIABLE_MARKER in str(value):
+            return (
+                None,
+                _unresolved_variable(
+                    f"server '{server.server}' {attr.rstrip('_')}", value
+                ),
+                False,
+            )
         if value:
             values.append(str(value))
         else:
@@ -299,12 +498,97 @@ def _compose_physical_name(
     if missing:
         return (
             None,
-            f"server '{server.server}' is missing {'/'.join(missing)} needed to "
-            f"qualify a {platform} table name",
+            BindingRefusal(
+                RefusalKind.UNMAPPABLE,
+                f"server '{server.server}' is missing {'/'.join(missing)} needed to "
+                f"qualify a {platform} table name",
+            ),
             False,
         )
     name = ".".join([*values, table])
     return name.lower() if lowercase else name, None, False
+
+
+def _override_table_name(
+    urn: DatasetUrn,
+    resolved: Optional[ResolvedServer],
+    server_overrides: List[ServerMapping],
+) -> Optional[str]:
+    # An instance prefix cannot be told apart from the table path. Only the
+    # instance of the contract's own server on the same platform is stripped;
+    # a name that may start with any other configured instance is not guessed
+    # at. A mapping pinned to another platform can't prefix this URN.
+    name = urn.name
+    lowered = name.lower()
+    platform = urn.get_data_platform_urn().platform_name
+    if resolved is not None and resolved.mapping is not None:
+        instance = resolved.mapping.platform_instance
+        if instance and resolved.platform == platform:
+            prefix = f"{instance.lower()}."
+            if lowered.startswith(prefix):
+                return name[len(prefix) :]
+    if any(
+        m.platform_instance
+        and m.platform in (None, platform)
+        and lowered.startswith(f"{m.platform_instance.lower()}.")
+        for m in server_overrides
+    ):
+        return None
+    return name
+
+
+def _override_binding(
+    index: int,
+    schema_entry: ODCSSchemaObject,
+    logical_urn: str,
+    override: Optional[str],
+    resolved: Optional[ResolvedServer],
+    server_overrides: List[ServerMapping],
+) -> PhysicalBinding:
+    override_urn = (override or "").strip()
+    if not override_urn:
+        refusal = BindingRefusal(
+            RefusalKind.EXPLICITLY_UNBOUND,
+            "explicitly unbound by physical_urn_overrides",
+        )
+    elif VARIABLE_MARKER in override_urn:
+        refusal = BindingRefusal(
+            RefusalKind.UNRESOLVED_VARIABLE,
+            f"physical_urn_overrides value '{override_urn}' contains an unresolved "
+            "ODCS variable",
+        )
+    else:
+        try:
+            urn: Optional[DatasetUrn] = DatasetUrn.from_string(override_urn)
+        except InvalidUrnError:
+            urn = None
+        if urn is None:
+            refusal = BindingRefusal(
+                RefusalKind.INVALID_OVERRIDE,
+                f"physical_urn_overrides value '{override_urn}' is not a dataset URN",
+            )
+        # GMS only stores the FabricType spelling, so `prod` names no dataset.
+        elif urn.env not in ALL_ENV_TYPES:
+            refusal = BindingRefusal(
+                RefusalKind.INVALID_OVERRIDE,
+                f"physical_urn_overrides value '{override_urn}' has env '{urn.env}', "
+                f"not one of {', '.join(sorted(ALL_ENV_TYPES))}",
+            )
+        else:
+            return PhysicalBinding(
+                index=index,
+                schema_entry=schema_entry,
+                logical_urn=logical_urn,
+                physical_urn=urn.urn(),
+                table_name=_override_table_name(urn, resolved, server_overrides),
+            )
+    return PhysicalBinding(
+        index=index,
+        schema_entry=schema_entry,
+        logical_urn=logical_urn,
+        physical_urn=None,
+        refusal=refusal,
+    )
 
 
 def odcs_to_physical_bindings(
@@ -327,23 +611,21 @@ def odcs_to_physical_bindings(
         return bindings
 
     overrides = config.physical_urn_overrides.get(contract.id)
-    resolved, server_reason = _resolve_server(contract, config)
+    resolved, server_refusal = _resolve_server(contract, config)
 
     for index, schema_entry in enumerate(contract.schema_):
         logical_urn = odcs_to_logical_dataset_urn(contract, schema_entry, config)
 
         if overrides is not None and schema_entry.name in overrides:
-            override_urn = (overrides[schema_entry.name] or "").strip()
             bindings.append(
-                PhysicalBinding(
+                _override_binding(
                     index=index,
                     schema_entry=schema_entry,
                     logical_urn=logical_urn,
-                    physical_urn=override_urn or None,
-                    unmapped_reason=(
-                        None
-                        if override_urn
-                        else "explicitly unbound by physical_urn_overrides"
+                    override=overrides[schema_entry.name],
+                    resolved=resolved,
+                    server_overrides=_overrides_for_contract(
+                        contract, config.server_overrides
                     ),
                 )
             )
@@ -357,7 +639,10 @@ def odcs_to_physical_bindings(
                     schema_entry=schema_entry,
                     logical_urn=logical_urn,
                     physical_urn=None,
-                    unmapped_reason="schema entry has no physicalName or name",
+                    refusal=BindingRefusal(
+                        RefusalKind.NO_TABLE_NAME,
+                        "schema entry has no physicalName or name",
+                    ),
                 )
             )
             continue
@@ -368,12 +653,12 @@ def odcs_to_physical_bindings(
                     schema_entry=schema_entry,
                     logical_urn=logical_urn,
                     physical_urn=None,
-                    unmapped_reason=server_reason,
+                    refusal=server_refusal,
                 )
             )
             continue
 
-        physical_name, compose_reason, passthrough = _compose_physical_name(
+        physical_name, compose_refusal, passthrough = _compose_physical_name(
             platform=resolved.platform,
             server=resolved.server,
             table=table,
@@ -386,7 +671,7 @@ def odcs_to_physical_bindings(
                     schema_entry=schema_entry,
                     logical_urn=logical_urn,
                     physical_urn=None,
-                    unmapped_reason=compose_reason,
+                    refusal=compose_refusal,
                 )
             )
             continue
@@ -408,6 +693,7 @@ def odcs_to_physical_bindings(
                 logical_urn=logical_urn,
                 physical_urn=physical_urn,
                 name_passthrough=passthrough,
+                table_name=physical_name,
             )
         )
     return bindings
@@ -530,6 +816,151 @@ def _native_data_type(prop: ODCSProperty) -> str:
     return prop.physicalType or prop.logicalType or "unknown"
 
 
+def _backtick_fence(text: str, minimum: int) -> str:
+    # Longer than any backtick run in the text, so the text cannot close it.
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(minimum, longest + 1)
+
+
+def _field_description(prop: ODCSProperty) -> Optional[str]:
+    """The property description followed by how the column is derived.
+
+    The source rewrites the whole schema aspect every run, so appended sections
+    never accumulate and disappear when the contract drops them.
+    """
+    parts = [_description_to_str(prop.description)]
+    business_name = _one_line(prop.businessName)
+    # A business name that only re-cases the column name (`OrderId` for
+    # `order_id`) adds nothing.
+    if business_name and _alphanumeric(business_name) != _alphanumeric(prop.name):
+        parts.append(f"**Business name:** {business_name}")
+    transform_description = _description_to_str(prop.transformDescription)
+    transform_logic = _description_to_str(prop.transformLogic)
+    if transform_description or transform_logic:
+        derivation = "**Derivation:**"
+        if transform_description:
+            derivation += f" {transform_description}"
+        if transform_logic:
+            fence = _backtick_fence(transform_logic, minimum=3)
+            derivation += f"\n\n{fence}sql\n{transform_logic}\n{fence}"
+        parts.append(derivation)
+    if prop.enum:
+        parts.append(
+            "**Allowed values:**\n"
+            + "\n".join(_enum_value_line(entry) for entry in prop.enum)
+        )
+    return "\n\n".join(p for p in parts if p) or None
+
+
+def _alphanumeric(text: str) -> str:
+    # Unicode-aware, so different non-Latin names do not both reduce to "".
+    return "".join(c for c in text.casefold() if c.isalnum())
+
+
+def _one_line(text: Optional[str]) -> Optional[str]:
+    # A newline would end a list item and let the rest render as new items.
+    return " ".join((text or "").split()) or None
+
+
+def _code_span(text: str) -> str:
+    fence = _backtick_fence(text, minimum=1)
+    # A span that starts or ends with a backtick needs a space inside the fence.
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def _enum_value_line(entry: ODCSEnumValue) -> str:
+    line = f"- {_code_span(entry.value)}"
+    label = _one_line(entry.label)
+    if label and label != entry.value:
+        line += f" ({label})"
+    description = _one_line(entry.description)
+    if description:
+        line += f": {description}"
+    return line
+
+
+def business_term_urn(reference: str) -> Optional[str]:
+    """The glossary term urn an ODCS term reference names, or None if it names none.
+
+    A `urn:li:glossaryTerm:` urn is used as is. Anything else (an external
+    reference such as `term:order_line`, or a plain name) becomes a term id:
+    trimmed and lowercased, each `:` turned into `-` (with the whitespace
+    around it dropped), and other runs of whitespace into `_`. Letters and
+    digits in any script, `_`, `-` and `.` are kept as they are. A reference
+    with any other character (`+`, `&`, parentheses, ...), or with nothing on
+    one side of a `:`, names no term: distinct references must never collapse
+    onto one term. So `term:order_line` names `term-order_line`,
+    `External Glossary Term` names `external_glossary_term` and
+    `classification:機密` names `classification-機密`. The term is referenced,
+    never created.
+    """
+    if reference.startswith("urn:li:glossaryTerm:"):
+        try:
+            GlossaryTermUrn.from_string(reference)
+        except InvalidUrnError:
+            return None
+        return reference
+    segments = ["_".join(seg.split()) for seg in reference.strip().lower().split(":")]
+    term_id = "-".join(segments)
+    if not all(segments) or not all(c.isalnum() or c in "_-." for c in term_id):
+        return None
+    return make_term_urn(term_id)
+
+
+def _is_business_definition(definition: ODCSAuthoritativeDefinition) -> bool:
+    return (definition.type or "").strip() == AUTHDEF_TYPE_BUSINESS_DEFINITION
+
+
+def _definition_term_reference(
+    definition: ODCSAuthoritativeDefinition,
+) -> Optional[str]:
+    """The term reference a property's business definition holds, if any.
+
+    A web page stays a link, and a path (anything with `/`, such as the
+    relative `../docs/orders.md` ODCS allows) is a link GMS cannot store, not
+    a term reference.
+    """
+    url = definition.url
+    if not url or not _is_business_definition(definition):
+        return None
+    if _is_storable_link_url(url) or "/" in url:
+        return None
+    return url
+
+
+def _field_term_references(prop: ODCSProperty) -> List[str]:
+    references = [
+        ref
+        for d in prop.authoritativeDefinitions or []
+        if (ref := _definition_term_reference(d))
+    ]
+    classification = (prop.classification or "").strip()
+    if classification:
+        references.append(f"{CLASSIFICATION_TERM_PREFIX}{classification}")
+    return references
+
+
+def _field_term_urns(prop: ODCSProperty) -> List[str]:
+    urns = (business_term_urn(ref) for ref in _field_term_references(prop))
+    return list(dict.fromkeys(urn for urn in urns if urn))
+
+
+def unresolved_term_references(contract: ODCSContract) -> List[str]:
+    """Distinct property term references (business definitions and
+    `classification:<value>`) that name no glossary term, so the source can
+    report them."""
+    return sorted(
+        {
+            ref
+            for entry in contract.schema_ or []
+            for _, prop in _walk_properties(entry.properties)
+            for ref in _field_term_references(prop)
+            if business_term_urn(ref) is None
+        }
+    )
+
+
 def build_schema_metadata(
     schema_entry: ODCSSchemaObject,
     tag_prefix: Optional[str] = None,
@@ -538,8 +969,9 @@ def build_schema_metadata(
 
     Field paths are dotted (`address.street`) to mirror the nested ODCS
     `properties[]` structure. Descriptions, tags, nullability (from `required`),
-    and key membership (from `primaryKey`) are carried through. Returns no
-    schema metadata when the entry declares no properties.
+    key membership (from `primaryKey`) and glossary terms (from business
+    definitions and `classification`, see `business_term_urn`) are carried
+    through. Returns no schema metadata when the entry declares no properties.
     """
     fields: List[SchemaFieldClass] = []
     unmapped_types: List[str] = []
@@ -550,15 +982,22 @@ def build_schema_metadata(
                 f"{field_path}:{prop.logicalType or prop.physicalType}"
             )
         tag_assoc = _make_tag_associations(prop.tags, tag_prefix)
+        term_urns = _field_term_urns(prop)
         fields.append(
             SchemaFieldClass(
                 fieldPath=field_path,
                 type=data_type,
                 nativeDataType=_native_data_type(prop),
-                description=_description_to_str(prop.description),
+                description=_field_description(prop),
                 nullable=not bool(prop.required),
                 isPartOfKey=bool(prop.primaryKey),
                 globalTags=GlobalTagsClass(tags=tag_assoc) if tag_assoc else None,
+                glossaryTerms=GlossaryTermsClass(
+                    terms=[GlossaryTermAssociationClass(urn=u) for u in term_urns],
+                    auditStamp=AuditStampClass(time=0, actor=ODCS_ACTOR),
+                )
+                if term_urns
+                else None,
                 recursive=False,
             )
         )
@@ -584,35 +1023,111 @@ def _count_quality_rules(schema_entry: ODCSSchemaObject) -> int:
     return count
 
 
+# Schemes GMS UrlValidator accepts for institutionalMemory links; keep in sync
+# with InstitutionalMemoryLinkUrls.ALLOWED_SCHEMES. ODCS allows relative paths
+# and non-web URLs (e.g. jdbc:), which GMS rejects.
+_LINK_URL_SCHEMES: FrozenSet[str] = frozenset({"http", "https", "ftp", "mailto"})
+# Characters java.net.URI never accepts unescaped, as found in hand-written
+# links (spaces in Confluence titles, Grafana {}, Kibana |). Not full URI
+# validation: other syntax errors are still rejected by GMS.
+_URI_ILLEGAL_CHARS = re.compile(r'[\s\x00-\x1f\x7f-\x9f"<>\\^`{|}]')
+
+
+def _is_storable_link_url(url: str) -> bool:
+    """Whether GMS accepts `url` as an institutionalMemory link."""
+    if _URI_ILLEGAL_CHARS.search(url):
+        return False
+    try:
+        return urlparse(url).scheme in _LINK_URL_SCHEMES
+    except ValueError:
+        return False
+
+
+def _authoritative_definitions(
+    contract: ODCSContract, schema_entries: List[ODCSSchemaObject]
+) -> List[ODCSAuthoritativeDefinition]:
+    defs = list(contract.authoritativeDefinitions or [])
+    for schema_entry in schema_entries:
+        defs.extend(schema_entry.authoritativeDefinitions or [])
+        for _, prop in _walk_properties(schema_entry.properties):
+            defs.extend(prop.authoritativeDefinitions or [])
+    return defs
+
+
+def unstorable_authoritative_definition_urls(contract: ODCSContract) -> List[str]:
+    """Distinct contract/schema/property authoritativeDefinitions URLs that GMS
+    would reject as links (relative paths, other schemes), so the source can
+    report them; `_institutional_memory_mcp` skips them. A property's business
+    definition that holds a term reference is a field term instead (or reported
+    by `unresolved_term_references`); the same reference at contract or schema
+    level is reported here."""
+    urls: Set[str] = set()
+    for d in contract.authoritativeDefinitions or []:
+        urls.add(d.url or "")
+    for entry in contract.schema_ or []:
+        for d in entry.authoritativeDefinitions or []:
+            urls.add(d.url or "")
+        for _, prop in _walk_properties(entry.properties):
+            for d in prop.authoritativeDefinitions or []:
+                if _definition_term_reference(d) is None:
+                    urls.add(d.url or "")
+    return sorted(url for url in urls if url and not _is_storable_link_url(url))
+
+
+def unlinked_support_channels(contract: ODCSContract) -> List[str]:
+    """`support` channels with no URL DataHub can store as a link."""
+    return [
+        item.channel
+        for item in contract.support or []
+        if not (item.url and _is_storable_link_url(item.url))
+    ]
+
+
+def _support_link_label(item: ODCSSupportItem) -> str:
+    label = f"Support: {item.channel}"
+    if item.tool:
+        label += f" ({item.tool})"
+    if item.description:
+        label += f" — {item.description}"
+    return label
+
+
 def _institutional_memory_mcp(
     logical_urn: str, schema_entry: ODCSSchemaObject, contract: ODCSContract
 ) -> Optional[MetadataChangeProposalWrapper]:
-    """Link the logical dataset to author-provided authoritativeDefinitions.
+    """Link the logical dataset to author-provided authoritativeDefinitions and
+    `support` channels.
 
     Only author-declared URLs are emitted (deterministic, not tied to the
     ingesting host's filesystem). The source-file basename is carried in
     DatasetProperties.customProperties instead.
     """
-    seen: set = set()
+    links = [
+        (d.url, d.type or "ODCS authoritative definition")
+        for d in _authoritative_definitions(contract, [schema_entry])
+        if d.url
+    ]
+    links.extend(
+        (item.url, _support_link_label(item))
+        for item in contract.support or []
+        if item.url
+    )
+    seen: Set[str] = set()
     elements: List[InstitutionalMemoryMetadataClass] = []
-    defs = list(contract.authoritativeDefinitions or [])
-    defs.extend(schema_entry.authoritativeDefinitions or [])
-    for _, prop in _walk_properties(schema_entry.properties):
-        defs.extend(prop.authoritativeDefinitions or [])
-    for d in defs:
-        if not d.url or d.url in seen:
+    for url, description in links:
+        if url in seen or not _is_storable_link_url(url):
             continue
-        seen.add(d.url)
+        seen.add(url)
         elements.append(
             InstitutionalMemoryMetadataClass(
-                url=d.url,
-                description=d.type or "ODCS authoritative definition",
+                url=url,
+                description=description,
                 # Fixed epoch (not wall-clock): the link content is stable across
                 # runs, so a fresh timestamp each run would churn the aspect and
                 # cause needless write amplification.
                 createStamp=AuditStampClass(
                     time=0,
-                    actor="urn:li:corpuser:datahub",
+                    actor=ODCS_ACTOR,
                 ),
             )
         )
@@ -621,6 +1136,233 @@ def _institutional_memory_mcp(
     return MetadataChangeProposalWrapper(
         entityUrn=logical_urn,
         aspect=InstitutionalMemoryClass(elements=elements),
+    )
+
+
+def _deprecation(contract: ODCSContract, deprecated: bool) -> DeprecationClass:
+    return DeprecationClass(
+        deprecated=deprecated,
+        note=f"Marked deprecated in ODCS contract {contract.id}" if deprecated else "",
+        actor=ODCS_ACTOR,
+    )
+
+
+def _field_aspect_mcps(
+    contract: ODCSContract, schema_entry: ODCSSchemaObject, logical_urn: str
+) -> List[MetadataChangeProposalWrapper]:
+    """Per-field `deprecation` and `aiContext` aspects (ODCS v3.2).
+
+    An explicit `deprecated` (true or false) is asserted, so reverting the flag
+    in the contract clears the deprecation; an absent key emits nothing.
+    """
+    mcps: List[MetadataChangeProposalWrapper] = []
+    for field_path, prop in _walk_properties(schema_entry.properties):
+        field_urn = make_schema_field_urn(logical_urn, field_path)
+        if prop.deprecated is not None:
+            mcps.append(
+                MetadataChangeProposalWrapper(
+                    entityUrn=field_urn,
+                    aspect=_deprecation(contract, prop.deprecated),
+                )
+            )
+        if prop.synonyms is None:
+            continue
+        names = [
+            s if isinstance(s, str) else s.synonym
+            for s in prop.synonyms
+            # RFC 0041: a deprecated synonym is a former name, not a current one.
+            if isinstance(s, str)
+            or (s.status or "").strip().lower() != SYNONYM_STATUS_DEPRECATED
+        ]
+        # A present key is asserted even when empty, so removing every synonym
+        # from the contract clears the earlier ones. The source merges these
+        # synonyms into the field's existing aiContext when it can read it.
+        mcps.append(
+            MetadataChangeProposalWrapper(
+                entityUrn=field_urn,
+                aspect=AiContextClass(synonyms=[name for name in names if name]),
+            )
+        )
+    return mcps
+
+
+def _dataset_description(
+    contract: ODCSContract, schema_entry: ODCSSchemaObject
+) -> Optional[str]:
+    """Table description, then its grain, then the contract description.
+
+    A multi-table contract repeats the contract description on every table:
+    each logical dataset is read on its own, by people and by Ask DataHub.
+    """
+    grain = _description_to_str(schema_entry.dataGranularityDescription)
+    parts = [
+        _description_to_str(schema_entry.description),
+        f"**Grain:** {grain}" if grain else None,
+        _description_to_str(contract.description),
+        _context_section([contract.context, schema_entry.context]),
+    ]
+    return "\n\n".join(p for p in parts if p) or None
+
+
+def _context_section(contexts: List[Optional[ODCSContext]]) -> Optional[str]:
+    """v3.2 `context`, contract level first, as one description section.
+
+    Datasets have no aiContext aspect, so the guidance goes where people and
+    Ask DataHub both read it. `${VAR}` in it is prose and kept verbatim.
+    """
+    instructions: List[str] = []
+    constraints: List[str] = []
+    statements: List[str] = []
+    for context in contexts:
+        if context is None:
+            continue
+        text = _description_to_str(context.instructions)
+        if text:
+            instructions.append(text)
+        for c in context.constraints or []:
+            constraint = _one_line(c.constraint)
+            if constraint:
+                constraints.append(f"- {constraint}")
+        for v in context.verifiedStatements or []:
+            question = _one_line(v.question)
+            if not question:
+                continue
+            statement = f"- Q: {question}"
+            answer = _one_line(v.answer)
+            if answer:
+                statement += f" A: {answer}"
+            statements.append(statement)
+    parts = list(instructions)
+    if constraints:
+        parts.append("**Constraints:**\n" + "\n".join(constraints))
+    if statements:
+        parts.append("**Verified Q&A:**\n" + "\n".join(statements))
+    if not parts:
+        return None
+    return "\n\n".join(["**Guidance for AI and analysts:**", *parts])
+
+
+def _sla_label(sla: ODCSSlaProperty, element: Optional[str]) -> str:
+    value = (
+        None
+        if sla.value is None
+        else sla.value
+        if isinstance(sla.value, str)
+        else json.dumps(sla.value)
+    )
+    label = f"{sla.property}: " + " ".join(p for p in (value, sla.unit) if p)
+    details = ", ".join(
+        f"{key}: {text}"
+        for key, text in (("element", element), ("driver", sla.driver))
+        if text
+    )
+    return f"{label} ({details})" if details else label
+
+
+def _sla_applies(
+    element: Optional[str], schema_entry: ODCSSchemaObject, tables: Set[str]
+) -> bool:
+    """Whether an SLA with `element` applies to `schema_entry`.
+
+    An SLA without an element is contract-wide. Otherwise one of its
+    comma-separated elements must name the table (`table` or `table.column`),
+    a column of it by dotted path or physical name (`address.street`), or,
+    when it names no table of the contract (`tables`), a column of it under
+    another table name (`<unknown table>.column`).
+    """
+    if not element:
+        return True
+    names = {n.lower() for n in (schema_entry.name, schema_entry.physicalName) if n}
+    columns = {
+        name.lower()
+        for path, prop in _walk_properties(schema_entry.properties)
+        for name in (path, prop.physicalName)
+        if name
+    }
+    for part in element.split(","):
+        part = part.strip().lower()
+        if part in columns:
+            return True
+        # A table name may itself contain dots (`sales.orders`), so match it
+        # as a whole and as a prefix rather than splitting at the first dot.
+        if any(part == n or part.startswith(n + ".") for n in names):
+            return True
+        table, _, column = part.partition(".")
+        if column and table not in tables and column in columns:
+            return True
+    return False
+
+
+def _table_names(contract: ODCSContract) -> Set[str]:
+    return {
+        n.lower()
+        for entry in contract.schema_ or []
+        for n in (entry.name, entry.physicalName)
+        if n
+    }
+
+
+def _latency_slas(
+    contract: ODCSContract,
+) -> Iterable[Tuple[ODCSSlaProperty, Optional[str]]]:
+    """The `latency` SLA entries, each with its effective element."""
+    for sla in contract.slaProperties or []:
+        if sla.property.strip().lower() == SLA_PROPERTY_LATENCY:
+            yield sla, sla.element or contract.slaDefaultElement
+
+
+def unplaced_sla_entries(contract: ODCSContract) -> List[str]:
+    """Latency SLAs whose element names no table or column of the contract."""
+    entries = contract.schema_ or []
+    tables = _table_names(contract)
+    return [
+        _sla_label(sla, element)
+        for sla, element in _latency_slas(contract)
+        if entries and not any(_sla_applies(element, e, tables) for e in entries)
+    ]
+
+
+def unconvertible_latency_slas(contract: ODCSContract) -> List[str]:
+    """Latency SLAs that cannot become a freshness assertion's interval."""
+    return [
+        _sla_label(sla, element)
+        for sla, element in _latency_slas(contract)
+        if _sla_interval(sla) is None
+    ]
+
+
+def duplicate_latency_slas(contract: ODCSContract) -> List[str]:
+    """Latency SLAs that repeat an earlier one on the same table (same `id`, or
+    with no id the same element and driver), so they share its assertion there
+    and are skipped. Assertion URNs include the dataset, so the same key on
+    different tables is not a duplicate."""
+    entries = contract.schema_ or []
+    tables = _table_names(contract)
+    seen: Set[Tuple[Tuple[str, ...], int]] = set()
+    duplicates: List[str] = []
+    for sla, element in _latency_slas(contract):
+        if _sla_interval(sla) is None:
+            continue
+        key = ("id", sla.id) if sla.id else ("element", element or "", sla.driver or "")
+        targets = {
+            (key, index)
+            for index, entry in enumerate(entries)
+            if _sla_applies(element, entry, tables)
+        }
+        if targets & seen:
+            duplicates.append(_sla_label(sla, element))
+        seen |= targets
+    return duplicates
+
+
+def unmapped_sla_properties(contract: ODCSContract) -> List[str]:
+    """Distinct SLA properties other than `latency`, which are not mapped."""
+    return sorted(
+        {
+            sla.property
+            for sla in contract.slaProperties or []
+            if sla.property.strip().lower() != SLA_PROPERTY_LATENCY
+        }
     )
 
 
@@ -641,11 +1383,7 @@ def odcs_to_logical_dataset_mcps(
     """
     mcps: List[MetadataChangeProposalWrapper] = []
 
-    # Per-table description wins; the contract description is the fallback so a
-    # multi-table contract doesn't smear one description across every table.
-    description = _description_to_str(schema_entry.description) or _description_to_str(
-        contract.description
-    )
+    description = _dataset_description(contract, schema_entry)
     custom_props: Dict[str, str] = {
         PROP_ID: contract.id,
         PROP_SCHEMA_NAME: schema_entry.name,
@@ -721,6 +1459,15 @@ def odcs_to_logical_dataset_mcps(
     inst_mem = _institutional_memory_mcp(logical_urn, schema_entry, contract)
     if inst_mem is not None:
         mcps.append(inst_mem)
+
+    if schema_entry.deprecated is not None:
+        mcps.append(
+            MetadataChangeProposalWrapper(
+                entityUrn=logical_urn,
+                aspect=_deprecation(contract, schema_entry.deprecated),
+            )
+        )
+    mcps.extend(_field_aspect_mcps(contract, schema_entry, logical_urn))
 
     return mcps, schema_result.unmapped_types
 
@@ -1191,7 +1938,7 @@ def _build_custom_assertion(
     )
 
 
-def _iter_schema_rules(
+def iter_schema_rules(
     schema_entry: ODCSSchemaObject,
 ) -> Iterable[Tuple[ODCSQualityRule, Optional[str], str]]:
     """Yield (rule, column, scope) for rules attached to one schema entry.
@@ -1374,10 +2121,32 @@ def _route_and_build(
     return _route_library_rule(ctx, trace)
 
 
+# `{{object}}` is an escaped brace pair in some templating tools, not the
+# placeholder, so a doubled brace is left alone.
+_OBJECT_PLACEHOLDER_RE = re.compile(r"(?<![{$])\$?\{object\}(?!\})")
+
+
+def has_object_placeholder(query: str) -> bool:
+    return _OBJECT_PLACEHOLDER_RE.search(query) is not None
+
+
+def has_object_reference(text: str) -> bool:
+    """Whether `{object}` is left in the text other than as an escaped `{{object}}`.
+
+    Catches a mistyped placeholder such as `{object}}` that is not substituted.
+    """
+    return "{object}" in text.replace("{{object}}", "")
+
+
+def substitute_object_placeholder(query: str, table: str) -> str:
+    return _OBJECT_PLACEHOLDER_RE.sub(lambda _: table, query)
+
+
 def odcs_to_assertion_mcps(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
     logical_urn: str,
+    bound_table: Optional[str] = None,
 ) -> Tuple[List[str], List[MetadataChangeProposalWrapper], AssertionRoutingTrace]:
     """Emit Assertion entities for every rule on one schema entry.
 
@@ -1391,7 +2160,13 @@ def odcs_to_assertion_mcps(
     trace = AssertionRoutingTrace()
     api_version = (contract.apiVersion or "").lstrip("v")
 
-    for index, (rule, column, scope) in enumerate(_iter_schema_rules(schema_entry)):
+    for index, (rule, column, scope) in enumerate(iter_schema_rules(schema_entry)):
+        if bound_table and rule.query:
+            # Before routing, so the SQL assertion and the custom-assertion
+            # fallback show the same query.
+            rule = rule.model_copy(
+                update={"query": substitute_object_placeholder(rule.query, bound_table)}
+            )
         ctx = _RuleContext(
             rule=rule,
             column=column,
@@ -1411,6 +2186,25 @@ def odcs_to_assertion_mcps(
     return assertion_urns, mcps, trace
 
 
+def _without_measures(schema_entry: ODCSSchemaObject) -> ODCSSchemaObject:
+    """The schema entry minus v3.2 `semanticType: measure` properties.
+
+    A measure is an aggregate expression (`transformLogic`), not a column of the
+    physical table, so the schema-compliance assertion must not require it.
+    """
+
+    def keep(props: Optional[List[ODCSProperty]]) -> Optional[List[ODCSProperty]]:
+        if props is None:
+            return None
+        return [
+            p.model_copy(update={"properties": keep(p.properties)})
+            for p in props
+            if (p.semanticType or "").strip().lower() != SEMANTIC_TYPE_MEASURE
+        ]
+
+    return schema_entry.model_copy(update={"properties": keep(schema_entry.properties)})
+
+
 def odcs_to_schema_assertion_mcps(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
@@ -1425,7 +2219,7 @@ def odcs_to_schema_assertion_mcps(
     rather than an implied one. Returns (None, []) when the entry declares no
     properties — there is no schema to assert.
     """
-    schema_result = build_schema_metadata(schema_entry)
+    schema_result = build_schema_metadata(_without_measures(schema_entry))
     if schema_result.schema_metadata is None:
         return None, []
     assertion_urn = make_assertion_urn(
@@ -1462,6 +2256,111 @@ def odcs_to_schema_assertion_mcps(
     ]
 
 
+# The interval's `multiple` is an Avro int.
+_MAX_INTERVAL_MULTIPLE = 2**31 - 1
+
+
+def _sla_interval(sla: ODCSSlaProperty) -> Optional[FixedIntervalScheduleClass]:
+    unit = SLA_UNIT_TO_CALENDAR_INTERVAL.get((sla.unit or "").strip().lower())
+    value = sla.value
+    if isinstance(value, str) and value.strip().isdecimal():
+        try:
+            value = int(value)
+        except ValueError:  # beyond Python's digit limit for int()
+            return None
+    if (
+        unit is None
+        or isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0 < value <= _MAX_INTERVAL_MULTIPLE
+        or not float(value).is_integer()
+    ):
+        return None
+    return FixedIntervalScheduleClass(unit=unit, multiple=int(value))
+
+
+@dataclass
+class SlaFreshnessResult:
+    """Freshness assertions for one schema entry."""
+
+    assertion_urns: List[str] = field(default_factory=list)
+    mcps: List[MetadataChangeProposalWrapper] = field(default_factory=list)
+
+
+def _sla_assertion_urn(
+    contract: ODCSContract, sla: ODCSSlaProperty, element: Optional[str], urn: str
+) -> str:
+    # The SLA's stable `id` (v3.1+) survives edits to its element; without one
+    # the element and driver tell entries apart.
+    if sla.id:
+        key = {"contract": contract.id, "sla_id": sla.id, "dataset": urn}
+    else:
+        key = {
+            "contract": contract.id,
+            "dataset": urn,
+            "kind": "sla_latency",
+            "element": element or "",
+        }
+        if sla.driver:
+            key["driver"] = sla.driver
+    return make_assertion_urn(datahub_guid(key))
+
+
+def odcs_to_sla_freshness_assertion_mcps(
+    contract: ODCSContract,
+    schema_entry: ODCSSchemaObject,
+    logical_urn: str,
+) -> SlaFreshnessResult:
+    """One FRESHNESS assertion per `latency` SLA that applies to the entry.
+
+    Like the quality-rule assertions, it records the contract's promise on the
+    logical dataset. A latency without a whole positive value and an
+    unambiguous unit, or one repeating an earlier entry, produces none; see
+    `unconvertible_latency_slas` and `duplicate_latency_slas`.
+    """
+    result = SlaFreshnessResult()
+    tables = _table_names(contract)
+    for sla, element in _latency_slas(contract):
+        if not _sla_applies(element, schema_entry, tables):
+            continue
+        interval = _sla_interval(sla)
+        if interval is None:
+            continue
+        urn = _sla_assertion_urn(contract, sla, element, logical_urn)
+        if urn in result.assertion_urns:
+            continue
+        props = {
+            PROP_ID: contract.id,
+            PROP_SCOPE: SCOPE_SCHEMA,
+            PROP_ASSERTION: ASSERTION_SLA_LATENCY,
+        }
+        for key, value in ((PROP_SLA_ELEMENT, element), (PROP_SLA_DRIVER, sla.driver)):
+            if value:
+                props[key] = value
+        description = sla.description or (
+            f"Latency SLA: {interval.multiple} {sla.unit}"
+            + (f" on `{element}`" if element else "")
+        )
+        info = AssertionInfoClass(
+            type=AssertionTypeClass.FRESHNESS,
+            source=make_assertion_source(),
+            description=description,
+            customProperties=props,
+            freshnessAssertion=FreshnessAssertionInfoClass(
+                type=FreshnessAssertionTypeClass.DATASET_CHANGE,
+                entity=logical_urn,
+                schedule=FreshnessAssertionScheduleClass(
+                    type=FreshnessAssertionScheduleTypeClass.FIXED_INTERVAL,
+                    fixedInterval=interval,
+                ),
+            ),
+        )
+        result.assertion_urns.append(urn)
+        result.mcps.append(MetadataChangeProposalWrapper(entityUrn=urn, aspect=info))
+        result.mcps.append(assertion_platform_instance_mcp(urn))
+    return result
+
+
 def odcs_data_contract_urn(entity_urn: str) -> str:
     # Stable per target dataset and identical to the convention the DataContract
     # SDK uses, so a hand-authored contract and the ODCS-derived one collapse to
@@ -1470,20 +2369,71 @@ def odcs_data_contract_urn(entity_urn: str) -> str:
     return f"urn:li:dataContract:{datahub_guid({'entity': entity_urn})}"
 
 
+def odcs_data_contract_id_urn(
+    contract: ODCSContract, schema_entry: ODCSSchemaObject, prefix: Optional[str]
+) -> str:
+    """The contract urn keyed on the ODCS `id` and schema entry.
+
+    The schema entry is always part of it, so an entry keeps its urn when the
+    contract gains or loses another entry. A `/` inside the id or schema entry
+    key is encoded, so `a/b` + `c` and `a` + `b/c` stay distinct.
+    """
+    parts = [
+        contract_urn_part(contract.id),
+        contract_urn_part(schema_entry_key(schema_entry)),
+    ]
+    if prefix:
+        parts.insert(0, prefix)
+    return DataContractUrn("/".join(parts)).urn()
+
+
+def schema_entry_key(schema_entry: ODCSSchemaObject) -> str:
+    """The schema entry's part of an id-keyed contract urn: its ODCS `id`, which
+    the spec says should stay stable across versions, else its `name`, which
+    may change when the contract is refactored."""
+    return (schema_entry.id or "").strip() or schema_entry.name
+
+
+def contract_urn_part(value: str) -> str:
+    """An id or schema entry key as it appears in an id-keyed contract urn."""
+    return value.strip().replace("%", "%25").replace("/", "%2F")
+
+
+def urn_encoded_length(urn: str) -> int:
+    """The urn's length as GMS checks it: URL-encoded, the way Java's
+    URLEncoder does it (UrnValidationUtil)."""
+    return len(urllib.parse.quote_plus(urn, safe="*"))
+
+
+# Userinfo is the authority's part before its last `@`; it cannot hold `/`, `?`
+# or `#`, which start the path, so an `@` there (`/a@b`) is never redacted, but
+# an unencoded `@` in a password is.
+_URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^\s/?#@:]+:[^\s/?#]*@(?=[^\s/?#@]+)")
+
+
+def redact_url_credentials(text: str) -> str:
+    """Replaces `user:password@` in URLs, so stored contract text holds no secrets."""
+    return _URL_CREDENTIALS_RE.sub("<redacted>@", text)
+
+
 def odcs_to_data_contract_mcps(
     contract: ODCSContract,
     entity_urn: str,
     schema_assertion_urn: Optional[str],
     data_quality_assertion_urns: List[str],
+    freshness_assertion_urns: List[str],
+    contract_urn: Optional[str] = None,
+    raw_contract: Optional[str] = None,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit a native DataHub `dataContract` on `entity_urn`.
 
     Both the logical `odcs` dataset (where the assertions actually live — the
     self-consistent home) and the bound physical dataset (where consumers browse)
-    use this: the contract just references the schema and data-quality assertion
-    urns, never duplicating assertion entities. State mirrors ODCS `status`
-    (`active` -> ACTIVE, otherwise PENDING). Returns (None, []) when the entry
-    produced no assertions worth pinning a contract to.
+    use this: the contract just references the schema, data-quality and
+    freshness assertion urns, never duplicating assertion entities. State
+    mirrors ODCS `status` (`active` -> ACTIVE, otherwise PENDING). Returns
+    (None, []) when the entry produced no assertions worth pinning a contract to.
+    `contract_urn` defaults to the urn keyed on `entity_urn`.
     """
     schema_contracts = (
         [SchemaContractClass(assertion=schema_assertion_urn)]
@@ -1493,10 +2443,13 @@ def odcs_to_data_contract_mcps(
     dq_contracts = [
         DataQualityContractClass(assertion=urn) for urn in data_quality_assertion_urns
     ]
-    if schema_contracts is None and not dq_contracts:
+    freshness_contracts = [
+        FreshnessContractClass(assertion=urn) for urn in freshness_assertion_urns
+    ]
+    if schema_contracts is None and not dq_contracts and not freshness_contracts:
         return None, []
 
-    contract_urn = odcs_data_contract_urn(entity_urn)
+    contract_urn = contract_urn or odcs_data_contract_urn(entity_urn)
     state = (
         DataContractStateClass.ACTIVE
         if (contract.status or "").strip().lower() == "active"
@@ -1510,6 +2463,8 @@ def odcs_to_data_contract_mcps(
                     entity=entity_urn,
                     schema=schema_contracts,
                     dataQuality=dq_contracts or None,
+                    freshness=freshness_contracts or None,
+                    rawContract=raw_contract,
                 ),
                 StatusClass(removed=False),
                 DataContractStatusClass(state=state),
@@ -1527,6 +2482,22 @@ def odcs_to_data_product_urn(data_product: str) -> str:
     """
     urn = make_data_product_urn(data_product.strip())
     DataProductUrn.from_string(urn)
+    return urn
+
+
+def odcs_to_domain_urn(domain: str) -> str:
+    """The Domain urn a contract's `domain` value names, read as an id.
+
+    Raises `InvalidUrnError` when the value cannot form a urn, or is a urn that
+    is not a plain Domain urn (another entity's, odd casing, or a urn nested in
+    the id), which `make_domain_urn` would otherwise wrap into a bogus Domain id.
+    """
+    value = domain.strip()
+    if value.lower().startswith("urn:") and not value.startswith("urn:li:domain:"):
+        raise InvalidUrnError(f"Not a Domain urn: {value}")
+    urn = make_domain_urn(value)
+    if DomainUrn.from_string(urn).id.lower().startswith("urn:"):
+        raise InvalidUrnError(f"Not a Domain urn: {value}")
     return urn
 
 

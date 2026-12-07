@@ -1,174 +1,195 @@
 [
   {
-    "proposedSnapshot": {
-      "com.linkedin.metadata.snapshot.TagSnapshot": {
-        "urn": "urn:li:tag:Playwright",
-        "aspects": [
-          {
-            "com.linkedin.tag.TagProperties": {
-              "name": "Playwright",
-              "description": "Indicates the entity is for Playwright integration test purposes"
-            }
-          },
-          {
-            "com.linkedin.common.Ownership": {
-              "owners": [
-                {
-                  "owner": "urn:li:corpuser:jdoe",
-                  "type": "DATAOWNER"
-                }
-              ],
-              "lastModified": {
-                "time": 1581407189000,
-                "actor": "urn:li:corpuser:jdoe"
-              }
-            }
-          }
-        ]
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:Playwright",
+    "changeType": "UPSERT",
+    "aspectName": "tagProperties",
+    "aspect": {
+      "json": {
+        "name": "Playwright",
+        "description": "Indicates the entity is for Playwright integration test purposes"
       }
     }
   },
   {
-    "proposedSnapshot": {
-      "com.linkedin.metadata.snapshot.GlossaryNodeSnapshot": {
-        "urn": "urn:li:glossaryNode:PlaywrightNode",
-        "aspects": [
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:Playwright",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+      "json": {
+        "owners": [
           {
-            "com.linkedin.glossary.GlossaryNodeInfo": {
-              "definition": "Playwright test glossary node"
-            }
-          },
-          {
-            "com.linkedin.common.Ownership": {
-              "owners": [
-                {
-                  "owner": "urn:li:corpuser:jdoe",
-                  "type": "DATAOWNER"
-                }
-              ],
-              "lastModified": {
-                "time": 1581407189000,
-                "actor": "urn:li:corpuser:jdoe"
-              }
-            }
+            "owner": "urn:li:corpuser:jdoe",
+            "type": "DATAOWNER"
           }
-        ]
+        ],
+        "ownerTypes": {},
+        "lastModified": {
+          "time": 1581407189000,
+          "actor": "urn:li:corpuser:jdoe"
+        }
       }
     }
   },
   {
-    "proposedSnapshot": {
-      "com.linkedin.metadata.snapshot.GlossaryTermSnapshot": {
-        "urn": "urn:li:glossaryTerm:PlaywrightNode.PlaywrightTerm",
-        "aspects": [
-          {
-            "com.linkedin.glossary.GlossaryTermInfo": {
-              "definition": "Playwright test term",
-              "name": "PlaywrightTerm",
-              "termSource": "INTERNAL"
-            }
-          },
-          {
-            "com.linkedin.glossary.GlossaryRelatedTerms": {
-              "isRelatedTerms": [],
-              "hasRelatedTerms": []
-            }
-          },
-          {
-            "com.linkedin.common.Ownership": {
-              "owners": [
-                {
-                  "owner": "urn:li:corpuser:jdoe",
-                  "type": "DATAOWNER"
-                }
-              ],
-              "lastModified": {
-                "time": 1581407189000,
-                "actor": "urn:li:corpuser:jdoe"
-              }
-            }
-          }
-        ]
+    "entityType": "glossaryNode",
+    "entityUrn": "urn:li:glossaryNode:PlaywrightNode",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryNodeInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "definition": "Playwright test glossary node"
       }
     }
   },
   {
-    "proposedSnapshot": {
-      "com.linkedin.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:hive,Playwright_logging_events,PROD)",
-        "aspects": [
+    "entityType": "glossaryNode",
+    "entityUrn": "urn:li:glossaryNode:PlaywrightNode",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+      "json": {
+        "owners": [
           {
-            "com.linkedin.dataset.DatasetProperties": {
-              "description": "table where each row represents a single log event",
-              "customProperties": {
-                "encoding": "utf-8"
-              }
-            }
+            "owner": "urn:li:corpuser:jdoe",
+            "type": "DATAOWNER"
+          }
+        ],
+        "ownerTypes": {},
+        "lastModified": {
+          "time": 1581407189000,
+          "actor": "urn:li:corpuser:jdoe"
+        }
+      }
+    }
+  },
+  {
+    "entityType": "glossaryTerm",
+    "entityUrn": "urn:li:glossaryTerm:PlaywrightNode.PlaywrightTerm",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTermInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "PlaywrightTerm",
+        "definition": "Playwright test term",
+        "termSource": "INTERNAL"
+      }
+    }
+  },
+  {
+    "entityType": "glossaryTerm",
+    "entityUrn": "urn:li:glossaryTerm:PlaywrightNode.PlaywrightTerm",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+      "json": {
+        "owners": [
+          {
+            "owner": "urn:li:corpuser:jdoe",
+            "type": "DATAOWNER"
+          }
+        ],
+        "ownerTypes": {},
+        "lastModified": {
+          "time": 1581407189000,
+          "actor": "urn:li:corpuser:jdoe"
+        }
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,Playwright_logging_events,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {
+          "encoding": "utf-8"
+        },
+        "description": "table where each row represents a single log event",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,Playwright_logging_events,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+      "json": {
+        "owners": [
+          {
+            "owner": "urn:li:corpuser:jdoe",
+            "type": "DATAOWNER"
           },
           {
-            "com.linkedin.common.Ownership": {
-              "owners": [
-                {
-                  "owner": "urn:li:corpuser:jdoe",
-                  "type": "DATAOWNER"
-                },
-                {
-                  "owner": "urn:li:corpuser:datahub",
-                  "type": "DATAOWNER"
-                }
-              ],
-              "lastModified": {
-                "time": 1581407189000,
-                "actor": "urn:li:corpuser:jdoe"
+            "owner": "urn:li:corpuser:datahub",
+            "type": "DATAOWNER"
+          }
+        ],
+        "ownerTypes": {},
+        "lastModified": {
+          "time": 1581407189000,
+          "actor": "urn:li:corpuser:jdoe"
+        }
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,Playwright_logging_events,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+      "json": {
+        "schemaName": "SampleHiveSchema",
+        "platform": "urn:li:dataPlatform:hive",
+        "version": 0,
+        "created": {
+          "time": 1581407189000,
+          "actor": "urn:li:corpuser:jdoe"
+        },
+        "lastModified": {
+          "time": 1581407189000,
+          "actor": "urn:li:corpuser:jdoe"
+        },
+        "hash": "",
+        "platformSchema": {
+          "com.linkedin.schema.KafkaSchema": {
+            "documentSchema": "{\"type\":\"record\",\"name\":\"SampleHiveSchema\",\"namespace\":\"com.linkedin.dataset\",\"doc\":\"Sample Hive dataset\",\"fields\":[{\"name\":\"field_foo\",\"type\":[\"string\"]},{\"name\":\"field_bar\",\"type\":[\"boolean\"]}]}"
+          }
+        },
+        "fields": [
+          {
+            "fieldPath": "event_name",
+            "nullable": false,
+            "description": "Name of your logging event",
+            "type": {
+              "type": {
+                "com.linkedin.schema.BooleanType": {}
               }
-            }
+            },
+            "nativeDataType": "varchar(100)",
+            "recursive": false,
+            "isPartOfKey": false
           },
           {
-            "com.linkedin.schema.SchemaMetadata": {
-              "schemaName": "SampleHiveSchema",
-              "platform": "urn:li:dataPlatform:hive",
-              "version": 0,
-              "created": {
-                "time": 1581407189000,
-                "actor": "urn:li:corpuser:jdoe"
-              },
-              "lastModified": {
-                "time": 1581407189000,
-                "actor": "urn:li:corpuser:jdoe"
-              },
-              "hash": "",
-              "platformSchema": {
-                "com.linkedin.schema.KafkaSchema": {
-                  "documentSchema": "{\"type\":\"record\",\"name\":\"SampleHiveSchema\",\"namespace\":\"com.linkedin.dataset\",\"doc\":\"Sample Hive dataset\",\"fields\":[{\"name\":\"field_foo\",\"type\":[\"string\"]},{\"name\":\"field_bar\",\"type\":[\"boolean\"]}]}"
-                }
-              },
-              "fields": [
-                {
-                  "fieldPath": "event_name",
-                  "nullable": false,
-                  "description": "Name of your logging event",
-                  "type": {
-                    "type": {
-                      "com.linkedin.schema.BooleanType": {}
-                    }
-                  },
-                  "nativeDataType": "varchar(100)",
-                  "recursive": false
-                },
-                {
-                  "fieldPath": "event_data",
-                  "nullable": false,
-                  "description": "Data of your event",
-                  "type": {
-                    "type": {
-                      "com.linkedin.schema.BooleanType": {}
-                    }
-                  },
-                  "nativeDataType": "boolean",
-                  "recursive": false
-                }
-              ]
-            }
+            "fieldPath": "event_data",
+            "nullable": false,
+            "description": "Data of your event",
+            "type": {
+              "type": {
+                "com.linkedin.schema.BooleanType": {}
+              }
+            },
+            "nativeDataType": "boolean",
+            "recursive": false,
+            "isPartOfKey": false
           }
         ]
       }
@@ -180,8 +201,43 @@
     "changeType": "UPSERT",
     "aspectName": "businessAttributeInfo",
     "aspect": {
-      "value": "{\"fieldPath\":\"PlaywrightAttribute\",\"description\":\"PlaywrightAttribute\",\"globalTags\":{\"tags\":[{\"tag\":\"urn:li:tag:Playwright\"}]},\"glossaryTerms\":{\"terms\":[{\"urn\":\"urn:li:glossaryTerm:PlaywrightNode.PlaywrightTerm\"}],\"auditStamp\":{\"time\":1706889592683,\"actor\":\"urn:li:corpuser:datahub\"}},\"customProperties\":{},\"created\":{\"time\":1706690081803,\"actor\":\"urn:li:corpuser:datahub\"},\"lastModified\":{\"time\":1706690081803,\"actor\":\"urn:li:corpuser:datahub\"},\"name\":\"PlaywrightAttribute\",\"type\":{\"type\":{\"com.linkedin.schema.BooleanType\":{}}}}",
-      "contentType": "application/json"
+      "json": {
+        "fieldPath": "PlaywrightAttribute",
+        "description": "PlaywrightAttribute",
+        "globalTags": {
+          "tags": [
+            {
+              "tag": "urn:li:tag:Playwright"
+            }
+          ]
+        },
+        "glossaryTerms": {
+          "terms": [
+            {
+              "urn": "urn:li:glossaryTerm:PlaywrightNode.PlaywrightTerm"
+            }
+          ],
+          "auditStamp": {
+            "time": 1706889592683,
+            "actor": "urn:li:corpuser:datahub"
+          }
+        },
+        "customProperties": {},
+        "created": {
+          "time": 1706690081803,
+          "actor": "urn:li:corpuser:datahub"
+        },
+        "lastModified": {
+          "time": 1706690081803,
+          "actor": "urn:li:corpuser:datahub"
+        },
+        "name": "PlaywrightAttribute",
+        "type": {
+          "type": {
+            "com.linkedin.schema.BooleanType": {}
+          }
+        }
+      }
     }
   },
   {
@@ -190,8 +246,18 @@
     "changeType": "UPSERT",
     "aspectName": "ownership",
     "aspect": {
-      "value": "{\"owners\":[{\"owner\":\"urn:li:corpuser:datahub\",\"type\":\"TECHNICAL_OWNER\",\"typeUrn\":\"urn:li:ownershipType:__system__technical_owner\",\"source\":{\"type\":\"MANUAL\"}}]}",
-      "contentType": "application/json"
+      "json": {
+        "owners": [
+          {
+            "owner": "urn:li:corpuser:datahub",
+            "type": "TECHNICAL_OWNER",
+            "typeUrn": "urn:li:ownershipType:__system__technical_owner",
+            "source": {
+              "type": "MANUAL"
+            }
+          }
+        ]
+      }
     }
   },
   {
@@ -200,8 +266,25 @@
     "changeType": "UPSERT",
     "aspectName": "businessAttributeInfo",
     "aspect": {
-      "value": "{\"fieldPath\":\"PlaywrightTestAttribute\",\"description\":\"PlaywrightTestAttribute\",\"customProperties\":{},\"created\":{\"time\":1706690081803,\"actor\":\"urn:li:corpuser:datahub\"},\"lastModified\":{\"time\":1706690081803,\"actor\":\"urn:li:corpuser:datahub\"},\"name\":\"PlaywrightTestAttribute\",\"type\":{\"type\":{\"com.linkedin.schema.BooleanType\":{}}}}",
-      "contentType": "application/json"
+      "json": {
+        "fieldPath": "PlaywrightTestAttribute",
+        "description": "PlaywrightTestAttribute",
+        "customProperties": {},
+        "created": {
+          "time": 1706690081803,
+          "actor": "urn:li:corpuser:datahub"
+        },
+        "lastModified": {
+          "time": 1706690081803,
+          "actor": "urn:li:corpuser:datahub"
+        },
+        "name": "PlaywrightTestAttribute",
+        "type": {
+          "type": {
+            "com.linkedin.schema.BooleanType": {}
+          }
+        }
+      }
     }
   },
   {
@@ -210,8 +293,18 @@
     "changeType": "UPSERT",
     "aspectName": "ownership",
     "aspect": {
-      "value": "{\"owners\":[{\"owner\":\"urn:li:corpuser:datahub\",\"type\":\"TECHNICAL_OWNER\",\"typeUrn\":\"urn:li:ownershipType:__system__technical_owner\",\"source\":{\"type\":\"MANUAL\"}}]}",
-      "contentType": "application/json"
+      "json": {
+        "owners": [
+          {
+            "owner": "urn:li:corpuser:datahub",
+            "type": "TECHNICAL_OWNER",
+            "typeUrn": "urn:li:ownershipType:__system__technical_owner",
+            "source": {
+              "type": "MANUAL"
+            }
+          }
+        ]
+      }
     }
   }
 ]

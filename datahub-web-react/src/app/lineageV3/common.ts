@@ -3,17 +3,18 @@ import React, { Dispatch, SetStateAction } from 'react';
 
 import { hashString } from '@components/components/Avatar/utils';
 
-import { GenericEntityProperties } from '@app/entity/shared/types';
-import { getPlatformUrnFromEntityUrn } from '@app/entityV2/shared/utils';
-import globalEntityRegistryV2 from '@app/globalEntityRegistryV2';
-import { DBT_CLOUD_URN } from '@app/ingest/source/builder/constants';
-import { DBT_URN } from '@app/ingestV2/source/builder/constants';
+import { TRANSFORMATION_PLATFORM_URNS, isTransformationPlatform } from '@app/entityV2/shared/transformationPlatforms';
+import { GenericEntityProperties } from '@app/entityV2/shared/types';
+import { LINEAGE_HANDLE_OFFSET } from '@app/lineageV3/lineageLayout';
 import { FetchedEntityV2 } from '@app/lineageV3/types';
 import { getEntityTypeFromEntityUrn } from '@app/lineageV3/utils/lineageUtils';
 import { FineGrainedOperation } from '@app/sharedV2/EntitySidebarContext';
 import { useAppConfig } from '@app/useAppConfig';
+import { EntityRegistry } from '@src/entityRegistryContext';
 
 import { Entity, EntityType, LineageDirection, SchemaFieldRef } from '@types';
+
+export { LINEAGE_HANDLE_OFFSET };
 
 export const TRANSITION_DURATION_MS = 250;
 export const LINEAGE_FILTER_PAGINATION = 4;
@@ -40,8 +41,6 @@ export const BOUNDING_BOX_MEMBERSHIP_RESOLVED_ROOT_TYPES: ReadonlySet<EntityType
 
 export const LINEAGE_NODE_WIDTH = 320; // Fixed width
 export const LINEAGE_NODE_HEIGHT = 90; // Maximum height
-export const LINEAGE_HANDLE_OFFSET = 26; // Offset from top of horizontal handles
-
 export const VERTICAL_HANDLE = 'vertical';
 
 type Urn = string;
@@ -178,14 +177,6 @@ export function isGhostEntity(
     );
 }
 
-export function isDbt(node: Pick<LineageNode, 'urn' | 'type'>): boolean {
-    return (
-        (node.type === EntityType.Dataset || node.type === EntityType.SchemaField) &&
-        !!node.urn &&
-        getPlatformUrnFromEntityUrn(node.urn) === DBT_CLOUD_URN
-    );
-}
-
 export function isQuery(node: Pick<LineageNode, 'type'>): boolean {
     return node.type === EntityType.Query;
 }
@@ -197,11 +188,11 @@ export function generateIgnoreAsHops(homeType: EntityType) {
     const base = [
         {
             entityType: EntityType.Dataset,
-            platforms: [DBT_URN],
+            platforms: TRANSFORMATION_PLATFORM_URNS,
         },
         {
             entityType: EntityType.SchemaField,
-            platforms: [DBT_URN],
+            platforms: TRANSFORMATION_PLATFORM_URNS,
         },
         { entityType: EntityType.DataProcessInstance },
     ];
@@ -216,21 +207,24 @@ export function isTransformational(node: Pick<LineageNode, 'urn' | 'type'>, root
     if (TRANSFORMATIONAL_OVERRIDE_ROOT_TYPES.has(rootType) && node.type === EntityType.DataJob) {
         return false;
     }
-    return TRANSFORMATION_TYPES.includes(node.type) || isDbt(node);
+    return TRANSFORMATION_TYPES.includes(node.type) || isTransformationPlatform(node);
 }
 
-export function isUrnQuery(urn: string): boolean {
-    const type = getEntityTypeFromEntityUrn(urn, globalEntityRegistryV2);
+// These take the registry as an argument rather than importing globalEntityRegistryV2. That module
+// builds every entity, and entity profiles reach lineage through import(), so importing it here
+// closes an import cycle across that chunk boundary.
+export function isUrnQuery(urn: string, entityRegistry: EntityRegistry): boolean {
+    const type = getEntityTypeFromEntityUrn(urn, entityRegistry);
     return type === EntityType.Query;
 }
 
-export function isUrnDataProcessInstance(urn: string): boolean {
-    const type = getEntityTypeFromEntityUrn(urn, globalEntityRegistryV2);
+export function isUrnDataProcessInstance(urn: string, entityRegistry: EntityRegistry): boolean {
+    const type = getEntityTypeFromEntityUrn(urn, entityRegistry);
     return type === EntityType.DataProcessInstance;
 }
 
-export function isUrnTransformational(urn: string, rootType: EntityType): boolean {
-    const type = getEntityTypeFromEntityUrn(urn, globalEntityRegistryV2);
+export function isUrnTransformational(urn: string, rootType: EntityType, entityRegistry: EntityRegistry): boolean {
+    const type = getEntityTypeFromEntityUrn(urn, entityRegistry);
     return !!type && isTransformational({ urn, type }, rootType);
 }
 

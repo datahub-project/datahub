@@ -43,11 +43,15 @@ SERVER_TYPE_TO_PLATFORM: Dict[str, str] = {
     "sqlserver": "mssql",
     "trino": "trino",
     "oracle": "oracle",
+    "glue": "glue",
+    # Remapped to `glue` when the REST catalog is AWS Glue (see
+    # odcs_mapper._platform_for_server).
+    "iceberg": "iceberg",
 }
 
 # Platforms whose DataHub connectors lowercase dataset names by default; the
 # composed physical name follows suit when `lowercase_physical_urns` is on.
-LOWERCASE_BY_DEFAULT_PLATFORMS = frozenset(("snowflake",))
+LOWERCASE_BY_DEFAULT_PLATFORMS = frozenset(("snowflake", "glue"))
 
 
 class ServerMapping(ConfigModel):
@@ -62,6 +66,12 @@ class ServerMapping(ConfigModel):
     server: str = Field(
         description="The value of `servers[].server` in the ODCS contract. "
         "If `match_any` is True, this is treated as a wildcard match for any server."
+    )
+    contract: Optional[str] = Field(
+        default=None,
+        description="Optional ODCS contract `id` this mapping applies to. A mapping for the "
+        "contract wins over one without `contract`, so one server name can map to a "
+        "different env or platform instance in different contracts.",
     )
     platform: Optional[str] = Field(
         default=None,
@@ -80,7 +90,8 @@ class ServerMapping(ConfigModel):
     match_any: bool = Field(
         default=False,
         description="If True, this mapping matches any `servers[].server` not matched by a more specific mapping. "
-        "Use a single catch-all mapping to apply one override to all contracts.",
+        "Use a single catch-all mapping to apply one override to all contracts, or set "
+        "`contract` to apply it to every server of one contract.",
     )
 
     @field_validator("env")
@@ -102,6 +113,13 @@ class SchemaAssertionCompatibility(ConfigEnum):
     EXACT_MATCH = auto()
     SUPERSET = auto()
     SUBSET = auto()
+
+
+class DataContractUrnMode(ConfigEnum):
+    """How the native `dataContract` urn is keyed."""
+
+    ENTITY = auto()
+    ID = auto()
 
 
 class ODCSSourceConfig(
@@ -152,7 +170,8 @@ class ODCSSourceConfig(
         default_factory=list,
         description="Optional per-server overrides for physical binding. The physical platform "
         "is derived from the contract's spec-required `servers[].type`; an override refines "
-        "env / platform_instance / platform for a named `servers[].server` value. Binding only "
+        "env / platform_instance / platform for a named `servers[].server` value, optionally "
+        "only for one contract (`contract`). Binding only "
         "affects the `logicalParent` link — assertions always attach to the logical dataset.",
     )
     # Deliberately NOT named `convert_urns_to_lowercase`: the pipeline-level
@@ -163,8 +182,10 @@ class ODCSSourceConfig(
     lowercase_physical_urns: bool = Field(
         default=True,
         description="Lowercase composed physical dataset names for platforms whose DataHub "
-        "connectors lowercase URNs by default (currently snowflake). Set False if your "
-        "snowflake ingestion runs with convert_urns_to_lowercase disabled. Logical `odcs` "
+        "connectors lowercase URNs by default (currently snowflake and glue, including iceberg "
+        "servers bound to glue). Set False only if your snowflake ingestion runs with "
+        "convert_urns_to_lowercase disabled and your contracts already use Glue's lowercase "
+        "names, since it applies to both. Logical `odcs` "
         "dataset URNs always preserve the contract's casing.",
     )
     verify_physical_urns_exist: bool = Field(
@@ -212,15 +233,16 @@ class ODCSSourceConfig(
         ),
     )
     odcs_versions: List[str] = Field(
-        default_factory=lambda: ["3.0.0", "3.0.1", "3.0.2", "3.1.0"],
+        default_factory=lambda: ["3.0.0", "3.0.1", "3.0.2", "3.1.0", "3.2.0"],
         description="List of supported ODCS `apiVersion` values. Contracts with `apiVersion` "
         "outside this list are skipped with a warning.",
     )
     emit_assertions: bool = Field(
         default=True,
-        description="Whether to emit Assertion entities derived from the ODCS `quality[]` rules. "
-        "Assertions target the logical `odcs` dataset and are emitted whether or not a "
-        "physical binding resolves.",
+        description="Whether to emit Assertion entities derived from the ODCS `quality[]` rules "
+        "and from `latency` SLAs (`slaProperties[]`, as freshness assertions). Assertions "
+        "target the logical `odcs` dataset and are emitted whether or not a physical binding "
+        "resolves.",
     )
     emit_schema_assertion: bool = Field(
         default=True,
@@ -281,6 +303,45 @@ class ODCSSourceConfig(
             )
         return self
 
+    @model_validator(mode="after")
+    def physical_data_contract_needs_entity_mode(self) -> "ODCSSourceConfig":
+        # It moves only the contract, leaving its assertions on the logical
+        # dataset; an id-keyed contract stays with its assertions.
+        if (
+            self.emit_data_contract
+            and self.emit_physical_data_contract
+            and self.data_contract_urn is DataContractUrnMode.ID
+        ):
+            raise ValueError(
+                "emit_physical_data_contract is not supported with data_contract_urn "
+                "ID: it would move the data contract onto the physical table without "
+                "its assertions. Disable emit_physical_data_contract."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def data_contract_urn_prefix_needs_id_mode(self) -> "ODCSSourceConfig":
+        if (
+            self.data_contract_urn_prefix
+            and self.data_contract_urn is not DataContractUrnMode.ID
+        ):
+            raise ValueError(
+                "data_contract_urn_prefix is only used when data_contract_urn is ID."
+            )
+        return self
+
+    @field_validator("data_contract_urn_prefix")
+    @classmethod
+    def data_contract_urn_prefix_without_slashes(
+        cls, v: Optional[str]
+    ) -> Optional[str]:
+        if v is None:
+            return None
+        prefix = v.strip().strip("/")
+        if not prefix:
+            raise ValueError("data_contract_urn_prefix needs a non-slash character")
+        return prefix
+
     emit_logical_parent: bool = Field(
         default=True,
         description="Whether to emit a `logicalParent` link from each resolved physical dataset to "
@@ -307,7 +368,21 @@ class ODCSSourceConfig(
         "non-primary (never stale-removed, so it cannot soft-delete a hand-authored contract) and "
         "requires `emit_logical_parent` (the master switch for writing onto physical datasets). "
         "Note: the referenced assertions target the logical dataset, so the contract may render "
-        "with limited detail on the physical table until assertions can target it directly.",
+        "with limited detail on the physical table until assertions can target it directly. "
+        "Not supported with `data_contract_urn: ID`.",
+    )
+    data_contract_urn: DataContractUrnMode = Field(
+        default=DataContractUrnMode.ENTITY,
+        description="How data contract urns are keyed. `ENTITY` (default) keys each contract "
+        "on the dataset it governs, as the DataHub SDK does. `ID` gives each schema entry "
+        "`urn:li:dataContract:[<prefix>/]<odcs id>/<schema entry id or name>`: one contract "
+        "that ODCS owns, holding the full ODCS document. The schema entry's `id` (ODCS "
+        "v3.1+) is used when it has one, since the spec keeps it stable across versions.",
+    )
+    data_contract_urn_prefix: Optional[str] = Field(
+        default=None,
+        description="Prefix for `ID` contract urns, e.g. `<github org>/<repo>`, so ODCS ids "
+        "only need to be unique within one repository.",
     )
     emit_data_product_association: bool = Field(
         default=False,
@@ -332,13 +407,34 @@ class ODCSSourceConfig(
         "product at `urn:li:dataProduct:<value>` — the same urn `datahub dataproduct upsert` "
         "derives from a product id — named after the value.",
     )
+    emit_domain_association: bool = Field(
+        default=False,
+        description="Whether to set the DataHub Domain named by the contract's `domain` field "
+        "on the contract's logical `odcs` datasets. Physical datasets are never touched. The "
+        "value is resolved against existing domains (as a full URN or `urn:li:domain:<value>`, "
+        "then by an exact, case-insensitive match on domain name); see `verify_domain_exists` "
+        "for what happens when nothing matches. With this on, the contract owns the logical "
+        "dataset's domain: a contract without `domain` clears it, while a value that does not "
+        "resolve leaves it unchanged. Off by default: the ODCS field is free text.",
+    )
+    verify_domain_exists: bool = Field(
+        default=False,
+        description="When a DataHub graph is available (datahub-rest sink), require the Domain "
+        "named by `domain` to exist; values matching no domain are reported and skipped. Off "
+        "by default (unlike `verify_data_product_exists`): ODCS creates a missing domain at "
+        "`urn:li:domain:<value>`, named after the value, with a description noting that the "
+        "ODCS connector created it. Only values that form a valid id are created; others "
+        "(e.g. containing commas or parentheses) must match an existing domain by name. With "
+        "no graph (file sink), the id-derived urn is set unverified and nothing is created.",
+    )
     physical_urn_overrides: Dict[str, Dict[str, str]] = Field(
         default_factory=dict,
         description="Map of ODCS contract `id` to a map of `schema[]` entry NAME to an explicit "
         "physical DataHub Dataset URN, bypassing server-based derivation for those entries. An "
         "empty-string URN deliberately leaves the named entry unbound; schema entries absent "
         "from the map fall back to server-based derivation. Keys that match no schema entry "
-        "produce a warning (typo guard).",
+        "produce a warning (typo guard), and so does a value that is not a dataset URN "
+        "with a known env or that contains `${VAR}`, which leaves the entry unbound.",
     )
     logical_dataset_name_template: str = Field(
         default="{contract_id}.{schema_name}",
@@ -369,9 +465,8 @@ class ODCSSourceConfig(
     )
 
     # Removed when ODCS pivoted from emitting `dataContract` entities to logical
-    # datasets: the raw contract was embedded in DataContractProperties.rawContract,
-    # which no longer exists, and dataset URN overrides became physical_urn_overrides
-    # (a list per contract to match the schema[] fan-out).
+    # datasets; dataset URN overrides became physical_urn_overrides (a list per
+    # contract to match the schema[] fan-out).
     _removed_raw_contract_size_limit = pydantic_removed_field(
         "raw_contract_size_limit_bytes", "June", 2026
     )

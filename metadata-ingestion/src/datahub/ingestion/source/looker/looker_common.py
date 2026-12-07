@@ -20,6 +20,7 @@ from typing import (
     Union,
     cast,
 )
+from urllib.parse import unquote, urlsplit
 
 import lkml
 from looker_sdk.error import SDKError
@@ -42,6 +43,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.report import Report
 from datahub.ingestion.api.source import SourceReport
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.looker.looker_config import (
     LookerCommonConfig,
@@ -50,7 +52,12 @@ from datahub.ingestion.source.looker.looker_config import (
     NamingPatternMapping,
     ViewNamingPatternMapping,
 )
-from datahub.ingestion.source.looker.looker_constant import IMPORTED_PROJECTS_PREFIX
+from datahub.ingestion.source.looker.looker_constant import (
+    GIT_HOST_ALIASES,
+    GIT_SCP_REMOTE_PATTERN,
+    IMPORTED_PROJECTS_PREFIX,
+    LOOKML_LINK_PATH_PATTERN,
+)
 from datahub.ingestion.source.looker.looker_dataclasses import ProjectInclude
 from datahub.ingestion.source.looker.looker_file_loader import LookerViewFileLoader
 from datahub.ingestion.source.looker.looker_lib_wrapper import LookerAPI
@@ -75,7 +82,6 @@ from datahub.metadata.com.linkedin.pegasus2avro.dataset import (
     UpstreamClass,
     UpstreamLineage,
 )
-from datahub.metadata.com.linkedin.pegasus2avro.mxe import MetadataChangeEvent
 from datahub.metadata.com.linkedin.pegasus2avro.schema import (
     ArrayTypeClass,
     BooleanTypeClass,
@@ -100,7 +106,6 @@ from datahub.metadata.schema_classes import (
     SchemaMetadataClass,
     TagAssociationClass,
     TagPropertiesClass,
-    TagSnapshotClass,
     ViewPropertiesClass,
 )
 from datahub.metadata.urns import TagUrn
@@ -205,6 +210,34 @@ def extract_project_from_imported_file_path(
     return file_path.split("/")[1] or None
 
 
+def lookml_file_path_from_link(lookml_link: Optional[str]) -> Optional[str]:
+    """Repo-relative path from a LookML IDE link like "/projects/p/files/views%2Fa.view.lkml?line=3"."""
+    if not lookml_link:
+        return None
+    # Anchored on the link layout, so a project named "files" is not mistaken for the marker.
+    match = LOOKML_LINK_PATH_PATTERN.match(urlsplit(lookml_link).path)
+    return unquote(match[1]) if match else None
+
+
+def https_repo_url_from_git_remote(remote: str) -> Optional[str]:
+    """https URL of a scheme:// or [user@]host:path Git remote, without credentials or port; None if malformed."""
+    try:
+        if "://" in remote:
+            parts = urlsplit(remote)
+            host, path = parts.hostname, parts.path
+        else:
+            scp_match = GIT_SCP_REMOTE_PATTERN.match(remote)
+            if not scp_match:
+                return None
+            host, path = scp_match[1].lower(), scp_match[2]
+    except ValueError:
+        return None
+    repo_path = path.strip("/").removesuffix(".git")
+    if not host or "/" not in repo_path:
+        return None
+    return f"https://{GIT_HOST_ALIASES.get(host, host)}/{repo_path}"
+
+
 @dataclass
 class LookerViewId:
     project_name: str
@@ -270,11 +303,12 @@ class LookerViewId:
 
         dataset_name = config.view_naming_pattern.replace_variables(n_mapping)
 
+        platform_detail = config.view_platform_detail(self.project_name)
         generated_urn = builder.make_dataset_urn_with_platform_instance(
             platform=config.platform_name,
             name=dataset_name,
-            platform_instance=config.platform_instance,
-            env=config.env,
+            platform_instance=platform_detail.platform_instance,
+            env=platform_detail.env,
         )
 
         logger.debug(
@@ -852,7 +886,7 @@ class LookerUtil:
     GROUP_LABEL_TAG_PATTERN = re.compile(r"^looker\:group_label\:(.+)$")
 
     @staticmethod
-    def _get_tag_mce_for_urn(tag_urn: str) -> MetadataChangeEvent:
+    def _get_tag_properties(tag_urn: str) -> TagPropertiesClass:
         # Check if this is a group_label tag
         tag_name = tag_urn[len("urn:li:tag:") :]
         match = LookerUtil.GROUP_LABEL_TAG_PATTERN.match(tag_name)
@@ -860,34 +894,19 @@ class LookerUtil:
         if match:
             # This is a group_label tag, create tag definition on the fly
             group_label_value = match.group(1)
-            tag_properties = TagPropertiesClass(
+            return TagPropertiesClass(
                 name=f"looker:group_label:{group_label_value}",
                 description=f"Fields with Looker group label: {group_label_value}",
             )
-
-            return MetadataChangeEvent(
-                proposedSnapshot=TagSnapshotClass(urn=tag_urn, aspects=[tag_properties])
-            )
         elif tag_urn in LookerUtil.tag_definitions:
             # This is a predefined tag
-            return MetadataChangeEvent(
-                proposedSnapshot=TagSnapshotClass(
-                    urn=tag_urn, aspects=[LookerUtil.tag_definitions[tag_urn]]
-                )
-            )
+            return LookerUtil.tag_definitions[tag_urn]
         else:
             # Should not happen, but handle gracefully
             logger.warning(f"No tag definition found for tag URN: {tag_urn}")
-            return MetadataChangeEvent(
-                proposedSnapshot=TagSnapshotClass(
-                    urn=tag_urn,
-                    aspects=[
-                        TagPropertiesClass(
-                            name=tag_name,
-                            description=f"Tag: {tag_name}",
-                        )
-                    ],
-                )
+            return TagPropertiesClass(
+                name=tag_name,
+                description=f"Tag: {tag_name}",
             )
 
     @staticmethod
@@ -927,12 +946,11 @@ class LookerUtil:
         return None
 
     @staticmethod
-    def get_tag_mces() -> Iterable[MetadataChangeEvent]:
-        # Emit tag MCEs for measures and dimensions:
-        return [
-            LookerUtil._get_tag_mce_for_urn(tag_urn)
-            for tag_urn in LookerUtil.tag_definitions
-        ]
+    def gen_tag_workunits() -> Iterable[MetadataWorkUnit]:
+        for tag_urn in LookerUtil.tag_definitions:
+            yield MetadataChangeProposalWrapper(
+                entityUrn=tag_urn, aspect=LookerUtil._get_tag_properties(tag_urn)
+            ).as_workunit()
 
     @staticmethod
     def view_field_to_schema_field(
@@ -1080,7 +1098,10 @@ class LookerExplore:
     join_definitions: Optional[List[LookerExploreJoin]] = None
     fields: Optional[List[ViewField]] = None  # the fields exposed in this explore
     source_file: Optional[str] = None
+    # Repo-relative path of the defining file; the API's source_file is only the file name.
+    lookml_file_path: Optional[str] = None
     tags: List[str] = dataclasses_field(default_factory=list)
+    hidden: Optional[bool] = None
 
     @field_validator("name", mode="after")
     @classmethod
@@ -1425,7 +1446,9 @@ class LookerExplore:
                 ),
                 upstream_views_file_path=upstream_views_file_path,
                 source_file=explore.source_file,
+                lookml_file_path=lookml_file_path_from_link(explore.lookml_link),
                 tags=list(explore.tags) if explore.tags is not None else [],
+                hidden=explore.hidden,
                 join_definitions=join_definitions or None,
             )
             logger.debug(f"Created LookerExplore from API: {looker_explore}")
@@ -1637,6 +1660,9 @@ class LookerExplore:
             "looker.explore.label": self.label,
             "looker.explore.name": self.name,
             "looker.explore.file": self.source_file,
+            "looker.explore.hidden": (
+                str(self.hidden).lower() if self.hidden is not None else None
+            ),
         }
 
         explore_view_logic = self._build_explore_view_logic()
@@ -2000,11 +2026,13 @@ class LookerDashboard:
 class LookerUserRegistry:
     looker_api_wrapper: LookerAPI
     fields: str = ",".join(["id", "email", "display_name", "first_name", "last_name"])
-    _user_cache: Dict[str, LookerUser] = {}
 
     def __init__(self, looker_api: LookerAPI, report: LookerDashboardSourceReport):
         self.looker_api_wrapper = looker_api
         self.report = report
+        # Per-instance: a class-level dict would be shared by every registry in
+        # the process, leaking user ids cached by one ingestion run into the next.
+        self._user_cache: Dict[str, LookerUser] = {}
         self._initialize_user_cache()
 
     def _initialize_user_cache(self) -> None:

@@ -1,4 +1,4 @@
-from typing import Dict, Set
+from typing import Dict, Set, Tuple
 
 # Monte Carlo warehouse connection types -> DataHub platform names.
 #
@@ -11,10 +11,12 @@ from typing import Dict, Set
 # The values are the platform names each warehouse's DataHub source connector
 # emits in its dataset URNs. User-supplied platform values
 # (``connection_to_platform_map`` entries and ``default_platform``) are
-# validated at config-load time against the connector-registry ``platform_id``
-# set (``common.data_platforms.get_known_data_platforms()``), so a typo there
-# fails fast with a clear error rather than silently producing a phantom
-# ``urn:li:dataPlatform:...``. These hardcoded map values are used directly by
+# validated at config-load time by
+# ``common.data_platforms.validate_known_data_platform`` against the connector
+# registry, so a typo there fails fast with a clear error rather than silently
+# producing a phantom ``urn:li:dataPlatform:...``. Validation is skipped when
+# the registry cannot be loaded, which includes released wheels that omit it,
+# so there a typo is not caught. These hardcoded map values are used directly by
 # the resolver and are NOT validated — a value absent from the registry (e.g.
 # ``spark``) still auto-maps, but cannot be set by a user until it is added to
 # the connector registry.
@@ -142,3 +144,47 @@ CUSTOM_METRIC_PREFIX = "custom_value_based_metric_"
 # tab. The customType prefix identifies the source connector in the UI.
 INCIDENT_CUSTOM_TYPE_PREFIX = "MONTE_CARLO"
 INGEST_ACTOR = "__montecarlo_ingest__"
+
+ALERT_TYPE_SCHEMA_CHANGES = "SCHEMA_CHANGES"
+
+ASSET_FILTER_JOINER_OR = "OR"
+
+# Monte Carlo AssetFilterInterface `type` values and the snake_case value
+# field(s) each variant requires (mirrors queries.ASSET_FILTER_INLINE_SELECTION).
+ASSET_FILTER_REQUIRED_VALUE_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "TABLE_NAME": ("table_name",),
+    "FULL_TABLE_ID": ("full_table_id",),
+    "TABLE_TYPE": ("table_type",),
+    "TABLE_TAG": ("table_tags",),
+    "ACTIVITY_READ": ("read_days",),
+    "ACTIVITY_WRITE": ("write_days",),
+    "ACTIVITY_READ_WRITE": ("read_write_days",),
+    "ACTIVITY_READ_AND_WRITE": ("read_and_write_days",),
+    "ACTIVITY_VOLUME_CHANGE": ("volume_change_days",),
+    "ACTIVITY_READ_IS_NULL": ("read_activity_is_null",),
+    "ACTIVITY_WRITE_IS_NULL": ("write_activity_is_null",),
+    "ACTIVITY_READ_WRITE_IS_NULL": ("read_write_activity_is_null",),
+    "ACTIVITY_READ_AND_WRITE_IS_NULL": ("read_and_write_activity_is_null",),
+}
+
+ASSET_FILTER_INPUT_FIELDS: Dict[str, str] = {
+    "table_name": "tableName",
+    "table_name_operator": "tableNameOperator",
+    "full_table_id": "fullTableId",
+    "table_type": "tableType",
+    "table_tags": "tableTags",
+    "table_tags_operator": "tableTagsOperator",
+    "read_days": "readDays",
+    "write_days": "writeDays",
+    "read_write_days": "readWriteDays",
+    "read_and_write_days": "readAndWriteDays",
+    "volume_change_days": "volumeChangeDays",
+    "read_activity_is_null": "readActivityIsNull",
+    "write_activity_is_null": "writeActivityIsNull",
+    "read_write_activity_is_null": "readWriteActivityIsNull",
+    "read_and_write_activity_is_null": "readAndWriteActivityIsNull",
+}
+
+SCHEMA_CHANGE_PAGE_SIZE = 50
+# Catalog collection can lag the alert by well over a few minutes; 2h covers typical delay.
+SCHEMA_CHANGE_MATCH_MAX_DELTA_SECONDS = 2 * 60 * 60

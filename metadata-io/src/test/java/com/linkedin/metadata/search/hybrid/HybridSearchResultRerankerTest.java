@@ -2,8 +2,11 @@ package com.linkedin.metadata.search.hybrid;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -15,18 +18,25 @@ import com.google.common.util.concurrent.UncheckedTimeoutException;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.config.search.SearchComponent;
+import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.embedding.EmbeddingProvider;
 import com.linkedin.metadata.search.embedding.EmbeddingTaskType;
+import com.linkedin.metadata.search.hybrid.v3.V3HybridKnnRequestBuilder;
+import com.linkedin.metadata.search.hybrid.v3.V3HybridKnnRequestBuilderTest;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim.SearchEngineType;
 import com.linkedin.metadata.utils.elasticsearch.shim.KnnSearchRequest;
 import com.linkedin.metadata.utils.elasticsearch.shim.KnnSearchResponse;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.mockito.ArgumentCaptor;
@@ -81,14 +91,21 @@ public class HybridSearchResultRerankerTest {
         .thenReturn(knnHits(Map.of(DOC_A, 0.1d, DOC_B, 0.9d, DOC_C, 0.95d)));
 
     List<SearchEntity> reranked =
-        reranker.rerank(
-            opContext,
-            ENTITY_NAMES,
-            "revenue",
-            List.of(
-                row(DOC_A, 80), row(DATASET, 70), row(DOC_B, 60), row(CHART, 50), row(DOC_C, 40)),
-            List.of("urn"),
-            inSeconds(60));
+        reranker
+            .rerank(
+                opContext,
+                ENTITY_NAMES,
+                "revenue",
+                List.of(
+                    row(DOC_A, 80),
+                    row(DATASET, 70),
+                    row(DOC_B, 60),
+                    row(CHART, 50),
+                    row(DOC_C, 40)),
+                List.of("urn"),
+                inSeconds(60),
+                defaultPlan())
+            .orElseThrow();
 
     // The vector scores reorder the documents; the dataset and the chart keep their positions
     assertEquals(urns(reranked), List.of(DOC_B, DATASET, DOC_C, CHART, DOC_A));
@@ -120,19 +137,43 @@ public class HybridSearchResultRerankerTest {
   @Test
   public void testRowWithoutVectorKeepsItsPosition() throws Exception {
     when(v3Client.searchKnn(any(OperationContext.class), any(KnnSearchRequest.class)))
-        .thenReturn(knnHits(Map.of(DOC_B, 0.4d)));
+        .thenReturn(knnHits(Map.of(DOC_B, 0.1d, DOC_C, 0.9d)));
 
     List<SearchEntity> reranked =
+        reranker
+            .rerank(
+                opContext,
+                ENTITY_NAMES,
+                "revenue",
+                List.of(row(DOC_A, 50), row(DOC_B, 50), row(DOC_C, 50)),
+                List.of("urn"),
+                inSeconds(60),
+                defaultPlan())
+            .orElseThrow();
+
+    // DOC_A has no vector, e.g. not embedded yet, so it stays first while the others trade places
+    assertEquals(urns(reranked), List.of(DOC_A, DOC_C, DOC_B));
+  }
+
+  @Test
+  public void testSingleRowWithVectorHitIsNotReranked() throws Exception {
+    // DOC_A is not embedded yet, so DOC_B has no other position to move into
+    when(v3Client.searchKnn(any(OperationContext.class), any(KnnSearchRequest.class)))
+        .thenReturn(knnHits(Map.of(DOC_B, 0.4d)));
+    MetricUtils metrics = mock(MetricUtils.class);
+    List<SearchEntity> rows = List.of(row(DOC_A, 50), row(DOC_B, 50));
+
+    assertEquals(
         reranker.rerank(
-            opContext,
+            metered(metrics),
             ENTITY_NAMES,
             "revenue",
-            List.of(row(DOC_A, 50), row(DOC_B, 50)),
+            rows,
             List.of("urn"),
-            inSeconds(60));
-
-    // DOC_A has no vector, e.g. not embedded yet, so it stays first
-    assertEquals(urns(reranked), List.of(DOC_A, DOC_B));
+            inSeconds(60),
+            defaultPlan()),
+        Optional.empty());
+    verify(metrics).increment(HybridSearchResultReranker.class, "hybridReadNoVectors", 1);
   }
 
   @Test
@@ -140,8 +181,21 @@ public class HybridSearchResultRerankerTest {
     List<SearchEntity> rows = List.of(row(DATASET, 70), row(CHART, 50));
 
     assertEquals(
-        reranker.rerank(opContext, ENTITY_NAMES, "revenue", rows, List.of("urn"), inSeconds(60)),
-        rows);
+        reranker.rerank(
+            opContext, ENTITY_NAMES, "revenue", rows, List.of("urn"), inSeconds(60), defaultPlan()),
+        Optional.empty());
+    verifyNoInteractions(embeddingProvider, v3Client);
+  }
+
+  @Test
+  public void testSingleRowWithVectorsSkipsEmbeddingAndKnn() throws Exception {
+    // The one document has no other document position to move into
+    List<SearchEntity> rows = List.of(row(DOC_A, 70), row(DATASET, 50));
+
+    assertEquals(
+        reranker.rerank(
+            opContext, ENTITY_NAMES, "revenue", rows, List.of("urn"), inSeconds(60), defaultPlan()),
+        Optional.empty());
     verifyNoInteractions(embeddingProvider, v3Client);
   }
 
@@ -150,20 +204,54 @@ public class HybridSearchResultRerankerTest {
     List<SearchEntity> rows = List.of(row(DOC_A, 1));
 
     assertEquals(
-        reranker.rerank(opContext, ENTITY_NAMES, "*", rows, List.of("urn"), inSeconds(60)), rows);
+        reranker.rerank(
+            opContext, ENTITY_NAMES, "*", rows, List.of("urn"), inSeconds(60), defaultPlan()),
+        Optional.empty());
     verifyNoInteractions(embeddingProvider, v3Client);
   }
 
   @Test
-  public void testPartialKnnResponseKeepsTheKeywordRanking() throws Exception {
-    // A timed-out or failed shard may have dropped DOC_A's hit, so nothing is reordered
+  public void testRowsWithoutVectorHitsAreNotReranked() throws Exception {
+    // e.g. none of the documents is embedded yet
     when(v3Client.searchKnn(any(OperationContext.class), any(KnnSearchRequest.class)))
-        .thenReturn(new KnnSearchResponse(knnHits(Map.of(DOC_B, 0.9d)).hits(), true));
+        .thenReturn(knnHits(Map.of()));
+    MetricUtils metrics = mock(MetricUtils.class);
     List<SearchEntity> rows = List.of(row(DOC_A, 50), row(DOC_B, 40));
 
     assertEquals(
-        reranker.rerank(opContext, ENTITY_NAMES, "revenue", rows, List.of("urn"), inSeconds(60)),
-        rows);
+        reranker.rerank(
+            metered(metrics),
+            ENTITY_NAMES,
+            "revenue",
+            rows,
+            List.of("urn"),
+            inSeconds(60),
+            defaultPlan()),
+        Optional.empty());
+    verify(metrics).increment(HybridSearchResultReranker.class, "hybridReadNoVectors", 1);
+  }
+
+  @Test
+  public void testPartialKnnResponseFailsTheRerank() throws Exception {
+    // A timed-out or failed shard may have dropped DOC_A's hit, so the rerank fails and the search
+    // counts it toward the pause
+    when(v3Client.searchKnn(any(OperationContext.class), any(KnnSearchRequest.class)))
+        .thenReturn(new KnnSearchResponse(knnHits(Map.of(DOC_B, 0.9d)).hits(), true));
+    MetricUtils metrics = mock(MetricUtils.class);
+    List<SearchEntity> rows = List.of(row(DOC_A, 50), row(DOC_B, 40));
+
+    assertThrows(
+        IOException.class,
+        () ->
+            reranker.rerank(
+                metered(metrics),
+                ENTITY_NAMES,
+                "revenue",
+                rows,
+                List.of("urn"),
+                inSeconds(60),
+                defaultPlan()));
+    verify(metrics).increment(HybridSearchResultReranker.class, "hybridReadPartial", 1);
   }
 
   @Test
@@ -191,7 +279,8 @@ public class HybridSearchResultRerankerTest {
                 "revenue",
                 rows,
                 List.of("urn"),
-                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100)));
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100),
+                defaultPlan()));
     verifyNoInteractions(v3Client);
   }
 
@@ -215,6 +304,128 @@ public class HybridSearchResultRerankerTest {
                     new KnnSearchResponse.Hit(
                         "hashed-id", entry.getValue(), Map.of("urn", entry.getKey().toString())))
             .collect(Collectors.toList()));
+  }
+
+  private OperationContext metered(MetricUtils metrics) {
+    OperationContext metered = spy(opContext);
+    doReturn(Optional.of(metrics)).when(metered).getMetricUtils();
+    return metered;
+  }
+
+  @Test
+  public void testFloorKeepsRowsBelowItInPlaceAndIsInclusive() throws Exception {
+    when(v3Client.searchKnn(any(OperationContext.class), any(KnnSearchRequest.class)))
+        .thenReturn(knnHits(Map.of(DOC_A, 0.1d, DOC_B, 0.5d, DOC_C, 0.9d)));
+    List<SearchEntity> rows = List.of(row(DOC_A, 80), row(DOC_B, 60), row(DOC_C, 40));
+
+    List<SearchEntity> reranked =
+        reranker
+            .rerank(
+                opContext,
+                ENTITY_NAMES,
+                "revenue",
+                rows,
+                List.of("urn"),
+                inSeconds(60),
+                new HybridRerankPlan(Set.of("document"), null, 0.5d))
+            .orElseThrow();
+
+    // DOC_A is under the floor and keeps first place; DOC_B sits on it and is still blended
+    assertEquals(urns(reranked), List.of(DOC_A, DOC_C, DOC_B));
+    // Just above DOC_B, only DOC_C passes, and one row has no other position to move into
+    assertEquals(
+        reranker.rerank(
+            opContext,
+            ENTITY_NAMES,
+            "revenue",
+            rows,
+            List.of("urn"),
+            inSeconds(60),
+            new HybridRerankPlan(Set.of("document"), null, 0.5000001d)),
+        Optional.empty());
+  }
+
+  @Test
+  public void testPlanBlendAndEligibleTypesReplaceTheDefaults() throws Exception {
+    when(v3Client.searchKnn(any(OperationContext.class), any(KnnSearchRequest.class)))
+        .thenReturn(knnHits(Map.of(DOC_A, 0.1d, DOC_B, 0.5d, DOC_C, 0.9d)));
+    List<SearchEntity> rows = List.of(row(DOC_A, 80), row(DOC_B, 60), row(DOC_C, 40));
+    assertEquals(reranker.modelEmbeddingKey(), "text_embedding_3_small");
+    // A lexical-only blend keeps the keyword order the default blend would change
+    HybridCandidateMerger lexicalOnly =
+        new HybridCandidateMerger(
+            new HybridLexicalScoreNormalizer(0d, 100d, 4d), new HybridScoreCombiner(0d));
+
+    assertEquals(
+        urns(
+            reranker
+                .rerank(
+                    opContext,
+                    ENTITY_NAMES,
+                    "revenue",
+                    rows,
+                    List.of("urn"),
+                    inSeconds(60),
+                    new HybridRerankPlan(Set.of("document"), lexicalOnly, null))
+                .orElseThrow()),
+        List.of(DOC_A, DOC_B, DOC_C));
+    // No eligible type: no embedding or kNN call
+    assertEquals(
+        reranker.rerank(
+            opContext,
+            ENTITY_NAMES,
+            "revenue",
+            rows,
+            List.of("urn"),
+            inSeconds(60),
+            new HybridRerankPlan(Set.of("dataset"), null, null)),
+        Optional.empty());
+    verify(embeddingProvider, times(1))
+        .embed(any(), any(), any(EmbeddingTaskType.class), any(Duration.class));
+  }
+
+  @Test
+  public void testKnnReadsOnlyTheIndicesOfThePlansEligibleTypes() throws Exception {
+    // Datasets have vectors on this deployment, but the plan leaves them out, as a template's
+    // entity gates can, so the kNN request does not read their index
+    SemanticSearchConfiguration documentsAndDatasets =
+        V3HybridKnnRequestBuilderTest.semanticSearch(true);
+    documentsAndDatasets.setEnabledEntities(Set.of("document", "dataset"));
+    HybridSearchResultReranker datasetsEnabled =
+        new HybridSearchResultReranker(
+            new HybridQueryEmbeddingService(
+                embeddingProvider, "text-embedding-3-small", "text_embedding_3_small"),
+            new V3HybridKnnRequestBuilder(documentsAndDatasets),
+            new HybridScoreMapBuilder(
+                new HybridVectorScoreNormalizer(SearchEngineType.ELASTICSEARCH_8, "cosine")),
+            new HybridCandidateMerger(
+                new HybridLexicalScoreNormalizer(0d, 100d, 4d), new HybridScoreCombiner(0.5d)));
+    when(v3Client.searchKnn(any(OperationContext.class), any(KnnSearchRequest.class)))
+        .thenReturn(knnHits(Map.of(DOC_A, 0.1d, DOC_B, 0.9d)));
+
+    datasetsEnabled
+        .rerank(
+            opContext,
+            List.of("document", "dataset"),
+            "revenue",
+            List.of(row(DOC_A, 80), row(DATASET, 70), row(DOC_B, 60)),
+            List.of("urn"),
+            inSeconds(60),
+            new HybridRerankPlan(Set.of("document"), null, null))
+        .orElseThrow();
+
+    ArgumentCaptor<KnnSearchRequest> request = ArgumentCaptor.forClass(KnnSearchRequest.class);
+    verify(v3Client).searchKnn(any(OperationContext.class), request.capture());
+    assertEquals(
+        request.getValue().indexName(),
+        opContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(opContext, "document"));
+  }
+
+  private HybridRerankPlan defaultPlan() {
+    return new HybridRerankPlan(reranker.vectorEntityNames(opContext, ENTITY_NAMES), null, null);
   }
 
   private static long inSeconds(long seconds) {
