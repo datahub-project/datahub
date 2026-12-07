@@ -401,46 +401,6 @@ def test_emit_batch_wrapper_uses_resolved_emit_mode():
     )
 
 
-@pytest.mark.parametrize("as_warnings", [False, True])
-def test_failed_batch_reports_each_record_under_its_own_urn(as_warnings: bool) -> None:
-    """Every record of a failed async batch receives the same exception object."""
-    sink = DatahubRestSink.__new__(DatahubRestSink)
-    sink.report = DataHubRestSinkReport()
-    sink.treat_errors_as_warnings = as_warnings
-    stack_trace = "line 1\nline 2\nline 3\nline 4"
-    error = OperationalError(
-        "rejected",
-        {"message": "Invalid format\ndetail", "status": 400, "stackTrace": stack_trace},
-    )
-    callback = MagicMock()
-
-    urns = ["urn:li:dataset:(urn:li:dataPlatform:foo,a,PROD)", "urn:li:tag:b"]
-    for urn in urns:
-        future: Future[None] = Future()
-        future.set_exception(error)
-        sink.report.pending_requests += 1
-        envelope = RecordEnvelope(
-            MetadataChangeProposalWrapper(
-                entityUrn=urn, aspect=models.StatusClass(removed=False)
-            ),
-            metadata={"workunit_id": f"wu-{urn}"},
-        )
-        sink._write_done_callback(envelope, callback, future)
-
-    reported = sink.report.warnings if as_warnings else sink.report.failures
-    assert [r["info"]["urn"] for r in reported] == urns
-    assert [r["info"]["workunit_id"] for r in reported] == [f"wu-{u}" for u in urns]
-    assert all(r["info"]["stackTrace"] == "line 1\nline 2\nline 3" for r in reported)
-    assert all(r["info"]["message"] == "Invalid format" for r in reported)
-    assert [c.args[2]["urn"] for c in callback.on_failure.call_args_list] == urns
-    # The shared exception is left as the server returned it.
-    assert error.info == {
-        "message": "Invalid format\ndetail",
-        "status": 400,
-        "stackTrace": stack_trace,
-    }
-
-
 def _fail_records(
     sink: DatahubRestSink, error: Exception, urns: List[str]
 ) -> MagicMock:
@@ -457,6 +417,34 @@ def _fail_records(
         )
         sink._write_done_callback(envelope, callback, future)
     return callback
+
+
+@pytest.mark.parametrize("as_warnings", [False, True])
+def test_failed_batch_reports_each_record_under_its_own_urn(as_warnings: bool) -> None:
+    """Every record of a failed async batch receives the same exception object."""
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.report = DataHubRestSinkReport()
+    sink.treat_errors_as_warnings = as_warnings
+    stack_trace = "line 1\nline 2\nline 3\nline 4"
+    error = OperationalError(
+        "rejected",
+        {"message": "Invalid format\ndetail", "status": 400, "stackTrace": stack_trace},
+    )
+    urns = ["urn:li:dataset:(urn:li:dataPlatform:foo,a,PROD)", "urn:li:tag:b"]
+    callback = _fail_records(sink, error, urns)
+
+    reported = sink.report.warnings if as_warnings else sink.report.failures
+    assert [r["info"]["urn"] for r in reported] == urns
+    assert [r["info"]["workunit_id"] for r in reported] == [f"wu-{u}" for u in urns]
+    assert all(r["info"]["stackTrace"] == "line 1\nline 2\nline 3" for r in reported)
+    assert all(r["info"]["message"] == "Invalid format" for r in reported)
+    assert [c.args[2]["urn"] for c in callback.on_failure.call_args_list] == urns
+    # The shared exception is left as the server returned it.
+    assert error.info == {
+        "message": "Invalid format\ndetail",
+        "status": 400,
+        "stackTrace": stack_trace,
+    }
 
 
 def test_failed_record_without_stack_trace_still_names_its_urn() -> None:
