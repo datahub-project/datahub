@@ -449,7 +449,13 @@ def test_unbinding_a_table_removes_its_terms(
     assert _term_patches(out1) == {physical_urn: [term]}
     assert _term_patches(out2) == {logical_urn: [term], physical_urn: []}
     removed = [i for i in reports[1].infos if i.title == "ODCS glossary terms removed"]
-    assert len(removed) == 1 and physical_urn in removed[0].context[0]
+    assert len(removed) == 1
+    assert f"entity={physical_urn}" in removed[0].context[0]
+    assert (
+        "attribution=urn:li:dataContract:stateful-contract/orders"
+        in (removed[0].context[0])
+    )
+    assert reports[1].governance_terms_removed == 1
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
@@ -583,3 +589,44 @@ def test_clearing_the_contract_description_is_reported(
     assert removed["op"] == "remove"
     assert _removed_descriptions(reports[0]) == []
     assert _removed_descriptions(reports[1]) == [physical_urn]
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_a_cleared_description_is_reported_once_when_a_run_skips_a_file(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    """A run that skips a file keeps every earlier target, except a
+    description it cleared itself, which isn't removed again next run."""
+    plain = _contract_body(_SCHEMA_ORDERS)
+    described = plain.replace(
+        "    physicalName: orders\n",
+        "    physicalName: orders\n    description: One row per order.\n",
+    )
+    bound = {"data_contract_urn": "id", "bind_to_physical_dataset": True}
+    contract_dir = tmp_path / "contracts"
+    contract_dir.mkdir()
+    unreadable = contract_dir / "bad.odcs.yaml"
+    removed: List[List[str]] = []
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        for index, (body, skip_a_file) in enumerate(
+            [(described, False), (plain, True), (plain, False)]
+        ):
+            (contract_dir / "c.odcs.yaml").write_text(body, encoding="utf-8")
+            if skip_a_file:
+                unreadable.write_text("key: [unclosed\n", encoding="utf-8")
+            elif unreadable.exists():
+                unreadable.unlink()
+            pipeline = run_and_get_pipeline(
+                _pipeline_config(contract_dir, tmp_path / f"run{index}.json", bound)
+            )
+            source = pipeline.source
+            assert isinstance(source, ODCSSource)
+            removed.append(_removed_descriptions(source.get_report()))
+
+    assert removed[1]
+    assert removed[2] == []
