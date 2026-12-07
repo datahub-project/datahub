@@ -73,6 +73,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -922,8 +923,14 @@ public class JavaEntityClient implements EntityClient {
       @Nonnull UnknownReferenceAddedException rejection,
       @Nonnull List<Pair<MetadataChangeProposal, Exception>> rejected) {
     final List<MetadataChangeProposal> rest = new ArrayList<>(group);
-    final List<MetadataChangeProposal> alreadyRejected =
-        attempted.getRejectedProposals().stream().map(Pair::getFirst).toList();
+    // By identity, as indexOfAddingProposal matches: proposals with the same content are still
+    // separate proposals.
+    final Set<MetadataChangeProposal> alreadyRejected =
+        Collections.newSetFromMap(new IdentityHashMap<>());
+    for (Pair<MetadataChangeProposal, Exception> rejectedProposal :
+        attempted.getRejectedProposals()) {
+      alreadyRejected.add(rejectedProposal.getFirst());
+    }
     rest.removeIf(alreadyRejected::contains);
     attempted.getItems().stream()
         .filter(item -> item.getAspectSpec() != null && item.getAspectSpec().isTimeseries())

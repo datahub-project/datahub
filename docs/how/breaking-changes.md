@@ -380,8 +380,8 @@ This only applies while unknown-data tolerance is on, after rolling back to an o
 by default; see [#20280](https://github.com/datahub-project/datahub/pull/20280)). With it off
 nothing changes, and no action is needed either way.
 
-**Kafka batch MCP consumer** (with `UNKNOWN_DATA_TOLERANCE_ENABLED` or
-`UNKNOWN_ENTITY_ASPECT_TOLERANCE_ENABLED` on). The consumer writes each poll in groups of
+**Kafka batch MCP consumer** (with entity tolerance on: `UNKNOWN_ENTITY_ASPECT_TOLERANCE_ENABLED`,
+which defaults to `UNKNOWN_DATA_TOLERANCE_ENABLED`). The consumer writes each poll in groups of
 `batchIngestSize` proposals (default 50), one transaction per group.
 
 - A proposal that adds a reference to an entity type only the newer version knows now goes to the
@@ -391,11 +391,15 @@ nothing changes, and no action is needed either way.
   then fails, for any reason, also goes to the failure topic on its own. Ingestion run metrics are
   recorded before each write, so they can count the rest of the group twice, and the rejected
   proposal once although it was not saved.
+- A write with `If-Entity-Exists: true` to an entity that a timeseries write in the same group
+  creates is dropped when the group is written, but saved when it is written on its own after such a
+  rejection, because the entity then exists.
 - If the reference is added by a side effect or a write hook, not by a proposal in the group, the
   whole group still goes to the failure topic, as before.
 
 **Saves of an aspect whose stored value holds an enum value or union member only the newer version
-defines** (with `UNKNOWN_DATA_TOLERANCE_ENABLED` or `UNKNOWN_ENUM_TOLERANCE_ENABLED` on).
+defines** (with enum tolerance on: `UNKNOWN_ENUM_TOLERANCE_ENABLED`, which defaults to
+`UNKNOWN_DATA_TOLERANCE_ENABLED`).
 
 - A request that replaces the whole aspect now returns success. Before, the row was written and its
   change event produced, but Rest.li answered 422 and OpenAPI 400, and post-commit side effects
@@ -404,6 +408,8 @@ defines** (with `UNKNOWN_DATA_TOLERANCE_ENABLED` or `UNKNOWN_ENUM_TOLERANCE_ENAB
   still see what the save removed: for example, a field removed from a dataset's schema is marked
   removed.
   A warning naming the aspect is logged, at most once a minute per entity type and aspect.
+- If the previous value is invalid for another reason, post-commit side effects of an upsert still
+  run without it, and the omission is counted in `mcl_previous_from_newer_version_omitted`.
 - A patch, or an edit that reads the stored aspect and writes it back with a change, is still
   rejected and the stored value stays. This includes GraphQL edits such as adding an owner.
 
