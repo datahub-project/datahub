@@ -35,9 +35,6 @@ class PlatformInstanceRegistryConsumerConfigMixin(ConfigModel):
             "mappings in this recipe always take precedence."
         ),
     )
-
-
-class PlatformInstanceRegistryOverrideConfigMixin(ConfigModel):
     registry_overrides_config: bool = Field(
         default=False,
         description=(

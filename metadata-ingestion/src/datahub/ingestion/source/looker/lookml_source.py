@@ -619,7 +619,9 @@ class LookMLSource(StatefulIngestionSourceBase):
         self.platform_instance_resolver: Optional[PlatformInstanceResolver] = None
         if self.source_config.resolve_platform_instances_from_registry:
             resolver = PlatformInstanceResolver.from_graph(
-                ctx.graph, report=self.reporter.platform_instance_registry
+                ctx.graph,
+                report=self.reporter.platform_instance_registry,
+                registry_overrides_config=self.source_config.registry_overrides_config,
             )
             if resolver.has_claims:
                 self.platform_instance_resolver = resolver

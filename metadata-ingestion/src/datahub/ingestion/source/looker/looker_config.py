@@ -14,7 +14,7 @@ from typing import (
 
 import pydantic
 from looker_sdk.sdk.api40.models import DBConnection
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from datahub.configuration import ConfigModel
 from datahub.configuration.common import (
@@ -256,6 +256,10 @@ class LookerConnectionDefinition(ConfigModel):
         description="The environment that the platform is located in. Leaving this empty will inherit defaults from "
         "the top level Looker configuration",
     )
+
+    # Set once this run has compared the connection with the platform instance
+    # registry, so the Looker API is asked for its host only once.
+    _registry_checked: bool = PrivateAttr(default=False)
 
     @field_validator("platform_env", mode="after")
     @classmethod
