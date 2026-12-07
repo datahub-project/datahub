@@ -6,6 +6,8 @@ from datahub.ingestion.source.azure.constants import ADF_LINKED_SERVICE_PLATFORM
 from datahub.ingestion.source.fabric.common.constants import (
     FABRIC_CONNECTION_PLATFORM_MAP,
     FABRIC_DATASET_TYPE_PLATFORM_MAP,
+    FABRIC_INTERPOLATION_PATTERN,
+    FABRIC_LOWERCASE_BY_DEFAULT_PLATFORMS,
     FABRIC_THREE_PART_NAME_PLATFORMS,
 )
 from datahub.ingestion.source.fabric.common.models import FabricConnection
@@ -33,19 +35,35 @@ _DATABASE_KEY = "database"
 
 
 def _literal(value: str) -> str:
-    """Unescape a pipeline string: a leading "@@" stands for a literal "@"."""
-    return value[1:] if value.startswith("@@") else value
+    """Unescape a pipeline string: a leading "@@" stands for a literal "@",
+    and "@@{" inside a string for a literal "@{"."""
+    if value.startswith("@@"):
+        value = value[1:]
+    return value.replace("@@{", "@{")
+
+
+def _join_name_parts(parts: List[Any], separator: str) -> Optional[str]:
+    """Join the non-empty name parts, unescaped. None when there are none, or
+    when a part is not a plain string (e.g. a non-expression value object),
+    which would otherwise end up in the URN as its repr."""
+    present = [part for part in parts if part]
+    if not present or not all(isinstance(part, str) for part in present):
+        return None
+    return separator.join(_literal(part) for part in present)
 
 
 def _is_dynamic_expression(value: Any) -> bool:
-    """True for Fabric dynamic content: {"value": ..., "type": "Expression"} or
-    a string starting with "@" ("@@" escapes a literal "@")."""
+    """True for Fabric dynamic content: {"value": ..., "type": "Expression"},
+    a string starting with "@" ("@@" escapes a literal "@"), or a string with
+    an "@{...}" interpolation anywhere in it."""
     if isinstance(value, dict):
         return value.get("type") == "Expression" or any(
             _is_dynamic_expression(v) for v in value.values()
         )
     if isinstance(value, str):
-        return value.startswith("@") and not value.startswith("@@")
+        if value.startswith("@") and not value.startswith("@@"):
+            return True
+        return FABRIC_INTERPOLATION_PATTERN.search(value) is not None
     return False
 
 
@@ -63,7 +81,7 @@ class CopyActivityLineageExtractor:
         env: str,
         platform_instance: Optional[str] = None,
         platform_instance_map: Optional[Dict[str, str]] = None,
-        convert_urns_to_lowercase: bool = False,
+        convert_urns_to_lowercase: Optional[bool] = None,
     ) -> None:
         self._connections_cache = connections_cache
         self._report = report
@@ -123,9 +141,11 @@ class CopyActivityLineageExtractor:
 
         ds_type_properties = dataset_settings.get("typeProperties") or {}
         include_database = platform in FABRIC_THREE_PART_NAME_PLATFORMS
+        # The database is only part of the name next to a schema; see
+        # _extract_table_name.
         name_keys = (
             (*_DATASET_NAME_KEYS, _DATABASE_KEY)
-            if include_database
+            if include_database and ds_type_properties.get("schema")
             else _DATASET_NAME_KEYS
         )
         if any(
@@ -142,13 +162,20 @@ class CopyActivityLineageExtractor:
             return None
 
         # Resolve platform instance: prefer per-connection mapping, fall back to global
-        platform_instance = self._resolve_platform_instance(connection_name)
+        platform_instance = self._resolve_platform_instance(
+            connection_name, self._connection_id(dataset_settings)
+        )
 
         # File paths stay as they are: storage connectors keep their case.
         is_file_path = not (
             ds_type_properties.get("table") or ds_type_properties.get("entityName")
         )
-        if self._convert_urns_to_lowercase and not is_file_path:
+        lowercase = (
+            self._convert_urns_to_lowercase
+            if self._convert_urns_to_lowercase is not None
+            else platform in FABRIC_LOWERCASE_BY_DEFAULT_PLATFORMS
+        )
+        if lowercase and not is_file_path:
             table_name = table_name.lower()
 
         return make_dataset_urn_with_platform_instance(
@@ -174,7 +201,6 @@ class CopyActivityLineageExtractor:
             → cache → (display_name, type)
         2b. connectionSettings (name, properties.type)
         3. linkedService (name, properties.type)
-        4. a connection ID missing from the cache → (connection ID, None)
         """
         conn_settings = dataset_settings.get("connectionSettings") or {}
         conn_settings_props = conn_settings.get("properties") or {}
@@ -222,23 +248,30 @@ class CopyActivityLineageExtractor:
             ls_name: Optional[str] = linked_service.get("name")
             return ls_name, ls_type
 
-        # The connection is not readable (e.g. the service principal lacks
-        # access). Its ID still lets platform_instance_map pick an instance;
-        # the platform then comes from the dataset type.
-        return ds_conn_id or cs_conn_id, None
+        return None, None
+
+    @staticmethod
+    def _connection_id(dataset_settings: Dict[str, Any]) -> Optional[str]:
+        """The Fabric connection ID a dataset references, if any."""
+        conn_settings_props = (dataset_settings.get("connectionSettings") or {}).get(
+            "properties"
+        ) or {}
+        return (dataset_settings.get("externalReferences") or {}).get("connection") or (
+            conn_settings_props.get("externalReferences") or {}
+        ).get("connection")
 
     def _resolve_platform_instance(
-        self, connection_name: Optional[str]
+        self, connection_name: Optional[str], connection_id: Optional[str] = None
     ) -> Optional[str]:
         """Resolve the platform instance for a dataset.
 
-        Checks platform_instance_map using the connection name,
-        falling back to the global platform_instance.
+        Checks platform_instance_map by connection name, then by connection ID,
+        falling back to the global platform_instance. The ID keeps working
+        whether or not the service principal can read the connection.
         """
-        if connection_name and self._platform_instance_map:
-            mapped = self._platform_instance_map.get(connection_name)
-            if mapped:
-                return mapped
+        for key in (connection_name, connection_id):
+            if key and key in self._platform_instance_map:
+                return self._platform_instance_map[key]
         return self._platform_instance
 
     def _resolve_platform(
@@ -365,12 +398,12 @@ class CopyActivityLineageExtractor:
             # the database is only added to a full three-part name.
             if include_database and schema:
                 parts.insert(0, ds_type_properties.get("database"))
-            return ".".join(_literal(part) for part in parts if part)
+            return _join_name_parts(parts, ".")
 
         # Dataverse / Dynamics 365 datasets name a table by its logical name.
         entity_name = ds_type_properties.get("entityName")
         if entity_name:
-            return _literal(entity_name)
+            return _join_name_parts([entity_name], ".")
 
         location = ds_type_properties.get("location") or {}
         return CopyActivityLineageExtractor._extract_file_path(location)
@@ -378,7 +411,7 @@ class CopyActivityLineageExtractor:
     @staticmethod
     def _extract_file_path(location: Dict[str, Any]) -> Optional[str]:
         """Extract a file/folder path from a location block."""
-        parts: list[str] = []
+        parts: List[Any] = []
         for key in ("container", "fileSystem", "bucketName"):
             val = location.get(key)
             if val:
@@ -386,11 +419,11 @@ class CopyActivityLineageExtractor:
                 break  # mutually exclusive
         folder = location.get("folderPath")
         if folder:
-            parts.append(folder.strip("/"))
+            parts.append(folder.strip("/") if isinstance(folder, str) else folder)
         file_name = location.get("fileName")
         if file_name:
             parts.append(file_name)
-        return "/".join(parts) if parts else None
+        return _join_name_parts(parts, "/")
 
 
 class InvokePipelineLineageExtractor:

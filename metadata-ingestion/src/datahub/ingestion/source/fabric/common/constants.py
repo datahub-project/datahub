@@ -1,5 +1,6 @@
 """Fabric-wide constants shared across all Fabric ingestion sources."""
 
+import re
 from typing import Dict
 
 # Fabric web UI base URL for building external links
@@ -140,3 +141,11 @@ FABRIC_DATASET_TYPE_PLATFORM_MAP: Dict[str, str] = {
 FABRIC_THREE_PART_NAME_PLATFORMS = frozenset(
     {"snowflake", "mssql", "postgres", "redshift"}
 )
+
+# String interpolation in pipeline dynamic content, e.g. "tbl_@{item().Name}".
+# "@@{" escapes a literal "@{", so an "@{" preceded by "@" is not an expression.
+FABRIC_INTERPOLATION_PATTERN = re.compile(r"(?<!@)@\{")
+
+# Platforms whose DataHub connectors lowercase URNs by default. Copy lineage
+# lowercases their names unless convert_urns_to_lowercase says otherwise.
+FABRIC_LOWERCASE_BY_DEFAULT_PLATFORMS = frozenset({"snowflake"})

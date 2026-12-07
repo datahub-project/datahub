@@ -24,10 +24,11 @@ Before, the database was dropped, so the lineage pointed at datasets those conne
 One exception: an SQL Server recipe that sets `sqlalchemy_uri` and leaves `database` unset names its
 tables `schema.table`, so Copy lineage to it matched before and no longer does. Copy activities that read Microsoft Dataverse (Dynamics 365) now
 show the source table on the new `dataverse` platform.
+Snowflake names are now lowercased by default, as the Snowflake connector does.
 **Action**: none for most recipes; the old edges are replaced on the next ingestion run. If your
-warehouse connector lowercases its URNs, as the Snowflake connector does by default, set
-`convert_urns_to_lowercase: true` in the Fabric Data Factory recipe. For the SQL Server exception, set
-`database` in the SQL Server recipe.
+Snowflake recipe sets `convert_urns_to_lowercase: false`, set the same in the Fabric Data Factory
+recipe. If another warehouse connector lowercases its URNs, set `convert_urns_to_lowercase: true`.
+For the SQL Server exception, set `database` in the SQL Server recipe.
 
 ### dbt Ingestion column lineage keeps the model's column casing ([#20242](https://github.com/datahub-project/datahub/pull/20242))
 

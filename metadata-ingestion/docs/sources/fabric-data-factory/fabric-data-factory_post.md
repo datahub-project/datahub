@@ -29,7 +29,7 @@ Dataset names follow the connector that ingests the other side:
 
 - Snowflake, SQL Server and Azure SQL, PostgreSQL, and Redshift tables are named `database.schema.table` when the Copy dataset sets `database` and `schema`; otherwise `schema.table`, as before.
 - Microsoft Dataverse (Dynamics 365) tables use the `dataverse` platform and are named by their logical name, the dataset's `entityName`.
-- If that connector lowercases its URNs, as the Snowflake connector does by default, set the top-level source option `convert_urns_to_lowercase: true`. It lowercases the table and entity names of every external Copy dataset, not only Snowflake ones; file paths keep their case. The `auto_resolve_lineage_urns` pipeline flag heals the casing of job inputs, but not of job outputs such as a Copy activity's sink.
+- Snowflake names are lowercased by default, matching the Snowflake source plugin's default. The top-level source option `convert_urns_to_lowercase` overrides this: `true` lowercases the table and entity names of every external Copy dataset, `false` keeps every name's case. File paths always keep their case. The `auto_resolve_lineage_urns` pipeline flag heals the casing of job inputs, but not of job outputs such as a Copy activity's sink.
 
 **Step 2: Platform Instance Mapping (for cross-recipe lineage)**
 
@@ -130,7 +130,7 @@ urn:li:dataFlow:(fabric-data-factory,{platform_instance}.{workspace_id}.{pipelin
 
 - **Lineage scope**: Only Copy and InvokePipeline activities produce dataset or pipeline lineage. Other activity types (Lookup, Wait, ForEach, Script, etc.) are ingested as DataJobs without dataset-level lineage.
 - **InvokePipeline Activity operation types**: Only the `InvokeFabricPipeline` operation type is supported for cross-pipeline lineage. Other operation types (`InvokeAdfPipeline`, `InvokeExternalPipeline`) are not resolved and will be skipped.
-- **Dynamic dataset names**: When a Copy dataset is named by a pipeline expression, such as `@item().TableName` inside a ForEach, the name is only known at run time. No lineage edge is emitted for that dataset; the run report counts it under `num_dynamic_dataset_names_skipped`.
+- **Dynamic dataset names**: When a Copy dataset is named by a pipeline expression, such as `@item().TableName` inside a ForEach or `tbl_@{item().Name}`, the name is only known at run time. No lineage edge is emitted for that dataset; the run report counts it under `num_dynamic_dataset_names_skipped`.
 - **Datasets without a table name**: When a Copy dataset names no table, entity or file, typically because the activity reads with `sqlReaderQuery`, `sqlReaderStoredProcedureName` or a Dataverse FetchXML `query`, lineage is **not extracted** for that dataset. The run report counts it under `num_unnamed_datasets_skipped`. A query on the activity does not skip a dataset that still names its table.
 - **No column-level lineage**: The connector extracts dataset-level lineage only. Column-to-column mappings from Copy activity translator configurations are not extracted.
 - **No Notebook/SparkJobDefinition lineage**: Notebook and SparkJobDefinition activities are ingested as DataJobs but their lineage is not resolved.

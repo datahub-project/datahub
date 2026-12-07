@@ -12,6 +12,12 @@ The `fabric-data-factory` module ingests metadata from Microsoft Fabric Data Fac
 
 :::
 
+:::caution Copy lineage URNs changed
+
+Copy activity lineage now names Snowflake, SQL Server, PostgreSQL and Redshift tables `database.schema.table` when the dataset sets a database and schema, and lowercases Snowflake names by default to match the Snowflake source plugin. Edges from earlier runs are replaced on the next run. See [Breaking Changes](https://docs.datahub.com/docs/how/breaking-changes) and `convert_urns_to_lowercase`.
+
+:::
+
 #### Key Features
 
 - Workspaces as containers, data pipelines as DataFlows (DataHub entity type), activities as DataJobs

@@ -105,14 +105,16 @@ class FabricDataFactorySourceConfig(
         ),
     )
 
-    convert_urns_to_lowercase: bool = Field(
-        default=False,
+    convert_urns_to_lowercase: Optional[bool] = Field(
+        default=None,
         description=(
             "Lowercase the table and entity names of external (non-OneLake) "
-            "datasets in Copy activity lineage; file paths keep their case. Enable it when the connector that ingests those datasets "
-            "lowercases its URNs, as the Snowflake connector does by default. The "
-            "auto_resolve_lineage_urns pipeline flag heals the casing of job inputs, "
-            "but not of job outputs, such as a Copy activity's sink."
+            "datasets in Copy activity lineage; file paths keep their case. When "
+            "unset, only Snowflake names are lowercased, matching the Snowflake "
+            "connector's default. Set true when the other connectors also lowercase "
+            "their URNs, or false when Snowflake ingestion keeps the original case. "
+            "The auto_resolve_lineage_urns pipeline flag heals the casing of job "
+            "inputs, but not of job outputs, such as a Copy activity's sink."
         ),
     )
 

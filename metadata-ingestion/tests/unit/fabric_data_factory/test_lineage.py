@@ -617,6 +617,33 @@ class TestDataverseToSnowflakeCopy:
         assert inputs == [
             "urn:li:dataset:(urn:li:dataPlatform:dataverse,my_entity,PROD)"
         ]
+        # Snowflake names are lowercased by default, as the Snowflake connector does.
+        assert outputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_db.stage.my_entity,PROD)"
+        ]
+
+    def test_lowercase_default_follows_each_platform(self) -> None:
+        sink = _dataset_settings(
+            "SqlServerTable",
+            {"database": "MY_DB", "schema": "dbo", "table": "MY_TABLE"},
+        )
+        _, outputs = _extractor().extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
+        )
+        assert outputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:mssql,MY_DB.dbo.MY_TABLE,PROD)"
+        ]
+
+    def test_lowercase_false_keeps_snowflake_case(self) -> None:
+        extractor = CopyActivityLineageExtractor(
+            connections_cache={},
+            report=FabricDataFactorySourceReport(),
+            env="PROD",
+            convert_urns_to_lowercase=False,
+        )
+        _, outputs = extractor.extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, SNOWFLAKE_SINK), WS_ID
+        )
         assert outputs == [
             "urn:li:dataset:(urn:li:dataPlatform:snowflake,MY_DB.STAGE.MY_ENTITY,PROD)"
         ]
@@ -678,8 +705,59 @@ class TestDataverseToSnowflakeCopy:
         )
         assert outputs == [
             "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
-            "my_instance.MY_DB.STAGE.MY_ENTITY,PROD)"
+            "my_instance.my_db.stage.my_entity,PROD)"
         ]
+
+    def test_connection_id_mapping_survives_readable_connection(self) -> None:
+        # Granting the service principal access must not drop the instance.
+        conn = _make_connection("conn-sf", "warehouse-conn", "Snowflake")
+        extractor = CopyActivityLineageExtractor(
+            connections_cache={"conn-sf": conn},
+            report=FabricDataFactorySourceReport(),
+            env="PROD",
+            platform_instance_map={"conn-sf": "my_instance"},
+        )
+        sink = _dataset_settings(
+            "SnowflakeTable",
+            {"database": "MY_DB", "schema": "STAGE", "table": "MY_ENTITY"},
+            connection_id="conn-sf",
+        )
+        _, outputs = extractor.extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
+        )
+        assert outputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+            "my_instance.my_db.stage.my_entity,PROD)"
+        ]
+
+    def test_non_string_name_part_skips_only_that_dataset(self) -> None:
+        report = FabricDataFactorySourceReport()
+        sink = _dataset_settings(
+            "SnowflakeTable",
+            {"schema": "STAGE", "table": {"value": "my_table", "type": "String"}},
+        )
+        inputs, outputs = _extractor(report).extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
+        )
+        assert inputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:dataverse,my_entity,PROD)"
+        ]
+        assert outputs == []
+        assert report.num_unnamed_datasets_skipped == 1
+
+    def test_dynamic_database_without_schema_is_not_in_name(self) -> None:
+        report = FabricDataFactorySourceReport()
+        sink = _dataset_settings(
+            "SnowflakeTable",
+            {"database": "@pipeline().parameters.Db", "table": "MY_TABLE"},
+        )
+        _, outputs = _extractor(report).extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
+        )
+        assert outputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_table,PROD)"
+        ]
+        assert report.num_dynamic_dataset_names_skipped == 0
 
     def test_lowercase_keeps_file_paths(self) -> None:
         conn = _make_connection("conn-blob", "storage-conn", "AzureBlobs")
@@ -708,6 +786,25 @@ class TestDataverseToSnowflakeCopy:
         ]
         assert outputs == [
             "urn:li:dataset:(urn:li:dataPlatform:abs,Raw/Data/In/File.csv,PROD)"
+        ]
+
+    def test_escaped_at_sign_in_file_path(self) -> None:
+        conn = _make_connection("conn-blob", "storage-conn", "AzureBlobs")
+        extractor = CopyActivityLineageExtractor(
+            connections_cache={"conn-blob": conn},
+            report=FabricDataFactorySourceReport(),
+            env="PROD",
+        )
+        sink = _dataset_settings(
+            "DelimitedText",
+            {"location": {"container": "raw", "fileName": "@@export.csv"}},
+            connection_id="conn-blob",
+        )
+        _, outputs = extractor.extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
+        )
+        assert outputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:abs,raw/@export.csv,PROD)"
         ]
 
 
@@ -770,7 +867,31 @@ class TestDynamicDatasetNames:
             _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
         )
         assert outputs == [
-            "urn:li:dataset:(urn:li:dataPlatform:snowflake,STAGE.@my_table,PROD)"
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,stage.@my_table,PROD)"
+        ]
+        assert report.num_dynamic_dataset_names_skipped == 0
+
+    def test_interpolation_inside_a_name_is_dynamic(self) -> None:
+        report = FabricDataFactorySourceReport()
+        sink = _dataset_settings(
+            "SnowflakeTable", {"schema": "STAGE", "table": "tbl_@{item().Name}"}
+        )
+        _, outputs = _extractor(report).extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
+        )
+        assert outputs == []
+        assert report.num_dynamic_dataset_names_skipped == 1
+
+    def test_escaped_interpolation_is_a_literal(self) -> None:
+        report = FabricDataFactorySourceReport()
+        sink = _dataset_settings(
+            "SnowflakeTable", {"schema": "STAGE", "table": "tbl_@@{x}"}
+        )
+        _, outputs = _extractor(report).extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
+        )
+        assert outputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,stage.tbl_@{x},PROD)"
         ]
         assert report.num_dynamic_dataset_names_skipped == 0
 
