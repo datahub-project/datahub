@@ -57,9 +57,9 @@ how to disable replication.
   has another live contract (hand-written, made in the UI, another source's, or another
   `schema[]` entry's, including one in the same contract or the same run), the data contract is not written and a warning
   names both; the assertions still are, and a contract an earlier run wrote there is kept,
-  not stale-removed. When an entry gains or changes its `id`, its contract under the old
-  key does not count if `remove_stale_metadata` is on and the previous run wrote it, since
-  this run removes it; otherwise it does, until you delete it. This is
+  not stale-removed. When an entry gains or changes its `id`, the new contract replaces its
+  contract under the old key, soft-deleted in the same run, if `remove_stale_metadata` is
+  on and the previous run wrote it; otherwise the old one blocks it until you delete it. This is
   checked with a DataHub connection; a failed check is a failure, so stale removal keeps
   what earlier runs wrote, and without a connection the contract is written unchecked. When a one-server entry stops having a logical dataset, the
   `logicalParent` link an earlier run wrote from the table to it is cleared.
@@ -86,7 +86,9 @@ how to disable replication.
   or an ODCS contract and a hand-written one, become one entity. Set
   `data_contract_urn: id` to key each `schema[]` entry's contract as
   `urn:li:dataContract:<id>/<schema entry>`, with `data_contract_urn_prefix: <org>/<repo>` in
-  front if ids are only unique within a repository. The schema entry part is the entry's
+  front if ids are only unique within a repository. Ids must be unique among the files a
+  source reads: only the first file read with an id gets data contracts, and the others are
+  reported. The schema entry part is the entry's
   `id` (ODCS v3.1+), which the spec keeps stable across versions, else its `name`; give
   entries an `id` so renaming one keeps its contract. Characters DataHub reserves in URNs are
   percent-encoded, and so is a `/` inside the id or schema entry part. Each entry with at least one

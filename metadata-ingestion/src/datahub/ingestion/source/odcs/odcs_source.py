@@ -387,6 +387,8 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     data_contracts_skipped_existing_contract: int = 0
     data_contracts_skipped_empty_urn_part: int = 0
     data_contracts_skipped_lookup_failed: int = 0
+    data_contracts_skipped_shared_id: int = 0
+    data_contracts_retired: int = 0
     physical_first_bindings: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
@@ -2048,6 +2050,19 @@ class ODCSSource(StatefulIngestionSourceBase):
         if assertions.is_empty:
             self.report.data_contracts_skipped_no_assertions += 1
             return
+        id_file = self._seen_contract_ids.setdefault(
+            contract_urn_part(contract.id), source_uri
+        )
+        if id_file != source_uri:
+            self.report.data_contracts_skipped_shared_id += 1
+            self.report.warning(
+                title="ODCS contract id used by more than one file",
+                message="With data_contract_urn: id a contract's id keys its data "
+                "contracts, so only the first file read with it gets them. Its "
+                "datasets and assertions were emitted. Give each contract a unique id.",
+                context=f"id={contract.id} files={id_file}, {source_uri}",
+            )
+            return
         entry = f"{source_uri}#{binding.index}:{binding.schema_entry.name}"
         prior = self._seen_contract_urns.setdefault(contract_urn, entry)
         collides = prior != entry
@@ -2057,17 +2072,6 @@ class ODCSSource(StatefulIngestionSourceBase):
                 message="The last one read replaces the other's data contract. Give "
                 "each contract a unique id and each schema entry a unique id or name.",
                 context=f"urn={contract_urn} entries={prior}, {entry}",
-            )
-        id_file = self._seen_contract_ids.setdefault(
-            contract_urn_part(contract.id), source_uri
-        )
-        if id_file != source_uri and not collides:
-            self.report.info(
-                title="ODCS contract id used by more than one file",
-                message="Their schema entries keep separate data contracts while "
-                "their ids or names differ.",
-                context=f"id={contract.id} files={id_file}, {source_uri}",
-                log=False,
             )
         if urn_encoded_length(contract_urn) > MAX_URN_BYTES:
             self.report.warning(
@@ -2100,10 +2104,18 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
                 for entry in contract.schema_ or []
             }
-            if not self._physical_table_takes_contract(
+            replaced = self._physical_table_takes_contract(
                 physical_urn, contract_urn, current_urns, source_uri
-            ):
+            )
+            if replaced is None:
                 return
+            # Removed here rather than left to stale removal, which a failure or
+            # the fail-safe threshold can skip, leaving two live contracts.
+            for urn in sorted(replaced):
+                self.report.data_contracts_retired += 1
+                yield MetadataChangeProposalWrapper(
+                    entityUrn=urn, aspect=StatusClass(removed=True)
+                ).as_workunit(is_primary_source=False)
             entity_urn = physical_urn
         yield from self._emit_data_contract(
             contract,
@@ -2120,14 +2132,15 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract_urn: str,
         current_urns: Set[str],
         source_uri: str,
-    ) -> bool:
-        """Whether the bound table can take this contract. DataHub shows one
-        contract per dataset, so none is added beside another live one: a
-        hand-written contract, one made in the UI, another source's, or another
-        schema entry's from this run."""
+    ) -> Optional[Set[str]]:
+        """None if the bound table can't take this contract, else the contracts
+        it replaces there. DataHub shows one contract per dataset, so none is
+        added beside another live one: a hand-written contract, one made in the
+        UI, another source's, or another schema entry's from this run."""
         graph = self.ctx.graph
         linked: List[str] = []
         live: List[str] = []
+        retiring: Set[str] = set()
         if graph is None:
             if not self._existing_contracts_unchecked_reported:
                 self._existing_contracts_unchecked_reported = True
@@ -2155,7 +2168,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     context=f"file={source_uri} table={table_urn}",
                     exc=e,
                 )
-                return False
+                return None
         claimed = self._physical_contract_claims.get(table_urn)
         if claimed is not None and claimed != contract_urn:
             message = (
@@ -2178,7 +2191,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             existing = live
         else:
             self._physical_contract_claims[table_urn] = contract_urn
-            return True
+            return retiring
         self.report.data_contracts_skipped_existing_contract += 1
         self.report.warning(
             title="Physical table already has a data contract",
@@ -2189,15 +2202,14 @@ class ODCSSource(StatefulIngestionSourceBase):
         if contract_urn in linked:
             # Written by an earlier run: left as it is, not stale-removed.
             self.stale_entity_removal_handler.add_entity_to_state("", contract_urn)
-        return False
+        return None
 
     def _retiring_contracts(
         self, contract_urn: str, current_urns: Set[str], linked: List[str]
     ) -> Set[str]:
         """Linked contracts of this ODCS contract under a schema entry key it no
-        longer has (an entry that gained or changed its id), which stale removal
-        soft-deletes at the end of this run: written by the previous run, with
-        remove_stale_metadata on."""
+        longer has (an entry that gained or changed its id), which this run
+        replaces: written by the previous run, with remove_stale_metadata on."""
         own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
         retired = {
             urn

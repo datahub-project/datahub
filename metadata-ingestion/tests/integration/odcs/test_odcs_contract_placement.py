@@ -29,15 +29,16 @@ HAND_WRITTEN = "urn:li:dataContract:hand-written"
 
 
 def _contract(contract_id: str = "c1", entries: Optional[List[str]] = None) -> str:
-    """A contract whose schema entries all bind to TABLE. Each entry is
-    `name` or `name#id`."""
+    """A contract whose schema entries bind to TABLE. Each entry is `name`,
+    `name#id`, or either with `@physical` to bind another table."""
     rendered = []
-    for entry in entries or ["orders"]:
+    for spec in entries or ["orders"]:
+        entry, _, physical = spec.partition("@")
         name, _, entry_id = entry.partition("#")
         rendered.append(
             f"  - name: {name}\n"
             + (f"    id: {entry_id}\n" if entry_id else "")
-            + "    physicalName: orders\n"
+            + f"    physicalName: {physical or 'orders'}\n"
             "    properties:\n"
             "      - name: id\n"
             "        logicalType: number\n"
@@ -68,6 +69,7 @@ class FakeDataHub:
         self.contracts: Dict[str, Dict[str, Any]] = {}
         self.checkpoints: Dict[str, MetadataChangeProposalWrapper] = {}
         self.fail_reads = False
+        self.fail_tables: List[str] = []
         graph = MagicMock()
         graph.__enter__.return_value = graph
         graph.get_config.return_value = {"statefulIngestionCapable": True}
@@ -130,7 +132,7 @@ class FakeDataHub:
         relationship_types: List[str],
         direction: RelationshipDirection,
     ) -> List[RelatedEntity]:
-        if self.fail_reads:
+        if self.fail_reads or entity_urn in self.fail_tables:
             raise RuntimeError("gms hiccup")
         # The relationship index still lists soft-deleted contracts.
         return [
@@ -199,6 +201,7 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
     )
     pipeline.run()
     datahub.fail_reads = False
+    datahub.fail_tables = []
     report = cast(ODCSSourceReport, pipeline.source.get_report())
     soft_deleted = datahub.apply(output)
     return Outcome(
@@ -343,3 +346,40 @@ def test_contract_placement_over_runs(tmp_path: pathlib.Path, name: str) -> None
     ):
         outcomes = [_run(tmp_path, datahub, i, run) for i, run in enumerate(runs)]
     assert outcomes == expected
+
+
+OTHER_TABLE = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.other,PROD)"
+
+# Runs after which TABLE must not have two live contracts, whatever else happens.
+AT_MOST_ONE = {
+    "id-change-while-stale-removal-is-skipped": [
+        Run({"c.yaml": _contract(entries=["orders", "other@other"])}),
+        Run(
+            {"c.yaml": _contract(entries=["orders#ord", "other@other"])},
+            before=lambda d: d.fail_tables.append(OTHER_TABLE),
+        ),
+    ],
+    "two-files-share-a-contract-id": [
+        Run({"b.yaml": _contract("c1", ["y"])}),
+        Run({"a.yaml": _contract("c1", ["x"]), "b.yaml": _contract("c1", ["y"])}),
+    ],
+}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+@pytest.mark.parametrize("name", list(AT_MOST_ONE))
+def test_table_never_has_two_live_contracts(tmp_path: pathlib.Path, name: str) -> None:
+    datahub = FakeDataHub()
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        for index, run in enumerate(AT_MOST_ONE[name]):
+            outcome = _run(tmp_path, datahub, index, run)
+            assert len(outcome.live) <= 1, (index, outcome)
