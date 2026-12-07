@@ -1,5 +1,6 @@
 """Fabric-wide constants shared across all Fabric ingestion sources."""
 
+import re
 from typing import Dict
 
 # Fabric web UI base URL for building external links
@@ -108,4 +109,43 @@ FABRIC_CONNECTION_PLATFORM_MAP: Dict[str, str] = {
     "Looker": "looker",
     # --- Delta Lake / Delta Sharing ---
     "DeltaSharing": "delta-lake",
+    # --- Microsoft Dataverse (Dynamics 365) ---
+    "CommonDataService": "dataverse",
+    "CommonDataServiceForApps": "dataverse",
+    "Dataverse": "dataverse",
+    "Dynamics": "dataverse",
+    "DynamicsCrm": "dataverse",
 }
+
+# Fallback when a Copy activity's connection is not in the connections cache
+# (e.g. the service principal cannot read it). The dataset type is always
+# present in pipeline-content.json, keyed by datasetSettings.type.
+FABRIC_DATASET_TYPE_PLATFORM_MAP: Dict[str, str] = {
+    "CommonDataServiceForAppsEntity": "dataverse",
+    "DynamicsEntity": "dataverse",
+    "DynamicsCrmEntity": "dataverse",
+    "SnowflakeTable": "snowflake",
+    "SqlServerTable": "mssql",
+    "AzureSqlTable": "mssql",
+    "AzureSqlMITable": "mssql",
+    "AzurePostgreSqlTable": "postgres",
+    "PostgreSqlTable": "postgres",
+    "PostgreSqlV2Table": "postgres",
+    "AmazonRedshiftTable": "redshift",
+    "LakehouseTable": "fabric-onelake",
+    "DataWarehouseTable": "fabric-onelake",
+}
+
+# Platforms whose DataHub connectors name tables database.schema.table. For
+# these, a Copy dataset's "database" property is part of the dataset name.
+FABRIC_THREE_PART_NAME_PLATFORMS = frozenset(
+    {"snowflake", "mssql", "postgres", "redshift"}
+)
+
+# String interpolation in pipeline dynamic content, e.g. "tbl_@{item().Name}".
+# "@@{" escapes a literal "@{", so an "@{" preceded by "@" is not an expression.
+FABRIC_INTERPOLATION_PATTERN = re.compile(r"(?<!@)@\{")
+
+# Platforms whose DataHub connectors lowercase URNs by default. Copy lineage
+# lowercases their names unless convert_urns_to_lowercase says otherwise.
+FABRIC_LOWERCASE_BY_DEFAULT_PLATFORMS = frozenset({"snowflake"})

@@ -1,9 +1,14 @@
 import logging
 from typing import Any, Dict, List, Optional
 
+from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
 from datahub.ingestion.source.azure.constants import ADF_LINKED_SERVICE_PLATFORM_MAP
 from datahub.ingestion.source.fabric.common.constants import (
     FABRIC_CONNECTION_PLATFORM_MAP,
+    FABRIC_DATASET_TYPE_PLATFORM_MAP,
+    FABRIC_INTERPOLATION_PATTERN,
+    FABRIC_LOWERCASE_BY_DEFAULT_PLATFORMS,
+    FABRIC_THREE_PART_NAME_PLATFORMS,
 )
 from datahub.ingestion.source.fabric.common.models import FabricConnection
 from datahub.ingestion.source.fabric.common.urn_generator import (
@@ -19,9 +24,47 @@ from datahub.ingestion.source.fabric.data_factory.models import (
 from datahub.ingestion.source.fabric.data_factory.report import (
     FabricDataFactorySourceReport,
 )
-from datahub.metadata.urns import DatasetUrn
 
 logger = logging.getLogger(__name__)
+
+# datasetSettings.typeProperties keys that name the dataset. Any of them may be
+# dynamic content (e.g. @item().TableName in a ForEach), which only Fabric can
+# resolve at run time. "database" only names the dataset on three-part platforms.
+_DATASET_NAME_KEYS = ("schema", "table", "entityName", "location")
+_DATABASE_KEY = "database"
+
+
+def _literal(value: str) -> str:
+    """Unescape a pipeline string: a leading "@@" stands for a literal "@",
+    and "@@{" inside a string for a literal "@{"."""
+    if value.startswith("@@"):
+        value = value[1:]
+    return value.replace("@@{", "@{")
+
+
+def _join_name_parts(parts: List[Any], separator: str) -> Optional[str]:
+    """Join the non-empty name parts, unescaped. None when there are none, or
+    when a part is not a plain string (e.g. a non-expression value object),
+    which would otherwise end up in the URN as its repr."""
+    present = [part for part in parts if part]
+    if not present or not all(isinstance(part, str) for part in present):
+        return None
+    return separator.join(_literal(part) for part in present)
+
+
+def _is_dynamic_expression(value: Any) -> bool:
+    """True for Fabric dynamic content: {"value": ..., "type": "Expression"},
+    a string starting with "@" ("@@" escapes a literal "@"), or a string with
+    an "@{...}" interpolation anywhere in it."""
+    if isinstance(value, dict):
+        return value.get("type") == "Expression" or any(
+            _is_dynamic_expression(v) for v in value.values()
+        )
+    if isinstance(value, str):
+        if value.startswith("@") and not value.startswith("@@"):
+            return True
+        return FABRIC_INTERPOLATION_PATTERN.search(value) is not None
+    return False
 
 
 class CopyActivityLineageExtractor:
@@ -38,12 +81,14 @@ class CopyActivityLineageExtractor:
         env: str,
         platform_instance: Optional[str] = None,
         platform_instance_map: Optional[Dict[str, str]] = None,
+        convert_urns_to_lowercase: Optional[bool] = None,
     ) -> None:
         self._connections_cache = connections_cache
         self._report = report
         self._env = env
         self._platform_instance = platform_instance
         self._platform_instance_map = platform_instance_map or {}
+        self._convert_urns_to_lowercase = convert_urns_to_lowercase
 
     def extract_lineage(
         self,
@@ -80,41 +125,64 @@ class CopyActivityLineageExtractor:
         connection_name, connection_type = self._resolve_connection_and_type(
             dataset_settings
         )
-        if not connection_type:
+        platform = self._resolve_platform(
+            connection_type, dataset_type=dataset_settings.get("type")
+        )
+        if not platform:
             logger.debug(
-                "Could not resolve connection type for activity '%s'. "
+                "Could not resolve connection or dataset type for activity '%s'. "
                 "This may indicate an unsupported connection format.",
                 activity.name,
             )
             return None
 
-        platform = self._resolve_platform(connection_type)
-
         if platform == FABRIC_ONELAKE_PLATFORM:
             return self._resolve_onelake_urn(dataset_settings, activity, workspace_id)
 
+        ds_type_properties = dataset_settings.get("typeProperties") or {}
+        include_database = platform in FABRIC_THREE_PART_NAME_PLATFORMS
+        # The database is only part of the name next to a schema; see
+        # _extract_table_name.
+        name_keys = (
+            (*_DATASET_NAME_KEYS, _DATABASE_KEY)
+            if include_database and ds_type_properties.get("schema")
+            else _DATASET_NAME_KEYS
+        )
+        if any(
+            _is_dynamic_expression(ds_type_properties.get(key)) for key in name_keys
+        ):
+            self._report.report_dynamic_dataset_name(activity.name)
+            return None
+
         table_name = self._extract_table_name(
-            dataset_settings.get("typeProperties", {}) or {}
+            ds_type_properties, include_database=include_database
         )
         if not table_name:
-            logger.debug(
-                "Could not extract table name from datasetSettings "
-                "of activity '%s' (connection_type=%s).",
-                activity.name,
-                connection_type,
-            )
+            self._report.report_unnamed_dataset(activity.name)
             return None
 
         # Resolve platform instance: prefer per-connection mapping, fall back to global
-        platform_instance = self._resolve_platform_instance(connection_name)
+        platform_instance = self._resolve_platform_instance(
+            connection_name, self._connection_id(dataset_settings)
+        )
 
-        return str(
-            DatasetUrn.create_from_ids(
-                platform_id=platform,
-                table_name=table_name,
-                env=self._env,
-                platform_instance=platform_instance,
-            )
+        # File paths stay as they are: storage connectors keep their case.
+        is_file_path = not (
+            ds_type_properties.get("table") or ds_type_properties.get("entityName")
+        )
+        lowercase = (
+            self._convert_urns_to_lowercase
+            if self._convert_urns_to_lowercase is not None
+            else platform in FABRIC_LOWERCASE_BY_DEFAULT_PLATFORMS
+        )
+        if lowercase and not is_file_path:
+            table_name = table_name.lower()
+
+        return make_dataset_urn_with_platform_instance(
+            platform=platform,
+            name=table_name,
+            platform_instance=platform_instance,
+            env=self._env,
         )
 
     def _resolve_connection_and_type(
@@ -182,36 +250,62 @@ class CopyActivityLineageExtractor:
 
         return None, None
 
+    @staticmethod
+    def _connection_id(dataset_settings: Dict[str, Any]) -> Optional[str]:
+        """The Fabric connection ID a dataset references, if any."""
+        conn_settings_props = (dataset_settings.get("connectionSettings") or {}).get(
+            "properties"
+        ) or {}
+        return (dataset_settings.get("externalReferences") or {}).get("connection") or (
+            conn_settings_props.get("externalReferences") or {}
+        ).get("connection")
+
     def _resolve_platform_instance(
-        self, connection_name: Optional[str]
+        self, connection_name: Optional[str], connection_id: Optional[str] = None
     ) -> Optional[str]:
         """Resolve the platform instance for a dataset.
 
-        Checks platform_instance_map using the connection name,
-        falling back to the global platform_instance.
+        Checks platform_instance_map by connection name, then by connection ID,
+        falling back to the global platform_instance. The ID keeps working
+        whether or not the service principal can read the connection.
         """
-        if connection_name and self._platform_instance_map:
-            mapped = self._platform_instance_map.get(connection_name)
-            if mapped:
-                return mapped
+        for key in (connection_name, connection_id):
+            if key and key in self._platform_instance_map:
+                return self._platform_instance_map[key]
         return self._platform_instance
 
-    def _resolve_platform(self, connection_type: str) -> str:
-        """Map a connection type to a DataHub platform identifier."""
-        platform = FABRIC_CONNECTION_PLATFORM_MAP.get(connection_type)
-        if platform is None:
-            # Fallback: connection type may be an ADF LinkedService type
-            # (e.g. AzureBlobStorage, AzureSqlDatabase) rather than a
-            # Fabric connection type.
-            platform = ADF_LINKED_SERVICE_PLATFORM_MAP.get(connection_type)
-        if platform is None:
+    def _resolve_platform(
+        self,
+        connection_type: Optional[str],
+        dataset_type: Optional[str] = None,
+    ) -> Optional[str]:
+        """Map a connection type, then the dataset type, to a DataHub platform.
+
+        Returns None only when neither is known. An unmapped connection type
+        with no mapped dataset type falls back to the connection type string.
+        """
+        if connection_type:
+            # The connection type may also be an ADF LinkedService type
+            # (e.g. AzureBlobStorage, AzureSqlDatabase).
+            platform = FABRIC_CONNECTION_PLATFORM_MAP.get(
+                connection_type
+            ) or ADF_LINKED_SERVICE_PLATFORM_MAP.get(connection_type)
+            if platform:
+                return platform
+
+        if dataset_type:
+            platform = FABRIC_DATASET_TYPE_PLATFORM_MAP.get(dataset_type)
+            if platform:
+                return platform
+
+        if connection_type:
             logger.warning(
                 "Unmapped connection type '%s', defaulting to connection type as platform",
                 connection_type,
             )
             self._report.report_unmapped_connection_type(connection_type)
             return connection_type
-        return platform
+        return None
 
     def _resolve_onelake_urn(
         self,
@@ -252,6 +346,18 @@ class CopyActivityLineageExtractor:
             or pipeline_workspace_id
         )
 
+        if any(
+            _is_dynamic_expression(value)
+            for value in (
+                artifact_id,
+                resolved_workspace_id,
+                ds_type_props.get("schema"),
+                ds_type_props.get("table"),
+            )
+        ):
+            self._report.report_dynamic_dataset_name(activity.name)
+            return None
+
         # 1. Structured: schema + table
         table = ds_type_props.get("table")
         if table:
@@ -277,12 +383,27 @@ class CopyActivityLineageExtractor:
     @staticmethod
     def _extract_table_name(
         ds_type_properties: Dict[str, Any],
+        include_database: bool = False,
     ) -> Optional[str]:
-        """Extract a qualified table or file path from datasetSettings."""
-        schema = ds_type_properties.get("schema")
+        """Extract a qualified table, Dataverse entity or file path.
+
+        ``include_database`` prefixes the dataset's ``database`` property, for
+        platforms whose connectors name tables database.schema.table.
+        """
         table = ds_type_properties.get("table")
         if table:
-            return f"{schema}.{table}" if schema else table
+            schema = ds_type_properties.get("schema")
+            parts = [schema, table]
+            # Without a schema, database.table matches no connector's name, so
+            # the database is only added to a full three-part name.
+            if include_database and schema:
+                parts.insert(0, ds_type_properties.get("database"))
+            return _join_name_parts(parts, ".")
+
+        # Dataverse / Dynamics 365 datasets name a table by its logical name.
+        entity_name = ds_type_properties.get("entityName")
+        if entity_name:
+            return _join_name_parts([entity_name], ".")
 
         location = ds_type_properties.get("location") or {}
         return CopyActivityLineageExtractor._extract_file_path(location)
@@ -290,7 +411,7 @@ class CopyActivityLineageExtractor:
     @staticmethod
     def _extract_file_path(location: Dict[str, Any]) -> Optional[str]:
         """Extract a file/folder path from a location block."""
-        parts: list[str] = []
+        parts: List[Any] = []
         for key in ("container", "fileSystem", "bucketName"):
             val = location.get(key)
             if val:
@@ -298,11 +419,11 @@ class CopyActivityLineageExtractor:
                 break  # mutually exclusive
         folder = location.get("folderPath")
         if folder:
-            parts.append(folder.strip("/"))
+            parts.append(folder.strip("/") if isinstance(folder, str) else folder)
         file_name = location.get("fileName")
         if file_name:
             parts.append(file_name)
-        return "/".join(parts) if parts else None
+        return _join_name_parts(parts, "/")
 
 
 class InvokePipelineLineageExtractor:

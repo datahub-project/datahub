@@ -35,6 +35,10 @@ class FabricDataFactorySourceReport(StaleEntityRemovalSourceReport):
     lineage_failed: int = 0
     lineage_failed_details: LossyList[str] = field(default_factory=LossyList)
     unmapped_connection_types: LossyDict[str, int] = field(default_factory=LossyDict)
+    num_dynamic_dataset_names_skipped: int = 0
+    dynamic_dataset_name_activities: LossyList[str] = field(default_factory=LossyList)
+    num_unnamed_datasets_skipped: int = 0
+    unnamed_dataset_activities: LossyList[str] = field(default_factory=LossyList)
 
     # Client report
     client_report: Optional[FabricDataFactoryClientReport] = None
@@ -70,3 +74,30 @@ class FabricDataFactorySourceReport(StaleEntityRemovalSourceReport):
     def report_unmapped_connection_type(self, connection_type: str) -> None:
         current = self.unmapped_connection_types.get(connection_type, 0)
         self.unmapped_connection_types[connection_type] = current + 1
+
+    def report_dynamic_dataset_name(self, activity_name: str) -> None:
+        """A Copy dataset named by dynamic content (e.g. @item().TableName) is
+        only known at run time, so no lineage edge is emitted for it."""
+        self.num_dynamic_dataset_names_skipped += 1
+        self.dynamic_dataset_name_activities.append(activity_name)
+        self.info(
+            title="Copy activity dataset name is dynamic",
+            message="The dataset is named by a pipeline expression that is only "
+            "resolved at run time, so no lineage edge was emitted for it.",
+            context=activity_name,
+            log=False,
+        )
+
+    def report_unnamed_dataset(self, activity_name: str) -> None:
+        """A Copy dataset with no table, entity or file path, typically because
+        the activity reads with a query (SQL, Dataverse FetchXML) instead."""
+        self.num_unnamed_datasets_skipped += 1
+        self.unnamed_dataset_activities.append(activity_name)
+        self.info(
+            title="Copy activity dataset has no table name",
+            message="The dataset names no table, entity or file, for example "
+            "because the activity reads with a query, so no lineage edge was "
+            "emitted for it.",
+            context=activity_name,
+            log=False,
+        )

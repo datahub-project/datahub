@@ -12,6 +12,12 @@ The `fabric-data-factory` module ingests metadata from Microsoft Fabric Data Fac
 
 :::
 
+:::caution SQL Server table names in Copy lineage
+
+Copy activity lineage names SQL Server tables `database.schema.table`. If your SQL Server recipe uses `sqlalchemy_uri` without `database`, it names tables `schema.table`; set `database` in that recipe so lineage connects. See [Breaking Changes](https://docs.datahub.com/docs/how/breaking-changes).
+
+:::
+
 #### Key Features
 
 - Workspaces as containers, data pipelines as DataFlows (DataHub entity type), activities as DataJobs

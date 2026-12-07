@@ -15,6 +15,15 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Fabric Data Factory Copy lineage to SQL Server names tables with their database ([#21966](https://github.com/datahub-project/datahub/pull/21966))
+
+**(Ingestion / Fabric Data Factory)** Copy activity lineage to SQL Server or Azure SQL now names a
+table `database.schema.table` when the Copy dataset sets a database and a schema. An SQL Server
+recipe that sets `sqlalchemy_uri` and leaves `database` unset names its tables `schema.table`, so
+Copy lineage to those tables matched before and no longer does. Other SQL Server recipes are not
+affected: they already name tables `database.schema.table`.
+**Action**: if your SQL Server recipe uses `sqlalchemy_uri` without `database`, set `database` in it.
+
 ### dbt Ingestion column lineage keeps the model's column casing ([#20242](https://github.com/datahub-project/datahub/pull/20242))
 
 **(Ingestion / dbt)** On target platforms with case-insensitive column names (such as BigQuery
