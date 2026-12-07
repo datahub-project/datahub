@@ -106,5 +106,32 @@ class UpstreamVerificationTest(unittest.TestCase):
                         git.assert_not_called()
 
 
+
+class OwningRepositoryTest(unittest.TestCase):
+    def test_metadata_commit_missing_from_every_clone_fails(self) -> None:
+        import subprocess as sp
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sp.run(['git', 'init', '-q', str(root / 'clone')], check=True)
+            sp.run(['git', '-C', str(root / 'clone'), 'remote', 'add', 'origin', 'https://github.com/example/standard'], check=True)
+            (root / 'versions').mkdir()
+            (root / 'page.md').write_text('')
+            (root / 'README.md').write_text('')
+            config = {
+                'repository': 'https://github.com/example/standard', 'page': 'page.md',
+                'upstream_commit': 'b' * 40, 'versions': [], 'snapshots': [],
+                'commit_metadata': {'b' * 40: {'date': '2026-12-07', 'subject': 'x'}},
+            }
+            (root / 'versions/test.yaml').write_text(yaml.safe_dump(config))
+            with (
+                patch.object(verify_upstream, 'ROOT', root),
+                patch.object(verify_upstream, 'REPO', root),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(ValueError, 'in none of the clones'),
+            ):
+                verify_upstream.verify('test', root / 'clone')
+
+
 if __name__ == '__main__':
     unittest.main()
