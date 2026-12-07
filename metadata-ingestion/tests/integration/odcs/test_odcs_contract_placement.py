@@ -564,4 +564,41 @@ def test_held_contract_that_fails_to_write_keeps_the_old_one(
         with patch.object(ODCSSource, "_emit_data_contract", emit):
             second = _run(tmp_path, datahub, 1, Run({"c.yaml": _contract("c2")}))
     assert first == Outcome(live=[OURS])
-    assert second == Outcome(live=[OURS])
+    assert second == Outcome(live=[OURS], skipped=1)
+
+
+def test_held_contract_that_fails_to_write_stops_the_one_taking_its_table(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Two contracts trade tables; one fails to write, so it stays on TABLE and
+    the other must not be written there too."""
+    datahub = FakeDataHub()
+    original = ODCSSource._emit_data_contract
+
+    def emit(self: ODCSSource, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("contract_urn") == "urn:li:dataContract:c1/a":
+            raise ValueError("bad aspect")
+        return original(self, *args, **kwargs)
+
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        first = _run(
+            tmp_path, datahub, 0, Run({"c.yaml": _contract(entries=["a", "b@other"])})
+        )
+        with patch.object(ODCSSource, "_emit_data_contract", emit):
+            second = _run(
+                tmp_path,
+                datahub,
+                1,
+                Run({"c.yaml": _contract(entries=["a@other", "b"])}),
+            )
+    assert first == Outcome(live=["urn:li:dataContract:c1/a"])
+    assert second == Outcome(live=["urn:li:dataContract:c1/a"], skipped=2)

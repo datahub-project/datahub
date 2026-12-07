@@ -8,7 +8,7 @@ import re
 import tempfile
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Dict, Generator, Iterable, List, Optional, Set, Type, Union
+from typing import Dict, Generator, Iterable, List, Optional, Set, Tuple, Type, Union
 from urllib.parse import urlparse
 
 import jsonschema
@@ -656,10 +656,18 @@ class ODCSSource(StatefulIngestionSourceBase):
         """
         try:
             is_symlink = candidate.is_symlink()
-        except OSError:
+        except OSError as e:
+            self._unread_inputs.append(str(candidate))
+            self.report.warning(
+                title="Could not read an ODCS path",
+                message="The path could not be checked, so it was skipped.",
+                context=str(candidate),
+                exc=e,
+            )
             return False
+        # Symlinks skipped by policy aren't unread inputs: they are skipped on every
+        # run, so they wrote no contract a held one could be waiting on.
         if is_symlink and not self.config.follow_symlinks:
-            self._unread_inputs.append(str(str(candidate)))
             self.report.warning(
                 title="Skipping ODCS symlink",
                 message="Symlinks are not followed by default; set follow_symlinks=true to opt in.",
@@ -735,7 +743,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     seen.add(str(child))
                     yield child
             else:
-                self._unread_inputs.append(str(str(p)))
+                self._unread_inputs.append(str(p))
                 self.report.warning(
                     title="ODCS path does not exist",
                     message="Configured path was not found",
@@ -2111,8 +2119,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         if collides:
             self.report.warning(
                 title="ODCS schema entries share a data contract urn",
-                message="The last one read replaces the other's data contract. Give "
-                "each contract a unique id and each schema entry a unique id or name.",
+                message="Only one of their data contracts is kept, usually the last "
+                "one read. Give each contract a unique id and each schema entry a "
+                "unique id or name.",
                 context=f"urn={contract_urn} entries={prior}, {entry}",
             )
         if urn_encoded_length(contract_urn) > MAX_URN_BYTES:
@@ -2317,34 +2326,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         been when read. All are decided together, so holds that depend on each
         other (two contracts trading tables) don't hinge on read order."""
         unread = self._unread_input_names()
-        writing = self._tables_freed_this_run(bool(unread))
+        writing, built, failed = self._build_held_contracts(bool(unread))
         removed: Set[str] = set()
         for contract_urn in [u for u in self._held_contracts if u in writing]:
             held = self._held_contracts[contract_urn]
             stale = self._unwritten_blockers(held)
-            try:
-                # Built before anything is removed, so an error removes nothing.
-                workunits = list(
-                    self._emit_data_contract(
-                        held.contract,
-                        held.table_urn,
-                        held.assertions,
-                        is_primary_source=True,
-                        contract_urn=contract_urn,
-                        raw_contract=held.raw_contract,
-                    )
-                )
-            except Exception as e:
-                self.report.warning(
-                    title="Could not write a held ODCS data contract",
-                    message="The table keeps the contracts an earlier run wrote. Its "
-                    "assertions were written.",
-                    context=f"file={held.source_uri} table={held.table_urn} "
-                    f"urn={contract_urn}",
-                    exc=e,
-                )
-                self._keep_unwritten(contract_urn, held.replacing | stale, held.linked)
-                continue
+            workunits = built[contract_urn]
             self._physical_contract_claims[held.table_urn] = contract_urn
             self._contract_entities[contract_urn] = held.table_urn
             gone = (stale | held.replacing) - removed
@@ -2370,8 +2357,60 @@ class ODCSSource(StatefulIngestionSourceBase):
                     entityUrn=urn, aspect=StatusClass(removed=True)
                 ).as_workunit(is_primary_source=False)
         for contract_urn, held in self._held_contracts.items():
-            if contract_urn not in writing:
-                self._report_still_held(contract_urn, held, unread)
+            if contract_urn not in writing and contract_urn not in failed:
+                self._report_still_held(contract_urn, held, unread, removed)
+
+    def _build_held_contracts(
+        self, unread: bool
+    ) -> Tuple[Set[str], Dict[str, List[MetadataWorkUnit]], Set[str]]:
+        """Builds the contracts to write before anything is written or removed.
+        One that fails stays where an earlier run left it, and the others are
+        decided again, so none is written to a table it was expected to leave."""
+        failed: Set[str] = set()
+        built: Dict[str, List[MetadataWorkUnit]] = {}
+        while True:
+            writing = self._tables_freed_this_run(unread, failed)
+            failed_now = False
+            for contract_urn in [u for u in self._held_contracts if u in writing]:
+                if contract_urn in built:
+                    continue
+                held = self._held_contracts[contract_urn]
+                try:
+                    built[contract_urn] = list(
+                        self._emit_data_contract(
+                            held.contract,
+                            held.table_urn,
+                            held.assertions,
+                            is_primary_source=True,
+                            contract_urn=contract_urn,
+                            raw_contract=held.raw_contract,
+                        )
+                    )
+                except Exception as e:
+                    failed.add(contract_urn)
+                    failed_now = True
+                    self.report.data_contracts_skipped_existing_contract += 1
+                    self.report.warning(
+                        title="Could not write a held ODCS data contract",
+                        message="The table keeps the contracts an earlier run wrote. "
+                        "Its assertions were written.",
+                        context=f"file={held.source_uri} table={held.table_urn} "
+                        f"urn={contract_urn} "
+                        f"kept={', '.join(sorted(held.blockers)) or 'none'}",
+                        exc=e,
+                    )
+                    self._keep_unwritten(
+                        contract_urn,
+                        held.replacing | self._unwritten_blockers(held),
+                        held.linked,
+                    )
+            if not failed_now:
+                break
+        for contract_urn in set(built) - writing:
+            # Built, then held back by another's failure: not written after all.
+            self.report.data_contracts_emitted -= 1
+            del built[contract_urn]
+        return writing, built, failed
 
     def _unread_input_names(self) -> List[str]:
         """Files, contracts and paths this run couldn't read, or a reason the
@@ -2395,13 +2434,15 @@ class ODCSSource(StatefulIngestionSourceBase):
             and urn not in self._held_contracts
         }
 
-    def _tables_freed_this_run(self, unread: bool) -> Set[str]:
+    def _tables_freed_this_run(
+        self, unread: bool, failed: Optional[Set[str]] = None
+    ) -> Set[str]:
         """The held contracts to write. Starts from all of them and drops those
         whose table isn't free, then all but the first for each table, until
         none changes: a blocker leaves the table if this run wrote it
         elsewhere, will write it elsewhere (a held contract still in the set),
-        or no longer writes it."""
-        writing = list(self._held_contracts)
+        or no longer writes it. A contract that failed to write stays put."""
+        writing = [u for u in self._held_contracts if u not in (failed or set())]
         while True:
             candidates = set(writing)
             freed = [
@@ -2429,7 +2470,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         claimed = self._physical_contract_claims.get(held.table_urn)
         if claimed not in (None, contract_urn):
             return "claimed"
-        for urn in held.blockers:
+        for urn in sorted(held.blockers):
             if urn in self._contract_entities:
                 if self._contract_entities[urn] == held.table_urn:
                     return "still-written"
@@ -2445,7 +2486,11 @@ class ODCSSource(StatefulIngestionSourceBase):
         return None
 
     def _report_still_held(
-        self, contract_urn: str, held: _HeldContract, unread: List[str]
+        self,
+        contract_urn: str,
+        held: _HeldContract,
+        unread: List[str],
+        removed: Set[str],
     ) -> None:
         reason = self._held_reason(contract_urn, set(), bool(unread))
         claimed = self._physical_contract_claims.get(held.table_urn)
@@ -2470,9 +2515,11 @@ class ODCSSource(StatefulIngestionSourceBase):
         }
         message = messages.get(reason or "kept", messages["kept"])
         extra = ""
-        if reason == "unread":
-            for urn in self._unwritten_blockers(held):
+        if unread:
+            # Whatever the reported reason, part of the run may still write these.
+            for urn in self._unwritten_blockers(held) - removed:
                 self._keep_contract(urn)
+        if reason == "unread":
             extra = f" unread={', '.join(unread[:5])}"
             if len(unread) > 5:
                 extra += f" (+{len(unread) - 5} more)"
@@ -2504,23 +2551,11 @@ class ODCSSource(StatefulIngestionSourceBase):
         previous run wrote, including an entry's old-key one, so stale removal
         can't leave the table without its contract."""
         own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
-        try:
-            earlier = {
-                urn
-                for urn in self._previous_run_contract_urns()
-                if urn.startswith(own_prefix)
-            }
-        except Exception as e:
-            # A failure, so stale removal removes nothing this run.
-            self.report.failure(
-                title="Could not read the physical table's data contracts",
-                message="No data contract was written to the table in this run, and "
-                "the previous run's state could not be read either, so stale removal "
-                "is skipped. Its assertions were written.",
-                context=f"file={source_uri} table={table_urn}",
-                exc=e,
-            )
-            return
+        earlier = {
+            urn
+            for urn in self._previous_run_contract_urns()
+            if urn.startswith(own_prefix)
+        }
         self.report.warning(
             title="Could not read the physical table's data contracts",
             message="No data contract was written to the table in this run, and those "
@@ -2538,10 +2573,22 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not (stateful and stateful.enabled and stateful.remove_stale_metadata):
             return set()
         if self._previous_run_urns is None:
-            last = self.state_provider.get_last_checkpoint(
-                self.stale_entity_removal_handler.job_id, GenericCheckpointState
-            )
-            self._previous_run_urns = set(last.state.urns) if last else set()
+            try:
+                last = self.state_provider.get_last_checkpoint(
+                    self.stale_entity_removal_handler.job_id, GenericCheckpointState
+                )
+                self._previous_run_urns = set(last.state.urns) if last else set()
+            except Exception as e:
+                # A failure, so stale removal removes nothing; with no previous
+                # urns, no contract is held, replaced or soft-deleted either.
+                self._previous_run_urns = set()
+                self.report.failure(
+                    title="Could not read the previous ODCS run's state",
+                    message="Stale removal is skipped in this run, and no data "
+                    "contract an earlier run wrote was replaced or moved.",
+                    context=self.stale_entity_removal_handler.job_id,
+                    exc=e,
+                )
         return self._previous_run_urns
 
     @property
