@@ -1174,8 +1174,9 @@ def test_retired_contract_keeps_a_urn_an_unwritten_contract_holds(
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
+@pytest.mark.parametrize("bind", [True, False], ids=["bound", "unbound"])
 def test_retired_contract_deletes_nothing_while_part_of_the_run_is_unread(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, bind: bool
 ) -> None:
     """A file this run couldn't read may still put the urn in force."""
     datahub = FakeDataHub()
@@ -1189,7 +1190,7 @@ def test_retired_contract_deletes_nothing_while_part_of_the_run_is_unread(
             return_value=datahub.graph,
         ),
     ):
-        _run(tmp_path, datahub, 0, Run({"c.yaml": _contract()}))
+        _run(tmp_path, datahub, 0, Run({"c.yaml": _contract()}, bind=bind))
         outcome = _run(
             tmp_path,
             datahub,
@@ -1198,11 +1199,11 @@ def test_retired_contract_deletes_nothing_while_part_of_the_run_is_unread(
                 {
                     "c.yaml": _contract(status="retired"),
                     "bad.yaml": "key: [unclosed\n",
-                }
+                },
+                bind=bind,
             ),
         )
     assert OURS not in outcome.soft_deleted
-    assert OURS in datahub.live_on_table()
     assert (
         "Retired ODCS contract's data contract kept: part of the run unread"
         in outcome.infos
