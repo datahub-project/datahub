@@ -1701,8 +1701,9 @@ interface TimeSeriesAspect {
 }
 
 """
-An entity of a type GraphQL has no typed schema for, such as one a model plugin registers.
-Read its aspects as raw JSON. Its type is OTHER; entityName is the registry name.
+An entity of a type a model plugin registers, which has no typed GraphQL schema.
+Its type is OTHER; entityName is the registry name. Standard aspects the type
+registers are available as typed fields; read the plugin's own aspects through aspects.
 """
 type GenericEntity implements Entity {
   """
@@ -1719,6 +1720,58 @@ type GenericEntity implements Entity {
   The entity type's name in the entity registry
   """
   entityName: String! @noAspects
+
+  """
+  Ownership metadata of the entity
+  """
+  ownership: Ownership @aspectMapping(aspects: ["ownership"])
+
+  """
+  References to internal resources related to the entity
+  """
+  institutionalMemory: InstitutionalMemory
+    @aspectMapping(aspects: ["institutionalMemory"])
+
+  """
+  The deprecation status of the entity
+  """
+  deprecation: Deprecation @aspectMapping(aspects: ["deprecation"])
+
+  """
+  Status of the entity
+  """
+  status: Status @aspectMapping(aspects: ["status"])
+
+  """
+  Tags applied to the entity
+  """
+  tags: GlobalTags @aspectMapping(aspects: ["globalTags"])
+
+  """
+  The structured glossary terms associated with the entity
+  """
+  glossaryTerms: GlossaryTerms @aspectMapping(aspects: ["glossaryTerms"])
+
+  """
+  The Domain associated with the entity
+  """
+  domain: DomainAssociation @aspectMapping(aspects: ["domains"])
+
+  """
+  Structured properties about the entity
+  """
+  structuredProperties: StructuredProperties
+    @aspectMapping(aspects: ["structuredProperties"])
+
+  """
+  The forms associated with the entity
+  """
+  forms: Forms @aspectMapping(aspects: ["forms"])
+
+  """
+  Sub types of the entity
+  """
+  subTypes: SubTypes @aspectMapping(aspects: ["subTypes"])
 
   """
   Granular API for querying edges extending from this entity

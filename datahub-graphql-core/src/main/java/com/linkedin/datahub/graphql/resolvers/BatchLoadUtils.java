@@ -4,7 +4,6 @@ import com.google.common.collect.Iterables;
 import com.linkedin.datahub.graphql.AspectLoadContext;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.Entity;
-import com.linkedin.datahub.graphql.generated.GenericEntity;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -17,26 +16,12 @@ public class BatchLoadUtils {
 
   private BatchLoadUtils() {}
 
-  /**
-   * Drops {@link GenericEntity}s (plugin-defined entity types). They have no loadable type to batch
-   * load and authorize them, so this path leaves them out, as it did before they were mapped.
-   */
-  public static List<Entity> withoutGenericEntities(final List<Entity> entities) {
-    if (entities == null) {
-      return null;
-    }
-    return entities.stream()
-        .filter(entity -> !(entity instanceof GenericEntity))
-        .collect(Collectors.toList());
-  }
-
   public static CompletableFuture<List<Entity>> batchLoadEntitiesOfSameType(
-      List<Entity> allEntities,
+      List<Entity> entities,
       List<com.linkedin.datahub.graphql.types.EntityType<?, ?>> entityTypes,
       DataLoaderRegistry dataLoaderRegistry,
       QueryContext context) {
-    final List<Entity> entities = withoutGenericEntities(allEntities);
-    if (entities == null || entities.isEmpty()) {
+    if (entities.isEmpty()) {
       return CompletableFuture.completedFuture(Collections.emptyList());
     }
     // Assume all entities are of the same type

@@ -345,6 +345,7 @@ import com.linkedin.datahub.graphql.types.ermodelrelationship.ERModelRelationshi
 import com.linkedin.datahub.graphql.types.ermodelrelationship.UpdateERModelRelationshipResolver;
 import com.linkedin.datahub.graphql.types.file.DataHubFileType;
 import com.linkedin.datahub.graphql.types.form.FormType;
+import com.linkedin.datahub.graphql.types.generic.GenericEntityType;
 import com.linkedin.datahub.graphql.types.glossary.GlossaryNodeType;
 import com.linkedin.datahub.graphql.types.glossary.GlossaryTermType;
 import com.linkedin.datahub.graphql.types.incident.IncidentType;
@@ -417,7 +418,6 @@ import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.metadata.utils.objectstorage.ObjectStorageClient;
 import com.linkedin.metadata.version.GitVersion;
-import com.linkedin.r2.RemoteInvocationException;
 import graphql.execution.DataFetcherResult;
 import graphql.language.InterfaceTypeDefinition;
 import graphql.language.ObjectTypeExtensionDefinition;
@@ -589,6 +589,7 @@ public class GmsGraphQLEngine {
   private final PageTemplateType dataHubPageTemplateType;
   private final PageModuleType dataHubPageModuleType;
   private final DataHubFileType dataHubFileType;
+  private final GenericEntityType genericEntityType;
 
   private final GraphQLConfiguration graphQLConfiguration;
   private final MetricUtils metricUtils;
@@ -744,6 +745,7 @@ public class GmsGraphQLEngine {
     this.dataHubPageTemplateType = new PageTemplateType(entityClient);
     this.dataHubPageModuleType = new PageModuleType(entityClient);
     this.dataHubFileType = new DataHubFileType(entityClient);
+    this.genericEntityType = new GenericEntityType(entityClient);
     this.graphQLConfiguration = args.graphQLConfiguration;
     this.metricUtils = args.metricUtils;
     this.objectStorageClient = args.objectStorageClient;
@@ -807,7 +809,8 @@ public class GmsGraphQLEngine {
                 executionRequestType,
                 dataHubPageTemplateType,
                 dataHubPageModuleType,
-                dataHubFileType));
+                dataHubFileType,
+                genericEntityType));
     this.loadableTypes = new ArrayList<>(entityTypes);
     this.loadableTypes.add(ingestionSourceType);
     this.loadableTypes.add(lifecycleStageGraphType);
@@ -915,7 +918,9 @@ public class GmsGraphQLEngine {
         "GenericEntity",
         typeWiring ->
             typeWiring
-                .dataFetcher("relationships", new EntityRelationshipsResultResolver(graphClient))
+                .dataFetcher(
+                    "relationships",
+                    new EntityRelationshipsResultResolver(graphClient, entityService))
                 .dataFetcher("aspects", new WeaklyTypedAspectsResolver()));
     configureBusinessAttributeResolver(builder);
     configureBusinessAttributeAssociationResolver(builder);
@@ -1476,28 +1481,11 @@ public class GmsGraphQLEngine {
           try {
             final QueryContext context = env.getContext();
             Urn urn = Urn.createFromString(env.getArgument(URN_FIELD_NAME));
-            return mapRootEntity(context, urn, entityClient);
+            return UrnToEntityMapper.map(context, urn);
           } catch (Exception e) {
             throw new RuntimeException("Failed to get entity", e);
           }
         });
-  }
-
-  /**
-   * The root {@code entity(urn)} placeholder. A generic entity has no loader to answer a missing
-   * entity with null, so its existence is checked here.
-   */
-  @Nullable
-  static Entity mapRootEntity(
-      @Nonnull final QueryContext context,
-      @Nonnull final Urn urn,
-      @Nonnull final EntityClient entityClient)
-      throws RemoteInvocationException {
-    final Entity entity = UrnToEntityMapper.map(context, urn);
-    if (!(entity instanceof GenericEntity)) {
-      return entity;
-    }
-    return entityClient.exists(context.getOperationContext(), urn) ? entity : null;
   }
 
   private static DataFetcher getResolver(LoadableType<?, String> loadableType) {

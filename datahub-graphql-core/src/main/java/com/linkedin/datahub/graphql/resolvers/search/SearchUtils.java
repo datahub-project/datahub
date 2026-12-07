@@ -14,6 +14,7 @@ import com.linkedin.datahub.graphql.generated.SearchResults;
 import com.linkedin.datahub.graphql.generated.SearchSortInput;
 import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
 import com.linkedin.datahub.graphql.types.common.mappers.SearchFlagsInputMapper;
+import com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper;
 import com.linkedin.datahub.graphql.types.entitytype.EntityTypeMapper;
 import com.linkedin.datahub.graphql.types.mappers.UrnScrollResultsMapper;
 import com.linkedin.datahub.graphql.types.mappers.UrnSearchResultsMapper;
@@ -164,23 +165,35 @@ public class SearchUtils {
     }
     // entityTypeNames reaches registry types that have no GraphQL enum value, such as ones a model
     // plugin defines.
-    if (entityTypeNames != null) {
-      for (final String name : entityTypeNames) {
-        final String registered =
-            Objects.requireNonNull(opContext)
-                .getEntityRegistry()
-                .findEntitySpec(name)
-                .orElseThrow(() -> new ValidationException("Unknown entity type name: " + name))
-                .getName();
-        if (!names.contains(registered)) {
-          names.add(registered);
-        }
+    for (final String registered : graphQLEntityNames(opContext, entityTypeNames)) {
+      if (!names.contains(registered)) {
+        names.add(registered);
       }
     }
     if (!names.isEmpty()) {
       return names;
     }
     return cachedEntityTypeList(opContext, resolvedCachedList(opContext, CachedList.SEARCH));
+  }
+
+  /**
+   * The registry names of {@code entityTypeNames}, without duplicates. Throws {@link
+   * ValidationException} for a name GraphQL can't return; see {@link
+   * UrnToEntityMapper#graphQLEntityName}.
+   */
+  @Nonnull
+  public static List<String> graphQLEntityNames(
+      @Nullable final OperationContext opContext, @Nullable final List<String> entityTypeNames) {
+    if (entityTypeNames == null || entityTypeNames.isEmpty()) {
+      return List.of();
+    }
+    return entityTypeNames.stream()
+        .map(
+            name ->
+                UrnToEntityMapper.graphQLEntityName(
+                    Objects.requireNonNull(opContext).getEntityRegistry(), name))
+        .distinct()
+        .collect(Collectors.toList());
   }
 
   /**

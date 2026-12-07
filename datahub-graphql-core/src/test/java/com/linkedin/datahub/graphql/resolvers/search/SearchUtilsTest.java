@@ -6,6 +6,7 @@ import com.linkedin.datahub.graphql.exception.ValidationException;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.PartialEntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SearchContext;
@@ -52,16 +53,7 @@ public class SearchUtilsTest {
 
   @Test
   public void testGetSearchEntityNamesAddsRegistryNamesToTypes() {
-    EntityRegistry registry = Mockito.mock(EntityRegistry.class);
-    EntitySpec pluginSpec = Mockito.mock(EntitySpec.class);
-    Mockito.when(pluginSpec.getName()).thenReturn("pluginThing");
-    EntitySpec datasetSpec = Mockito.mock(EntitySpec.class);
-    Mockito.when(datasetSpec.getName()).thenReturn("dataset");
-    Mockito.when(registry.findEntitySpec(Mockito.anyString())).thenReturn(Optional.empty());
-    Mockito.when(registry.findEntitySpec("pluginThing")).thenReturn(Optional.of(pluginSpec));
-    Mockito.when(registry.findEntitySpec("dataset")).thenReturn(Optional.of(datasetSpec));
-    OperationContext opContext = Mockito.mock(OperationContext.class);
-    Mockito.when(opContext.getEntityRegistry()).thenReturn(registry);
+    OperationContext opContext = registryContext();
 
     Assert.assertEquals(
         SearchUtils.getSearchEntityNames(
@@ -70,9 +62,40 @@ public class SearchUtilsTest {
     Assert.assertEquals(
         SearchUtils.getSearchEntityNames(opContext, null, List.of("pluginThing")),
         List.of("pluginThing"));
+  }
+
+  @Test
+  public void testEntityTypeNamesAcceptOnlyTypesGraphQLCanReturn() {
+    OperationContext opContext = registryContext();
+
+    Assert.assertEquals(
+        SearchUtils.graphQLEntityNames(opContext, List.of("dataset", "pluginThing", "dataset")),
+        List.of("dataset", "pluginThing"));
+    // A stock type GraphQL has no EntityType value for: its hits would map to null.
+    Assert.assertThrows(
+        ValidationException.class,
+        () -> SearchUtils.getSearchEntityNames(opContext, null, List.of("inviteToken")));
     Assert.assertThrows(
         ValidationException.class,
         () -> SearchUtils.getSearchEntityNames(opContext, null, List.of("noSuchType")));
+  }
+
+  /** A registry with a plugin-defined type, a modelled stock type and an unmodelled stock type. */
+  private static OperationContext registryContext() {
+    EntityRegistry registry = Mockito.mock(EntityRegistry.class);
+    Mockito.when(registry.findEntitySpec(Mockito.anyString())).thenReturn(Optional.empty());
+    EntitySpec pluginSpec = Mockito.mock(PartialEntitySpec.class);
+    Mockito.when(pluginSpec.getName()).thenReturn("pluginThing");
+    Mockito.when(registry.findEntitySpec("pluginThing")).thenReturn(Optional.of(pluginSpec));
+    EntitySpec datasetSpec = Mockito.mock(EntitySpec.class);
+    Mockito.when(datasetSpec.getName()).thenReturn("dataset");
+    Mockito.when(registry.findEntitySpec("dataset")).thenReturn(Optional.of(datasetSpec));
+    EntitySpec inviteTokenSpec = Mockito.mock(EntitySpec.class);
+    Mockito.when(inviteTokenSpec.getName()).thenReturn("inviteToken");
+    Mockito.when(registry.findEntitySpec("inviteToken")).thenReturn(Optional.of(inviteTokenSpec));
+    OperationContext opContext = Mockito.mock(OperationContext.class);
+    Mockito.when(opContext.getEntityRegistry()).thenReturn(registry);
+    return opContext;
   }
 
   @Test

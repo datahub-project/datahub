@@ -3,6 +3,7 @@ package com.linkedin.datahub.graphql.resolvers.search;
 import static com.linkedin.datahub.graphql.TestUtils.getMockAllowContext;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.AuditStamp;
@@ -19,6 +20,9 @@ import com.linkedin.datahub.graphql.types.dataflow.DataFlowType;
 import com.linkedin.datahub.graphql.types.dataset.DatasetType;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.PartialEntitySpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.AutoCompleteEntityArray;
 import com.linkedin.metadata.query.AutoCompleteResult;
 import com.linkedin.metadata.query.filter.Condition;
@@ -31,6 +35,8 @@ import com.linkedin.view.DataHubViewDefinition;
 import com.linkedin.view.DataHubViewInfo;
 import com.linkedin.view.DataHubViewType;
 import graphql.schema.DataFetchingEnvironment;
+import io.datahubproject.metadata.context.OperationContext;
+import java.util.Optional;
 import org.mockito.Mockito;
 import org.testng.Assert;
 import org.testng.annotations.Test;
@@ -222,6 +228,88 @@ public class AutoCompleteForMultipleResolverTest {
     Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
 
     Assert.assertThrows(ValidationException.class, () -> resolver.get(mockEnv).join());
+  }
+
+  @Test
+  public static void testEntityTypeNamesFollowTheView() throws Exception {
+    final QueryContext context = pluginRegistryContext();
+
+    // The view lists datasets only: the plugin name is dropped, and the omitted types list is not
+    // widened to the view's types.
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    autoComplete(
+        mockClient,
+        viewServiceFor(Constants.DATASET_ENTITY_NAME),
+        context,
+        ImmutableList.of("pluginThing"));
+    Mockito.verify(mockClient, Mockito.never())
+        .autoComplete(any(), anyString(), anyString(), any(), any(), any());
+    Mockito.verify(mockClient, Mockito.never())
+        .autoComplete(any(), anyString(), anyString(), any(), any());
+
+    // A view that lists the plugin type keeps the name.
+    mockClient = Mockito.mock(EntityClient.class);
+    autoComplete(
+        mockClient, viewServiceFor("pluginThing"), context, ImmutableList.of("pluginThing"));
+    Mockito.verify(mockClient, Mockito.times(1))
+        .autoComplete(
+            any(), Mockito.eq("pluginThing"), Mockito.eq("test"), any(), Mockito.eq(10), any());
+    Mockito.verify(mockClient, Mockito.never())
+        .autoComplete(any(), anyString(), anyString(), any(), any());
+  }
+
+  @Test
+  public static void testEntityTypeNamesRejectTypesGraphQLCannotReturn() {
+    final EntityClient mockClient = Mockito.mock(EntityClient.class);
+    Assert.assertThrows(
+        ValidationException.class,
+        () ->
+            autoComplete(
+                mockClient,
+                initMockViewService(null, null),
+                pluginRegistryContext(),
+                ImmutableList.of("inviteToken")));
+  }
+
+  private static void autoComplete(
+      EntityClient mockClient,
+      ViewService viewService,
+      QueryContext context,
+      java.util.List<String> entityTypeNames) {
+    final AutoCompleteForMultipleResolver resolver =
+        new AutoCompleteForMultipleResolver(
+            ImmutableList.of(new DatasetType(mockClient)), viewService, mockClient);
+    AutoCompleteMultipleInput input = new AutoCompleteMultipleInput();
+    input.setQuery("test");
+    input.setEntityTypeNames(entityTypeNames);
+    input.setLimit(10);
+    input.setViewUrn(TEST_VIEW_URN.toString());
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(input);
+    Mockito.when(mockEnv.getContext()).thenReturn(context);
+    resolver.get(mockEnv).join();
+  }
+
+  private static ViewService viewServiceFor(String entityName) {
+    return initMockViewService(
+        TEST_VIEW_URN, createViewInfo(new StringArray(ImmutableList.of(entityName))));
+  }
+
+  /** A registry with a plugin-defined type and an unmodelled stock type. */
+  private static QueryContext pluginRegistryContext() {
+    final EntityRegistry registry = Mockito.mock(EntityRegistry.class);
+    Mockito.when(registry.findEntitySpec(anyString())).thenReturn(Optional.empty());
+    final EntitySpec pluginSpec = Mockito.mock(PartialEntitySpec.class);
+    Mockito.when(pluginSpec.getName()).thenReturn("pluginThing");
+    Mockito.when(registry.findEntitySpec("pluginThing")).thenReturn(Optional.of(pluginSpec));
+    final EntitySpec inviteTokenSpec = Mockito.mock(EntitySpec.class);
+    Mockito.when(inviteTokenSpec.getName()).thenReturn("inviteToken");
+    Mockito.when(registry.findEntitySpec("inviteToken")).thenReturn(Optional.of(inviteTokenSpec));
+    final OperationContext opContext = Mockito.mock(OperationContext.class);
+    Mockito.when(opContext.getEntityRegistry()).thenReturn(registry);
+    final QueryContext context = Mockito.mock(QueryContext.class);
+    Mockito.when(context.getOperationContext()).thenReturn(opContext);
+    return context;
   }
 
   private static EntityClient initMockEntityClient(

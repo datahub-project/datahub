@@ -33,9 +33,7 @@ public class BatchGetEntitiesResolver implements DataFetcher<CompletableFuture<L
 
   @Override
   public CompletableFuture<List<Entity>> get(DataFetchingEnvironment environment) {
-    // Left out before grouping: positions below must line up with what the batch load returns.
-    final List<Entity> entities =
-        BatchLoadUtils.withoutGenericEntities(_entitiesProvider.apply(environment));
+    final List<Entity> entities = _entitiesProvider.apply(environment);
     Map<EntityType, List<Entity>> entityTypeToEntities = new HashMap<>();
 
     Map<String, List<Integer>> entityIndexMap = new HashMap<>();
