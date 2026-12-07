@@ -119,8 +119,6 @@ import org.opensearch.index.reindex.ReindexRequest;
 import org.opensearch.script.Script;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.builder.SearchSourceBuilder;
-import org.opensearch.search.sort.SortBuilders;
-import org.opensearch.search.sort.SortOrder;
 import org.opensearch.tasks.Task;
 import org.opensearch.tasks.TaskInfo;
 
@@ -3760,12 +3758,18 @@ public class ESIndexBuilder {
         });
   }
 
-  private void diff(
-      @Nonnull OperationContext opContext, String indexA, String indexB, long maxDocs) {
+  /**
+   * Logs the documents of {@code indexA} missing from {@code indexB}, for small indices only. Best
+   * effort: it runs after a reindex has already failed, so a failure here is logged and never
+   * replaces the reindex error.
+   */
+  @VisibleForTesting
+  void diff(@Nonnull OperationContext opContext, String indexA, String indexB, long maxDocs) {
     if (maxDocs <= 100) {
+      // No sort: both searches return every document (at most 100), and the comparison is by id.
+      // Sorting on _id would also fail on Elasticsearch 8, which disallows fielddata on _id.
       SearchSourceBuilder searchSourceBuilder = new SearchSourceBuilder();
       searchSourceBuilder.size(100);
-      searchSourceBuilder.sort(SortBuilders.fieldSort("_id").order(SortOrder.ASC));
 
       SearchRequest indexARequest = new SearchRequest(indexA);
       indexARequest.source(searchSourceBuilder);
@@ -3789,8 +3793,8 @@ public class ESIndexBuilder {
                 .filter(doc -> !actual.contains(doc.getId()))
                 .map(SearchHit::getSourceAsString)
                 .collect(Collectors.toSet()));
-      } catch (IOException e) {
-        throw new RuntimeException(e);
+      } catch (Exception e) {
+        log.warn("Could not compare {} with {} to list missing documents", indexA, indexB, e);
       }
     }
   }
