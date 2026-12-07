@@ -15,6 +15,17 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Fabric Data Factory Copy lineage names tables with their database ([#21966](https://github.com/datahub-project/datahub/pull/21966))
+
+**(Ingestion / Fabric Data Factory)** Copy activity lineage to Snowflake, SQL Server or Azure SQL,
+PostgreSQL and Redshift now includes the dataset's database, as `database.schema.table`. This is the
+name those platforms' own connectors use. Before, the database was dropped, so the lineage pointed at
+datasets no other source creates. Copy activities that read Microsoft Dataverse (Dynamics 365) now
+show the source table on the new `dataverse` platform.
+**Action**: none for most recipes; the old edges are replaced on the next ingestion run. If your
+warehouse connector lowercases its URNs, as the Snowflake connector does by default, set
+`convert_urns_to_lowercase: true` in the Fabric Data Factory recipe.
+
 ### dbt Ingestion column lineage keeps the model's column casing ([#20242](https://github.com/datahub-project/datahub/pull/20242))
 
 **(Ingestion / dbt)** On target platforms with case-insensitive column names (such as BigQuery
