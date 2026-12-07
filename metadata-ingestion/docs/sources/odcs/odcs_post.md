@@ -295,12 +295,17 @@ added by patch and attributed to the data contract. Each run replaces only the t
 contract gave the dataset or column, so terms added by people or by other sources stay. On a
 physical table, column terms need a DataHub connection: the source reads the table's columns
 and matches each by physical name, exactly or else ignoring case when only one column fits;
-other columns are reported instead of written. With stateful ingestion, terms on a column,
-table or contract a run no longer writes to (a dropped column, a retired or deleted contract,
-a table no longer bound) are removed at the end of the run. Nothing is removed when a
-file, path or contract couldn't be read, the run reported a failure, no contract was read,
-the run keeps no new state (`ignore_new_state`), or a table's columns could not be read;
-the run reports which.
+other columns are reported instead of written. Properties that match the same column have
+their terms merged onto it, with a warning. A measure is not a column, so the table gets
+none of its terms. With stateful ingestion and `remove_stale_metadata` on (the default),
+terms on a column, table or contract a run no longer writes to (a dropped column, a retired
+or deleted contract, a table no longer bound) are removed at the end of the run. A logical
+dataset the run no longer writes keeps its terms, because stale removal soft-deletes it, and
+a table the run found missing gets no patch, which would bring it back as a bare entity.
+Nothing is removed when a file, path or contract couldn't be read, the run reported a
+failure, no contract was read, the run keeps no new state (`ignore_new_state`),
+`remove_stale_metadata` is off, or a table's columns could not be read; the run reports
+which.
 
 #### What changes for existing users
 

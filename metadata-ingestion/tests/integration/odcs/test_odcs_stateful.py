@@ -9,7 +9,7 @@
 
 import json
 import pathlib
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import MagicMock, patch
 
 import time_machine
@@ -264,6 +264,15 @@ def _term_patches(output_path: pathlib.Path) -> Dict[str, List[str]]:
         [op] = record["aspect"]["json"]["patch"]
         patches[record["entityUrn"]] = list(op["value"])
     return patches
+
+
+def _soft_deleted(output_path: pathlib.Path) -> Set[str]:
+    return {
+        record["entityUrn"]
+        for record in json.loads(output_path.read_text())
+        if record.get("aspectName") == "status"
+        and record["aspect"]["json"].get("removed") is True
+    }
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
@@ -540,21 +549,45 @@ def test_contract_without_schema_does_not_block_term_removal(
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
-def test_contract_that_drops_its_schema_loses_its_terms(
+def test_contract_that_drops_its_schema_has_its_logical_dataset_removed(
     tmp_path: pathlib.Path,
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
-    """A run whose only contract now has no schema entries is complete, so the
-    terms that contract gave earlier are removed."""
-    active = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
-    schema_less = "apiVersion: v3.1.0\nkind: DataContract\nid: stateful-contract\nstatus: active\n"
-    _, out2 = _two_runs(
-        tmp_path,
-        mock_datahub_graph,
-        [(active, _RETENTION_CONFIG), (schema_less, _RETENTION_CONFIG)],
+    """A run whose contract now has no schema entries is complete. Its logical
+    dataset is soft-deleted, terms included: a term patch on it would keep
+    stale removal from soft-deleting it."""
+    contract_dir = tmp_path / "contracts"
+    contract_dir.mkdir()
+    other = _contract_body(_SCHEMA_SHIPMENTS).replace(
+        "id: stateful-contract", "id: other-contract"
     )
+    (contract_dir / "other.odcs.yaml").write_text(other, encoding="utf-8")
+    contract = contract_dir / "c.odcs.yaml"
+    schema_less = (
+        "apiVersion: v3.1.0\nkind: DataContract\nid: stateful-contract\n"
+        "status: active\n"
+    )
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        for run, body in (
+            ("run1", _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA),
+            ("run2", schema_less),
+        ):
+            contract.write_text(body, encoding="utf-8")
+            run_and_get_pipeline(
+                _pipeline_config(
+                    contract_dir, tmp_path / f"{run}.json", _RETENTION_CONFIG
+                )
+            )
 
     logical_urn = (
         "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
     )
-    assert _term_patches(out2) == {logical_urn: []}
+    assert _term_patches(tmp_path / "run1.json")[logical_urn] == [
+        "urn:li:glossaryTerm:Retention.1Year"
+    ]
+    assert logical_urn not in _term_patches(tmp_path / "run2.json")
+    assert logical_urn in _soft_deleted(tmp_path / "run2.json")

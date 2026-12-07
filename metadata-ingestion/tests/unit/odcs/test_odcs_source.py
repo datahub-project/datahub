@@ -1632,13 +1632,29 @@ def test_same_contract_urns_block_without_stale_removal(
     assert src.report.data_contracts_skipped_existing_contract == 1
 
 
+_RETENTION_TERMS = {
+    "retention_glossary_terms": [
+        {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
+    ]
+}
+
+
 @pytest.mark.parametrize(
-    "mode, emit_data_contract, reported",
-    [("entity", True, True), ("id", True, False), ("id", False, False)],
-    ids=["entity", "id", "id-keying-terms-only"],
+    "mode, emit_data_contract, extra, reported",
+    [
+        ("entity", True, {}, True),
+        ("id", True, {}, False),
+        ("id", False, _RETENTION_TERMS, False),
+        ("id", False, {}, True),
+    ],
+    ids=["entity", "id", "id-keying-terms-only", "id-keying-nothing"],
 )
 def test_schema_entry_id_is_reported_as_ignored_unless_it_keys_contracts(
-    tmp_path: pathlib.Path, mode: str, emit_data_contract: bool, reported: bool
+    tmp_path: pathlib.Path,
+    mode: str,
+    emit_data_contract: bool,
+    extra: Dict[str, Any],
+    reported: bool,
 ) -> None:
     contract_file = _write(tmp_path / "c.odcs.yaml", _ENTRY_WITH_ID_BODY)
     src = _make_source(
@@ -1646,6 +1662,7 @@ def test_schema_entry_id_is_reported_as_ignored_unless_it_keys_contracts(
         path=str(contract_file),
         data_contract_urn=mode,
         emit_data_contract=emit_data_contract,
+        **extra,
     )
     list(src.get_workunits_internal())
 
@@ -2301,7 +2318,8 @@ def test_retention_sla_adds_attributed_term_to_the_dataset(
     assert "urn:li:dataPlatform:odcs" in entity
     assert source == "urn:li:dataContract:test-contract-1/t"
     assert terms == [_RETENTION_13M]
-    assert primary is False
+    # The logical dataset is ODCS's own, so the patch keeps its status.
+    assert primary is True
 
 
 @pytest.mark.parametrize(
@@ -2376,14 +2394,22 @@ def _physical_schema(*columns: str) -> SchemaMetadataClass:
 
 
 def _physical_terms_source(
-    tmp_path: pathlib.Path, schema: SchemaMetadataClass
+    tmp_path: pathlib.Path,
+    schema: Optional[SchemaMetadataClass],
+    body: str = _CONFIDENTIAL_ID,
 ) -> ODCSSource:
     graph = MagicMock()
     graph.exists.return_value = True
-    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
-        schema if aspect_cls is SchemaMetadataClass else None
-    )
-    contract_file = _write(tmp_path / "c.odcs.yaml", _CONFIDENTIAL_ID)
+
+    def get_aspect(urn: str, aspect_cls: type) -> Any:
+        if aspect_cls is not SchemaMetadataClass:
+            return None
+        if schema is None:
+            raise RuntimeError("gms hiccup")
+        return schema
+
+    graph.get_aspect.side_effect = get_aspect
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
     return _make_source(
         tmp_path,
         graph=graph,
@@ -2436,6 +2462,165 @@ def test_physical_column_terms_need_a_datahub_connection(
     assert any(
         w.title == "ODCS column terms need a DataHub connection"
         for w in src.report.warnings
+    )
+
+
+def test_measure_terms_stay_off_the_physical_table(tmp_path: pathlib.Path) -> None:
+    """A measure is not a column: its terms neither land on a column of the
+    same name nor make it an unmatched column."""
+    body = (
+        _CONFIDENTIAL_ID.replace("apiVersion: v3.1.0", "apiVersion: v3.2.0")
+        + "      - name: revenue\n        logicalType: number\n"
+        "        semanticType: measure\n        classification: confidential\n"
+    )
+    src = _physical_terms_source(tmp_path, _physical_schema("ID", "revenue"), body=body)
+    patches = _term_patches(list(src.get_workunits_internal()))
+
+    assert list(patches) == [f"urn:li:schemaField:({_PHYSICAL_URN},ID)"]
+    assert not any(
+        w.title == "ODCS columns not matched on the physical table"
+        for w in src.report.warnings
+    )
+    assert any(
+        i.title == "ODCS measure glossary terms not added to the physical table"
+        for i in src.report.infos
+    )
+
+
+def test_properties_matching_one_column_share_one_patch(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A second patch under the same attribution would replace the first."""
+    body = _CONFIDENTIAL_ID + (
+        "      - name: ID\n        logicalType: number\n        classification: public\n"
+    )
+    src = _physical_terms_source(tmp_path, _physical_schema("id"), body=body)
+    patches = _term_patches(list(src.get_workunits_internal()))
+
+    assert patches == {
+        f"urn:li:schemaField:({_PHYSICAL_URN},id)": (
+            "urn:li:dataContract:test-contract-1/t",
+            [_TIER_CONFIDENTIAL, "urn:li:glossaryTerm:classification-public"],
+            False,
+        ),
+    }
+    assert any(
+        w.title == "Several ODCS properties matched one physical column"
+        for w in src.report.warnings
+    )
+
+
+def test_physical_table_schema_is_read_once(tmp_path: pathlib.Path) -> None:
+    src = _physical_terms_source(tmp_path, _physical_schema("ID"))
+    list(src.get_workunits_internal())
+
+    graph = src.ctx.graph
+    assert isinstance(graph, MagicMock)
+    reads = [
+        c for c in graph.get_aspect.call_args_list if c.args[1] is SchemaMetadataClass
+    ]
+    assert len(reads) == 1
+
+
+def test_failed_physical_schema_read_is_reported_once(tmp_path: pathlib.Path) -> None:
+    src = _physical_terms_source(tmp_path, None)
+    workunits = list(src.get_workunits_internal())
+
+    assert not _term_patches(workunits)
+    failed = [
+        w
+        for w in src.report.warnings
+        if w.title == "Could not read the physical table's columns"
+    ]
+    assert len(failed) == 1
+
+
+def _stateful_term_source(
+    tmp_path: pathlib.Path,
+    graph: Any,
+    previous: List[TermTarget],
+    **overrides: Any,
+) -> Tuple[ODCSSource, List]:
+    """Runs a stateful source whose previous run recorded `previous`."""
+    contract_file = _write(
+        tmp_path / "c.odcs.yaml",
+        _ENTRY_WITH_ID_BODY
+        + "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n",
+    )
+    config = ODCSSourceConfig.model_validate(
+        {
+            "path": str(contract_file),
+            "data_contract_urn": "id",
+            "retention_glossary_terms": [
+                {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
+            ],
+            "stateful_ingestion": {"enabled": True, "remove_stale_metadata": True},
+            **overrides,
+        }
+    )
+    ctx = PipelineContext(run_id="test", pipeline_name="odcs-test")
+    ctx.graph = graph
+    src = ODCSSource(config=config, ctx=ctx)
+
+    def last_checkpoint(job_id: Any, state_class: Any) -> Any:
+        if state_class is not ODCSTermCheckpointState:
+            return None
+        return Checkpoint(
+            job_name=job_id,
+            pipeline_name="odcs-test",
+            run_id="earlier",
+            state=ODCSTermCheckpointState(targets=previous),
+        )
+
+    with patch.object(
+        src.state_provider, "get_last_checkpoint", side_effect=last_checkpoint
+    ):
+        workunits = list(src.get_workunits_internal())
+    return src, workunits
+
+
+_OTHER_TABLE = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.other,PROD)"
+
+
+def test_terms_stay_when_remove_stale_metadata_is_off(tmp_path: pathlib.Path) -> None:
+    dropped = TermTarget(
+        entity_urn=_OTHER_TABLE, attribution="urn:li:dataContract:gone/t"
+    )
+    src, workunits = _stateful_term_source(
+        tmp_path,
+        _graph_with_table_contracts({}),
+        [dropped],
+        stateful_ingestion={"enabled": True, "remove_stale_metadata": False},
+    )
+
+    assert _OTHER_TABLE not in _term_patches(workunits)
+    assert dropped in src._term_state.recorded_targets()
+    assert any(
+        i.title == "ODCS glossary terms not removed: remove_stale_metadata is off"
+        for i in src.report.infos
+    )
+
+
+def test_terms_on_a_table_found_missing_are_not_removed(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A patch would bring the table back as a bare entity."""
+    graph = _graph_with_table_contracts({})
+    graph.exists.side_effect = lambda urn: urn != _PHYSICAL_URN
+    previous = [
+        TermTarget(
+            entity_urn=_PHYSICAL_URN,
+            attribution="urn:li:dataContract:test-contract-1/t",
+        )
+    ]
+    src, workunits = _stateful_term_source(
+        tmp_path, graph, previous, bind_to_physical_dataset=True
+    )
+
+    assert _PHYSICAL_URN not in _term_patches(workunits)
+    assert any(
+        i.title == "ODCS glossary terms not removed: the table is not in DataHub"
+        for i in src.report.infos
     )
 
 

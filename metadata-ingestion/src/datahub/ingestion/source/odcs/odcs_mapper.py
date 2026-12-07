@@ -1036,13 +1036,16 @@ def unmapped_classifications(
     contract: ODCSContract, classification_terms: Mapping[str, str]
 ) -> List[str]:
     """Distinct `classification` values the mapping has no entry for."""
+    values = (
+        (prop.classification or "").strip()
+        for entry in contract.schema_ or []
+        for _, prop in _walk_properties(entry.properties)
+    )
     return sorted(
         {
             value
-            for entry in contract.schema_ or []
-            for _, prop in _walk_properties(entry.properties)
-            if (value := (prop.classification or "").strip())
-            and value.casefold() not in classification_terms
+            for value in values
+            if value and value.casefold() not in classification_terms
         }
     )
 
@@ -1050,12 +1053,40 @@ def unmapped_classifications(
 def physical_field_term_urns(
     schema_entry: ODCSSchemaObject, classification_terms: Mapping[str, str]
 ) -> Dict[str, List[str]]:
-    """Physical column path -> the glossary terms the contract gives it."""
-    return {
-        path: terms
-        for path, prop in _walk_properties(schema_entry.properties, physical=True)
-        if (terms := _field_term_urns(prop, classification_terms))
-    }
+    """Physical column path -> the glossary terms the contract gives it.
+    Measures are not columns, so they have none; properties sharing a
+    physical path share their terms."""
+    columns = _without_measures(schema_entry).properties
+    terms_by_path: Dict[str, List[str]] = {}
+    for path, prop in _walk_properties(columns, physical=True):
+        terms = _field_term_urns(prop, classification_terms)
+        if terms:
+            merged = terms_by_path.setdefault(path, [])
+            merged.extend(t for t in terms if t not in merged)
+    return terms_by_path
+
+
+def measures_with_terms(
+    schema_entry: ODCSSchemaObject, classification_terms: Mapping[str, str]
+) -> List[str]:
+    """Paths of the measures, and properties under them, that give glossary
+    terms: they have no column on a physical table to carry them."""
+    found: List[str] = []
+
+    def walk(
+        props: Optional[List[ODCSProperty]], parent: str, in_measure: bool
+    ) -> None:
+        for prop in props or []:
+            path = f"{parent}.{prop.name}" if parent else prop.name
+            measure = in_measure or (
+                (prop.semanticType or "").strip().lower() == SEMANTIC_TYPE_MEASURE
+            )
+            if measure and _field_term_urns(prop, classification_terms):
+                found.append(path)
+            walk(prop.properties, path, measure)
+
+    walk(schema_entry.properties, "", False)
+    return found
 
 
 def build_schema_metadata(
@@ -1590,12 +1621,12 @@ def retention_term_urn(
     """The term for the longest retention SLA on the entry's table or its
     columns: a table keeps its data as long as its longest retention."""
     tables = _table_names(contract)
-    days = [
-        d
+    applying = (
+        _retention_days(sla)
         for sla, element in _retention_slas(contract)
         if _sla_applies(element, schema_entry, tables)
-        and (d := _retention_days(sla)) is not None
-    ]
+    )
+    days = [d for d in applying if d is not None]
     return _retention_term(max(days), retention_terms) if days else None
 
 
@@ -1607,13 +1638,16 @@ def unmapped_retention_slas(
     `retention_glossary_terms` entry."""
     entries = contract.schema_ or []
     tables = _table_names(contract)
-    return [
-        _sla_label(sla, element)
-        for sla, element in _retention_slas(contract)
-        if not any(_sla_applies(element, e, tables) for e in entries)
-        or (days := _retention_days(sla)) is None
-        or _retention_term(days, retention_terms) is None
-    ]
+    unmapped = []
+    for sla, element in _retention_slas(contract):
+        days = _retention_days(sla)
+        if (
+            not any(_sla_applies(element, e, tables) for e in entries)
+            or days is None
+            or _retention_term(days, retention_terms) is None
+        ):
+            unmapped.append(_sla_label(sla, element))
+    return unmapped
 
 
 def odcs_to_logical_dataset_mcps(
