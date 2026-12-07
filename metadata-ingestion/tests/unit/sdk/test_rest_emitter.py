@@ -1132,8 +1132,8 @@ class TestDataHubRestEmitter:
         "written_ago", [timedelta(days=2), timedelta(days=365 * 50)]
     )
     def test_await_status_search_visibility_grace_ignores_an_implausible_write_time(
-        self, openapi_emitter, written_ago: timedelta
-    ):
+        self, openapi_emitter: DataHubRestEmitter, written_ago: timedelta
+    ) -> None:
         """A trace id that does not encode a recent write gets the full grace."""
         clock = _FakeClock()
         trace = self._run_trace(
