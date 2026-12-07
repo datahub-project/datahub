@@ -59,6 +59,11 @@ class SearchTestData:
     dashboard_urns: tuple[str, ...]
 
     @property
+    def suffix(self) -> str:
+        """The run-unique hex part of ``ns``, the only token no other run shares."""
+        return self.ns.rsplit("-", 1)[-1]
+
+    @property
     def dataset_urns(self) -> tuple[str, ...]:
         return self.snowflake_dataset_urns + self.bigquery_dataset_urns
 
@@ -127,14 +132,18 @@ def _search_json(auth_session, args: list) -> dict:
 def _fixture_hits(
     auth_session, search_data: SearchTestData, filter_args: list
 ) -> set[str]:
-    """This run's fixture URNs returned by a namespace-scoped search.
+    """This run's fixture URNs returned by a search on the run's hex suffix.
 
-    The namespace query keeps unrelated entities from crowding the fixture off
-    the page, and the intersection drops whatever else still matches, such as
-    other workers' copies of this fixture, whose names share the
-    ``search_smoke_test`` tokens.
+    The full ``search_smoke_test-<suffix>`` namespace also splits into the
+    search/smoke/test terms, which every other worker's copy of this fixture
+    shares, so those copies could push this run's URNs past ``--limit``. Only
+    this run's 5 entities carry the suffix token. The filter in
+    ``filter_args`` still does the narrowing, and the intersection drops any
+    unrelated match.
     """
-    data = _search_json(auth_session, [search_data.ns, *filter_args, "--limit", "50"])
+    data = _search_json(
+        auth_session, [search_data.suffix, *filter_args, "--limit", "50"]
+    )
     result_urns = {r["entity"]["urn"] for r in data["searchResults"]}
     return result_urns & set(search_data.all_test_urns)
 
@@ -402,7 +411,7 @@ class TestSearchPagination:
         # Fast path (typical x64): first pair matches → no sleep.
         # Slow path: re-sample only after a mismatch, using the env-driven
         # DATAHUB_TEST_SLEEP_* budget (same as with_test_retry).
-        query = search_data.ns.rsplit("-", 1)[-1]
+        query = search_data.suffix
         sleep_sec, sleep_times = get_sleep_info()
         last_totals: tuple[int, int] | None = None
 
