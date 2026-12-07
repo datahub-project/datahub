@@ -2965,6 +2965,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return syncIngestStampingEnabled;
   }
 
+  @VisibleForTesting
+  boolean isEntitySnapshottingEnabled() {
+    return entitySnapshotting;
+  }
+
   /**
    * Stamps {@code emitModeMarker=sync} into each item's system metadata. The marker lands in the
    * DURABLY STORED aspect system metadata, not only the emitted MCL — intentionally: it leaves an

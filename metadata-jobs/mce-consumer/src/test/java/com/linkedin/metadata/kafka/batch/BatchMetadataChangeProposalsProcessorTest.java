@@ -329,7 +329,9 @@ public class BatchMetadataChangeProposalsProcessorTest {
     MetadataChangeProposal mcp = new MetadataChangeProposal();
     com.linkedin.common.urn.Urn entityUrn =
         UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:test,snap~1,PROD)");
-    mcp.setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), entityUrn));
+    SystemMetadata systemMetadata = VersionSnapshotMarker.mark(new SystemMetadata(), entityUrn);
+    systemMetadata.getProperties().put(VersionSnapshotMarker.HEAD_KEY, "urn:li:dataset:head");
+    mcp.setSystemMetadata(systemMetadata);
     mcp.setChangeType(ChangeType.UPSERT);
     mcp.setEntityUrn(entityUrn);
     mcp.setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
@@ -340,6 +342,8 @@ public class BatchMetadataChangeProposalsProcessorTest {
     processor.consume(List.of(mockConsumerRecord1));
 
     assertFalse(VersionSnapshotMarker.hasMarker(mcp.getSystemMetadata()));
+    assertFalse(
+        mcp.getSystemMetadata().getProperties().containsKey(VersionSnapshotMarker.HEAD_KEY));
   }
 
   @Test

@@ -40,16 +40,17 @@ import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
-import java.util.function.Predicate;
-import java.util.stream.Collectors;
+import java.util.function.UnaryOperator;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.Getter;
@@ -206,8 +207,10 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
     final boolean snapshotEvent =
         VersionSnapshotMarker.isSnapshotEvent(
             urn, event.getSystemMetadata(), event.getPreviousSystemMetadata());
-    final Predicate<Edge> edgeFilter =
-        snapshotEvent ? VersionSnapshotMarkers.snapshotEdgeFilter(opContext) : edge -> true;
+    final UnaryOperator<List<Edge>> edgesToKeep =
+        snapshotEvent
+            ? edges -> VersionSnapshotMarkers.snapshotEdges(opContext, edges)
+            : UnaryOperator.identity();
 
     RecordTemplate aspect = event.getRecordTemplate();
 
@@ -252,7 +255,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
           graphAspect,
           event.getMetadataChangeLog(),
           leaveUnknownDestinations,
-          edgeFilter);
+          edgesToKeep);
     } else {
       updateGraphService(
           opContext,
@@ -261,7 +264,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
           graphAspect,
           event.getMetadataChangeLog(),
           leaveUnknownDestinations,
-          edgeFilter);
+          edgesToKeep);
     }
   }
 
@@ -309,7 +312,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
    *
    * @param leaveUnknownDestinations when true, edges to entity types this version doesn't know are
    *     neither removed nor added
-   * @param edgeFilter which of the aspect's edges to add; removal is not filtered
+   * @param edgesToKeep which of the aspect's edges to add; removal is not filtered
    */
   private void updateGraphService(
       @Nonnull final OperationContext opContext,
@@ -318,7 +321,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
       @Nonnull final RecordTemplate aspect,
       @Nonnull final MetadataChangeLog event,
       final boolean leaveUnknownDestinations,
-      @Nonnull final Predicate<Edge> edgeFilter) {
+      @Nonnull final UnaryOperator<List<Edge>> edgesToKeep) {
     final EntityRegistry registry = opContext.getEntityRegistry();
     Pair<List<Edge>, HashMap<Urn, Set<String>>> edgeAndRelationTypes =
         GraphIndexUtils.getEdgesAndRelationshipTypesFromAspect(
@@ -332,8 +335,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
 
     final List<Edge> knownEdges =
         knownDestinations(edgeAndRelationTypes.getFirst(), leaveUnknownDestinations, registry);
-    final List<Edge> edgesToAdd =
-        knownEdges.stream().filter(edgeFilter).collect(Collectors.toList());
+    final List<Edge> edgesToAdd = edgesToKeep.apply(knownEdges);
     final HashMap<Urn, Set<String>> urnToRelationshipTypesBeingAdded =
         edgeAndRelationTypes.getSecond();
     final Filter destinationFilter =
@@ -362,7 +364,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
       @Nonnull final RecordTemplate newAspect,
       @Nonnull final MetadataChangeLog event,
       final boolean leaveUnknownDestinations,
-      @Nonnull final Predicate<Edge> edgeFilter) {
+      @Nonnull final UnaryOperator<List<Edge>> edgesToKeep) {
     final EntityRegistry registry = opContext.getEntityRegistry();
     EdgeDiff edgeDiff =
         GraphIndexUtils.computeAspectEdgeDiff(
@@ -376,19 +378,24 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
 
     // Edges to add
     final List<Edge> additiveDifference =
-        knownDestinations(edgeDiff.getEdgesToAdd(), leaveUnknownDestinations, registry).stream()
-            .filter(edgeFilter)
-            .collect(Collectors.toList());
-
-    // Edges to remove
-    final List<Edge> subtractiveDifference =
-        knownDestinations(edgeDiff.getEdgesToRemove(), leaveUnknownDestinations, registry);
+        edgesToKeep.apply(
+            knownDestinations(edgeDiff.getEdgesToAdd(), leaveUnknownDestinations, registry));
 
     // Edges to update
-    final List<Edge> mergedEdges =
-        knownDestinations(edgeDiff.getEdgesToUpdate(), leaveUnknownDestinations, registry).stream()
-            .filter(edgeFilter)
-            .collect(Collectors.toList());
+    final List<Edge> updatable =
+        knownDestinations(edgeDiff.getEdgesToUpdate(), leaveUnknownDestinations, registry);
+    final List<Edge> mergedEdges = edgesToKeep.apply(updatable);
+
+    // Edges to remove, plus updated edges a snapshot may not draw, so diff mode clears them as the
+    // full rewrite does
+    final List<Edge> subtractiveDifference =
+        new ArrayList<>(
+            knownDestinations(edgeDiff.getEdgesToRemove(), leaveUnknownDestinations, registry));
+    if (mergedEdges.size() != updatable.size()) {
+      final Set<Edge> kept = Collections.newSetFromMap(new IdentityHashMap<>());
+      kept.addAll(mergedEdges);
+      updatable.stream().filter(edge -> !kept.contains(edge)).forEach(subtractiveDifference::add);
+    }
 
     // Remove any old edges that no longer exist first
     if (!subtractiveDifference.isEmpty()) {

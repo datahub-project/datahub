@@ -24,13 +24,17 @@ import org.testng.annotations.Test;
 public class EntityServiceFactoryTest {
 
   private EntityService<ChangeItemImpl> build(boolean syncIngestStamping) {
-    return build(syncIngestStamping, false, "[]");
+    return build(syncIngestStamping, false, "[]", false);
   }
 
   private EntityService<ChangeItemImpl> build(
-      boolean syncIngestStamping, boolean semanticNoOpEnabled, String rulesJson) {
+      boolean syncIngestStamping,
+      boolean semanticNoOpEnabled,
+      String rulesJson,
+      boolean entitySnapshotting) {
     FeatureFlags featureFlags = new FeatureFlags();
     featureFlags.setPreProcessHooks(new PreProcessHooks());
+    featureFlags.setEntitySnapshotting(entitySnapshotting);
     ConfigurationProvider provider = mock(ConfigurationProvider.class);
     when(provider.getFeatureFlags()).thenReturn(featureFlags);
 
@@ -79,8 +83,17 @@ public class EntityServiceFactoryTest {
     assertFalse(stampingEnabled(build(false)));
   }
 
+  /** featureFlags.entitySnapshotting must reach the service, or replays go out unmarked. */
+  @Test
+  public void testEntitySnapshottingWiredThrough() throws Exception {
+    Method m = EntityServiceImpl.class.getDeclaredMethod("isEntitySnapshottingEnabled");
+    m.setAccessible(true);
+    assertTrue((boolean) m.invoke(build(false, false, "[]", true)));
+    assertFalse((boolean) m.invoke(build(false, false, "[]", false)));
+  }
+
   @Test(expectedExceptions = IllegalArgumentException.class)
   public void testSemanticNoOpRejectsMalformedRulesAtStartup() {
-    build(false, false, "{");
+    build(false, false, "{", false);
   }
 }

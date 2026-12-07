@@ -86,6 +86,9 @@ import org.testng.annotations.BeforeTest;
 import org.testng.annotations.Test;
 
 public class UpdateGraphIndicesServiceTest {
+  private static final Urn SNAPSHOT_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_source~1,PROD)");
+
   private static final Urn BUSINESS_OWNER =
       UrnUtils.getUrn("urn:li:ownershipType:__system__business_owner");
 
@@ -928,8 +931,6 @@ public class UpdateGraphIndicesServiceTest {
 
   @Test
   public void testSnapshotEventKeepsOnlyEdgesToSnapshots() throws URISyntaxException {
-    Urn snapshotUrn =
-        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_source~1,PROD)");
     Urn snapshotUpstream =
         UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream~1,PROD)");
     Urn liveUpstream = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,live,PROD)");
@@ -941,12 +942,7 @@ public class UpdateGraphIndicesServiceTest {
 
       test.handleChangeEvent(
           TEST_OP_CONTEXT,
-          new MetadataChangeLog()
-              .setChangeType(ChangeType.UPSERT)
-              .setEntityType("dataset")
-              .setEntityUrn(snapshotUrn)
-              .setAspectName(Constants.UPSTREAM_LINEAGE_ASPECT_NAME)
-              .setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn))
+          snapshotMcl(Constants.UPSTREAM_LINEAGE_ASPECT_NAME)
               .setAspect(
                   GenericRecordUtils.serializeAspect(
                       new UpstreamLineage().setUpstreams(upstreams))));
@@ -962,10 +958,8 @@ public class UpdateGraphIndicesServiceTest {
   }
 
   @Test
-  public void testSnapshotEventUpdateStillRemovesDroppedEdges() throws URISyntaxException {
+  public void testSnapshotEventUpdateRemovesDroppedAndDisallowedEdges() throws URISyntaxException {
     test.setGraphDiffMode(true);
-    Urn snapshotUrn =
-        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_source~1,PROD)");
     Urn upstream1 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream1,PROD)");
     Urn upstream2 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream2,PROD)");
     UpstreamArray before = new UpstreamArray();
@@ -976,24 +970,20 @@ public class UpdateGraphIndicesServiceTest {
 
     test.handleChangeEvent(
         TEST_OP_CONTEXT,
-        new MetadataChangeLog()
-            .setChangeType(ChangeType.UPSERT)
-            .setEntityType("dataset")
-            .setEntityUrn(snapshotUrn)
-            .setAspectName(Constants.UPSTREAM_LINEAGE_ASPECT_NAME)
-            .setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn))
+        snapshotMcl(Constants.UPSTREAM_LINEAGE_ASPECT_NAME)
             .setPreviousAspectValue(
                 GenericRecordUtils.serializeAspect(new UpstreamLineage().setUpstreams(before)))
             .setAspect(
                 GenericRecordUtils.serializeAspect(new UpstreamLineage().setUpstreams(after))));
 
-    verify(mockWriteDAO, times(1)).deleteDocument(any(OperationContext.class), any(String.class));
+    // upstream2 left the aspect; upstream1 is live, so a snapshot may not keep an edge to it.
+    verify(mockWriteDAO, times(2)).deleteDocument(any(OperationContext.class), any(String.class));
+    verify(mockWriteDAO, never())
+        .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
   }
 
   @Test
   public void testSnapshotEventKeepsVersionOfEdge() {
-    Urn snapshotUrn =
-        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_source~1,PROD)");
     Urn versionSet = UrnUtils.getUrn("urn:li:versionSet:(abc,dataset)");
     VersionProperties versionProperties =
         new VersionProperties()
@@ -1004,12 +994,7 @@ public class UpdateGraphIndicesServiceTest {
 
     test.handleChangeEvent(
         TEST_OP_CONTEXT,
-        new MetadataChangeLog()
-            .setChangeType(ChangeType.UPSERT)
-            .setEntityType("dataset")
-            .setEntityUrn(snapshotUrn)
-            .setAspectName(Constants.VERSION_PROPERTIES_ASPECT_NAME)
-            .setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn))
+        snapshotMcl(Constants.VERSION_PROPERTIES_ASPECT_NAME)
             .setAspect(GenericRecordUtils.serializeAspect(versionProperties)));
 
     verify(mockWriteDAO, times(1))
@@ -1018,17 +1003,15 @@ public class UpdateGraphIndicesServiceTest {
 
   @Test
   public void testDeleteMarkedOnlyInPreviousSystemMetadataStillRemovesEdges() {
-    Urn snapshotUrn =
-        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_source~1,PROD)");
     test.handleChangeEvent(
         TEST_OP_CONTEXT,
         new MetadataChangeLog()
             .setChangeType(ChangeType.DELETE)
             .setEntityType("dataset")
-            .setEntityUrn(snapshotUrn)
+            .setEntityUrn(SNAPSHOT_URN)
             .setAspectName("datasetKey")
             .setPreviousSystemMetadata(
-                VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn)));
+                VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT_URN)));
 
     verify(mockWriteDAO, atLeastOnce()).deleteByQuery(any(OperationContext.class), any(), any());
   }
@@ -1054,5 +1037,15 @@ public class UpdateGraphIndicesServiceTest {
             ImmutableList.of(new ConjunctiveCriterion().setAnd(criterionArray))));
 
     return filter;
+  }
+
+  /** An upsert change log on {@link #SNAPSHOT_URN}, carrying its own snapshot marker. */
+  private static MetadataChangeLog snapshotMcl(String aspectName) {
+    return new MetadataChangeLog()
+        .setChangeType(ChangeType.UPSERT)
+        .setEntityType("dataset")
+        .setEntityUrn(SNAPSHOT_URN)
+        .setAspectName(aspectName)
+        .setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT_URN));
   }
 }

@@ -218,19 +218,19 @@ public class MCLBatchKafkaListener
           // Process with each hook
           for (MetadataChangeLogHook hook : hooks) {
             final String hookName = hook.getClass().getSimpleName();
+            // Version snapshots are inert: only hooks that opt in see their events.
+            final List<MetadataChangeLog> hookMcls = MetadataChangeLogHook.visibleTo(hook, mcls);
+            if (hookMcls.isEmpty()) {
+              continue;
+            }
 
             sliceContext.withSpan(
                 hookName,
                 () -> {
-                  log.debug("Invoking hook {} for batch of {} MCLs", hookName, mcls.size());
+                  log.debug("Invoking hook {} for batch of {} MCLs", hookName, hookMcls.size());
                   try {
                     // Always call invokeBatch - hooks that don't support batch processing
                     // will fall back to individual processing via the default implementation
-                    final List<MetadataChangeLog> hookMcls =
-                        MetadataChangeLogHook.visibleTo(hook, mcls);
-                    if (hookMcls.isEmpty()) {
-                      return;
-                    }
                     hook.invokeBatch(sliceContext, hookMcls);
 
                     // Update metrics — attribute under the slice context so deployments with
@@ -250,11 +250,11 @@ public class MCLBatchKafkaListener
                         .ifPresent(
                             metricUtils ->
                                 metricUtils.increment(
-                                    this.getClass(), hookName + "_batch_failure", mcls.size()));
+                                    this.getClass(), hookName + "_batch_failure", hookMcls.size()));
                     log.error(
                         "Failed to execute hook with name {} for batch of {} MCLs",
                         hook.getClass().getCanonicalName(),
-                        mcls.size(),
+                        hookMcls.size(),
                         e);
 
                     Span currentSpan = Span.current();

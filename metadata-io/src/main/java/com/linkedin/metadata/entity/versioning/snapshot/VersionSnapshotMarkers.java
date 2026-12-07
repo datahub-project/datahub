@@ -16,13 +16,14 @@ import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Predicate;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -192,18 +193,37 @@ public final class VersionSnapshotMarkers {
   }
 
   /**
-   * Which edges an event on a version snapshot may draw in the graph: {@code VersionOf} edges
-   * (version-set membership) and edges whose destination is itself a snapshot. Each destination is
-   * looked up once per returned filter, so use one filter per event.
+   * The edges an event on a version snapshot may draw in the graph: {@code VersionOf} edges
+   * (version-set membership) and edges whose destination is itself a snapshot. Destinations are
+   * looked up together, in one read per entity type.
    *
    * @param ctx context whose aspect retriever reads the destinations' key rows
+   * @param edges the edges the event's aspect declares
    */
   @Nonnull
-  public static Predicate<Edge> snapshotEdgeFilter(@Nonnull OperationContext ctx) {
-    final Map<Urn, Boolean> seen = new HashMap<>();
-    return edge ->
-        VERSION_OF_RELATIONSHIP_NAME.equals(edge.getRelationshipType())
-            || seen.computeIfAbsent(edge.getDestination(), dest -> isSnapshot(ctx, dest));
+  public static List<Edge> snapshotEdges(@Nonnull OperationContext ctx, @Nonnull List<Edge> edges) {
+    if (edges.isEmpty()) {
+      return edges;
+    }
+    final Set<Urn> destinations = new HashSet<>();
+    for (Edge edge : edges) {
+      if (!isVersionOf(edge)) {
+        destinations.add(edge.getDestination());
+      }
+    }
+    final Set<Urn> snapshots =
+        destinations.isEmpty() ? Set.of() : snapshotsAmong(ctx, destinations);
+    final List<Edge> kept = new ArrayList<>();
+    for (Edge edge : edges) {
+      if (isVersionOf(edge) || snapshots.contains(edge.getDestination())) {
+        kept.add(edge);
+      }
+    }
+    return kept;
+  }
+
+  private static boolean isVersionOf(@Nonnull Edge edge) {
+    return VERSION_OF_RELATIONSHIP_NAME.equals(edge.getRelationshipType());
   }
 
   /**
