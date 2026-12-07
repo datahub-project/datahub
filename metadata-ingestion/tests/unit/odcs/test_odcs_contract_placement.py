@@ -1139,3 +1139,39 @@ def test_retired_contract_keeps_a_urn_an_unwritten_contract_holds(
             ),
         )
     assert "urn:li:dataContract:c1/b" not in outcome.soft_deleted
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_retired_contract_deletes_nothing_while_part_of_the_run_is_unread(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A file this run couldn't read may still put the urn in force."""
+    datahub = FakeDataHub()
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        _run(tmp_path, datahub, 0, Run({"c.yaml": _contract()}))
+        outcome = _run(
+            tmp_path,
+            datahub,
+            1,
+            Run(
+                {
+                    "c.yaml": _contract(status="retired"),
+                    "bad.yaml": "key: [unclosed\n",
+                }
+            ),
+        )
+    assert OURS not in outcome.soft_deleted
+    assert OURS in datahub.live_on_table()
+    assert (
+        "Retired ODCS contract's data contract kept: part of the run unread"
+        in outcome.infos
+    )

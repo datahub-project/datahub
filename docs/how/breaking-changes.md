@@ -22,7 +22,7 @@ the one you are on and the one you are moving to, not just the target.
 **Now:**
 
 - A `deprecated` contract shows as active, because it stays in force until it is retired.
-- A `retired` contract no longer gets a data contract or assertions. With a DataHub connection, the data contract an earlier run created is removed at the end of the run, unless another contract in the same run emits that data contract urn; stale removal cleans up its assertions. A contract on a physical table that may be hand-written is reported instead of removed.
+- A `retired` contract no longer gets a data contract or assertions. With a DataHub connection, the data contract an earlier run created is removed at the end of the run, unless another contract in the same run emits that data contract urn or part of the run couldn't be read; stale removal cleans up its assertions. A contract on a physical table that may be hand-written is reported instead of removed.
 - Both mark the contract's logical `odcs` dataset deprecated, when it has one. A one-server contract bound to its physical table has none, so its status is only reported.
 
 **Action:** none. When a contract is `active` again, ODCS clears the deprecation it set, with a DataHub connection; a deprecation set by hand in DataHub is left alone.

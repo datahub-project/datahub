@@ -110,7 +110,8 @@ how to disable replication.
   logical `odcs` dataset deprecated. A `retired` contract emits no data contract and no
   assertions. With `emit_data_contract` on (the default), the contract an earlier run emitted
   is soft-deleted at the end of the run, with a DataHub connection or by stale removal, unless
-  another contract in this run emits the same data contract urn. A dataset-keyed contract on a
+  another contract in this run emits the same data contract urn or part of the run couldn't
+  be read. A dataset-keyed contract on a
   physical table may be hand-written, so it is only reported.
 - **An active contract lifts the deprecation ODCS set.** When an active contract shares a
   logical dataset with a deprecated or retired one in the same run, it wins without reading
