@@ -11,6 +11,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.graph.EdgeDiff;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
@@ -225,6 +226,30 @@ public final class VersionSnapshotMarkers {
       }
     }
     return kept;
+  }
+
+  /**
+   * {@code diff} limited to the edges a version snapshot may draw ({@link #snapshotEdges}). An
+   * existing edge the snapshot may not draw is removed rather than updated, as it would be if the
+   * aspect no longer declared it.
+   */
+  @Nonnull
+  public static EdgeDiff snapshotEdgeDiff(@Nonnull OperationContext ctx, @Nonnull EdgeDiff diff) {
+    final List<Edge> declared = new ArrayList<>(diff.getEdgesToAdd());
+    declared.addAll(diff.getEdgesToUpdate());
+    final Set<Edge> allowed = new HashSet<>(snapshotEdges(ctx, declared));
+    final List<Edge> toAdd = new ArrayList<>();
+    for (Edge edge : diff.getEdgesToAdd()) {
+      if (allowed.contains(edge)) {
+        toAdd.add(edge);
+      }
+    }
+    final List<Edge> toRemove = new ArrayList<>(diff.getEdgesToRemove());
+    final List<Edge> toUpdate = new ArrayList<>();
+    for (Edge edge : diff.getEdgesToUpdate()) {
+      (allowed.contains(edge) ? toUpdate : toRemove).add(edge);
+    }
+    return new EdgeDiff(toAdd, toRemove, toUpdate);
   }
 
   private static boolean isVersionOf(@Nonnull Edge edge) {

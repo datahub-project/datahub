@@ -958,31 +958,40 @@ public class UpdateGraphIndicesServiceTest {
   }
 
   @Test
-  public void testSnapshotEventTakesTheFullRewriteInDiffMode() throws URISyntaxException {
+  public void testSnapshotEventUpdateRemovesDroppedAndDisallowedEdges() throws URISyntaxException {
     test.setGraphDiffMode(true);
     Urn upstream1 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream1,PROD)");
     Urn upstream2 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream2,PROD)");
-    UpstreamArray before = new UpstreamArray();
-    before.add(createUpstream(upstream1));
-    before.add(createUpstream(upstream2));
-    UpstreamArray after = new UpstreamArray();
-    after.add(createUpstream(upstream1));
+    Urn snapshotUpstream =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream~1,PROD)");
+    VersionSnapshotMarkers.remember(snapshotUpstream, null);
+    try {
+      UpstreamArray before = new UpstreamArray();
+      before.add(createUpstream(upstream1));
+      before.add(createUpstream(upstream2));
+      before.add(createUpstream(snapshotUpstream));
+      UpstreamArray after = new UpstreamArray();
+      after.add(createUpstream(upstream1));
+      after.add(createUpstream(snapshotUpstream));
 
-    test.handleChangeEvent(
-        TEST_OP_CONTEXT,
-        snapshotMcl(Constants.UPSTREAM_LINEAGE_ASPECT_NAME)
-            .setPreviousAspectValue(
-                GenericRecordUtils.serializeAspect(new UpstreamLineage().setUpstreams(before)))
-            .setAspect(
-                GenericRecordUtils.serializeAspect(new UpstreamLineage().setUpstreams(after))));
+      test.handleChangeEvent(
+          TEST_OP_CONTEXT,
+          snapshotMcl(Constants.UPSTREAM_LINEAGE_ASPECT_NAME)
+              .setPreviousAspectValue(
+                  GenericRecordUtils.serializeAspect(new UpstreamLineage().setUpstreams(before)))
+              .setAspect(
+                  GenericRecordUtils.serializeAspect(new UpstreamLineage().setUpstreams(after))));
 
-    // The aspect's edges are cleared, removed and disallowed alike, and upstream1 is live, so a
-    // snapshot may not draw an edge to it.
-    verify(mockWriteDAO, atLeastOnce())
-        .deleteByQuery(any(OperationContext.class), any(GraphFilters.class));
-    verify(mockWriteDAO, never()).deleteDocument(any(OperationContext.class), any(String.class));
-    verify(mockWriteDAO, never())
-        .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+      // upstream2 left the aspect; upstream1 is live, so a snapshot may not keep an edge to it.
+      // The edge to the other snapshot stays.
+      verify(mockWriteDAO, times(2)).deleteDocument(any(OperationContext.class), any(String.class));
+      ArgumentCaptor<String> documentCaptor = ArgumentCaptor.forClass(String.class);
+      verify(mockWriteDAO, times(1))
+          .upsertDocument(any(OperationContext.class), any(String.class), documentCaptor.capture());
+      assertTrue(documentCaptor.getValue().contains(snapshotUpstream.toString()));
+    } finally {
+      VersionSnapshotMarkers.forget(snapshotUpstream);
+    }
   }
 
   @Test
