@@ -3244,3 +3244,316 @@ def test_incremental_lineage_unset_does_not_warn() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error", ConfigurationWarning)
         _make_source()
+
+
+class TestCatalogMapping:
+    """Remap SQLMesh catalog aliases to warehouse catalog names for sibling and
+    lineage URN stitching while leaving sqlmesh-platform URNs unchanged."""
+
+    def test_remaps_sibling_reverse_patch_and_warehouse_lineage(self) -> None:
+        source = _make_source(
+            {
+                "target_platform": "iceberg",
+                "catalog_mapping": {"lake_alias": "iceberg"},
+            }
+        )
+        model = _make_mock_model("lake_alias.sales.orders")
+
+        workunits = _run_project(
+            source, {"lake_alias.sales.orders": model}, {}, connection_type="trino"
+        )
+
+        expected_sqlmesh_urn = (
+            "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,lake_alias.sales.orders,PROD)"
+        )
+        expected_warehouse_urn = (
+            "urn:li:dataset:(urn:li:dataPlatform:iceberg,iceberg.sales.orders,PROD)"
+        )
+
+        # SQLMesh entity keeps original catalog and points sibling to remapped warehouse URN.
+        assert (
+            _warehouse_sibling(workunits, expected_sqlmesh_urn)
+            == expected_warehouse_urn
+        )
+
+        # Both non-authoritative patches (reverse sibling + warehouse COPY lineage)
+        # target the remapped warehouse URN, never the raw alias.
+        patch_targets = {
+            (str(wu.metadata.entityUrn), getattr(wu.metadata, "aspectName", None))
+            for wu in workunits
+            if wu.is_primary_source is False
+        }
+        assert (expected_warehouse_urn, "siblings") in patch_targets
+        assert (expected_warehouse_urn, "upstreamLineage") in patch_targets
+        assert not any("lake_alias" in urn for urn, _ in patch_targets)
+
+    def test_remaps_undeclared_upstream_table_and_column_lineage(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_column_dependencies(
+            monkeypatch, {"id": {"lake_alias.raw.events": {"event_id"}}}
+        )
+        source = _make_source(
+            {
+                "target_platform": "iceberg",
+                "catalog_mapping": {"lake_alias": "iceberg"},
+            }
+        )
+        model = _make_mock_model(
+            "lake_alias.sales.orders",
+            depends_on={"lake_alias.raw.events"},
+        )
+
+        workunits = _run_project(
+            source, {"lake_alias.sales.orders": model}, {}, connection_type="trino"
+        )
+
+        expected_sqlmesh_urn = (
+            "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,lake_alias.sales.orders,PROD)"
+        )
+        expected_upstream_urn = (
+            "urn:li:dataset:(urn:li:dataPlatform:iceberg,iceberg.raw.events,PROD)"
+        )
+
+        [lineage] = _upstream_lineage_of(workunits, expected_sqlmesh_urn)
+        assert [u.dataset for u in lineage.upstreams] == [expected_upstream_urn]
+        assert lineage.fineGrainedLineages is not None
+        assert lineage.fineGrainedLineages[0].upstreams == [
+            f"urn:li:schemaField:({expected_upstream_urn},event_id)"
+        ]
+
+    def test_preview_urns_logs_remapped_warehouse_urn(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        source = _make_source(
+            {
+                "target_platform": "iceberg",
+                "catalog_mapping": {"lake_alias": "iceberg"},
+                "preview_urns": True,
+            }
+        )
+        model = _make_mock_model("lake_alias.sales.orders")
+
+        with caplog.at_level("INFO"):
+            _run_project(
+                source, {"lake_alias.sales.orders": model}, {}, connection_type="trino"
+            )
+
+        assert (
+            "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,lake_alias.sales.orders,PROD)"
+            in caplog.text
+        )
+        assert (
+            "urn:li:dataset:(urn:li:dataPlatform:iceberg,iceberg.sales.orders,PROD)"
+            in caplog.text
+        )
+
+    def test_case_folding_respects_convert_urns_to_lowercase(self) -> None:
+        lower_source = _make_source(
+            {
+                "target_platform": "iceberg",
+                "convert_urns_to_lowercase": True,
+                "catalog_mapping": {"LAKE_ALIAS": "ICEBERG_PROD"},
+            }
+        )
+        lower_eff = lower_source._effective_from_config()
+        lower_fqn = lower_source._build_logical_fqn(
+            "LAKE_ALIAS.Sales.Orders", lower_eff
+        )
+        assert lower_source._make_warehouse_urn(lower_fqn, lower_eff, managed=True) == (
+            "urn:li:dataset:(urn:li:dataPlatform:iceberg,iceberg_prod.sales.orders,PROD)"
+        )
+
+        exact_source = _make_source(
+            {
+                "target_platform": "iceberg",
+                "convert_urns_to_lowercase": False,
+                "catalog_mapping": {"Lake_Alias": "Iceberg_Prod"},
+            }
+        )
+        exact_eff = exact_source._effective_from_config()
+        exact_fqn = exact_source._build_logical_fqn(
+            "Lake_Alias.Sales.Orders", exact_eff
+        )
+        assert exact_source._make_warehouse_urn(exact_fqn, exact_eff, managed=True) == (
+            "urn:li:dataset:(urn:li:dataPlatform:iceberg,Iceberg_Prod.Sales.Orders,PROD)"
+        )
+        # Non-matching case stays untouched when lowercasing is disabled.
+        miss_fqn = exact_source._build_logical_fqn("lake_alias.Sales.Orders", exact_eff)
+        assert exact_source._make_warehouse_urn(miss_fqn, exact_eff, managed=True) == (
+            "urn:li:dataset:(urn:li:dataPlatform:iceberg,lake_alias.Sales.Orders,PROD)"
+        )
+
+    def test_unmapped_two_part_default_catalog_and_include_database_name(self) -> None:
+        source = _make_source(
+            {
+                "target_platform": "iceberg",
+                "catalog_mapping": {"lake_alias": "iceberg"},
+            }
+        )
+        eff = source._effective_from_config()
+        # Unmapped 3-part catalog passes through unchanged.
+        assert source._make_warehouse_urn(
+            "other_catalog.sales.orders", eff, managed=True
+        ) == (
+            "urn:li:dataset:(urn:li:dataPlatform:iceberg,other_catalog.sales.orders,PROD)"
+        )
+        # 2-part names have no catalog segment to remap (schema is never rewritten).
+        assert source._make_warehouse_urn("lake_alias.orders", eff, managed=True) == (
+            "urn:li:dataset:(urn:li:dataPlatform:iceberg,lake_alias.orders,PROD)"
+        )
+
+        # default_catalog qualifies 2-part names first, then catalog_mapping rewrites it.
+        qualified_source = _make_source(
+            {
+                "target_platform": "iceberg",
+                "default_catalog": "lake_alias",
+                "catalog_mapping": {"lake_alias": "iceberg"},
+            }
+        )
+        q_eff = qualified_source._effective_from_config()
+        q_fqn = qualified_source._build_logical_fqn("sales.orders", q_eff)
+        assert q_fqn == "lake_alias.sales.orders"
+        assert qualified_source._make_warehouse_urn(q_fqn, q_eff, managed=True) == (
+            "urn:li:dataset:(urn:li:dataPlatform:iceberg,iceberg.sales.orders,PROD)"
+        )
+
+        # include_database_name=False still strips the catalog segment.
+        no_db_source = _make_source(
+            {
+                "target_platform": "athena",
+                "catalog_mapping": {"lake_alias": "iceberg"},
+                "include_database_name": False,
+            }
+        )
+        no_db_eff = no_db_source._effective_from_config()
+        assert (
+            no_db_source._make_warehouse_urn(
+                "lake_alias.sales.orders", no_db_eff, managed=True
+            )
+            == "urn:li:dataset:(urn:li:dataPlatform:athena,sales.orders,PROD)"
+        )
+
+    def test_non_prod_env_suffix_and_env_catalog_mapping_precedence(self) -> None:
+        source = _make_source(
+            {
+                "target_platform": "iceberg",
+                "environment": "dev",
+                "catalog_mapping": {"lake_alias": "iceberg"},
+            }
+        )
+        # Catalog suffix mode appends __dev to the remapped catalog for managed models,
+        # while unmanaged (external/undeclared) tables get remapped with no env suffix.
+        eff_cat = _EffectiveProjectConfig(
+            project_path="/proj",
+            gateway=None,
+            environment="dev",
+            target_platform="iceberg",
+            target_platform_instance=None,
+            sqlmesh_platform_instance=None,
+            default_catalog=None,
+            convert_urns_to_lowercase=False,
+            env_suffix_target="catalog",
+            catalog_mapping={"lake_alias": "iceberg"},
+        )
+        assert source._make_warehouse_urn(
+            "lake_alias.sales.orders", eff_cat, managed=True
+        ) == (
+            "urn:li:dataset:(urn:li:dataPlatform:iceberg,iceberg__dev.sales.orders,PROD)"
+        )
+        assert source._make_warehouse_urn(
+            "lake_alias.raw.events", eff_cat, managed=False
+        ) == ("urn:li:dataset:(urn:li:dataPlatform:iceberg,iceberg.raw.events,PROD)")
+
+        # SQLMesh's explicit environment_catalog_mapping still overrides managed models.
+        eff_env_map = eff_cat.model_copy(
+            update={"env_catalog_mapping": {"^dev$": "dev_catalog"}}
+        )
+        assert source._make_warehouse_urn(
+            "lake_alias.sales.orders", eff_env_map, managed=True
+        ) == (
+            "urn:li:dataset:(urn:li:dataPlatform:iceberg,dev_catalog.sales.orders,PROD)"
+        )
+
+    def test_multi_gateway_scoping_and_overrides(self) -> None:
+        default_model = _make_mock_model("lake_alias.sales.orders")
+        default_model.gateway = None
+        secondary_model = _make_mock_model("bq_alias.analytics.events")
+        secondary_model.gateway = "bq_gw"
+        unconfigured_model = _make_mock_model("lake_alias.sandbox.metrics")
+        unconfigured_model.gateway = "duck_gw"
+
+        source = _make_source(
+            {
+                "target_platform": "iceberg",
+                "catalog_mapping": {"lake_alias": "iceberg"},
+                "gateway_overrides": {
+                    "bq_gw": {
+                        "target_platform": "bigquery",
+                        "catalog_mapping": {"bq_alias": "lake-prod"},
+                    }
+                },
+            }
+        )
+
+        workunits = _run_multi_gateway_project(
+            source,
+            {
+                "lake_alias.sales.orders": default_model,
+                "bq_alias.analytics.events": secondary_model,
+                "lake_alias.sandbox.metrics": unconfigured_model,
+            },
+            gateway_dialects={
+                "trino_gw": "trino",
+                "bq_gw": "bigquery",
+                "duck_gw": "duckdb",
+            },
+            selected_gateway="trino_gw",
+        )
+
+        assert (
+            _warehouse_sibling(
+                workunits,
+                "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,lake_alias.sales.orders,PROD)",
+            )
+            == "urn:li:dataset:(urn:li:dataPlatform:iceberg,iceberg.sales.orders,PROD)"
+        )
+        assert (
+            _warehouse_sibling(
+                workunits,
+                "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,bq_alias.analytics.events,PROD)",
+            )
+            == "urn:li:dataset:(urn:li:dataPlatform:bigquery,lake-prod.analytics.events,PROD)"
+        )
+        # Non-default gateway without an override does not inherit default gateway's mapping.
+        assert (
+            _warehouse_sibling(
+                workunits,
+                "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,lake_alias.sandbox.metrics,PROD)",
+            )
+            == "urn:li:dataset:(urn:li:dataPlatform:duckdb,lake_alias.sandbox.metrics,PROD)"
+        )
+
+    @pytest.mark.parametrize(
+        "bad_mapping",
+        [
+            {"": "iceberg"},
+            {"lake_alias": ""},
+            {" lake_alias": "iceberg"},
+            {"lake_alias": "iceberg "},
+            {"a.b": "iceberg"},
+            {"lake_alias": "a.b"},
+        ],
+    )
+    def test_invalid_catalog_mapping_rejected(self, bad_mapping: dict) -> None:
+        with pytest.raises(ValueError, match="catalog_mapping"):
+            SqlmeshSourceConfig.model_validate(
+                {"project_path": "/p", "catalog_mapping": bad_mapping}
+            )
+        with pytest.raises(ValueError, match="catalog_mapping"):
+            SqlmeshSourceConfig.model_validate(
+                {
+                    "project_path": "/p",
+                    "gateway_overrides": {"gw": {"catalog_mapping": bad_mapping}},
+                }
+            )

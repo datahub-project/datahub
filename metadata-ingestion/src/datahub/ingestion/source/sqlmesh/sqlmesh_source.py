@@ -404,6 +404,7 @@ class SqlmeshSource(
                     or target_platform == SNOWFLAKE_PLATFORM,
                     env_suffix_target=env_suffix_target,
                     env_catalog_mapping=env_catalog_mapping,
+                    catalog_mapping=dict(effective.catalog_mapping),
                 )
                 # Cache for _emit_audit_run_events so it can build warehouse URNs
                 # the same way _emit_assertions does (consistent assertion hash).
