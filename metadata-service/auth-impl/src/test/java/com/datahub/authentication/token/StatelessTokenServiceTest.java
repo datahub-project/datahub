@@ -15,15 +15,18 @@ import com.linkedin.identity.CorpUserStatus;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.key.CorpUserKey;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.jsonwebtoken.JwtBuilder;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import javax.crypto.spec.SecretKeySpec;
@@ -330,10 +333,12 @@ public class StatelessTokenServiceTest {
   }
 
   @Test
-  public void testValidateAccessTokenSucceedsWhenNewUserIsOnlyVisibleOnPrimary() throws Exception {
+  public void testValidateAccessTokenRereadsNewUserFromPrimaryStore() throws Exception {
     AspectRetriever mockAspectRetriever = Mockito.mock(AspectRetriever.class);
+    // Start on the read pool so the first lookup is a replica read that can lag the create.
     OperationContext mockContext =
-        TestOperationContexts.systemContextNoSearchAuthorization(mockAspectRetriever);
+        TestOperationContexts.systemContextNoSearchAuthorization(mockAspectRetriever)
+            .withReadPreference(ReadPreference.READ);
 
     StatelessTokenService statelessTokenService =
         new StatelessTokenService(mockContext, TEST_SIGNING_KEY, "HS256");
@@ -343,15 +348,23 @@ public class StatelessTokenServiceTest {
 
     Urn userUrn = UrnUtils.getUrn("urn:li:corpuser:newuser");
     CorpUserKey corpUserKey = new CorpUserKey().setUsername("newuser");
-    // The first read lags the create; the re-read from the primary store sees the user.
+    List<ReadPreference> readsSeen = new ArrayList<>();
     Mockito.when(
             mockAspectRetriever.getLatestAspectObjects(
                 Mockito.any(OperationFingerprint.class), Mockito.any(), Mockito.any()))
-        .thenReturn(Map.of(userUrn, Collections.emptyMap()))
-        .thenReturn(Map.of(userUrn, Map.of("corpUserKey", new Aspect(corpUserKey.data()))));
+        .thenAnswer(
+            invocation -> {
+              OperationContext op = (OperationContext) invocation.getArgument(0);
+              readsSeen.add(op.getPrimaryStorageContext().getReadPreference());
+              // The replica read misses the create; only the primary read sees the user.
+              return readsSeen.size() == 1
+                  ? Map.of(userUrn, Collections.emptyMap())
+                  : Map.of(userUrn, Map.of("corpUserKey", new Aspect(corpUserKey.data())));
+            });
 
     TokenClaims claims = statelessTokenService.validateAccessToken(token);
     assertEquals(claims.getActorId(), "newuser");
+    assertEquals(readsSeen, List.of(ReadPreference.READ, ReadPreference.PRIMARY));
   }
 
   @Test
