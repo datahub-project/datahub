@@ -4,9 +4,13 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertSame;
 
 import com.linkedin.common.FabricType;
+import com.linkedin.common.FabricTypeNames;
+import com.linkedin.common.urn.DatasetUrn;
+import com.linkedin.metadata.key.DatasetKey;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.dataset.ConnectionInstanceDetail;
 import io.datahubproject.openlineage.dataset.HdfsPathDataset;
+import io.datahubproject.openlineage.utils.DatahubUtils;
 import java.net.URI;
 import java.util.Optional;
 import org.testng.annotations.Test;
@@ -43,5 +47,15 @@ public class CustomEnvConfigTest {
     HdfsPathDataset dataset = HdfsPathDataset.create(new URI("s3://bucket/path/table"), config);
 
     assertEquals(dataset.urn().getEnv(), "MY_ENV");
+  }
+
+  /** The streaming path's dataset key takes its origin from the URN, as the batch path does. */
+  @Test
+  public void testDatasetKeyOriginFollowsUrnEnv() {
+    for (String env : new String[] {"MY_ENV", "DEV"}) {
+      DatasetUrn urn = DatahubUtils.createDatasetUrn("kafka", null, "topic", env);
+      DatasetKey key = (DatasetKey) DatahubUtils.generateDatasetMcp(urn).getAspect();
+      assertEquals(FabricTypeNames.get(key, "origin"), env);
+    }
   }
 }
