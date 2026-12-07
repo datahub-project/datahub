@@ -64,6 +64,7 @@ Known limitations:
       comparisons in Elasticsearch, which is rarely useful.
 """
 
+import re
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Callable, List, Sequence, Tuple, Union
@@ -665,12 +666,13 @@ def _range_values(field: str, values: Sequence[str]) -> List[str]:
         return list(values)
     out = []
     for value in values:
-        if value.lstrip("-").isdigit():
-            out.append(value)
-            continue
+        # A date first: 20260131 is a basic-format date, not 20 seconds after 1970.
         try:
             moment = datetime.fromisoformat(value)
         except ValueError:
+            if re.fullmatch(r"-?\d+", value):
+                out.append(value)
+                continue
             raise ValueError(
                 f"{field} takes a date (2026-01-31) or epoch milliseconds, "
                 f"not {value!r}"

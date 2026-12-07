@@ -54,7 +54,9 @@ _NOT_FACTS = frozenset(
     }
 )
 
-FULL = {"description": 2000, "facts": 40, "fact_chars": 500}
+# A full card stays near a document body's own cap (DOCUMENT_CONTENT_CHAR_LIMIT), so a
+# batch read of several documents stays in bounds.
+FULL = {"description": 1000, "facts": 25, "fact_chars": 300}
 COMPACT = {"description": 300, "facts": 12, "fact_chars": 160}
 # Every key at full length: what grep matches a pattern against.
 UNLIMITED = {"description": 10**9, "facts": 10**9, "fact_chars": 10**9}
@@ -78,7 +80,7 @@ def _fact(value: Any, limit: int) -> str:
     text = (
         value
         if isinstance(value, str)
-        else json.dumps(value, default=str, separators=(", ", ": "))
+        else json.dumps(value, default=str, ensure_ascii=False, separators=(", ", ": "))
     )
     return _clip(text, limit)
 

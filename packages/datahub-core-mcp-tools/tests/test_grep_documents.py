@@ -482,6 +482,42 @@ def test_reading_a_body_shows_the_card_without_repeating_it() -> None:
     assert "card" not in later["results"][0]
 
 
+def test_a_card_that_does_not_match_costs_no_budget() -> None:
+    filler = "z" * GREP_OUTPUT_CHAR_BUDGET
+    backend = FakeBackend({DOC1: DEPLOY_GUIDE, DOC2: filler}, okf={DOC1: TABLE_PAGE})
+
+    result = _grep(backend, urns=[DOC1, DOC2], pattern="z+", context_chars=0)
+
+    (doc,) = result["results"]
+    assert doc["urn"] == DOC2
+    assert _shown_text(doc) == filler
+    assert "truncated" not in result
+
+
+def test_a_card_left_off_for_room_shows_on_the_next_call() -> None:
+    backend = FakeBackend(
+        {DOC2: "draft " + "z" * GREP_OUTPUT_CHAR_BUDGET, DOC1: DEPLOY_GUIDE},
+        okf={DOC1: TABLE_PAGE},
+    )
+
+    first = _grep(backend, urns=[DOC2, DOC1], pattern="draft", context_chars=100_000)
+
+    cut = next(d for d in first["results"] if d["urn"] == DOC1)
+    assert "card" not in cut and cut["next_offset"] == 0
+    retry = _grep(backend, urns=[DOC1], pattern="draft", start_offset=0)
+    assert retry["results"][0]["card_matches"] == ["status: draft"]
+
+
+def test_reading_an_empty_body_still_returns_its_card() -> None:
+    backend = FakeBackend({DOC1: ""}, okf={DOC1: TABLE_PAGE})
+
+    result = _grep(backend, urns=[DOC1], pattern=".*")
+
+    (doc,) = result["results"]
+    assert doc["card"]["type"] == "Table"
+    assert doc["matches"] == []
+
+
 def test_configuration_documents_are_never_read_and_results_are_labeled() -> None:
     backend = FakeBackend({DOC1: DEPLOY_GUIDE, DEFAULT_POLICY_DOCUMENT_URN: "kubectl"})
 

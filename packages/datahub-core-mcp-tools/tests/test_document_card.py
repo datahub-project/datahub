@@ -111,6 +111,12 @@ def test_cards_replace_okf_properties_anywhere_in_a_response_once() -> None:
     assert "card" not in second
 
 
+def test_facts_keep_non_ascii_text() -> None:
+    card = document_card(okf(regions=["Zürich"]))
+    assert card is not None
+    assert card["facts"] == {"regions": '["Zürich"]'}
+
+
 def test_card_text_is_greppable() -> None:
     card = document_card(okf(status="draft", grain="one row per order line"))
     assert "status: draft" in card_text(card).splitlines()

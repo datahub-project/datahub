@@ -905,11 +905,18 @@ def clamp_repetitions(pattern: str) -> str:
     return _REPETITION_RE.sub(_repl, pattern)
 
 
+# A card's matched lines, each and in all. With the card's own limits, these keep a
+# card and its matches well inside one call's output budget, so a card left off for
+# lack of room always fits the next call.
+_CARD_MATCH_LINE_CHARS = 1000
+_CARD_MATCHES_CHARS = 5000
+
+
 def _card_matches(
     card: Optional[Dict[str, Any]], regex: "re2._Regexp", context_chars: int
 ) -> List[str]:
     """The card lines the pattern matches; a long line is cut to the match and
-    context_chars around it."""
+    context_chars around it, and to _CARD_MATCH_LINE_CHARS."""
     out = []
     for line in card_text(card).splitlines():
         match = regex.search(line)
@@ -925,8 +932,22 @@ def _card_matches(
                 + line[start:end]
                 + ("..." if end < len(line) else "")
             )
+        if len(line) > _CARD_MATCH_LINE_CHARS:
+            line = line[:_CARD_MATCH_LINE_CHARS] + "..."
         out.append(line)
     return out
+
+
+def _shown_card_matches(lines: List[str]) -> List[str]:
+    """The first lines that fit _CARD_MATCHES_CHARS; the rest are only counted."""
+    shown: List[str] = []
+    size = 0
+    for line in lines:
+        size += len(line)
+        if size > _CARD_MATCHES_CHARS:
+            break
+        shown.append(line)
+    return shown
 
 
 def re2_error_text(error: "re2.error") -> str:
@@ -1153,34 +1174,38 @@ def grep_documents(
         # The page's OKF metadata, shown on the first page of a document. The pattern
         # is matched against all of it, at full length ("status: draft" lives here, not
         # in the body); the shown card is bounded, so a match it cuts off still shows
-        # in card_matches. A pattern that matches empty text (".*") matches every
-        # line, which repeats the card, so it gets no card_matches.
+        # in card_matches. A pattern that matches empty text (".*") reads the whole
+        # document: the card is part of it, but matching every card line would only
+        # repeat the card, so it gets no card_matches.
         okf = entity.get("okfProperties")
         card = document_card(okf) if start_offset == 0 else None
-        card_matches = (
+        reads_everything = regex.search("") is not None
+        all_card_matches = (
             _card_matches(document_card(okf, limits=UNLIMITED), regex, context_chars)
-            if card and regex.search("") is None
+            if card and not reads_everything
             else []
         )
-        if not text and not card_matches:
+        card_match_count = len(all_card_matches)
+        card_matches = _shown_card_matches(all_card_matches)
+        card_hit = bool(card_matches) or (card is not None and reads_everything)
+
+        full_content_length = len(text)
+        if start_offset > 0:
+            text = text[start_offset:]
+        # Only a document that is a result pays for its card, so look for a body
+        # match first when the card itself did not match.
+        if not card_hit and (not text or (card and regex.search(text) is None)):
             continue
 
         # The card and its matches come out of the same budget as excerpts. One that
         # does not fit is left off; next_offset 0 shows it on the next call.
         card_cut = False
-        card_match_count = len(card_matches)
         if card:
             card_size = len(json.dumps(card)) + sum(len(m) for m in card_matches)
             if card_size > budget_left:
                 card, card_matches, card_cut = None, [], True
             else:
                 budget_left -= card_size
-
-        full_content_length = len(text)
-        if start_offset > 0:
-            if start_offset >= len(text) and not card_matches:
-                continue
-            text = text[start_offset:]
 
         # Excerpts are kept only for the first max_matches_per_doc matches; the rest
         # are counted without holding them in memory.
@@ -1235,7 +1260,7 @@ def grep_documents(
                 entry["truncated"] = True
             excerpts.append(entry)
 
-        if doc_total_matches == 0 and not card_match_count:
+        if doc_total_matches == 0 and not card_hit:
             continue
 
         total_matches += doc_total_matches + card_match_count
