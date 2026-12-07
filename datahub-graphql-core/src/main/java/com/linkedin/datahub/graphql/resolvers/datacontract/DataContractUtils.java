@@ -20,10 +20,11 @@ import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.r2.RemoteInvocationException;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
@@ -33,6 +34,14 @@ public class DataContractUtils {
 
   static final String CONTRACT_FOR_RELATIONSHIP = "ContractFor";
   static final int CONTRACT_PAGE_SIZE = 100;
+
+  /** What the soft-delete check and DataContractMapper read. */
+  static final Set<String> CONTRACT_ASPECTS =
+      ImmutableSet.of(
+          Constants.STATUS_ASPECT_NAME,
+          Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME,
+          Constants.DATA_CONTRACT_STATUS_ASPECT_NAME,
+          Constants.STRUCTURED_PROPERTIES_ASPECT_NAME);
 
   public static boolean canEditDataContract(@Nonnull QueryContext context, Urn entityUrn) {
     final DisjunctivePrivilegeGroup orPrivilegeGroups =
@@ -48,9 +57,10 @@ public class DataContractUtils {
   }
 
   /**
-   * The contract an entity is shown with: the first one found that isn't soft-deleted. A
-   * soft-deleted contract keeps its ContractFor relationship, so without the check it can hide the
-   * live contract that replaced it.
+   * The contract an entity is shown with: of its contracts that exist and aren't soft-deleted, the
+   * first by urn. A soft-deleted contract keeps its ContractFor relationship, and so can one
+   * deleted outright, so without the checks either can hide the live contract. The graph returns
+   * relationships in no set order, so they are sorted to keep the pick stable.
    */
   @Nullable
   public static EntityResponse selectContract(
@@ -59,7 +69,7 @@ public class DataContractUtils {
       @Nonnull final GraphClient graphClient,
       @Nonnull final String entityUrn)
       throws URISyntaxException, RemoteInvocationException {
-    final Set<Urn> contractUrns = new LinkedHashSet<>();
+    final Set<Urn> contractUrns = new TreeSet<>(Comparator.comparing(Urn::toString));
     int start = 0;
     while (true) {
       final EntityRelationships page =
@@ -84,17 +94,28 @@ public class DataContractUtils {
 
     final Map<Urn, EntityResponse> entities =
         entityClient.batchGetV2(
-            context.getOperationContext(), Constants.DATA_CONTRACT_ENTITY_NAME, contractUrns, null);
+            context.getOperationContext(),
+            Constants.DATA_CONTRACT_ENTITY_NAME,
+            contractUrns,
+            CONTRACT_ASPECTS,
+            false);
     final List<EntityResponse> contracts = new ArrayList<>();
     for (final Urn urn : contractUrns) {
       final EntityResponse response = entities.get(urn);
-      if (response != null && !isSoftDeleted(response)) {
+      if (response == null
+          || !response.getAspects().containsKey(Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME)) {
+        log.warn(
+            "Skipping contract {} related to entity {}: it has no properties (deleted, or never"
+                + " fully written).",
+            urn,
+            entityUrn);
+      } else if (!isSoftDeleted(response)) {
         contracts.add(response);
       }
     }
     if (contracts.size() > 1) {
       log.warn(
-          "Found {} contracts for entity {}; using the first found, {}.",
+          "Found {} contracts for entity {}; using the first by urn, {}.",
           contracts.size(),
           entityUrn,
           contracts.get(0).getUrn());

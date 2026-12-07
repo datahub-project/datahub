@@ -58,6 +58,12 @@ public class EntityDataContractResolverTest {
   private static final Urn TEST_FRESHNESS_ASSERTION_URN =
       UrnUtils.getUrn("urn:li:assertion:freshness");
   private static final Urn TEST_SCHEMA_ASSERTION_URN = UrnUtils.getUrn("urn:li:assertion:schema");
+  // Named so the one under test sorts first: contracts are picked in urn order.
+  private static final Urn DANGLING_CONTRACT_URN =
+      UrnUtils.getUrn("urn:li:dataContract:a-dangling");
+  private static final Urn REMOVED_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:a-removed");
+  private static final Urn LIVE_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:b-live");
+  private static final Urn OTHER_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:c-other");
 
   @Test
   public void testGetSuccessOneContract() throws Exception {
@@ -129,7 +135,8 @@ public class EntityDataContractResolverTest {
                 nullable(OperationContext.class),
                 Mockito.eq(Constants.DATA_CONTRACT_ENTITY_NAME),
                 Mockito.eq(ImmutableSet.of(TEST_DATA_CONTRACT_URN)),
-                Mockito.eq(null)))
+                Mockito.eq(CONTRACT_ASPECTS),
+                Mockito.eq(false)))
         .thenReturn(
             ImmutableMap.of(
                 TEST_DATA_CONTRACT_URN,
@@ -213,11 +220,9 @@ public class EntityDataContractResolverTest {
     Mockito.verifyNoMoreInteractions(mockClient);
   }
 
-  private static final Urn LIVE_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:live");
-  private static final Urn REMOVED_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:removed");
-
   private static EntityResponse contractResponse(final Urn urn, final boolean removed) {
-    final Map<String, EnvelopedAspect> aspects = new HashMap<>();
+    final EntityResponse response = keyOnlyResponse(urn);
+    final Map<String, EnvelopedAspect> aspects = new HashMap<>(response.getAspects());
     aspects.put(
         Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME,
         new EnvelopedAspect()
@@ -227,13 +232,23 @@ public class EntityDataContractResolverTest {
           Constants.STATUS_ASPECT_NAME,
           new EnvelopedAspect().setValue(new Aspect(new Status().setRemoved(true).data())));
     }
+    return response.setAspects(new EnvelopedAspectMap(aspects));
+  }
+
+  /** A contract with nothing stored: hard-deleted while its ContractFor edge lingers. */
+  private static EntityResponse keyOnlyResponse(final Urn urn) {
+    final Map<String, EnvelopedAspect> aspects = new HashMap<>();
+    aspects.put(
+        Constants.DATA_CONTRACT_KEY_ASPECT_NAME,
+        new EnvelopedAspect()
+            .setValue(new Aspect(new DataContractKey().setId(urn.getId()).data())));
     return new EntityResponse()
         .setEntityName(Constants.DATA_CONTRACT_ENTITY_NAME)
         .setUrn(urn)
         .setAspects(new EnvelopedAspectMap(aspects));
   }
 
-  /** Resolves with the given contracts related to the dataset, in this order, paged. */
+  /** Resolves with the given contracts related to the dataset, returned in this order, paged. */
   private static DataContract resolve(final Map<Urn, EntityResponse> contracts) throws Exception {
     final GraphClient mockGraphClient = Mockito.mock(GraphClient.class);
     final EntityClient mockClient = Mockito.mock(EntityClient.class);
@@ -271,7 +286,8 @@ public class EntityDataContractResolverTest {
                 nullable(OperationContext.class),
                 Mockito.eq(Constants.DATA_CONTRACT_ENTITY_NAME),
                 Mockito.eq(new HashSet<>(urns)),
-                Mockito.eq(null)))
+                Mockito.eq(CONTRACT_ASPECTS),
+                Mockito.eq(false)))
         .thenReturn(contracts);
 
     final QueryContext mockContext = Mockito.mock(QueryContext.class);
@@ -307,7 +323,7 @@ public class EntityDataContractResolverTest {
   public void testLiveContractFoundBeyondTheFirstPage() throws Exception {
     final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
     for (int i = 0; i < CONTRACT_PAGE_SIZE; i++) {
-      final Urn urn = UrnUtils.getUrn("urn:li:dataContract:removed-" + i);
+      final Urn urn = UrnUtils.getUrn("urn:li:dataContract:a-removed-" + i);
       contracts.put(urn, contractResponse(urn, true));
     }
     contracts.put(LIVE_CONTRACT_URN, contractResponse(LIVE_CONTRACT_URN, false));
@@ -316,10 +332,20 @@ public class EntityDataContractResolverTest {
   }
 
   @Test
-  public void testFirstLiveContractWinsAsBefore() throws Exception {
+  public void testContractWithoutPropertiesSkipped() throws Exception {
     final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
+    contracts.put(DANGLING_CONTRACT_URN, keyOnlyResponse(DANGLING_CONTRACT_URN));
     contracts.put(LIVE_CONTRACT_URN, contractResponse(LIVE_CONTRACT_URN, false));
-    contracts.put(TEST_DATA_CONTRACT_URN, contractResponse(TEST_DATA_CONTRACT_URN, false));
+
+    assertEquals(resolve(contracts).getUrn(), LIVE_CONTRACT_URN.toString());
+  }
+
+  @Test
+  public void testLiveContractPickIsStable() throws Exception {
+    // Whatever order the graph returns them in, the first by urn is shown.
+    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
+    contracts.put(OTHER_CONTRACT_URN, contractResponse(OTHER_CONTRACT_URN, false));
+    contracts.put(LIVE_CONTRACT_URN, contractResponse(LIVE_CONTRACT_URN, false));
 
     assertEquals(resolve(contracts).getUrn(), LIVE_CONTRACT_URN.toString());
   }
