@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -151,6 +152,131 @@ public class TraceServiceImplTest {
     assertEquals(status.getPrimaryStorage().getWriteStatus(), TraceWriteStatus.ACTIVE_STATE);
     assertEquals(status.getSearchStorage().getWriteStatus(), TraceWriteStatus.ACTIVE_STATE);
     assertTrue(status.isSuccess());
+  }
+
+  // A W3C trace ID propagated from outside DataHub (e.g. by a service mesh): its first 16 hex
+  // chars are random, not epoch micros, so it carries no usable timestamp.
+  private static final String EXTERNAL_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+  @Test
+  public void testTraceWithExternalW3CTraceId() throws Exception {
+    Map<Urn, List<String>> aspectNames =
+        Collections.singletonMap(TEST_URN, Collections.singletonList(ASPECT_NAME));
+    when(entityService.getEntitiesV2(any(), anyString(), anySet(), anySet(), anyBoolean()))
+        .thenReturn(Collections.emptyMap());
+
+    Map<Urn, Map<String, TraceStatus>> result =
+        traceService.trace(operationContext, EXTERNAL_TRACE_ID, aspectNames, false, true);
+
+    TraceStatus status = result.get(TEST_URN).get(ASPECT_NAME);
+    assertEquals(status.getPrimaryStorage().getWriteStatus(), TraceWriteStatus.UNKNOWN);
+    assertEquals(status.getSearchStorage().getWriteStatus(), TraceWriteStatus.UNKNOWN);
+    assertTrue(status.isSuccess());
+    // Kafka lookups seek by the trace's timestamp, so they can't run without one.
+    verifyNoInteractions(mcpTraceReader, mcpFailedTraceReader);
+  }
+
+  @Test
+  public void testTraceWithExternalW3CTraceIdMatchesStoredTraceId() throws Exception {
+    Map<Urn, List<String>> aspectNames =
+        Collections.singletonMap(TEST_URN, Collections.singletonList(ASPECT_NAME));
+    when(entityService.getEntitiesV2(any(), anyString(), anySet(), anySet(), anyBoolean()))
+        .thenReturn(
+            Collections.singletonMap(TEST_URN, entityResponseWithTraceId(EXTERNAL_TRACE_ID)));
+    AspectRowSummary summary = mock(AspectRowSummary.class);
+    when(summary.getUrn()).thenReturn(TEST_URN.toString());
+    when(summary.getAspectName()).thenReturn(ASPECT_NAME);
+    when(summary.getTelemetryTraceId()).thenReturn(EXTERNAL_TRACE_ID);
+    when(systemMetadataService.findAspectsByUrn(
+            any(OperationContext.class), eq(TEST_URN), anyList(), eq(true)))
+        .thenReturn(Collections.singletonList(summary));
+
+    Map<Urn, Map<String, TraceStatus>> result =
+        traceService.trace(operationContext, EXTERNAL_TRACE_ID, aspectNames, false, true);
+
+    TraceStatus status = result.get(TEST_URN).get(ASPECT_NAME);
+    assertEquals(status.getPrimaryStorage().getWriteStatus(), TraceWriteStatus.ACTIVE_STATE);
+    assertEquals(status.getSearchStorage().getWriteStatus(), TraceWriteStatus.ACTIVE_STATE);
+    assertTrue(status.isSuccess());
+    verifyNoInteractions(mcpTraceReader, mcpFailedTraceReader);
+  }
+
+  @Test
+  public void testTraceWithExternalW3CTraceIdDoesNotOrderOtherWrites() throws Exception {
+    // The stored aspect carries another trace ID. Without a timestamp on the requested trace, it
+    // can't be called historic or a no-op, and the search write can't be confirmed either.
+    TraceServiceImpl graceService =
+        TraceServiceImpl.builder()
+            .entityRegistry(operationContext.getEntityRegistry())
+            .systemMetadataService(systemMetadataService)
+            .entityService(entityService)
+            .mcpTraceReader(mcpTraceReader)
+            .mcpFailedTraceReader(mcpFailedTraceReader)
+            .searchCommitGraceMillis(60_000)
+            .build();
+    // One request covers both cases: an aspect written by this trace and one last written by
+    // another trace.
+    String otherAspect = "ownership";
+    Map<Urn, List<String>> aspectNames =
+        Collections.singletonMap(TEST_URN, List.of(ASPECT_NAME, otherAspect));
+    EntityResponse mixed = entityResponseWithTraceId(EXTERNAL_TRACE_ID);
+    mixed
+        .getAspects()
+        .put(otherAspect, entityResponseWithTraceId(TEST_TRACE_ID).getAspects().get(ASPECT_NAME));
+    when(entityService.getEntitiesV2(any(), anyString(), anySet(), anySet(), anyBoolean()))
+        .thenReturn(Collections.singletonMap(TEST_URN, mixed));
+
+    Map<Urn, Map<String, TraceStatus>> unmatched =
+        graceService.trace(operationContext, EXTERNAL_TRACE_ID, aspectNames, false, true);
+
+    assertEquals(
+        unmatched.get(TEST_URN).get(ASPECT_NAME).getPrimaryStorage().getWriteStatus(),
+        TraceWriteStatus.ACTIVE_STATE);
+    TraceStatus status = unmatched.get(TEST_URN).get(otherAspect);
+    assertEquals(status.getPrimaryStorage().getWriteStatus(), TraceWriteStatus.UNKNOWN);
+    assertEquals(status.getSearchStorage().getWriteStatus(), TraceWriteStatus.UNKNOWN);
+
+    // Primary write found by its trace ID, but search still holds another trace's write.
+    when(entityService.getEntitiesV2(any(), anyString(), anySet(), anySet(), anyBoolean()))
+        .thenReturn(
+            Collections.singletonMap(TEST_URN, entityResponseWithTraceId(EXTERNAL_TRACE_ID)));
+    AspectRowSummary otherWrite = mock(AspectRowSummary.class);
+    when(otherWrite.getUrn()).thenReturn(TEST_URN.toString());
+    when(otherWrite.getAspectName()).thenReturn(ASPECT_NAME);
+    when(otherWrite.getTelemetryTraceId()).thenReturn(TEST_TRACE_ID);
+    when(otherWrite.hasTimestamp()).thenReturn(true);
+    when(otherWrite.getTimestamp()).thenReturn(Instant.now().toEpochMilli());
+    when(systemMetadataService.findAspectsByUrn(
+            any(OperationContext.class), eq(TEST_URN), anyList(), eq(true)))
+        .thenReturn(Collections.singletonList(otherWrite));
+
+    Map<Urn, Map<String, TraceStatus>> searchUnconfirmed =
+        graceService.trace(
+            operationContext,
+            EXTERNAL_TRACE_ID,
+            Collections.singletonMap(TEST_URN, Collections.singletonList(ASPECT_NAME)),
+            false,
+            true);
+
+    status = searchUnconfirmed.get(TEST_URN).get(ASPECT_NAME);
+    assertEquals(status.getPrimaryStorage().getWriteStatus(), TraceWriteStatus.ACTIVE_STATE);
+    assertEquals(status.getSearchStorage().getWriteStatus(), TraceWriteStatus.UNKNOWN);
+    verifyNoInteractions(mcpTraceReader, mcpFailedTraceReader);
+  }
+
+  private static EntityResponse entityResponseWithTraceId(String traceId) {
+    SystemMetadata systemMetadata = new SystemMetadata();
+    systemMetadata.setProperties(
+        new StringMap(Map.of(SystemTelemetryContext.TELEMETRY_TRACE_KEY, traceId)));
+    EnvelopedAspect envelopedAspect = new EnvelopedAspect();
+    envelopedAspect.setCreated(new AuditStamp().setTime(Instant.now().toEpochMilli()));
+    envelopedAspect.setSystemMetadata(systemMetadata);
+    EntityResponse entityResponse = new EntityResponse();
+    entityResponse.setAspects(
+        new EnvelopedAspectMap(Collections.singletonMap(ASPECT_NAME, envelopedAspect)));
+    entityResponse.setEntityName(TEST_URN.getEntityType());
+    entityResponse.setUrn(TEST_URN);
+    return entityResponse;
   }
 
   @Test
