@@ -195,7 +195,7 @@ public class StatelessTokenService {
       throw new TokenException("Failed to validate actor status", e);
     }
     if (!active) {
-      throw new TokenException("Actor is not active");
+      throw new ActorNotActiveException("Actor is not active");
     }
   }
 

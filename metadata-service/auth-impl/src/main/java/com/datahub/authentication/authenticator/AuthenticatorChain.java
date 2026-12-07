@@ -26,6 +26,8 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class AuthenticatorChain {
 
+  private static final int MAX_CAUSE_DEPTH = 5;
+
   private final List<Authenticator> authenticators = new ArrayList<>();
 
   /**
@@ -42,16 +44,16 @@ public class AuthenticatorChain {
    * Executes a set of {@link Authenticator}s and returns the first successful authentication
    * result.
    *
-   * <p>Returns an instance of {@link Authentication} if the incoming request is successfully
-   * authenticated. Returns null if {@link Authentication} cannot be resolved for the incoming
-   * request.
+   * <p>Returns an {@link AuthenticationOutcome} holding the {@link Authentication} if the incoming
+   * request is successfully authenticated. If it cannot be resolved the outcome has no
+   * authentication and carries one reason per authenticator that failed.
    *
    * @throws AuthenticationUnavailableException if no authenticator succeeded and at least one could
    *     not decide because its backing store failed. The request may carry valid credentials, so
    *     callers should not treat it as unauthenticated.
    */
-  @Nullable
-  public Authentication authenticate(
+  @Nonnull
+  public AuthenticationOutcome authenticate(
       @Nonnull final AuthenticationRequest context, boolean logExceptions)
       throws AuthenticationException {
     Objects.requireNonNull(context);
@@ -75,7 +77,7 @@ public class AuthenticatorChain {
         Thread.currentThread().setContextClassLoader(contextClassLoader);
         if (result != null) {
           // Authentication was successful - Short circuit
-          return result;
+          return AuthenticationOutcome.authenticated(result);
         }
       } catch (AuthenticationExpiredException e) {
         // Throw if it's an AuthenticationException to propagate the error message to the end user
@@ -105,7 +107,7 @@ public class AuthenticatorChain {
         Thread.currentThread().setContextClassLoader(contextClassLoader);
       }
     }
-    // No authentication resolved. Return null.
+    // No authentication resolved.
     if (!authenticationFailures.isEmpty()) {
       List<Pair<String, String>> shortMessage =
           authenticationFailures.stream()
@@ -124,6 +126,33 @@ public class AuthenticatorChain {
     if (unavailable != null) {
       throw unavailable;
     }
-    return null;
+    return AuthenticationOutcome.unauthenticated(
+        authenticationFailures.stream()
+            .map(p -> simpleName(p.getFirst()) + ": " + describe(p.getSecond()))
+            .collect(Collectors.toList()));
+  }
+
+  private static String simpleName(@Nullable final String className) {
+    if (className == null) {
+      return "unknown";
+    }
+    return className.substring(className.lastIndexOf('.') + 1);
+  }
+
+  /**
+   * The cause chain as exception class names, outermost first, for example {@code
+   * AuthenticationException <- ActorNotActiveException}. No exception message is ever included:
+   * messages carry text the authenticators took from the request or from third-party parsers (a
+   * username, an issuer, an echoed credential), and this text goes into logs. A class name is
+   * chosen in code, so it cannot carry request content.
+   */
+  private static String describe(@Nonnull final Throwable failure) {
+    final List<String> names = new ArrayList<>();
+    Throwable current = failure;
+    for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++) {
+      names.add(simpleName(current.getClass().getName()));
+      current = current.getCause() == current ? null : current.getCause();
+    }
+    return String.join(" <- ", names);
   }
 }

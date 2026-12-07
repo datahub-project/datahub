@@ -84,6 +84,18 @@ public class AuthenticationExtractionFilter extends OncePerRequestFilter {
   public static final String AUTHENTICATION_UNAVAILABLE_ATTRIBUTE =
       "com.datahub.auth.authenticationUnavailable";
 
+  /**
+   * Request attribute holding, as a {@code String}, why the credentials on the request were
+   * refused. Set only when the request carried credentials that failed. {@link
+   * AuthenticationEnforcementFilter} adds it to its 401 log line, because the extraction filter
+   * logs the reason only at DEBUG. It is for logs only and must never be written to a response: it
+   * says whether, for example, an account exists but is inactive.
+   */
+  public static final String AUTHENTICATION_FAILURE_REASON_ATTRIBUTE =
+      "com.datahub.auth.authenticationFailureReason";
+
+  private static final String TOKEN_EXPIRED_REASON = "token expired";
+
   @Autowired private ConfigurationProvider configurationProvider;
 
   @Autowired
@@ -165,7 +177,16 @@ public class AuthenticationExtractionFilter extends OncePerRequestFilter {
 
     try {
       // Attempt to authenticate the request
-      authentication = authenticatorChain.authenticate(authRequest, _logAuthenticatorExceptions);
+      final AuthenticationOutcome outcome =
+          authenticatorChain.authenticate(authRequest, _logAuthenticatorExceptions);
+      authentication = outcome.authentication();
+      // Without credentials every authenticator declines, which is not worth reporting.
+      if (authentication == null
+          && !outcome.failureReasons().isEmpty()
+          && authRequest.getRequestHeaders().containsKey(AUTHORIZATION_HEADER_NAME)) {
+        request.setAttribute(
+            AUTHENTICATION_FAILURE_REASON_ATTRIBUTE, String.join("; ", outcome.failureReasons()));
+      }
 
       if (authentication != null) {
         log.debug(
@@ -176,6 +197,8 @@ public class AuthenticationExtractionFilter extends OncePerRequestFilter {
 
     } catch (AuthenticationExpiredException e) {
       // Authentication token expired - log as info and handle gracefully
+      // A fixed text, not e.getMessage(): plugin authenticators write their own messages.
+      request.setAttribute(AUTHENTICATION_FAILURE_REASON_ATTRIBUTE, TOKEN_EXPIRED_REASON);
       log.info("Authentication token expired, will set anonymous context: {}", e.getMessage());
     } catch (AuthenticationUnavailableException e) {
       // Credentials could not be checked (e.g. the token store is unreachable). They may be valid,
