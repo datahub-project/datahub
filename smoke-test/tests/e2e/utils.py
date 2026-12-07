@@ -1040,7 +1040,9 @@ class TestSessionWrapper:
             self._gms_token = prebuilt_token
             self._gms_token_id = None  # externally-owned — never revoke
             self._frontend_url = self._gms_url  # /api/graphql works on GMS too
+            self._token_based = True
         else:
+            self._token_based = False
             self._frontend_url = get_frontend_url()
             self._gms_token_id, self._gms_token = self._generate_gms_token()
 
@@ -1098,7 +1100,7 @@ class TestSessionWrapper:
 
     def graphql_url(self):
         # Token-based sessions have no frontend; GMS serves GraphQL at /api/graphql.
-        if self._frontend_url == self._gms_url:
+        if getattr(self, "_token_based", False):
             return f"{self._gms_url}/api/graphql"
         return f"{self._frontend_url}/api/v2/graphql"
 

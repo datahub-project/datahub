@@ -267,6 +267,18 @@ query tableContract($urn: String!) {
 """
 
 
+@with_test_retry()
+def _table_with_contract(
+    auth_session: Any, physical_urn: str, contract_urn: str
+) -> Dict[str, Any]:
+    # The ContractFor index can lag the write.
+    table = execute_graphql(auth_session, _CONTRACT_QUERY, {"urn": physical_urn})[
+        "data"
+    ]["dataset"]
+    assert table["contract"] == {"urn": contract_urn}
+    return table
+
+
 def _removed(graph_client: DataHubGraph, urn: str) -> bool:
     status = graph_client.get_aspect(urn, StatusClass)
     return bool(status and status.removed)
@@ -319,10 +331,7 @@ def test_odcs_id_keyed_contract_on_the_physical_table(
         run()
         properties = graph_client.get_aspect(name_keyed, DataContractPropertiesClass)
         assert properties is not None and properties.entity == physical_urn
-        table = execute_graphql(auth_session, _CONTRACT_QUERY, {"urn": physical_urn})[
-            "data"
-        ]["dataset"]
-        assert table["contract"] == {"urn": name_keyed}
+        table = _table_with_contract(auth_session, physical_urn, name_keyed)
         cleanup.extend(a["urn"] for a in table["assertions"]["assertions"])
 
         # Run 2: the entry gains an id, so its contract moves to the new urn
