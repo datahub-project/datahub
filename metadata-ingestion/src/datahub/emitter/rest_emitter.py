@@ -151,6 +151,9 @@ _TRACE_PRIMARY_UNRESOLVED_STATUSES = frozenset({TRACE_PENDING_STATUS, "UNKNOWN"}
 # failure that the grace delays too; newer servers make the same trade-off.
 TRACE_SEARCH_PROCESSED_PAST_MESSAGE = "Consumer has processed past the offset"
 TRACE_SEARCH_VISIBILITY_GRACE = timedelta(seconds=30)
+# A trace id whose embedded time is older than this is not a recent DataHub write
+# (a random or external id decodes to an arbitrary time), so it is not trusted.
+_TRACE_WRITE_TIME_MAX_AGE = timedelta(hours=1)
 _TRACE_PRIMARY_WRITTEN_STATUSES = frozenset({"ACTIVE_STATE", "HISTORIC_STATE", "NO_OP"})
 TRACE_INITIAL_BACKOFF = 1.0  # Start with 1 second
 TRACE_MAX_BACKOFF = 300.0  # Cap at 5 minutes
@@ -520,12 +523,15 @@ def _is_search_visibility_lag(aspect_status: Mapping[str, object]) -> bool:
     )
 
 
-def _trace_write_time(trace: TraceData) -> Optional[datetime]:
+def _trace_write_time(trace: TraceData, now: datetime) -> Optional[datetime]:
     """When the server accepted the write, in local time, if the trace id says so."""
     try:
-        return trace.extract_timestamp().astimezone().replace(tzinfo=None)
+        write_time = trace.extract_timestamp().astimezone().replace(tzinfo=None)
     except (ValueError, OverflowError, OSError):
         return None
+    if write_time < now - _TRACE_WRITE_TIME_MAX_AGE:
+        return None
+    return write_time
 
 
 def _search_lag_deadline(
@@ -1367,7 +1373,7 @@ class DataHubRestEmitter(Closeable, Emitter):
                 current_backoff = TRACE_INITIAL_BACKOFF
                 # (urn, aspect) -> when its search-visibility grace runs out
                 search_lag_deadlines: Dict[Tuple[str, str], datetime] = {}
-                write_time = _trace_write_time(trace)
+                write_time = _trace_write_time(trace, datetime.now())
 
                 while trace.data:
                     if datetime.now() - start_time > wait_timeout:
