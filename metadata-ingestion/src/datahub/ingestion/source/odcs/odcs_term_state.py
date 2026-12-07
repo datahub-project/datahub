@@ -90,14 +90,20 @@ class ODCSTermStateHandler(
                 self._previous = []
         return self._previous
 
-    def keep_previous(self, attribution: str, entity_urn_prefix: str) -> None:
-        """Carries over the earlier targets of one attribution whose entity urn
-        starts with `entity_urn_prefix`, for targets this run could not check."""
+    def keep_previous(self, attribution_prefix: str, entity_urn_prefix: str) -> None:
+        """Carries over the earlier targets whose attribution starts with
+        `attribution_prefix` and whose entity urn starts with `entity_urn_prefix`,
+        for targets this run could not check."""
         for target in self.previous_targets():
-            if target.attribution == attribution and target.entity_urn.startswith(
-                entity_urn_prefix
-            ):
+            if target.attribution.startswith(
+                attribution_prefix
+            ) and target.entity_urn.startswith(entity_urn_prefix):
                 self.record(target)
+
+    def discard_current(self) -> None:
+        """Commits no state this run: with the previous targets unknown, this
+        run's alone would replace them, and theirs would never be removed."""
+        self.state_provider.cur_checkpoints[self.job_id] = None
 
     def saves_state(self) -> bool:
         return self._current() is not None

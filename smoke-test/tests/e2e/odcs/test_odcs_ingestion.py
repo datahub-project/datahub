@@ -226,11 +226,16 @@ def test_odcs_v32_contract_end_to_end(
         assert rerun.synonyms == []
         assert rerun.instructions == "Use for order status reporting."
     finally:
-        for urn in cleanup:
-            try:
-                delete_urn(graph_client, urn)
-            except Exception:
-                logger.warning("cleanup failed for %s", urn, exc_info=True)
+        _delete_quietly(graph_client, cleanup)
+
+
+def _delete_quietly(graph_client: DataHubGraph, urns: List[str]) -> None:
+    # Cleanup must not hide the test's own failure.
+    for urn in urns:
+        try:
+            delete_urn(graph_client, urn)
+        except Exception:
+            logger.warning("cleanup failed for %s", urn, exc_info=True)
 
 
 _ID_KEYED_CONTRACT = """\
@@ -290,8 +295,9 @@ def test_odcs_id_keyed_contract_on_the_physical_table(
     auth_session: Any, graph_client: DataHubGraph, tmp_path: pathlib.Path
 ) -> None:
     """With data_contract_urn: id and bind_to_physical_dataset, the contract
-    goes on the physical table; when its schema entry gains an id the contract
-    moves to the new urn; a hand-written contract on the table keeps ODCS from
+    goes on the physical table; when its schema entry gains an id and no other
+    live contract is on the table, the new contract replaces the old-key one,
+    which is soft-deleted in the same run; a hand-written contract on the table keeps ODCS from
     writing a second one without deleting its own. Checked against a live GMS,
     whose relationship index and checkpoints a file sink can't show."""
     suffix = unique_suffix()
@@ -343,13 +349,15 @@ def test_odcs_id_keyed_contract_on_the_physical_table(
         table = _table_with_contract(auth_session, physical_urn, name_keyed)
         cleanup.extend(a["urn"] for a in table["assertions"]["assertions"])
 
-        # Run 2: the entry gains an id, so its contract moves to the new urn
-        # and stale removal retires the old one in the same run.
+        # Run 2: the entry gains an id; with no other live contract on the
+        # table, the new contract replaces the old-key one, which ODCS
+        # soft-deletes in the same run.
         report = run("ord")
         assert report.data_contracts_skipped_existing_contract == 0
         properties = graph_client.get_aspect(id_keyed, DataContractPropertiesClass)
         assert properties is not None and properties.entity == physical_urn
         assert _removed(graph_client, name_keyed)
+        _table_with_contract(auth_session, physical_urn, id_keyed)
 
         # Run 3: a hand-written contract appears on the table. ODCS writes no
         # second one and keeps its own.
@@ -365,8 +373,4 @@ def test_odcs_id_keyed_contract_on_the_physical_table(
         assert not _removed(graph_client, id_keyed)
         assert not _removed(graph_client, hand_written)
     finally:
-        for urn in cleanup:
-            try:
-                delete_urn(graph_client, urn)
-            except Exception:
-                logger.warning("cleanup failed for %s", urn, exc_info=True)
+        _delete_quietly(graph_client, cleanup)
