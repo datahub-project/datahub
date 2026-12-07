@@ -374,7 +374,7 @@ feast==0.47.0 ; python_full_version >= '3.11' and python_full_version < '3.13'
     # via acryl-datahub
 feast==0.67.0 ; python_full_version == '3.13.*'
     # via acryl-datahub
-filelock==4.2.10 ; python_full_version >= '3.11' and python_full_version < '3.14'
+filelock==4.3.3 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via
     #   acryl-datahub
     #   huggingface-hub
