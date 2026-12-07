@@ -21,40 +21,14 @@ from datahub.ingestion.source.kafka_connect.config_constants import (
     ConnectorConfigKeys,
     parse_comma_separated_list,
 )
-from datahub.utilities.java_runtime import prepare_jvm_settings
+from datahub.ingestion.source.kafka_connect.java_regex import load_java_pattern_class
 
 logger = logging.getLogger(__name__)
 
 
-@lru_cache(maxsize=1)
 def _java_pattern_class() -> Optional[Any]:
-    """Return java.util.regex.Pattern (a dynamic JPype proxy, hence Any), starting
-    the JVM on first use, or None when no JVM can be started."""
-    try:
-        import jpype
-
-        if not jpype.isJVMStarted():
-            jpype.startJVM(*prepare_jvm_settings())
-        # Enables `from java... import`. Imported only after the JVM starts: without
-        # one, jpype.imports fails every import under `com`, `org` and other Java
-        # top-level packages, including protobuf-generated modules.
-        import jpype.imports
-        from java.util.regex import Pattern
-
-        return Pattern
-    except (
-        ImportError,
-        RuntimeError,
-        # startJVM raises jpype's JVMNotFoundException/JVMNotSupportedException when
-        # no usable JVM exists; both subclass ValueError. They cannot be named here:
-        # when the `import jpype` above is what failed, evaluating this tuple would
-        # raise NameError on `jpype` instead of degrading gracefully.
-        ValueError,
-    ) as e:
-        logger.warning(
-            f"Java regex not available: {e}. RegexRouter transforms will be skipped."
-        )
-        return None
+    """Return java.util.regex.Pattern, or None when no JVM can be started."""
+    return load_java_pattern_class()
 
 
 @dataclass

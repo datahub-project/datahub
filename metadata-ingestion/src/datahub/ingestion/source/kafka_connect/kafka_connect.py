@@ -65,6 +65,7 @@ from datahub.ingestion.source.kafka_connect.confluent_catalog_constants import (
 from datahub.ingestion.source.kafka_connect.consumer_group_analyzer import (
     ConsumerGroupAnalyzer,
 )
+from datahub.ingestion.source.kafka_connect.java_regex import java_pattern_class
 from datahub.ingestion.source.kafka_connect.topic_cache import (
     ConfluentCloudTopicRetriever,
     KafkaTopicCache,
@@ -121,10 +122,6 @@ def start_jvm_for_java_regex() -> None:
                 f"Could not start a JVM: {e}. Java-regex matching will be skipped."
             )
             return
-    # Enables `from java... import`. Only safe once a JVM is running: jpype.imports
-    # claims top-level packages such as `com` and `org`, and without a JVM it fails
-    # every import under them, including protobuf-generated `com/..._pb2` modules.
-    import jpype.imports as _java_imports  # noqa: F401
 
 
 @platform_name("Kafka Connect")
@@ -1328,9 +1325,7 @@ class SinkTopicFilter:
         self, processed_topics: List[str], regex_pattern: str
     ) -> List[str]:
         """Filter topics based on regex pattern from config."""
-        from java.util.regex import Pattern
-
-        regex_matcher = Pattern.compile(regex_pattern)
+        regex_matcher = java_pattern_class().compile(regex_pattern)
 
         return [
             topic
