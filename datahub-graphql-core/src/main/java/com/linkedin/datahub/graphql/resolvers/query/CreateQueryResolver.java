@@ -9,10 +9,13 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.CreateQueryInput;
 import com.linkedin.datahub.graphql.generated.CreateQuerySubjectInput;
 import com.linkedin.datahub.graphql.generated.QueryEntity;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.types.query.QueryMapper;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.service.QueryService;
 import com.linkedin.query.QueryLanguage;
 import com.linkedin.query.QuerySource;
@@ -20,6 +23,7 @@ import com.linkedin.query.QueryStatement;
 import com.linkedin.query.QuerySubject;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +32,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @RequiredArgsConstructor
 public class CreateQueryResolver implements DataFetcher<CompletableFuture<QueryEntity>> {
+
+  private static final Set<String> REQUIRED_ASPECTS =
+      Set.of(com.linkedin.metadata.Constants.QUERY_PROPERTIES_ASPECT_NAME);
 
   private final QueryService _queryService;
 
@@ -72,7 +79,14 @@ public class CreateQueryResolver implements DataFetcher<CompletableFuture<QueryE
                     System.currentTimeMillis());
             return QueryMapper.map(
                 context,
-                _queryService.getQueryEntityResponse(context.getOperationContext(), queryUrn));
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    WrittenEntity.withoutAspects(queryUrn),
+                    REQUIRED_ASPECTS,
+                    REQUIRED_ASPECTS,
+                    _queryService::getQueryEntityResponse));
+          } catch (DataHubGraphQLException e) {
+            throw e;
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format("Failed to create a new Query from input %s", input), e);

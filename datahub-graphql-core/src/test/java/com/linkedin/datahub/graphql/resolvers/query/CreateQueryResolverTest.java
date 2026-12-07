@@ -23,6 +23,7 @@ import com.linkedin.datahub.graphql.generated.CreateQuerySubjectInput;
 import com.linkedin.datahub.graphql.generated.QueryEntity;
 import com.linkedin.datahub.graphql.generated.QueryLanguage;
 import com.linkedin.datahub.graphql.generated.QueryStatementInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.AspectType;
 import com.linkedin.entity.EntityResponse;
@@ -103,6 +104,21 @@ public class CreateQueryResolverTest {
                             TEST_INPUT.getProperties().getStatement().getLanguage().toString()))),
             Mockito.eq(ImmutableList.of(new QuerySubject().setEntity(TEST_DATASET_URN))),
             Mockito.anyLong());
+  }
+
+  @Test
+  public void testCommittedCreateWithEmptyReadBackFailsAsSavedButUnreadable() throws Exception {
+    QueryService mockService = initMockService();
+    Mockito.when(mockService.getQueryEntityResponse(any(), Mockito.eq(TEST_QUERY_URN)))
+        .thenReturn(null);
+    CreateQueryResolver resolver = new CreateQueryResolver(mockService);
+    QueryContext mockContext = getMockQueryContext(true);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnv).join()));
   }
 
   @Test

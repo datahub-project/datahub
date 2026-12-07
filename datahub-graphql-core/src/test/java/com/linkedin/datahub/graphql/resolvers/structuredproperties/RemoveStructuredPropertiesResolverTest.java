@@ -6,23 +6,26 @@ import static com.linkedin.datahub.graphql.TestUtils.getMockDenyContext;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.expectThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.RemoveStructuredPropertiesInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
-import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import graphql.schema.DataFetchingEnvironment;
+import java.util.Map;
 import java.util.concurrent.CompletionException;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
@@ -54,7 +57,7 @@ public class RemoveStructuredPropertiesResolverTest {
 
     // Validate that we called ingest
     Mockito.verify(mockEntityClient, Mockito.times(1))
-        .ingestProposal(any(), any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
@@ -73,7 +76,7 @@ public class RemoveStructuredPropertiesResolverTest {
 
     // Validate that we did NOT call ingest
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .ingestProposal(any(), any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   /** An empty list used to pass authorization and submit a patch that changes nothing. */
@@ -98,7 +101,7 @@ public class RemoveStructuredPropertiesResolverTest {
     assertEquals(resolver.get(allowed).get().getProperties().size(), 0);
 
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .ingestProposal(any(), any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   /** An asset that never had structured properties has no aspect to read back. */
@@ -120,7 +123,7 @@ public class RemoveStructuredPropertiesResolverTest {
 
     assertEquals(resolver.get(mockEnv).get().getProperties().size(), 0);
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .ingestProposal(any(), any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   // getMockDenyContext (used by testGetUnauthorized) denies every privilege outright, so it
@@ -143,7 +146,7 @@ public class RemoveStructuredPropertiesResolverTest {
 
     // Validate that we did NOT call ingest
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .ingestProposal(any(), any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
@@ -165,7 +168,48 @@ public class RemoveStructuredPropertiesResolverTest {
 
     // Validate that we did NOT call ingest
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .ingestProposal(any(), any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
+  }
+
+  @Test
+  public void testResponseUsesTheCommittedAspectWhenTheReadBackIsEmpty() throws Exception {
+    EntityClient mockEntityClient = Mockito.mock(EntityClient.class);
+    Mockito.when(mockEntityClient.exists(any(), Mockito.eq(UrnUtils.getUrn(TEST_DATASET_URN))))
+        .thenReturn(true);
+    StructuredProperties properties = new StructuredProperties();
+    properties.setProperties(new StructuredPropertyValueAssignmentArray());
+    Mockito.when(
+            mockEntityClient.batchIngestProposalsReturningWritten(any(), Mockito.anyCollection()))
+        .thenReturn(
+            Map.of(
+                UrnUtils.getUrn(TEST_DATASET_URN),
+                ReadAfterWriteTestUtils.response(
+                    UrnUtils.getUrn(TEST_DATASET_URN),
+                    Map.of(STRUCTURED_PROPERTIES_ASPECT_NAME, properties))));
+    RemoveStructuredPropertiesResolver resolver =
+        new RemoveStructuredPropertiesResolver(mockEntityClient);
+    QueryContext mockContext = getMockAllowContext();
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    assertNotNull(resolver.get(mockEnv).get());
+  }
+
+  @Test
+  public void testCommittedRemoveWithNothingReadableFailsAsSavedButUnreadable() throws Exception {
+    EntityClient mockEntityClient = Mockito.mock(EntityClient.class);
+    Mockito.when(mockEntityClient.exists(any(), Mockito.eq(UrnUtils.getUrn(TEST_DATASET_URN))))
+        .thenReturn(true);
+    RemoveStructuredPropertiesResolver resolver =
+        new RemoveStructuredPropertiesResolver(mockEntityClient);
+    QueryContext mockContext = getMockAllowContext();
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnv).join()));
   }
 
   private EntityClient initMockEntityClient() throws Exception {
