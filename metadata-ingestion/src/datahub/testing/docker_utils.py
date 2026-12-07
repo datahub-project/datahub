@@ -1,6 +1,7 @@
 import contextlib
 import logging
 import os
+import random
 import re
 import subprocess
 import time
@@ -183,13 +184,13 @@ def _prune_images(image_ids: Set[str]) -> None:
 
 DOCKER_DEFAULT_UNLIMITED_PARALLELISM = -1
 
-# Seconds to wait before each retry of a failed image pull.
-_PULL_RETRY_BACKOFF_SECONDS = (10, 30)
+# Seconds to wait before each retry of a setup command that hit a registry error.
+_SETUP_RETRY_BACKOFF_SECONDS = (10, 30)
 
 # Registry-side or network-path failures that clear on their own. Anything else (an
-# unknown tag, denied access, no DNS, an unsupported flag) fails the same way on every
-# attempt, so it is left to `up` at once instead of costing the backoff first.
-_TRANSIENT_PULL_ERROR = re.compile(
+# unknown tag, denied access, no DNS, an unhealthy container, a port in use) fails the
+# same way on every attempt, so it is raised at once instead of costing the backoff.
+_TRANSIENT_REGISTRY_ERROR = re.compile(
     r"\b5\d\d (Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)|"
     r"status:? 5\d\d\b|too many (connections|requests)|toomanyrequests|"
     r"TLS handshake timeout|i/o timeout|connection reset|\bEOF\b|"
@@ -199,25 +200,33 @@ _TRANSIENT_PULL_ERROR = re.compile(
 )
 
 
-def _pull_images(compose: pytest_docker.plugin.DockerComposeExecutor) -> None:
-    """Pull the stack's images, retrying when a registry fails.
+def _execute_setup_command(
+    compose: pytest_docker.plugin.DockerComposeExecutor, command: str
+) -> None:
+    """Run a compose setup command, retrying it when a registry fails mid-pull.
 
     Docker Hub, cgr.dev and container-registry.oracle.com intermittently answer a
-    pull with a 5xx or "too many connections". Without a separate pull, `up` hits
-    that mid-start and the whole suite errors at setup. Only such transient errors
-    are retried; any failure is logged and left to `up`, which reports it as before.
+    pull with a 5xx or "too many connections", which used to error the whole suite at
+    setup. Retrying the command itself covers every image `up` pulls, including the
+    base image of a `build:` service, and costs nothing when images are cached.
     """
-    attempts = len(_PULL_RETRY_BACKOFF_SECONDS) + 1
+    attempts = len(_SETUP_RETRY_BACKOFF_SECONDS) + 1
     for attempt in range(1, attempts + 1):
         try:
-            compose.execute("pull --ignore-buildable --quiet")
+            compose.execute(command)
             return
         except Exception as e:
-            logger.warning(f"Image pull attempt {attempt}/{attempts} failed: {e}")
-            if not _TRANSIENT_PULL_ERROR.search(str(e)):
-                return
-            if attempt < attempts:
-                time.sleep(_PULL_RETRY_BACKOFF_SECONDS[attempt - 1])
+            if attempt == attempts or not _TRANSIENT_REGISTRY_ERROR.search(str(e)):
+                raise
+            base = _SETUP_RETRY_BACKOFF_SECONDS[attempt - 1]
+            # Jitter, so parallel CI jobs hitting the same registry do not retry
+            # in lockstep.
+            delay = base + random.uniform(0, base / 2)
+            logger.warning(
+                f"Setup command `{command}` hit a registry error "
+                f"(attempt {attempt}/{attempts}); retrying in {delay:.0f}s: {e}"
+            )
+            time.sleep(delay)
 
 
 @pytest.fixture(scope="module")
@@ -289,11 +298,8 @@ def docker_compose_runner(
         setup = setup_command if setup_command is not None else docker_setup
         cleanup_commands = _as_commands(docker_cleanup) if cleanup else []
         try:
-            setup_commands = _as_commands(setup)
-            if any(command.split()[:1] == ["up"] for command in setup_commands):
-                _pull_images(compose)
-            for command in setup_commands:
-                compose.execute(command)
+            for command in _as_commands(setup):
+                _execute_setup_command(compose, command)
             yield pytest_docker.plugin.Services(compose)
         finally:
             if cleanup_commands:
