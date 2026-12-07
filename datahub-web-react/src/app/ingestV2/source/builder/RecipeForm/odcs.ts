@@ -127,6 +127,9 @@ export const ODCS_STRICT_VALIDATION: RecipeField = {
     rules: null,
 };
 
+// For options the connector turns on by default: an absent key shows checked.
+const checkedUnlessFalse = (fieldPath: string) => (recipe: any) => get(recipe, fieldPath) !== false;
+
 export const ODCS_EMIT_ASSERTIONS: RecipeField = {
     name: 'emit_assertions',
     get label() {
@@ -138,6 +141,7 @@ export const ODCS_EMIT_ASSERTIONS: RecipeField = {
     type: FieldType.BOOLEAN,
     fieldPath: 'source.config.emit_assertions',
     rules: null,
+    getValueFromRecipeOverride: checkedUnlessFalse('source.config.emit_assertions'),
 };
 
 export const ODCS_EMIT_SCHEMA_ASSERTION: RecipeField = {
@@ -151,6 +155,7 @@ export const ODCS_EMIT_SCHEMA_ASSERTION: RecipeField = {
     type: FieldType.BOOLEAN,
     fieldPath: 'source.config.emit_schema_assertion',
     rules: null,
+    getValueFromRecipeOverride: checkedUnlessFalse('source.config.emit_schema_assertion'),
 };
 
 export const ODCS_EMIT_LOGICAL_PARENT: RecipeField = {
@@ -164,6 +169,7 @@ export const ODCS_EMIT_LOGICAL_PARENT: RecipeField = {
     type: FieldType.BOOLEAN,
     fieldPath: 'source.config.emit_logical_parent',
     rules: null,
+    getValueFromRecipeOverride: checkedUnlessFalse('source.config.emit_logical_parent'),
 };
 
 // Remote sourcing: pull contracts from a Git repository. Non-URI `path` entries
@@ -425,6 +431,8 @@ export const ODCS_DATA_CONTRACT_URN: RecipeField = {
     },
     type: FieldType.SELECT,
     fieldPath: dataContractUrnFieldPath,
+    // Always has a value (ENTITY when the recipe has none), so it can't be cleared.
+    required: true,
     get options() {
         return [
             {

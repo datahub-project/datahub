@@ -12,6 +12,9 @@ import {
     ODCS_DATA_CONTRACT_URN_ENTITY,
     ODCS_DATA_CONTRACT_URN_ID,
     ODCS_DATA_CONTRACT_URN_PREFIX,
+    ODCS_EMIT_ASSERTIONS,
+    ODCS_EMIT_LOGICAL_PARENT,
+    ODCS_EMIT_SCHEMA_ASSERTION,
     ODCS_GCS_HMAC_KEY_ID,
     ODCS_GCS_HMAC_KEY_SECRET,
     ODCS_GIT_INFO_BRANCH,
@@ -237,10 +240,21 @@ describe('ODCS recipe form fields', () => {
         const read = (config: object) => ODCS_DATA_CONTRACT_URN.getValueFromRecipeOverride?.({ source: { config } });
         expect(read({})).toBe(ODCS_DATA_CONTRACT_URN_ENTITY);
         expect(read({ data_contract_urn: 'id' })).toBe(ODCS_DATA_CONTRACT_URN_ID);
+        // Always has a value, so no clear button leaves it blank.
+        expect(ODCS_DATA_CONTRACT_URN.required).toBe(true);
         expect((ODCS_DATA_CONTRACT_URN.options ?? []).map((o) => o.value)).toEqual([
             ODCS_DATA_CONTRACT_URN_ENTITY,
             ODCS_DATA_CONTRACT_URN_ID,
         ]);
+    });
+
+    it('shows options the connector turns on by default as checked when the recipe omits them', () => {
+        [ODCS_EMIT_ASSERTIONS, ODCS_EMIT_SCHEMA_ASSERTION, ODCS_EMIT_LOGICAL_PARENT].forEach((field) => {
+            const read = (config: object) => field.getValueFromRecipeOverride?.({ source: { config } });
+            expect(read({})).toBe(true);
+            expect(read({ [field.name]: true })).toBe(true);
+            expect(read({ [field.name]: false })).toBe(false);
+        });
     });
 
     it('drops the hidden urn prefix when the mode leaves id-keyed contracts', () => {
