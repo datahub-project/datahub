@@ -7,6 +7,7 @@
 
 import json
 import pathlib
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, cast
 from unittest.mock import MagicMock, patch
@@ -26,6 +27,7 @@ GMS_SERVER = "http://localhost:8080"
 TABLE = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.orders,PROD)"
 OURS = "urn:li:dataContract:c1/orders"
 HAND_WRITTEN = "urn:li:dataContract:hand-written"
+_CONTRACT_URN = re.compile(r"urn:li:dataContract:[^\s,]+")
 
 
 def _contract(
@@ -131,8 +133,9 @@ class FakeDataHub:
                 aspects["dataContractProperties"] = (
                     DataContractPropertiesClass.from_obj(payload)
                 )
-            elif record.get("aspectName") == "status" and urn in self.contracts:
-                self.contracts[urn]["status"] = StatusClass.from_obj(payload)
+            elif record.get("aspectName") == "status":
+                if urn in self.contracts:
+                    self.contracts[urn]["status"] = StatusClass.from_obj(payload)
                 if payload.get("removed"):
                     soft_deleted.append(urn)
         return soft_deleted
@@ -189,6 +192,7 @@ class Outcome:
     build_failed: int = 0
     warnings: List[str] = field(default_factory=list, compare=False)
     warning_contexts: List[str] = field(default_factory=list, compare=False)
+    infos: List[str] = field(default_factory=list, compare=False)
     # A warning title this run must report; checked apart from equality.
     warns: Optional[str] = field(default=None, compare=False)
 
@@ -236,6 +240,7 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
         build_failed=report.data_contracts_skipped_build_failed,
         warnings=[str(w.title) for w in report.warnings],
         warning_contexts=[" ".join(map(str, w.context)) for w in report.warnings],
+        infos=[str(i.title) for i in report.infos],
     )
 
 
@@ -243,10 +248,12 @@ def _assert_every_removal_is_reported(
     report: ODCSSourceReport, soft_deleted: List[str]
 ) -> None:
     """No silent deletion: each soft-deleted contract is named in the report."""
-    named = " ".join(
-        [*report.soft_deleted_stale_entities]
-        + [c for entry in [*report.infos, *report.warnings] for c in entry.context]
-    )
+    named = set(report.soft_deleted_stale_entities) | {
+        urn
+        for entry in [*report.infos, *report.warnings]
+        for c in entry.context
+        for urn in _CONTRACT_URN.findall(c)
+    }
     unreported = [urn for urn in soft_deleted if urn not in named]
     assert not unreported, f"soft-deleted without a report entry: {unreported}"
 
@@ -1039,3 +1046,46 @@ def test_shared_urn_held_first_and_not_written_says_so(tmp_path: pathlib.Path) -
         f"urn={_c('c1/y')}" in c and "holder=unwritten" in c
         for c in second.warning_contexts
     ), second.warning_contexts
+
+
+def test_retired_contract_keeps_a_urn_a_held_back_contract_keeps(
+    tmp_path: pathlib.Path,
+) -> None:
+    """c1/b is built, then held back by c1/a's failure, so it keeps the urn
+    where the earlier run left it; a retired contract with that urn must not
+    soft-delete it."""
+    datahub = FakeDataHub()
+    original = ODCSSource._emit_data_contract
+
+    def emit(self: ODCSSource, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("contract_urn") == "urn:li:dataContract:c1/a":
+            raise ValueError("bad aspect")
+        return original(self, *args, **kwargs)
+
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        _run(tmp_path, datahub, 0, Run({"c.yaml": _contract(entries=["a", "b@other"])}))
+        with patch.object(ODCSSource, "_emit_data_contract", emit):
+            second = _run(
+                tmp_path,
+                datahub,
+                1,
+                Run(
+                    {
+                        "c.yaml": _contract(entries=["a@other", "b"]),
+                        "r.yaml": _contract(entries=["b@zzz"], status="retired"),
+                    }
+                ),
+            )
+    assert "urn:li:dataContract:c1/b" not in second.soft_deleted
+    assert second.live == ["urn:li:dataContract:c1/a"]
+    assert "Retired ODCS contract shares its urn with one in force" not in second.infos
+    assert "Retired ODCS contract's urn kept by a contract not written" in second.infos
