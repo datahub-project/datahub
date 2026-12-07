@@ -806,6 +806,108 @@ class TestRowCountProfile:
         )
         assert workunits == []
 
+    def test_include_profiling_defaults_true_and_emits_profile(self) -> None:
+        source = _make_source()
+        assert source.config.include_profiling is True
+        assert source.report.include_profiling is True
+
+        model = _make_mock_model("star.dim_developer")
+        model.gateway = None
+        mock_ctx = _make_mock_context({"star.dim_developer": model}, {})
+        mock_ctx.engine_adapters = {}
+        mock_ctx.engine_adapter.fetchone.return_value = (123,)
+
+        with patch(
+            "datahub.ingestion.source.sqlmesh.sqlmesh_source.SqlmeshContext",
+            return_value=mock_ctx,
+        ):
+            workunits = list(source._ingest_project())
+
+        profiles = _aspects_of_type(workunits, DatasetProfileClass)
+        assert len(profiles) == 1
+        assert profiles[0].rowCount == 123
+        assert source.report.has_warehouse_query_access is True
+        # SELECT 1 probe + SELECT COUNT(*) query.
+        assert mock_ctx.engine_adapter.fetchone.call_count == 2
+
+    def test_include_profiling_false_skips_profiles_probe_and_warnings(self) -> None:
+        source = _make_source({"include_profiling": False})
+        assert source.report.include_profiling is False
+
+        model = _make_mock_model(
+            "star.dim_developer",
+            description="Developer dimension",
+            depends_on={"raw.users"},
+        )
+        model.gateway = None
+        secondary_model = _make_mock_model("analytics.events")
+        secondary_model.gateway = "bq"
+
+        bq_adapter = MagicMock(dialect="bigquery")
+        bq_adapter.fetchone.side_effect = RuntimeError("secondary warehouse offline")
+
+        mock_ctx = _make_mock_context(
+            {
+                "star.dim_developer": model,
+                "analytics.events": secondary_model,
+            },
+            {},
+        )
+        mock_ctx.selected_gateway = "snowflake"
+        mock_ctx.default_catalog_per_gateway = {}
+        mock_ctx.engine_adapters = {
+            "snowflake": mock_ctx.engine_adapter,
+            "bq": bq_adapter,
+        }
+        mock_ctx.engine_adapter.dialect = "snowflake"
+        # Even if the engine adapters would fail, disabling profiling must not
+        # call them or emit a warehouse-unreachable warning.
+        mock_ctx.engine_adapter.fetchone.side_effect = RuntimeError("warehouse offline")
+
+        with patch(
+            "datahub.ingestion.source.sqlmesh.sqlmesh_source.SqlmeshContext",
+            return_value=mock_ctx,
+        ):
+            workunits = list(source._ingest_project())
+
+        assert _aspects_of_type(workunits, DatasetProfileClass) == []
+        mock_ctx.engine_adapter.fetchone.assert_not_called()
+        bq_adapter.fetchone.assert_not_called()
+        assert source.report.has_warehouse_query_access is None
+        assert (
+            "Data warehouse unreachable via SQLMesh engine adapter"
+            not in _warning_titles(source)
+        )
+        assert source.report.num_profiles_failed == 0
+        # Other emissions (properties, schema, lineage, siblings) are unaffected.
+        assert len(_aspects_of_type(workunits, DatasetPropertiesClass)) == 2
+        assert len(_aspects_of_type(workunits, SiblingsClass)) == 2
+        assert len(_aspects_of_type(workunits, UpstreamLineageClass)) == 1
+
+    def test_direct_emit_row_count_profile_respects_include_profiling_false(
+        self,
+    ) -> None:
+        source = _make_source({"include_profiling": False})
+        source._capabilities = _CapabilityProbes(
+            has_state=False, has_warehouse_query=True, has_graph=False
+        )
+        source._selected_gateway = None
+
+        model = _make_mock_model("star.dim_developer")
+        model.gateway = None
+        ctx = MagicMock()
+
+        workunits = list(
+            source._emit_row_count_profile(
+                model=model,
+                sqlmesh_urn="urn:li:dataset:(urn:li:dataPlatform:sqlmesh,star.dim_developer,PROD)",
+                physical_name="db.sqlmesh__star.star__dim_developer__4235172200",
+                sqlmesh_ctx=ctx,
+            )
+        )
+        assert workunits == []
+        ctx.engine_adapter.fetchone.assert_not_called()
+
 
 class TestIncidentOnFailure:
     """When emit_incidents_on_failure is True (default), every 'fail' entry
