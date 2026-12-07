@@ -534,6 +534,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Logical dataset -> the active contract that may lift an ODCS-set
         # deprecation on it, checked in batches at the end of the run.
         self._deprecations_to_check: Dict[str, List[ODCSContract]] = {}
+        # Logical datasets an active contract itself marks deprecated: no
+        # other contract's clear undoes that.
+        self._deprecated_by_active: Set[str] = set()
         # Logical datasets a deprecated or retired contract deprecated this run.
         self._deprecated_this_run: Set[str] = set()
         # Contract urns of retired contracts -> context, soft-deleted at the end
@@ -1542,6 +1545,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             deprecation is None or not deprecation.deprecated
         ):
             self._deprecations_to_check.setdefault(logical_urn, []).append(contract)
+        elif is_contract_active(contract):
+            self._deprecated_by_active.add(logical_urn)
         for mcp in logical_mcps:
             is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"
             if is_field and isinstance(mcp.aspect, AiContextClass):
@@ -2070,6 +2075,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         """Un-deprecates the logical datasets an earlier run deprecated from a
         contract that is active again, reading their deprecation in batches. A
         deprecation someone set in DataHub is left alone."""
+        for urn in self._deprecated_by_active:
+            self._deprecations_to_check.pop(urn, None)
         if not self._deprecations_to_check:
             return
         # An active contract sharing a logical dataset with a deprecated or
@@ -2530,7 +2537,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                     context=f"{context} urn={urn}",
                     log=False,
                 )
-            elif urn in self._kept_contract_urns or urn in self._held_contracts:
+            elif (
+                urn in self._kept_contract_urns
+                or urn in self._held_contracts
+                or urn in self._unwritten_contract_urns
+            ):
                 # A contract this run couldn't write keeps the urn where an
                 # earlier run left it, so it isn't deleted here either.
                 self.report.info(
