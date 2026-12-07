@@ -30,7 +30,11 @@ HAND_WRITTEN = "urn:li:dataContract:hand-written"
 _CONTRACT_URN = re.compile(r"urn:li:dataContract:[^\s,]+")
 
 
-def _contract(contract_id: str = "c1", entries: Optional[List[str]] = None) -> str:
+def _contract(
+    contract_id: str = "c1",
+    entries: Optional[List[str]] = None,
+    status: str = "active",
+) -> str:
     """A contract whose schema entries bind to TABLE. Each entry is `name`,
     `name#id`, or either with `@physical` to bind another table."""
     rendered = []
@@ -54,7 +58,7 @@ def _contract(contract_id: str = "c1", entries: Optional[List[str]] = None) -> s
         "kind: DataContract\n"
         f"id: {contract_id}\n"
         "version: 1.0.0\n"
-        "status: active\n"
+        f"status: {status}\n"
         "servers:\n"
         "  - server: prod-postgres\n"
         "    type: postgres\n"
@@ -194,6 +198,7 @@ class Outcome:
     build_failed: int = 0
     warnings: List[str] = field(default_factory=list, compare=False)
     warning_contexts: List[str] = field(default_factory=list, compare=False)
+    infos: List[str] = field(default_factory=list, compare=False)
     # A warning title this run must report; checked apart from equality.
     warns: Optional[str] = field(default=None, compare=False)
 
@@ -241,6 +246,7 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
         build_failed=report.data_contracts_skipped_build_failed,
         warnings=[str(w.title) for w in report.warnings],
         warning_contexts=[" ".join(map(str, w.context)) for w in report.warnings],
+        infos=[str(i.title) for i in report.infos],
     )
 
 
@@ -538,6 +544,26 @@ SCENARIOS = {
                 live=["urn:li:dataContract:c1/ord"],
                 soft_deleted=[OURS, "urn:li:dataContract:c3/x"],
             ),
+        ],
+    ),
+    "contract-is-retired": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run({"c.yaml": _contract(status="retired")}),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[], soft_deleted=[OURS])],
+    ),
+    "retired-entry-keyed-by-its-id": (
+        [
+            Run({"c.yaml": _contract(entries=["orders#ord"])}),
+            Run(
+                {"c.yaml": _contract(entries=["orders#ord"], status="retired")},
+                stale_removal=False,
+            ),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c1/ord"]),
+            Outcome(live=[], soft_deleted=["urn:li:dataContract:c1/ord"]),
         ],
     ),
     "entry-with-a-blank-key-keeps-the-earlier-contract": (
@@ -1033,3 +1059,120 @@ def test_shared_urn_held_first_and_not_written_says_so(tmp_path: pathlib.Path) -
         f"urn={_c('c1/y')}" in c and "holder=unwritten" in c
         for c in second.warning_contexts
     ), second.warning_contexts
+
+
+def test_retired_contract_keeps_a_urn_a_held_back_contract_keeps(
+    tmp_path: pathlib.Path,
+) -> None:
+    """c1/b is built, then held back by c1/a's failure, so it keeps the urn
+    where the earlier run left it; a retired contract with that urn must not
+    soft-delete it."""
+    datahub = FakeDataHub()
+    original = ODCSSource._emit_data_contract
+
+    def emit(self: ODCSSource, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("contract_urn") == "urn:li:dataContract:c1/a":
+            raise ValueError("bad aspect")
+        return original(self, *args, **kwargs)
+
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        _run(tmp_path, datahub, 0, Run({"c.yaml": _contract(entries=["a", "b@other"])}))
+        with patch.object(ODCSSource, "_emit_data_contract", emit):
+            second = _run(
+                tmp_path,
+                datahub,
+                1,
+                Run(
+                    {
+                        "c.yaml": _contract(entries=["a@other", "b"]),
+                        "r.yaml": _contract(entries=["b@zzz"], status="retired"),
+                    }
+                ),
+            )
+    assert "urn:li:dataContract:c1/b" not in second.soft_deleted
+    assert second.live == ["urn:li:dataContract:c1/a"]
+    assert "Retired ODCS contract shares its urn with one in force" not in second.infos
+    assert "Retired ODCS contract's urn kept by a contract not written" in second.infos
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_retired_contract_keeps_a_urn_an_unwritten_contract_holds(
+    tmp_path: pathlib.Path,
+) -> None:
+    """c1/b's active entry can't be written (its table's contracts can't be
+    read), so a retired contract with that urn must not soft-delete it."""
+    datahub = FakeDataHub()
+
+    def before(fake: FakeDataHub) -> None:
+        fake.put("urn:li:dataContract:c1/b", entity=OTHER_TABLE)
+        _fail_reads(fake)
+
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        outcome = _run(
+            tmp_path,
+            datahub,
+            0,
+            Run(
+                {
+                    "c.yaml": _contract(entries=["b"]),
+                    "r.yaml": _contract(entries=["b@zzz"], status="retired"),
+                },
+                before=before,
+            ),
+        )
+    assert "urn:li:dataContract:c1/b" not in outcome.soft_deleted
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+@pytest.mark.parametrize("bind", [True, False], ids=["bound", "unbound"])
+def test_retired_contract_deletes_nothing_while_part_of_the_run_is_unread(
+    tmp_path: pathlib.Path, bind: bool
+) -> None:
+    """A file this run couldn't read may still put the urn in force."""
+    datahub = FakeDataHub()
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        _run(tmp_path, datahub, 0, Run({"c.yaml": _contract()}, bind=bind))
+        outcome = _run(
+            tmp_path,
+            datahub,
+            1,
+            Run(
+                {
+                    "c.yaml": _contract(status="retired"),
+                    "bad.yaml": "key: [unclosed\n",
+                },
+                bind=bind,
+            ),
+        )
+    assert OURS not in outcome.soft_deleted
+    assert (
+        "Retired ODCS contract's data contract kept: part of the run unread"
+        in outcome.infos
+    )

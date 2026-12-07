@@ -104,6 +104,28 @@ how to disable replication.
   the bound physical table. The physical write is always non-primary because the contract URN
   matches the hand-authored SDK convention exactly — enabling it makes ODCS the owner of that
   table's contract — and it requires `emit_logical_parent`.
+- **Contract status follows the ODCS `status`.** `active` and `deprecated` contracts are
+  active in DataHub, since a deprecated contract is still in force until it is retired, and
+  `proposed` and `draft` ones are pending. A `deprecated` or `retired` contract also marks its
+  logical `odcs` dataset deprecated. A `retired` contract emits no data contract and no
+  assertions. With `emit_data_contract` on (the default), the contract an earlier run emitted
+  is soft-deleted at the end of the run, with a DataHub connection or by stale removal, unless
+  another contract in this run emits the same data contract urn or part of the run couldn't
+  be read. A contract already soft-deleted isn't sent again. Restoring it in DataHub lasts
+  until the next run; set the status back to `active` to bring it back. A dataset-keyed
+  contract on a physical table may be hand-written, so it is only reported. A retired
+  contract adds nothing to its data product.
+- **An active contract lifts the deprecation ODCS set.** When an active contract shares a
+  logical dataset with a deprecated or retired one in the same run, it wins without reading
+  DataHub, unless its own schema entry sets `deprecated: true`. It never lifts a
+  `deprecated: true` that any schema entry sets in the same run, whatever that contract's
+  status. Lifting a deprecation an
+  earlier run wrote needs a DataHub connection, and covers a deprecation set by any ODCS
+  contract, such as one that shared the dataset and is gone (when its id has no whitespace). Only ODCS's
+  exact notes count: a deprecation set by hand in DataHub, or an ODCS note with text added, is
+  left alone. The ODCS status itself stays in the `odcs.status` property. A one-server contract
+  bound to its physical table has no logical dataset to deprecate, so its status is only
+  reported.
 - **Contract URNs can follow the ODCS `id`.** By default a contract URN is derived from the
   dataset it governs, so with `emit_physical_data_contract` two contracts bound to one table,
   or an ODCS contract and a hand-written one, become one entity. Set
@@ -115,7 +137,7 @@ how to disable replication.
   an id whose entries have assertions gets its data contracts (even when a table one of its
   entries binds already has another contract, so that entry gets none), the contracts an earlier run wrote for
   the others are kept, and a warning names the files. The schema entry part is the entry's
-  `id` (ODCS v3.1+), which the spec keeps stable across versions, else its `name`; give
+  `id` (ODCS v3.1+), which the spec asks to keep stable across versions, else its `name`; give
   entries an `id` so renaming one keeps its contract. Characters DataHub reserves in URNs are
   percent-encoded, and so is a `/` inside the id or schema entry part. Each entry with at least one
   assertion, a non-empty id and schema entry part (an entry with either blank gets no data
