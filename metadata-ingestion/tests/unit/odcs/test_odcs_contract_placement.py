@@ -62,6 +62,18 @@ def _contract(contract_id: str = "c1", entries: Optional[List[str]] = None) -> s
     )
 
 
+def _without_assertions(body: str, name: str) -> str:
+    """The contract with entry `name`'s properties, and so its assertions, removed."""
+    rules = (
+        "    properties:\n      - name: id\n        logicalType: number\n"
+        f"        quality:\n          - id: {name}_id_no_nulls\n"
+        "            metric: nullValues\n            mustBe: 0\n"
+    )
+    head, entry, tail = body.partition(f"  - name: {name}\n")
+    assert rules in tail
+    return head + entry + tail.replace(rules, "", 1)
+
+
 class FakeDataHub:
     """The data contracts and checkpoints DataHub holds between runs."""
 
@@ -527,6 +539,43 @@ SCENARIOS = {
             Outcome(live=[OURS]),
             Outcome(live=[OURS]),
             Outcome(live=["urn:li:dataContract:c1/ord"], soft_deleted=[OURS]),
+        ],
+    ),
+    "entry-without-assertions-goes-while-another-new-key-waits": (
+        [
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a"]),
+                    "z.yaml": _contract("c9", ["z@other"]),
+                }
+            ),
+            # c1/i1 waits for c9/z, but c1/a is a's current key: a has no
+            # assertions, so its contract is left to stale removal, as reported.
+            Run(
+                {
+                    "a.yaml": _without_assertions(
+                        _contract("c1", ["a", "x#i1@other"]), "a"
+                    ),
+                    "z.yaml": _contract("c9", ["z@other"]),
+                }
+            ),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c1/a"]),
+            Outcome(live=[], skipped=1, soft_deleted=["urn:li:dataContract:c1/a"]),
+        ],
+    ),
+    "new-key-too-long-keeps-the-old-contract": (
+        [
+            Run({"a.yaml": _contract("c1", ["a"])}),
+            Run({"a.yaml": _contract("c1", ["a#" + "k" * 600])}),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c1/a"]),
+            Outcome(
+                live=["urn:li:dataContract:c1/a"],
+                warns="ODCS data contracts kept for a schema entry's new key",
+            ),
         ],
     ),
     "entry-changes-id-and-table-while-its-new-table-is-held": (

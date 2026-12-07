@@ -525,7 +525,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._contract_entities: Dict[str, str] = {}
         # Contracts kept in the stale-removal state without being written.
         self._kept_contract_urns: Set[str] = set()
-        # Id-keyed contract urns of this run's schema entries not written.
+        # Id-keyed contract urns of this run's schema entries, and those of
+        # them with assertions that weren't written.
+        self._entry_contract_urns: Set[str] = set()
         self._unwritten_contract_urns: Set[str] = set()
         self._contracts_without_bindings = 0
         # Paths this run couldn't list; a contract there may still be written.
@@ -2079,6 +2081,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract_urn = odcs_data_contract_id_urn(
             contract, binding.schema_entry, self.config.data_contract_urn_prefix
         )
+        self._entry_contract_urns.add(contract_urn)
         if not contract_urn_part(contract.id) or not contract_urn_part(
             schema_entry_key(binding.schema_entry)
         ):
@@ -2140,6 +2143,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 "or prefix.",
                 context=f"file={source_uri} urn={contract_urn}",
             )
+            self._unwritten_contract_urns.add(contract_urn)
             return
         raw_contract: Optional[str] = redact_url_credentials(raw_text)
         # Measured as the JSON string it is sent as, where quotes and newlines grow.
@@ -2662,7 +2666,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         or already unwritten). It may be that entry's contract under its old
         key, possibly on another table, so it stays until the new one is
         written."""
-        if urn in self._seen_contract_urns:
+        if urn in self._entry_contract_urns:
             return False
         prefix = urn.rsplit("/", 1)[0] + "/"
         previous = self._previous_run_contract_urns()
@@ -2681,7 +2685,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             kept = {
                 urn
                 for urn in previous
-                if urn.startswith(prefix) and urn not in self._seen_contract_urns
+                if urn.startswith(prefix) and urn not in self._entry_contract_urns
             } - removed
             if not kept:
                 continue

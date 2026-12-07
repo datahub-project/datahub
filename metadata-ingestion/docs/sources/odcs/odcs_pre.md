@@ -72,7 +72,8 @@ how to disable replication.
   When its key is new (the entry gained or changed its id, or is new), the contracts an
   earlier run wrote for the same ODCS contract that no entry has now are kept too, on
   whichever table they are, since one may be that entry's contract under its old key; a
-  warning names them, and the first run that writes the new contract removes them. A
+  warning names them, and stale removal removes them in the first run that writes the new
+  contract with nothing unread. A
   contract keyed on an entry's `name` belongs to that entry once it has an `id`: another
   entry on the same table waits for it rather than replacing it. Any other old key of the
   same ODCS contract (an `id` that changed or was dropped) is replaced only in a run that

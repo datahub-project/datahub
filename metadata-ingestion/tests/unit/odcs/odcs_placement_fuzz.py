@@ -203,34 +203,40 @@ def _one_run(
     return None
 
 
-def _entries_by_identity(run: Dict[str, Any]) -> Dict[Tuple[str, str], str]:
-    """(contract id, entry name) -> urn, for names used once in that contract."""
+def _entry_keys(run: Dict[str, Any]) -> Dict[Tuple[str, ...], str]:
+    """Each entry's identity -> its urn: (contract id, name), or with its urn
+    too when the name repeats in that contract (distinct ids)."""
     found: Dict[Tuple[str, str], List[str]] = {}
     for spec in run["files"].values():
         for entry in spec["entries"]:
             found.setdefault((spec["cid"], entry[0]), []).append(
                 contract_urn(spec["cid"], entry)
             )
-    return {key: urns[0] for key, urns in found.items() if len(urns) == 1}
+    keys: Dict[Tuple[str, ...], str] = {}
+    for key, urns in found.items():
+        if len(urns) == 1:
+            keys[key] = urns[0]
+        else:
+            keys.update({(*key, urn): urn for urn in urns})
+    return keys
 
 
 def _check_entries_kept(
     before: Dict[str, List[str]],
     after: Dict[str, List[str]],
-    previous: Dict[str, Any],
-    run: Dict[str, Any],
+    keys: Dict[Tuple[str, ...], str],
+    history: Dict[Tuple[str, ...], Set[str]],
 ) -> List[Dict[str, Any]]:
-    """An entry that had its contract keeps one: under its new key, or under
-    its old key until the new one is written (an id or table change)."""
+    """An entry that had its contract keeps one: under its current key, or
+    under an earlier one until the current one is written."""
     live_before = {urn for urns in before.values() for urn in urns}
     live_after = {urn for urns in after.values() for urn in urns}
-    old = _entries_by_identity(previous)
     violations = []
-    for key, urn in sorted(_entries_by_identity(run).items()):
-        old_urn = old.get(key)
-        if old_urn in live_before and not {old_urn, urn} & live_after:
+    for key, urn in sorted(keys.items()):
+        earlier = history.get(key, set())
+        if earlier & live_before and not (earlier | {urn}) & live_after:
             violations.append(
-                {"kind": "entry-lost-contract", "old": old_urn, "new": urn}
+                {"kind": "entry-lost-contract", "old": sorted(earlier), "new": urn}
             )
     return violations
 
@@ -307,6 +313,8 @@ def _play(
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp = pathlib.Path(tmp_dir)
         datahub = _FaultyDataHub()
+        # Every key each entry has had, so an old one is tracked while it waits.
+        history: Dict[Tuple[str, ...], Set[str]] = {}
         with (
             patch(
                 "datahub.ingestion.run.pipeline.DataHubGraph",
@@ -333,10 +341,12 @@ def _play(
                     )
                 for v in _check_run(before, after, run):
                     violations.append({**v, "run": index, "fault": fault})
-                if index and not scenario["contested"]:
-                    previous = plan[index - 1][0]
-                    for v in _check_entries_kept(before, after, previous, run):
+                if not scenario["contested"]:
+                    keys = _entry_keys(run)
+                    for v in _check_entries_kept(before, after, keys, history):
                         violations.append({**v, "run": index, "fault": fault})
+                    for key, urn in keys.items():
+                        history.setdefault(key, set()).add(urn)
             settled = (
                 []
                 if scenario["contested"]
