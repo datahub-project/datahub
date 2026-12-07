@@ -53,6 +53,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletionException;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mockito;
@@ -365,26 +366,7 @@ public class UpsertDataContractResolverTest {
     initMockGraphClient(mockGraphClient, null);
     initMockEntityClient(
         mockClient, null, new DataContractProperties().setEntity(TEST_DATASET_URN));
-    Mockito.when(
-            mockClient.getV2(
-                any(OperationContext.class),
-                Mockito.eq(Constants.DATA_CONTRACT_ENTITY_NAME),
-                Mockito.eq(TEST_CONTRACT_URN),
-                Mockito.eq(ImmutableSet.of(Constants.STATUS_ASPECT_NAME))))
-        .thenReturn(
-            new EntityResponse()
-                .setUrn(TEST_CONTRACT_URN)
-                .setAspects(
-                    new EnvelopedAspectMap(
-                        ImmutableMap.of(
-                            Constants.STATUS_ASPECT_NAME,
-                            new EnvelopedAspect()
-                                .setValue(
-                                    new Aspect(
-                                        new Status()
-                                            .setRemoved(true)
-                                            .setLifecycleStage(lifecycleStage)
-                                            .data()))))));
+    mockDeletedContract(mockClient, TEST_DATASET_URN, lifecycleStage);
     final DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
     final QueryContext mockContext = getMockAllowContext();
     Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_CREATE_INPUT);
@@ -407,6 +389,59 @@ public class UpsertDataContractResolverTest {
             Status.class);
     Assert.assertFalse(restored.isRemoved());
     Assert.assertEquals(restored.getLifecycleStage(), lifecycleStage);
+  }
+
+  @Test
+  public void testCreateWithTheIdOfAnotherEntitysDeletedContractIsRefused() throws Exception {
+    final Urn otherDataset =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,other_dataset,PROD)");
+    final EntityClient mockClient = Mockito.mock(EntityClient.class);
+    final GraphClient mockGraphClient = Mockito.mock(GraphClient.class);
+    initMockGraphClient(mockGraphClient, null);
+    initMockEntityClient(
+        mockClient, null, new DataContractProperties().setEntity(TEST_DATASET_URN));
+    mockDeletedContract(mockClient, otherDataset, null);
+    final DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    final QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_CREATE_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    Assert.assertThrows(
+        CompletionException.class,
+        () -> new UpsertDataContractResolver(mockClient, mockGraphClient).get(mockEnv).join());
+    Mockito.verify(mockClient, Mockito.never())
+        .batchIngestProposals(any(OperationContext.class), Mockito.anyList(), Mockito.anyBoolean());
+  }
+
+  private static void mockDeletedContract(
+      final EntityClient mockClient, final Urn entity, @Nullable final Urn lifecycleStage)
+      throws Exception {
+    final Status removed = new Status().setRemoved(true);
+    if (lifecycleStage != null) {
+      removed.setLifecycleStage(lifecycleStage);
+    }
+    Mockito.when(
+            mockClient.getV2(
+                any(OperationContext.class),
+                Mockito.eq(Constants.DATA_CONTRACT_ENTITY_NAME),
+                Mockito.eq(TEST_CONTRACT_URN),
+                Mockito.eq(
+                    ImmutableSet.of(
+                        Constants.STATUS_ASPECT_NAME,
+                        Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME))))
+        .thenReturn(
+            new EntityResponse()
+                .setUrn(TEST_CONTRACT_URN)
+                .setAspects(
+                    new EnvelopedAspectMap(
+                        ImmutableMap.of(
+                            Constants.STATUS_ASPECT_NAME,
+                            new EnvelopedAspect().setValue(new Aspect(removed.data())),
+                            Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME,
+                            new EnvelopedAspect()
+                                .setValue(
+                                    new Aspect(
+                                        new DataContractProperties().setEntity(entity).data()))))));
   }
 
   private static EntityRelationship contractEdge(final Urn contractUrn) {
