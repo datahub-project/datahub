@@ -32,6 +32,8 @@ class AddDatasetTermsConfig(TransformerSemanticsConfigModel):
 class AddDatasetTerms(DatasetTermsTransformer, AddsTermsByPatch):
     """Transformer that adds glossary terms to datasets according to a callback function."""
 
+    uses_replace_existing = True
+
     ctx: PipelineContext
     config: AddDatasetTermsConfig
 

@@ -23,6 +23,7 @@ from datahub.metadata.schema_classes import (
     AuditStampClass,
     ChangeTypeClass,
     DatasetPropertiesClass,
+    GenericAspectClass,
     GlobalTagsClass,
     GlossaryTermAssociationClass,
     GlossaryTermsClass,
@@ -271,3 +272,40 @@ def test_does_not_warn_with_default_settings(
         )
 
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_malformed_source_patch_does_not_fail_the_run() -> None:
+    malformed = MetadataChangeProposalClass(
+        entityType="dataset",
+        entityUrn=DATASET,
+        changeType=ChangeTypeClass.PATCH,
+        aspectName="glossaryTerms",
+        aspect=GenericAspectClass(
+            value=json.dumps(["not-an-op"]).encode(),
+            contentType="application/json-patch+json",
+        ),
+    )
+
+    writes = _terms_writes(_run(_simple_add(), [malformed]))
+
+    # The malformed patch is passed on for the sink to reject, and the
+    # transformer still adds its own terms.
+    assert writes[0] is malformed
+    assert [op["path"] for op in _patch_ops(writes[1])] == [f"/terms/{TERM_ADDED}/"]
+
+
+def test_tags_to_term_does_not_warn_about_replace_existing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    graph = mock.MagicMock(spec=DataHubGraph)
+    graph.get_tags.return_value = GlobalTagsClass(tags=[])
+    transformer = TagsToTermMapper.create(
+        {"tags": ["pii"], "replace_existing": True},
+        PipelineContext(run_id="test", graph=graph),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        _run(transformer, [_source_patch()])
+
+    # tags_to_term never reads replace_existing, so it is not "skipped" here.
+    assert not [r for r in caplog.records if "replace_existing" in r.getMessage()]
