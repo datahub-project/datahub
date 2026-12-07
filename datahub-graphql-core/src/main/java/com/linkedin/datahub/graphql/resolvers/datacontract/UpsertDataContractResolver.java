@@ -106,7 +106,7 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
               if (existingContract == null) {
                 // A given id can name a soft-deleted contract; creating it brings it back,
                 // keeping the rest of its status.
-                final Status removed = softDeletedStatus(context, urn);
+                final Status removed = softDeletedStatus(context, urn, entityUrn);
                 if (removed != null) {
                   proposals.add(
                       buildMetadataChangeProposalWithUrn(
@@ -127,6 +127,8 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
 
               // Package and return result
               return DataContractMapper.mapContract(context, entityResponse);
+            } catch (DataHubGraphQLException e) {
+              throw e;
             } catch (Exception e) {
               throw new RuntimeException(
                   String.format("Failed to perform update against input %s", input.toString()), e);
@@ -205,14 +207,16 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
   }
 
   @Nullable
-  private Status softDeletedStatus(@Nonnull QueryContext context, @Nonnull Urn contractUrn)
+  private Status softDeletedStatus(
+      @Nonnull QueryContext context, @Nonnull Urn contractUrn, @Nonnull Urn entityUrn)
       throws Exception {
     final EntityResponse response =
         _entityClient.getV2(
             context.getOperationContext(),
             Constants.DATA_CONTRACT_ENTITY_NAME,
             contractUrn,
-            ImmutableSet.of(Constants.STATUS_ASPECT_NAME));
+            ImmutableSet.of(
+                Constants.STATUS_ASPECT_NAME, Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME));
     if (response == null) {
       return null;
     }
@@ -221,7 +225,23 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
       return null;
     }
     final Status status = new Status(aspect.getValue().data());
-    return status.isRemoved() ? status : null;
+    if (!status.isRemoved()) {
+      return null;
+    }
+    // Edit rights were checked on entityUrn only, so a deleted contract of another entity
+    // can't be taken over by reusing its id.
+    final EnvelopedAspect properties =
+        response.getAspects().get(Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME);
+    if (properties != null
+        && !entityUrn.equals(
+            new DataContractProperties(properties.getValue().data()).getEntity())) {
+      throw new DataHubGraphQLException(
+          String.format(
+              "Data contract %s belongs to another entity and can't be restored onto %s",
+              contractUrn, entityUrn),
+          DataHubGraphQLErrorCode.BAD_REQUEST);
+    }
+    return status;
   }
 
   @Nullable
