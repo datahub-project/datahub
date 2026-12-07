@@ -119,6 +119,7 @@ public class VersionSnapshotPolicyDefaults {
     }
 
     final JsonNode global = root.get(GLOBAL_FIELD);
+    requireMapOrAbsent(resource, GLOBAL_FIELD, global);
     if (global != null && !global.isNull()) {
       final VersionSnapshotPolicyInfo info =
           toPolicy(resource, VERSION_SNAPSHOT_GLOBAL_POLICY_ID, global, GlobalSnapshotPolicy.class);
@@ -128,7 +129,8 @@ public class VersionSnapshotPolicyDefaults {
     }
 
     final JsonNode entities = root.get(ENTITIES_FIELD);
-    if (entities != null && entities.isObject()) {
+    requireMapOrAbsent(resource, ENTITIES_FIELD, entities);
+    if (entities != null && !entities.isNull()) {
       final Iterator<Map.Entry<String, JsonNode>> fields = entities.fields();
       while (fields.hasNext()) {
         final Map.Entry<String, JsonNode> field = fields.next();
@@ -147,6 +149,20 @@ public class VersionSnapshotPolicyDefaults {
       }
     }
     return result;
+  }
+
+  /**
+   * Fails the load when a top-level section is not a map. A list here (the entity-registry shape)
+   * would otherwise drop every policy in it, and GMS would run on the shipped defaults.
+   */
+  private static void requireMapOrAbsent(
+      @Nonnull final Resource resource, @Nonnull final String field, final JsonNode node) {
+    if (node != null && !node.isNull() && !node.isObject()) {
+      throw new IllegalArgumentException(
+          String.format(
+              "Version snapshot policy file %s: '%s' must be a map, not a %s",
+              resource.getDescription(), field, node.getNodeType().toString().toLowerCase()));
+    }
   }
 
   /** Converts one YAML entry, or returns null (logged) when it doesn't match the model. */
