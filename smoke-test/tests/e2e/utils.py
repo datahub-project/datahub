@@ -503,7 +503,7 @@ def execute_graphql(
 
     response = _post(
         auth_session,
-        f"{auth_session.frontend_url()}/api/v2/graphql",
+        auth_session.graphql_url(),
         no_sync_wait=no_sync_wait,
         json=json_payload,
     )
@@ -1095,6 +1095,12 @@ class TestSessionWrapper:
 
     def gms_url(self):
         return self._gms_url
+
+    def graphql_url(self):
+        # Token-based sessions have no frontend; GMS serves GraphQL at /api/graphql.
+        if self._frontend_url == self._gms_url:
+            return f"{self._gms_url}/api/graphql"
+        return f"{self._frontend_url}/api/v2/graphql"
 
     def raw_post(self, url, **kwargs):
         """POST via the underlying session without the post-mutation sync wait.
