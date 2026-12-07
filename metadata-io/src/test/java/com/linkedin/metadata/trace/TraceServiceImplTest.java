@@ -201,6 +201,27 @@ public class TraceServiceImplTest {
   }
 
   @Test
+  public void testTraceWithExternalW3CTraceIdMatchesStoredNoOp() throws Exception {
+    // Re-emitting an unchanged aspect under an external trace ID stores a no-op row tagged with
+    // that trace ID, which needs no timestamp to report.
+    Map<Urn, List<String>> aspectNames =
+        Collections.singletonMap(TEST_URN, Collections.singletonList(ASPECT_NAME));
+    EntityResponse noOp = entityResponseWithTraceId(EXTERNAL_TRACE_ID);
+    SystemMetadataUtils.setNoOp(noOp.getAspects().get(ASPECT_NAME).getSystemMetadata(), true);
+    when(entityService.getEntitiesV2(any(), anyString(), anySet(), anySet(), anyBoolean()))
+        .thenReturn(Collections.singletonMap(TEST_URN, noOp));
+
+    Map<Urn, Map<String, TraceStatus>> result =
+        traceService.trace(operationContext, EXTERNAL_TRACE_ID, aspectNames, false, true);
+
+    TraceStatus status = result.get(TEST_URN).get(ASPECT_NAME);
+    assertEquals(status.getPrimaryStorage().getWriteStatus(), TraceWriteStatus.NO_OP);
+    assertEquals(status.getSearchStorage().getWriteStatus(), TraceWriteStatus.NO_OP);
+    assertTrue(status.isSuccess());
+    verifyNoInteractions(mcpTraceReader, mcpFailedTraceReader);
+  }
+
+  @Test
   public void testTraceWithExternalW3CTraceIdDoesNotOrderOtherWrites() throws Exception {
     // One request covers both an aspect written by this trace and one last written by another
     // trace. Without a timestamp on the requested trace, the other write can't be ordered against
