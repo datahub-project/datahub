@@ -436,8 +436,9 @@ def test_odcs_physical_binding(
             "data_contract_urn": "id",
             "data_contract_urn_prefix": "acme/contracts",
             "bind_to_physical_dataset": True,
+            # Cased unlike the fixture's value: matched ignoring case.
             "classification_glossary_term_mapping": {
-                "confidential": "urn:li:glossaryTerm:Tier.Confidential"
+                "CONFIDENTIAL": "urn:li:glossaryTerm:Tier.Confidential"
             },
             "retention_glossary_terms": [
                 {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"},

@@ -1603,7 +1603,9 @@ def _retention_days(sla: ODCSSlaProperty) -> Optional[float]:
     value = _sla_number(sla)
     if days_per_unit is None or value is None or value < 0:
         return None
-    return value * days_per_unit
+    days = value * days_per_unit
+    # A huge finite value can overflow to infinity in days.
+    return days if math.isfinite(days) else None
 
 
 def _retention_term(
@@ -2501,8 +2503,8 @@ def odcs_to_schema_assertion_mcps(
     schema_entry: ODCSSchemaObject,
     entity_urn: str,
     compatibility: SchemaAssertionCompatibility,
-    classification_terms: Optional[Mapping[str, str]] = None,
     column_paths: Optional[Mapping[str, str]] = None,
+    classification_terms: Optional[Mapping[str, str]] = None,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit one DATA_SCHEMA assertion pinning the contract's schema.
 

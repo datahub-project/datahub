@@ -2006,8 +2006,9 @@ class ODCSSource(StatefulIngestionSourceBase):
                 source_uri,
             )
         if unmatched:
-            # An unmatched column may still be the one an earlier run wrote to.
-            self._keep_physical_terms(attribution, physical_urn, columns_only=True)
+            # An unmatched column may still be the one an earlier run wrote to;
+            # the others' targets are decided as usual.
+            self._keep_unmatched_column_terms(attribution, physical_urn, unmatched)
             self.report.warning(
                 title="ODCS columns not matched on the physical table",
                 message="Their glossary terms were not added. A column is matched "
@@ -2016,6 +2017,28 @@ class ODCSSource(StatefulIngestionSourceBase):
                 context=f"file={source_uri} urn={physical_urn} "
                 f"columns={', '.join(unmatched)}",
             )
+
+    def _keep_unmatched_column_terms(
+        self, attribution: str, physical_urn: str, unmatched: List[str]
+    ) -> None:
+        """Carries over the earlier targets on columns named like an unmatched
+        path, ignoring case: one of them may be the column it matched before."""
+        owner = _contract_urn_owner_prefix(attribution)
+        column_prefix = f"urn:li:schemaField:({physical_urn},"
+        folded = {path.casefold() for path in unmatched}
+        for target in self._term_state.previous_targets():
+            if not (
+                target.attribution.startswith(owner)
+                and target.entity_urn.startswith(column_prefix)
+            ):
+                continue
+            try:
+                field_path = SchemaFieldUrn.from_string(target.entity_urn).field_path
+            except InvalidUrnError:
+                continue
+            simple = get_simple_field_path_from_v2_field_path(field_path)
+            if simple.casefold() in folded:
+                self._term_state.record(target)
 
     def _keep_physical_terms(
         self, attribution: str, physical_urn: str, columns_only: bool = False
@@ -2148,19 +2171,9 @@ class ODCSSource(StatefulIngestionSourceBase):
                     )
                     continue
                 primary = True
-            elif (
-                dataset_urn is not None
-                and self._urn_exists_cache.get(dataset_urn) is False
+            elif dataset_urn is not None and not self._table_exists_for_removal(
+                target, dataset_urn, context
             ):
-                # A patch would bring the entity back as a bare one.
-                self.report.info(
-                    title="ODCS glossary terms not removed: the table is not in "
-                    "DataHub",
-                    message="This run found the table missing, so no patch was "
-                    "written and the target is no longer tracked.",
-                    context=context,
-                    log=False,
-                )
                 continue
             else:
                 primary = False
@@ -2177,6 +2190,36 @@ class ODCSSource(StatefulIngestionSourceBase):
             yield from self._term_patch_workunits(
                 target.entity_urn, [], target.attribution, primary=primary
             )
+
+    def _table_exists_for_removal(
+        self, target: TermTarget, dataset_urn: str, context: str
+    ) -> bool:
+        """Whether a removal patch may be written to a target on this table: a
+        patch would bring a missing table back as a bare entity. One cached
+        lookup per table; without a connection the patch is written."""
+        exists = self._urn_exists_in_graph(dataset_urn)
+        if dataset_urn in self._urn_verify_failed:
+            # Unchecked, so kept for a run that can check it.
+            self._term_state.record(target)
+            self.report.info(
+                title="ODCS glossary terms not removed: the table could not be checked",
+                message="Whether the table exists is unknown, and a patch would "
+                "bring a missing one back as a bare entity. A run that can check "
+                "it removes them.",
+                context=context,
+                log=False,
+            )
+            return False
+        if exists is False:
+            self.report.info(
+                title="ODCS glossary terms not removed: the table is not in DataHub",
+                message="The table is missing, so no patch was written and the "
+                "target is no longer tracked.",
+                context=context,
+                log=False,
+            )
+            return False
+        return True
 
     def _clear_odcs_deprecations(self) -> Iterable[MetadataWorkUnit]:
         """Un-deprecates the logical datasets an earlier run deprecated from a

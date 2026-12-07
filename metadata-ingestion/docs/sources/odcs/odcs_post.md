@@ -280,7 +280,8 @@ A `retention` SLA can add a term to the dataset with `retention_glossary_terms`.
 applies to a table when it is contract-wide or its element names the table or one of its
 columns (`orders.created_at`); with several, the longest retention counts. The entry with the
 largest `min_days` that is not above that retention is used. A week is 7 days, a year 365 and
-a month a twelfth of a year, so 13 months is 395 days:
+a month a twelfth of a year, so 13 months is about 395.4 days: a `min_days` of 395 matches
+it, 396 does not:
 
 ```yaml
 retention_glossary_terms:
@@ -300,12 +301,13 @@ their terms merged onto it, with a warning. A measure is not a column, so the ta
 none of its terms. With stateful ingestion and `remove_stale_metadata` on (the default),
 terms on a column, table or contract a run no longer writes to (a dropped column, a retired
 or deleted contract, a table no longer bound) are removed at the end of the run. A logical
-dataset the run no longer writes keeps its terms, because stale removal soft-deletes it, and
-a table the run found missing gets no patch, which would bring it back as a bare entity.
-Nothing is removed when a file, path or contract couldn't be read, the run reported a
-failure, no contract was read, the run keeps no new state (`ignore_new_state`),
-`remove_stale_metadata` is off, or a table's columns could not be read; the run reports
-which.
+dataset the run no longer writes keeps its terms, because stale removal soft-deletes it. A
+table that is missing from DataHub, or that the run could not check, gets no patch, which
+would bring a missing table back as a bare entity. Nothing is removed when a file, path or
+contract couldn't be read, the run reported a failure, no contract was read, the run keeps
+no new state (`ignore_new_state`), or `remove_stale_metadata` is off. While a table's
+columns can't be read, or a property matches none of them, the column terms that could be
+on it stay; its retention term still follows the contract. The run reports each case.
 
 #### What changes for existing users
 

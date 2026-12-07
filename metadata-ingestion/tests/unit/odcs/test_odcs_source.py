@@ -2256,7 +2256,8 @@ def test_classification_terms_replace_derived_terms(tmp_path: pathlib.Path) -> N
     src = _make_source(
         tmp_path,
         path=str(contract_file),
-        classification_glossary_term_mapping={"Confidential": _TIER_CONFIDENTIAL},
+        # Cased unlike the contract's value: matched ignoring case.
+        classification_glossary_term_mapping={"CONFIDENTIAL": _TIER_CONFIDENTIAL},
     )
     workunits = list(src.get_workunits_internal())
 
@@ -2329,6 +2330,17 @@ def test_retention_sla_adds_attributed_term_to_the_dataset(
         ("value: 12\n    unit: months\n", [_RETENTION_1Y]),
         ("value: 3\n    unit: y\n    element: t.id\n", [_RETENTION_13M]),
         ("value: .inf\n    unit: y\n", []),
+        # Finite, but infinite in days.
+        ("value: 1.0e+308\n    unit: y\n", []),
+        # The longest retention on the table counts; one on no column of it doesn't.
+        (
+            "value: 300\n    unit: d\n"
+            "  - property: retention\n    value: 12\n    unit: months\n"
+            "    element: t.id\n"
+            "  - property: retention\n    value: 5\n    unit: y\n"
+            "    element: other.nothing\n",
+            [_RETENTION_1Y],
+        ),
     ],
 )
 def test_retention_sla_value_and_element(
@@ -2539,13 +2551,13 @@ def _stateful_term_source(
     tmp_path: pathlib.Path,
     graph: Any,
     previous: List[TermTarget],
+    body: str = _ENTRY_WITH_ID_BODY,
     **overrides: Any,
 ) -> Tuple[ODCSSource, List]:
     """Runs a stateful source whose previous run recorded `previous`."""
     contract_file = _write(
         tmp_path / "c.odcs.yaml",
-        _ENTRY_WITH_ID_BODY
-        + "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n",
+        body + "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n",
     )
     config = ODCSSourceConfig.model_validate(
         {
@@ -2622,6 +2634,80 @@ def test_terms_on_a_table_found_missing_are_not_removed(
         i.title == "ODCS glossary terms not removed: the table is not in DataHub"
         for i in src.report.infos
     )
+
+
+@pytest.mark.parametrize(
+    "exists, kept, info",
+    [
+        (False, False, "ODCS glossary terms not removed: the table is not in DataHub"),
+        (None, True, "ODCS glossary terms not removed: the table could not be checked"),
+    ],
+    ids=["missing", "lookup-failed"],
+)
+def test_terms_on_a_table_this_run_never_looked_up_are_checked_first(
+    tmp_path: pathlib.Path, exists: Optional[bool], kept: bool, info: str
+) -> None:
+    """A dropped contract's table isn't looked up while reading contracts, so
+    removal checks it: a patch would bring a missing one back as a bare
+    entity."""
+    graph = _graph_with_table_contracts({})
+
+    def table_exists(urn: str) -> bool:
+        if urn != _OTHER_TABLE:
+            return True
+        if exists is None:
+            raise RuntimeError("gms hiccup")
+        return exists
+
+    graph.exists.side_effect = table_exists
+    dropped = TermTarget(
+        entity_urn=f"urn:li:schemaField:({_OTHER_TABLE},id)",
+        attribution="urn:li:dataContract:gone/t",
+    )
+    src, workunits = _stateful_term_source(tmp_path, graph, [dropped])
+
+    assert dropped.entity_urn not in _term_patches(workunits)
+    assert (dropped in src._term_state.recorded_targets()) is kept
+    assert any(i.title == info for i in src.report.infos)
+
+
+def test_an_unmatched_property_keeps_only_its_own_column_terms(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A column dropped from the contract still loses its terms while another
+    property matches no column."""
+    body = _ENTRY_WITH_ID_BODY.replace(
+        "        logicalType: number\n",
+        "        logicalType: number\n        classification: confidential\n",
+    ) + (
+        "      - name: gone\n        logicalType: number\n        classification: confidential\n"
+    )
+    graph = _graph_with_table_contracts({})
+    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
+        _physical_schema("ID") if aspect_cls is SchemaMetadataClass else None
+    )
+    attribution = "urn:li:dataContract:test-contract-1/orders"
+    dropped_column = TermTarget(
+        entity_urn=f"urn:li:schemaField:({_PHYSICAL_URN},old_col)",
+        attribution=attribution,
+    )
+    unmatched_column = TermTarget(
+        entity_urn=f"urn:li:schemaField:({_PHYSICAL_URN},Gone)",
+        attribution=attribution,
+    )
+    src, workunits = _stateful_term_source(
+        tmp_path,
+        graph,
+        [dropped_column, unmatched_column],
+        body=body,
+        bind_to_physical_dataset=True,
+        classification_glossary_term_mapping={"confidential": _TIER_CONFIDENTIAL},
+    )
+    patches = _term_patches(workunits)
+
+    assert patches[dropped_column.entity_urn] == (attribution, [], False)
+    assert unmatched_column.entity_urn not in patches
+    assert unmatched_column in src._term_state.recorded_targets()
 
 
 @pytest.mark.parametrize(
