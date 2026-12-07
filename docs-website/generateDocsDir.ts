@@ -35,12 +35,13 @@ const sidebars_text = fs.readFileSync(SIDEBARS_DEF_PATH).toString();
 
 const MyOctokit = Octokit.plugin(retry).plugin(throttling);
 const octokit = new MyOctokit({
+  auth: process.env.GITHUB_TOKEN || process.env.GH_TOKEN,
   throttle: {
-    onRateLimit: (retryAfter: number, options: any) => {
-      // Retry twice after rate limit is hit.
-      if (options.request.retryCount <= 2) {
-        return true;
-      }
+    onRateLimit: (retryAfter: number) => {
+      console.warn(
+        `GitHub API rate limit hit; resets in ${retryAfter} seconds. Skipping retry.`
+      );
+      return false;
     },
     onAbuseLimit: () => {
       console.warn("GitHub API hit abuse limit");
@@ -595,10 +596,22 @@ custom_edit_url: https://github.com/datahub-project/datahub/blob/master/docs-web
 
 ## Summary\n\n`);
 
-  const releases_list_full = await octokit.rest.repos.listReleases({
-    owner: "datahub-project",
-    repo: "datahub",
-  });
+  const releases_list_full = await octokit.rest.repos
+    .listReleases({
+      owner: "datahub-project",
+      repo: "datahub",
+    })
+    .catch(() => {
+      console.warn(
+        "Could not fetch GitHub releases during this build; generating a fallback releases page."
+      );
+      return null;
+    });
+  if (!releases_list_full) {
+    contents.content +=
+      "The release list could not be fetched during this build. View [DataHub releases on GitHub](https://github.com/datahub-project/datahub/releases).\n";
+    return contents;
+  }
   const releases_list = releases_list_full.data.filter(
     (release) => !release.prerelease && !release.draft
   );
