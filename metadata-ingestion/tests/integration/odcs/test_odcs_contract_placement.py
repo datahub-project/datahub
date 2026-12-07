@@ -203,12 +203,25 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
     datahub.fail_reads = False
     report = cast(ODCSSourceReport, pipeline.source.get_report())
     soft_deleted = datahub.apply(output)
+    _assert_every_removal_is_reported(report, soft_deleted)
     return Outcome(
         live=datahub.live_on_table(),
         skipped=report.data_contracts_skipped_existing_contract,
         soft_deleted=sorted(soft_deleted),
         failed=bool(report.failures),
     )
+
+
+def _assert_every_removal_is_reported(
+    report: ODCSSourceReport, soft_deleted: List[str]
+) -> None:
+    """No silent deletion: each soft-deleted contract is named in the report."""
+    named = " ".join(
+        [*report.soft_deleted_stale_entities]
+        + [c for entry in [*report.infos, *report.warnings] for c in entry.context]
+    )
+    unreported = [urn for urn in soft_deleted if urn not in named]
+    assert not unreported, f"soft-deleted without a report entry: {unreported}"
 
 
 def _fail_reads(datahub: FakeDataHub) -> None:

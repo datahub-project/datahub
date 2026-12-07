@@ -58,7 +58,7 @@ how to disable replication.
   `schema[]` entry's, including one in the same contract or the same run), the data contract is not written and a warning
   names both; the assertions still are, and a contract an earlier run wrote there is kept,
   not stale-removed. When an entry gains or changes its `id`, the new contract replaces its
-  contract under the old key, soft-deleted in the same run, if `remove_stale_metadata` is
+  contract under the old key, soft-deleted and reported in the same run, if `remove_stale_metadata` is
   on and the previous run wrote it; otherwise the old one blocks it until you delete it.
   When a contract's `id` or `data_contract_urn_prefix` changes, its old contracts are left
   to stale removal, and block the new ones until they are removed. This is

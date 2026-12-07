@@ -2062,6 +2062,15 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
         if assertions.is_empty:
             self.report.data_contracts_skipped_no_assertions += 1
+            if contract_urn in self._previous_run_contract_urns():
+                self.report.info(
+                    title="ODCS data contract left to stale removal",
+                    message="Its schema entry has no assertions now, so this run did "
+                    "not write the data contract an earlier run wrote, and stale "
+                    "removal soft-deletes it. It comes back once the entry has a "
+                    "quality rule or schema again.",
+                    context=f"file={source_uri} urn={contract_urn}",
+                )
             return
         entry = f"{source_uri}#{binding.index}:{binding.schema_entry.name}"
         prior = self._seen_contract_urns.setdefault(contract_urn, entry)
@@ -2111,6 +2120,16 @@ class ODCSSource(StatefulIngestionSourceBase):
                 return
             # Removed here rather than left to stale removal, which a failure or
             # the fail-safe threshold can skip, leaving two live contracts.
+            if replaced:
+                self.report.info(
+                    title="Replaced ODCS data contract soft-deleted",
+                    message="A schema entry's key changed (it gained or changed its "
+                    "id), so its data contract under the old key was soft-deleted "
+                    "and the new one written on the table in its place. A "
+                    "soft-deleted contract can be restored.",
+                    context=f"file={source_uri} table={physical_urn} "
+                    f"new={contract_urn} removed={', '.join(sorted(replaced))}",
+                )
             for urn in sorted(replaced):
                 self.report.data_contracts_retired += 1
                 yield MetadataChangeProposalWrapper(
