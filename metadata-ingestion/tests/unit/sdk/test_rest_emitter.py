@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import time
 import warnings
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import ANY, MagicMock, Mock, PropertyMock, patch
 
@@ -92,6 +94,40 @@ def mock_response(sample_config):
     response.json.return_value = sample_config
     response.text = str(sample_config)
     return response
+
+
+_TRACE_DONE = {
+    "success": True,
+    "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+    "searchStorage": {"writeStatus": "ACTIVE_STATE"},
+}
+_TRACE_PENDING = {
+    "success": True,
+    "primaryStorage": {"writeStatus": "PENDING"},
+    "searchStorage": {"writeStatus": "PENDING"},
+}
+
+
+class _FakeClock:
+    """Stands in for rest_emitter.datetime; the patched time.sleep advances it."""
+
+    def __init__(self) -> None:
+        self.current = datetime(2026, 1, 1, 12, 0, 0)
+        self.sleeps: List[float] = []
+        self.calls = 0
+
+    def now(self, tz: Optional[timezone] = None) -> datetime:
+        return self.current
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.current += timedelta(seconds=seconds)
+
+
+def _trace_id_at(local_time: datetime) -> str:
+    """A trace id whose embedded write time is `local_time`."""
+    micros = int(local_time.astimezone().timestamp() * 1_000_000)
+    return f"{micros:016x}{0:016x}"
 
 
 class TestDataHubRestEmitter:
@@ -1019,146 +1055,162 @@ class TestDataHubRestEmitter:
             },
         }
 
-    def test_await_status_waits_out_search_visibility_lag(self, openapi_emitter):
-        """A written record whose search document is not visible yet is polled again."""
+    @staticmethod
+    def _run_trace(
+        emitter: DataHubRestEmitter,
+        clock: "_FakeClock",
+        polls: List[Dict[str, dict]],
+        grace: timedelta = timedelta(seconds=1.5),
+        written_ago: timedelta = timedelta(0),
+    ) -> TraceData:
+        """Await one trace whose server replies are `polls`, on `clock`."""
+        trace = TraceData(
+            trace_id=_trace_id_at(clock.current - written_ago),
+            data={"urn:li:dataset:test": list(polls[0])},
+        )
+        replies = [{"urn:li:dataset:test": poll} for poll in polls]
+
+        def _reply(*_args: Any, **_kwargs: Any) -> Mock:
+            clock.calls += 1
+            return Mock(json=lambda payload=replies.pop(0): payload)
+
         with (
-            patch("datahub.emitter.rest_emitter.time.sleep"),
+            patch("datahub.emitter.rest_emitter.datetime", clock),
+            patch("datahub.emitter.rest_emitter.time.sleep", side_effect=clock.sleep),
+            patch("datahub.emitter.rest_emitter.TRACE_SEARCH_VISIBILITY_GRACE", grace),
             patch(
-                "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic"
-            ) as mock_emit,
+                "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic",
+                side_effect=_reply,
+            ),
         ):
-            trace = TraceData(
-                trace_id="test-trace-id", data={"urn:li:dataset:test": ["status"]}
-            )
-            responses = [
-                {"urn:li:dataset:test": {"status": self._search_lag_status()}},
-                {
-                    "urn:li:dataset:test": {
-                        "status": {
-                            "success": True,
-                            "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
-                            "searchStorage": {"writeStatus": "ACTIVE_STATE"},
-                        }
-                    }
-                },
-            ]
-            mock_emit.side_effect = lambda *_a, **_k: Mock(
-                json=lambda payload=responses.pop(0): payload
-            )
+            emitter._await_status([trace], timedelta(seconds=600))
+        return trace
 
-            openapi_emitter._await_status([trace], timedelta(seconds=10))
-            assert not trace.data
-            assert mock_emit.call_count == 2
+    def test_await_status_waits_out_search_visibility_lag(self, openapi_emitter):
+        """A written record whose search document is not visible yet is polled again.
 
-    def test_await_status_search_visibility_lag_sleeps_no_longer_than_the_grace(
+        The first backoff is 2s; the wait must not stretch the 1.5s grace to it.
+        """
+        clock = _FakeClock()
+        trace = self._run_trace(
+            openapi_emitter,
+            clock,
+            [{"status": self._search_lag_status()}, {"status": _TRACE_DONE}],
+        )
+        assert not trace.data
+        assert clock.calls == 2
+        assert clock.sleeps == [1.5]
+
+    def test_await_status_search_visibility_lag_fails_after_grace(
         self, openapi_emitter
     ):
-        # The first backoff is 2s; a 1.5s grace must not stretch to it.
-        with (
-            patch("datahub.emitter.rest_emitter.time.sleep") as mock_sleep,
-            patch(
-                "datahub.emitter.rest_emitter.TRACE_SEARCH_VISIBILITY_GRACE",
-                timedelta(seconds=1.5),
-            ),
-            patch(
-                "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic"
-            ) as mock_emit,
-        ):
-            trace = TraceData(
-                trace_id="test-trace-id", data={"urn:li:dataset:test": ["status"]}
+        """A lag that outlasts the grace fails, after waiting only the grace."""
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError, match="still lagging after 2s"):
+            self._run_trace(
+                openapi_emitter, clock, [{"status": self._search_lag_status()}] * 5
             )
-            responses = [
-                {"urn:li:dataset:test": {"status": self._search_lag_status()}},
-                {
-                    "urn:li:dataset:test": {
-                        "status": {
-                            "success": True,
-                            "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
-                            "searchStorage": {"writeStatus": "ACTIVE_STATE"},
-                        }
-                    }
-                },
-            ]
-            mock_emit.side_effect = lambda *_a, **_k: Mock(
-                json=lambda payload=responses.pop(0): payload
+        assert clock.calls == 2
+        assert clock.sleeps == [1.5]
+
+    def test_await_status_search_visibility_grace_counts_from_the_write(
+        self, openapi_emitter
+    ):
+        """Like the server, the grace starts at the write, not at the first poll."""
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError):
+            self._run_trace(
+                openapi_emitter,
+                clock,
+                [{"status": self._search_lag_status()}] * 5,
+                grace=timedelta(seconds=30),
+                written_ago=timedelta(seconds=29),
             )
+        assert clock.sleeps == [1.0]
 
-            openapi_emitter._await_status([trace], timedelta(seconds=10))
-
-            (sleep_call,) = mock_sleep.call_args_list
-            assert sleep_call.args[0] <= 1.5
+    def test_await_status_search_visibility_grace_ignores_a_server_clock_ahead(
+        self, openapi_emitter
+    ):
+        """A write time in the future can't stretch the grace past the first poll's."""
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError):
+            self._run_trace(
+                openapi_emitter,
+                clock,
+                [{"status": self._search_lag_status()}] * 5,
+                written_ago=timedelta(seconds=-60),
+            )
+        assert clock.sleeps == [1.5]
 
     def test_await_status_ended_lag_does_not_shorten_later_sleeps(
         self, openapi_emitter
     ):
         """After the lag clears, a record still pending keeps the normal backoff."""
-        sleeps: List[float] = []
-        # rest_emitter.time is this module's time, so keep the real sleep.
-        real_sleep = time.sleep
+        clock = _FakeClock()
+        trace = self._run_trace(
+            openapi_emitter,
+            clock,
+            [
+                {"status": self._search_lag_status()},
+                {"status": _TRACE_PENDING},
+                {"status": _TRACE_PENDING},
+                {"status": _TRACE_DONE},
+            ],
+        )
+        assert not trace.data
+        assert clock.sleeps == [1.5, 4.0, 8.0]
 
-        def _sleep(seconds: float) -> None:
-            sleeps.append(seconds)
-            real_sleep(0.02)  # let the patched 10ms grace run out
-
-        with (
-            patch("datahub.emitter.rest_emitter.time.sleep", side_effect=_sleep),
-            patch(
-                "datahub.emitter.rest_emitter.TRACE_SEARCH_VISIBILITY_GRACE",
-                timedelta(milliseconds=10),
-            ),
-            patch(
-                "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic"
-            ) as mock_emit,
-        ):
-            trace = TraceData(
-                trace_id="test-trace-id", data={"urn:li:dataset:test": ["status"]}
+    def test_await_status_returning_lag_keeps_its_first_deadline(self, openapi_emitter):
+        """A pending report between two lag reports does not restart the grace."""
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError):
+            self._run_trace(
+                openapi_emitter,
+                clock,
+                [
+                    {"status": self._search_lag_status()},
+                    {"status": _TRACE_PENDING},
+                    {"status": self._search_lag_status()},
+                    {"status": self._search_lag_status()},
+                    {"status": _TRACE_DONE},
+                ],
+                grace=timedelta(seconds=10),
             )
-            pending = {
-                "success": True,
-                "primaryStorage": {"writeStatus": "PENDING"},
-                "searchStorage": {"writeStatus": "PENDING"},
-            }
-            done = {
-                "success": True,
-                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
-                "searchStorage": {"writeStatus": "ACTIVE_STATE"},
-            }
-            responses = [
-                {"urn:li:dataset:test": {"status": status}}
-                for status in (self._search_lag_status(), pending, pending, done)
-            ]
-            mock_emit.side_effect = lambda *_a, **_k: Mock(
-                json=lambda payload=responses.pop(0): payload
+        assert clock.calls == 4
+        assert clock.sleeps == [2.0, 4.0, 4.0]
+
+    def test_await_status_lag_then_real_error_fails_on_that_poll(self, openapi_emitter):
+        failed = {
+            "success": False,
+            "primaryStorage": {"writeStatus": "ERROR"},
+            "searchStorage": {"writeStatus": "ERROR", "writeMessage": "boom"},
+        }
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError) as exc_info:
+            self._run_trace(
+                openapi_emitter,
+                clock,
+                [{"status": self._search_lag_status()}, {"status": failed}],
+                grace=timedelta(seconds=30),
             )
+        assert clock.calls == 2
+        assert "boom" in str(exc_info.value)
+        assert "still lagging" not in str(exc_info.value)
 
-            openapi_emitter._await_status([trace], timedelta(seconds=10))
-
-        assert sleeps[0] <= 0.01
-        assert all(s >= 1 for s in sleeps[1:])
-
-    def test_await_status_search_visibility_lag_fails_after_grace(
+    def test_await_status_one_aspect_lags_while_another_is_written(
         self, openapi_emitter
     ):
-        with (
-            patch("datahub.emitter.rest_emitter.time.sleep"),
-            patch(
-                "datahub.emitter.rest_emitter.TRACE_SEARCH_VISIBILITY_GRACE",
-                timedelta(0),
-            ),
-            patch(
-                "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic"
-            ) as mock_emit,
-        ):
-            trace = TraceData(
-                trace_id="test-trace-id", data={"urn:li:dataset:test": ["status"]}
-            )
-            mock_emit.return_value = Mock(
-                json=lambda: {
-                    "urn:li:dataset:test": {"status": self._search_lag_status()}
-                }
-            )
-            with pytest.raises(TraceValidationError):
-                openapi_emitter._await_status([trace], timedelta(seconds=10))
+        clock = _FakeClock()
+        trace = self._run_trace(
+            openapi_emitter,
+            clock,
+            [
+                {"status": self._search_lag_status(), "ownership": _TRACE_DONE},
+                {"status": _TRACE_DONE},
+            ],
+        )
+        assert not trace.data
+        assert clock.calls == 2
 
     def test_await_status_search_error_without_primary_write_fails_at_once(
         self, openapi_emitter
@@ -1166,18 +1218,15 @@ class TestDataHubRestEmitter:
         """The grace applies only when the primary store holds the write."""
         status = self._search_lag_status()
         status["primaryStorage"] = {"writeStatus": "ERROR"}
-        with patch(
-            "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic"
-        ) as mock_emit:
-            trace = TraceData(
-                trace_id="test-trace-id", data={"urn:li:dataset:test": ["status"]}
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError):
+            self._run_trace(
+                openapi_emitter,
+                clock,
+                [{"status": status}] * 5,
+                grace=timedelta(seconds=30),
             )
-            mock_emit.return_value = Mock(
-                json=lambda: {"urn:li:dataset:test": {"status": status}}
-            )
-            with pytest.raises(TraceValidationError):
-                openapi_emitter._await_status([trace], timedelta(seconds=10))
-            assert mock_emit.call_count == 1
+        assert clock.calls == 1
 
     def test_await_status_multiple_aspects(self, openapi_emitter):
         with patch(
@@ -3438,9 +3487,104 @@ def test_mce_deprecation_logged_once_per_process(
             False,
             id="primary_failed",
         ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": "Failed to index document",
+                },
+            },
+            False,
+            id="other_search_error",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                "searchStorage": {"writeStatus": "ERROR"},
+            },
+            False,
+            id="search_error_without_message",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                "searchStorage": {"writeStatus": "ERROR", "writeMessage": None},
+            },
+            False,
+            id="search_error_with_null_message",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                "searchStorage": {
+                    "writeStatus": "PENDING",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            False,
+            id="search_not_error",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "PENDING"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            False,
+            id="primary_pending",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "UNKNOWN"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            False,
+            id="primary_unknown",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "HISTORIC_STATE"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            True,
+            id="primary_historic",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "NO_OP"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            True,
+            id="primary_no_op",
+        ),
     ],
 )
 def test_is_search_visibility_lag(
     aspect_status: Dict[str, object], expected: bool
 ) -> None:
     assert rest_emitter._is_search_visibility_lag(aspect_status) == expected
+
+
+def test_search_lag_message_matches_the_server() -> None:
+    """A server rewording must fail here instead of silently turning the grace off."""
+    messages = (
+        Path(__file__).parents[4]
+        / "metadata-io/src/main/java/com/linkedin/metadata/trace/TraceOffsetMessages.java"
+    )
+    if not messages.exists():
+        pytest.skip("server sources are not in this checkout")
+    match = re.search(r'PROCESSED_PAST\s*=\s*"([^"]*)"', messages.read_text())
+    assert match is not None
+    assert match.group(1).startswith(rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE)
