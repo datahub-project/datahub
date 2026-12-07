@@ -80,6 +80,12 @@ def _without_assertions(body: str, name: str) -> str:
     return head + entry + tail.replace(rules, "", 1)
 
 
+def _with_blank_entry_name(body: str) -> str:
+    entry = "  - name: orders\n"
+    assert entry in body
+    return body.replace(entry, '  - name: ""\n', 1)
+
+
 class FakeDataHub:
     """The data contracts and checkpoints DataHub holds between runs."""
 
@@ -563,9 +569,7 @@ SCENARIOS = {
     "entry-with-a-blank-key-keeps-the-earlier-contract": (
         [
             Run({"c.yaml": _contract()}),
-            Run(
-                {"c.yaml": _contract().replace("  - name: orders\n", '  - name: ""\n')}
-            ),
+            Run({"c.yaml": _with_blank_entry_name(_contract())}),
         ],
         [Outcome(live=[OURS]), Outcome(live=[OURS])],
     ),
