@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity.versioning.snapshot;
 
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.VERSION_OF_RELATIONSHIP_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 
 import com.github.benmanes.caffeine.cache.Cache;
@@ -8,6 +9,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.SystemAspect;
+import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import io.datahubproject.metadata.context.OperationContext;
@@ -18,6 +20,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -152,6 +155,21 @@ public final class VersionSnapshotMarkers {
   public static Optional<Urn> headOf(@Nonnull OperationContext ctx, @Nonnull Urn urn) {
     final String head = lookup(ctx, Set.of(urn)).get(urn);
     return head == null || head.isEmpty() ? Optional.empty() : Optional.of(UrnUtils.getUrn(head));
+  }
+
+  /**
+   * Which edges an event on a version snapshot may draw in the graph: {@code VersionOf} edges
+   * (version-set membership) and edges whose destination is itself a snapshot. Each destination is
+   * looked up once per returned filter, so use one filter per event.
+   *
+   * @param ctx context whose aspect retriever reads the destinations' key rows
+   */
+  @Nonnull
+  public static Predicate<Edge> snapshotEdgeFilter(@Nonnull OperationContext ctx) {
+    final Map<Urn, Boolean> seen = new HashMap<>();
+    return edge ->
+        VERSION_OF_RELATIONSHIP_NAME.equals(edge.getRelationshipType())
+            || seen.computeIfAbsent(edge.getDestination(), dest -> isSnapshot(ctx, dest));
   }
 
   /**
