@@ -231,6 +231,10 @@ public class MCLBatchKafkaListener
                           metricUtils.increment(
                               this.getClass(), hookName + "_batch_failure", mcls.size()));
               log.error("Failed to select the MCLs for hook {}", hookName, e);
+              Span currentSpan = Span.current();
+              currentSpan.recordException(e);
+              currentSpan.setStatus(StatusCode.ERROR, e.getMessage());
+              currentSpan.setAttribute(MetricUtils.ERROR_TYPE, e.getClass().getName());
               continue;
             }
             if (hookMcls.isEmpty()) {
