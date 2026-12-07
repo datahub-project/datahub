@@ -242,8 +242,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
     }
 
     // Version snapshots are inert: their references stay in their aspects as data. The only edges
-    // they draw are VersionOf (version-set membership) and edges to other snapshots. Their events
-    // take the full rewrite, which clears the aspect's edges and adds back only those.
+    // they draw are VersionOf (version-set membership) and edges to other snapshots.
     final boolean snapshotEvent =
         VersionSnapshotMarker.isSnapshotEvent(
             urn, event.getSystemMetadata(), event.getPreviousSystemMetadata());
@@ -253,7 +252,6 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
     final boolean diffGraph =
         graphDiffMode
             && diffable
-            && !snapshotEvent
             && (systemMetadata == null
                 || systemMetadata.getProperties() == null
                 || !Boolean.parseBoolean(systemMetadata.getProperties().get(FORCE_INDEXING_KEY)));
@@ -265,7 +263,8 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
           graphPrevious,
           graphAspect,
           event.getMetadataChangeLog(),
-          leaveUnknownDestinations);
+          leaveUnknownDestinations,
+          snapshotEvent);
     } else {
       updateGraphService(
           opContext,
@@ -423,7 +422,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
    *
    * @param leaveUnknownDestinations when true, edges to entity types this version doesn't know are
    *     neither removed nor added
-   * @param snapshotEvent when true, only the edges a version snapshot may draw are added back
+   * @param snapshotEvent when true, only the edges a version snapshot may draw are added
    */
   private void updateGraphService(
       @Nonnull final OperationContext opContext,
@@ -474,7 +473,8 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
       @Nullable final RecordTemplate oldAspect,
       @Nonnull final RecordTemplate newAspect,
       @Nonnull final MetadataChangeLog event,
-      final boolean leaveUnknownDestinations) {
+      final boolean leaveUnknownDestinations,
+      final boolean snapshotEvent) {
     final EntityRegistry registry = opContext.getEntityRegistry();
     EdgeDiff edgeDiff =
         GraphIndexUtils.computeAspectEdgeDiff(
@@ -485,6 +485,9 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
             event,
             fineGrainedLineageNotAllowedForPlatforms,
             registry);
+    if (snapshotEvent) {
+      edgeDiff = VersionSnapshotMarkers.snapshotEdgeDiff(opContext, edgeDiff);
+    }
 
     // Edges to add
     final List<Edge> additiveDifference =
