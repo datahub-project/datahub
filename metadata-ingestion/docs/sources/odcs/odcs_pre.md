@@ -61,17 +61,20 @@ how to disable replication.
   contract under the old key, soft-deleted and reported in the same run, if `remove_stale_metadata` is
   on, the previous run wrote it and no other live contract blocks the table; otherwise the
   old one blocks it until you delete it.
-  When a contract's `id` or `data_contract_urn_prefix` changes, or entries move between
-  tables, a table held only by contracts this source wrote in the previous run (which needs
-  `remove_stale_metadata` on) is decided once every file is read, all such tables together:
-  if this run moved those contracts elsewhere or stopped writing them, the new contract is
-  written and the ones no longer written are soft-deleted, both reported. If part of the run couldn't be read (a
-  file, contract or path, or the run reported a failure), the old ones are kept and the
-  warning names what couldn't be read. A contract that isn't written keeps the one an earlier
-  run wrote under its key, and the old-key contracts it would have replaced. This is
-  checked with a DataHub connection; a failed check is a warning, the table gets no new
-  contract in that run and keeps those an earlier run wrote, and without a connection the
-  contract is written unchecked. When a one-server entry stops having a logical dataset, the
+  With a DataHub connection, every data contract bound to a physical table is decided once
+  every file is read, all tables together, so a contract id or `data_contract_urn_prefix`
+  change, or entries moving between tables, doesn't depend on read order. A table held only
+  by contracts this source wrote in the previous run (which needs `remove_stale_metadata` on)
+  takes the new contract if this run moved those elsewhere or stopped writing them; the ones
+  no longer written are soft-deleted, both reported. A contract that isn't written, or fails
+  to build, keeps the one an earlier run wrote under its key and the old-key contracts it
+  would have replaced, and the contracts that would have moved off its table stay there.
+  If part of the run couldn't be read (a file, contract or path, a table's contracts, or the
+  run reported a failure), stale removal removes nothing in that run, the contracts on
+  tables it may still write are kept, and a warning names what couldn't be read. Without a
+  DataHub connection the contract is written unchecked. Two schema entries that share a data
+  contract urn are a configuration error: only one gets the contract, the table the other is
+  bound to may be left without one, and a warning names both. When a one-server entry stops having a logical dataset, the
   `logicalParent` link an earlier run wrote from the table to it is cleared.
   Column assertions on the table use each property's `physicalName`, matched against the
   table's columns in DataHub (exactly, or ignoring case when only one column fits). Without a

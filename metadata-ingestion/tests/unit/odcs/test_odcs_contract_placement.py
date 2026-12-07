@@ -455,15 +455,16 @@ SCENARIOS = {
     "held-entry-superseded-by-a-later-entry-with-its-urn": (
         [
             Run({"a.yaml": _contract("c0", ["x"])}),
-            # Both entries key c1/y: the first is held on TABLE by c0/x, the
-            # second is written to the other table.
+            # Both entries key c1/y: the first read takes TABLE, where c0/x is no
+            # longer written; the second is reported and its table keeps what it had.
             Run({"a.yaml": _contract("c1", ["y", "y@other"])}),
         ],
         [
             Outcome(live=["urn:li:dataContract:c0/x"]),
             Outcome(
-                live=["urn:li:dataContract:c0/x"],
+                live=["urn:li:dataContract:c1/y"],
                 skipped=1,
+                soft_deleted=["urn:li:dataContract:c0/x"],
                 warns="Physical table already has a data contract",
             ),
         ],
@@ -486,9 +487,11 @@ SCENARIOS = {
         ],
         [
             Outcome(live=["urn:li:dataContract:c0/x"]),
+            # The first entry read takes TABLE, replacing c1/y and c0/x there.
             Outcome(
-                live=["urn:li:dataContract:c0/x", "urn:li:dataContract:c1/y"],
+                live=["urn:li:dataContract:c1/yid"],
                 skipped=1,
+                soft_deleted=["urn:li:dataContract:c0/x", "urn:li:dataContract:c1/y"],
             ),
         ],
     ),
