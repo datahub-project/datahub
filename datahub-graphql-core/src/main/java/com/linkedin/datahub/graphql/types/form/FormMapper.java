@@ -28,6 +28,7 @@ import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspectMap;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -35,6 +36,13 @@ import javax.annotation.Nullable;
 public class FormMapper implements ModelMapper<EntityResponse, Form> {
 
   public static final FormMapper INSTANCE = new FormMapper();
+
+  /** Every aspect a form response is built from. */
+  public static final Set<String> MAPPED_ASPECTS =
+      Set.of(FORM_INFO_ASPECT_NAME, OWNERSHIP_ASPECT_NAME);
+
+  /** The aspect a response cannot be built without. */
+  public static final Set<String> REQUIRED_ASPECTS = Set.of(FORM_INFO_ASPECT_NAME);
 
   public static Form map(@Nullable final QueryContext context, @Nonnull final EntityResponse form) {
     return INSTANCE.apply(context, form);
