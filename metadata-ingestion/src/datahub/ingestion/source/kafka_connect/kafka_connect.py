@@ -4,7 +4,6 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any, Dict, Iterable, List, Optional
 
-import jpype
 import requests
 from requests.adapters import HTTPAdapter
 from typing_extensions import LiteralString
@@ -65,7 +64,10 @@ from datahub.ingestion.source.kafka_connect.confluent_catalog_constants import (
 from datahub.ingestion.source.kafka_connect.consumer_group_analyzer import (
     ConsumerGroupAnalyzer,
 )
-from datahub.ingestion.source.kafka_connect.java_regex import java_pattern_class
+from datahub.ingestion.source.kafka_connect.java_regex import (
+    java_pattern_class,
+    load_java_pattern_class,
+)
 from datahub.ingestion.source.kafka_connect.topic_cache import (
     ConfluentCloudTopicRetriever,
     KafkaTopicCache,
@@ -74,7 +76,6 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
 )
 from datahub.sql_parsing.schema_resolver_provider import SchemaResolverProvider
-from datahub.utilities.java_runtime import prepare_jvm_settings
 
 logger = logging.getLogger(__name__)
 
@@ -111,17 +112,9 @@ class CatalogLineageResult:
 def start_jvm_for_java_regex() -> None:
     """Start the JVM that Java-regex matching (topics.regex, Debezium include/exclude
     lists, RegexRouter transforms) runs on, if it is not running yet. Nothing starts
-    it at import time, so callers that evaluate those regexes must call this first."""
-    if not jpype.isJVMStarted():
-        try:
-            jpype.startJVM(*prepare_jvm_settings())
-        except (RuntimeError, ValueError) as e:
-            # Degrade like transform_plugins does on first use instead of failing the
-            # source. ValueError covers jpype's JVMNotFoundException.
-            logger.warning(
-                f"Could not start a JVM: {e}. Java-regex matching will be skipped."
-            )
-            return
+    it at import time, so callers that evaluate those regexes must call this first.
+    Without a usable JVM it logs one warning and Java-regex matching is skipped."""
+    load_java_pattern_class()
 
 
 @platform_name("Kafka Connect")
