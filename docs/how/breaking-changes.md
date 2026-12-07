@@ -24,10 +24,13 @@ dataset.
 UI, or that another source wrote, were removed on the next Dremio run.
 
 **Now:** Dremio adds and removes only its own terms, and each one is marked as coming from Dremio.
-Other terms on the dataset are kept, with one exception: a term added in the UI that matches a tag in
-Dremio becomes Dremio's, so it is removed when the tag is removed. When a tag is removed in Dremio, its
-term is removed on the next run, except when it is the dataset's last tag: then the term stays in
-DataHub, as before, and you can remove it in the UI.
+When a tag is removed in Dremio, its term is removed on the next run. Other terms on the dataset are
+kept. Two exceptions:
+
+- A term added in the UI that matches a tag in Dremio becomes Dremio's, so it is removed when the tag
+  is removed.
+- When a dataset's last tag is removed in Dremio, its term stays in DataHub, as before; remove it in
+  the UI.
 
 **After upgrading:**
 

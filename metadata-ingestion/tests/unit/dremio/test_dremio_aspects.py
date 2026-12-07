@@ -272,7 +272,6 @@ class TestDremioAspectsGlossaryTerms:
         *remove_ops, add_op = json.loads(mcp.aspect.value)["patch"]
         assert add_op["path"] == "/terms/urn:li:dataPlatform:dremio"
         assert set(add_op["value"]) == {term.urn for term in terms}
-        # Copies left unattributed by earlier full-aspect writes are removed.
         assert {op["path"] for op in remove_ops} == {
             f"/terms//{term.urn}" for term in terms
         }

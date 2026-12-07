@@ -288,13 +288,9 @@ class DremioAspects:
                 yield mcp.as_workunit()
 
         if dataset.glossary_terms:
-            # Patch only Dremio's own terms. A full glossaryTerms aspect would
-            # drop terms added in the UI or written by other sources.
             terms_patch = DatasetPatchBuilder(dataset_urn).set_terms_for_source(
                 [term.urn for term in dataset.glossary_terms],
                 make_data_platform_urn(self.platform),
-                # Earlier releases wrote the full aspect, leaving these terms
-                # unattributed; remove those copies so they don't show twice.
                 remove_unattributed=True,
             )
             for mcp_raw in terms_patch.build():
