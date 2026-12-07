@@ -2439,8 +2439,14 @@ class ODCSSource(StatefulIngestionSourceBase):
             ) - removed
             for urn in kept:
                 self._keep_contract(urn)
+            taken = (
+                "took it"
+                if contract_urn in self._contract_entities
+                else "was read first and holds it, but wasn't written in this run "
+                "either (see its warning)"
+            )
             self._warn_table_has_contract(
-                "Another schema entry with the same data contract urn took it, so "
+                f"Another schema entry with the same data contract urn {taken}, so "
                 "this table keeps the contracts an earlier run wrote. Its assertions "
                 "were written. Give each schema entry a unique id or name.",
                 held.source_uri,

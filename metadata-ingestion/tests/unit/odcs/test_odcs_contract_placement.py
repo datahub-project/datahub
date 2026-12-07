@@ -171,6 +171,7 @@ class Outcome:
     failed: bool = False
     build_failed: int = 0
     warnings: List[str] = field(default_factory=list, compare=False)
+    warning_messages: List[str] = field(default_factory=list, compare=False)
     # A warning title this run must report; checked apart from equality.
     warns: Optional[str] = field(default=None, compare=False)
 
@@ -217,6 +218,7 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
         failed=bool(report.failures),
         build_failed=report.data_contracts_skipped_build_failed,
         warnings=[str(w.title) for w in report.warnings],
+        warning_messages=[str(w.message) for w in report.warnings],
     )
 
 
@@ -480,8 +482,8 @@ SCENARIOS = {
                 }
             ),
             # y gains id "yid", so c1/y (which now also links TABLE) is its old
-            # key; the entry is held on TABLE by c0/x, then a second y entry
-            # with that id is written to the other table.
+            # key; the entry is held on TABLE by c0/x, and a second y entry
+            # with that urn, bound to the other table, is skipped.
             Run(
                 {"b.yaml": _contract("c1", ["y#yid", "y#yid@other"])},
                 before=lambda d: d.put("urn:li:dataContract:c1/y"),
@@ -777,3 +779,37 @@ def test_no_table_loses_its_contract(tmp_path: pathlib.Path, name: str) -> None:
         with patch.object(ODCSSource, "_emit_data_contract", emit):
             _run(tmp_path, datahub, len(runs) - 1, runs[-1])
     assert _live_by_table(datahub) == expected
+
+
+def test_shared_urn_held_first_and_not_written_says_so(tmp_path: pathlib.Path) -> None:
+    # c1/y on TABLE is held first and stays blocked by c0/x, still written; the
+    # second entry with that urn is skipped, and its warning must not claim the
+    # urn was written elsewhere.
+    datahub = FakeDataHub()
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        _run(tmp_path, datahub, 0, Run({"a.yaml": _contract("c0", ["x"])}))
+        second = _run(
+            tmp_path,
+            datahub,
+            1,
+            Run(
+                {
+                    "a.yaml": _contract("c0", ["x"]),
+                    "b.yaml": _contract("c1", ["y", "y@other"]),
+                }
+            ),
+        )
+    assert _live_by_table(datahub) == {TABLE: [_c("c0/x")]}
+    assert any(
+        "was read first and holds it, but wasn't written in this run either" in m
+        for m in second.warning_messages
+    ), second.warning_messages

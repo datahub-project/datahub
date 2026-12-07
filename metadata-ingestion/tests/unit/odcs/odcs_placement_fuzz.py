@@ -189,7 +189,12 @@ def _one_run(
         ):
             _run(tmp, datahub, index, Run(_render(run, reverse, clean)))
     except AssertionError as e:
-        return f"unreported-removal: {e}"
+        kind = (
+            "unreported-removal"
+            if str(e).startswith("soft-deleted without a report entry")
+            else "assertion"
+        )
+        return f"{kind}: {e}"
     except Exception as e:
         return f"crash: {type(e).__name__}: {e}"
     finally:
@@ -209,8 +214,9 @@ def _check_run(
     for urns in targets.values():
         for urn in urns:
             uses[urn] = uses.get(urn, 0) + 1
-    shared_urn = any(n > 1 for n in uses.values())
     for table in sorted(set(before) | set(after)):
+        # Only a table bound by an entry whose urn another entry also uses.
+        shared_urn = any(uses[urn] > 1 for urn in targets.get(table, []))
         had, has = before.get(table, []), after.get(table, [])
         if had and not has and table in targets:
             violations.append(

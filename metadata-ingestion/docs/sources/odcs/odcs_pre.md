@@ -71,7 +71,8 @@ how to disable replication.
   would have replaced, and the contracts that would have moved off its table stay there.
   If part of the run couldn't be read (a file, contract or path, a table's contracts, or the
   run reported a failure), stale removal removes nothing in that run, the contracts on
-  tables it may still write are kept, and a warning names what couldn't be read. Without a
+  tables it may still write are kept, and a warning names what couldn't be read; a table
+  whose contracts couldn't be looked up gets no new contract in that run. Without a
   DataHub connection the contract is written unchecked. Two schema entries that share a data
   contract urn are a configuration error: only one gets the contract, the table the other is
   bound to may be left without one, and a warning names both. When a one-server entry stops having a logical dataset, the
