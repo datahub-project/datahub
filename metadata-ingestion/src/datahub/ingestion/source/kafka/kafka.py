@@ -26,6 +26,12 @@ from typing import (
 
 from typing_extensions import LiteralString
 
+from datahub.ingestion.connection_registry.claims import (
+    claim_platform_instance_connections,
+)
+from datahub.ingestion.source.kafka.kafka_connection_claims import (
+    build_kafka_connection_claims,
+)
 from datahub.ingestion.source.kafka.kafka_constants import (
     CONFLUENT_MAGIC_BYTE,
     CONFLUENT_WIRE_HEADER_LENGTH,
@@ -517,9 +523,21 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             # PATCH merges with what DataHub holds; without reading it, the
             # schema's values would silently replace UI edits.
             self.ctx.require_graph("Using kafka with write_semantics=PATCH")
-        topics = self.consumer.list_topics(
+        cluster_metadata = self.consumer.list_topics(
             timeout=self.source_config.connection.client_timeout_seconds
-        ).topics
+        )
+        claim_platform_instance_connections(
+            self.ctx,
+            self.report,
+            lambda: build_kafka_connection_claims(
+                self.source_config,
+                cluster_metadata,
+                self.report.platform_instance_claims,
+            ),
+            "Kafka cluster",
+            enabled=self.source_config.claim_platform_instance_connections,
+        )
+        topics = cluster_metadata.topics
         extra_topic_details = self.fetch_extra_topic_details(topics.keys())
 
         # Filter allowed topics upfront

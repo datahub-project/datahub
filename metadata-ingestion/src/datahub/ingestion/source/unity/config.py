@@ -41,6 +41,9 @@ from datahub.ingestion.api.incremental_ownership_helper import (
 from datahub.ingestion.api.incremental_properties_helper import (
     IncrementalPropertiesConfigMixin,
 )
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
@@ -299,6 +302,7 @@ class UnityCatalogSourceConfig(
     LowerCaseDatasetUrnConfigMixin,
     IncrementalOwnershipConfigMixin,
     IncrementalPropertiesConfigMixin,
+    PlatformInstanceRegistryProducerConfigMixin,
 ):
     _include_metastore_removed = pydantic_removed_field(
         "include_metastore", month="December", year=2026
