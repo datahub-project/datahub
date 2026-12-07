@@ -516,6 +516,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Physical table urn -> the id-keyed contract urn written to it this run.
         self._physical_contract_claims: Dict[str, str] = {}
         self._held_contracts: Dict[str, _HeldContract] = {}
+        # Holds dropped because a later entry with the same urn was written.
+        self._superseded_holds: List[Tuple[str, _HeldContract]] = []
         # Id-keyed contracts written this run, and the entity each went on.
         self._contract_entities: Dict[str, str] = {}
         # Contracts kept in the stale-removal state without being written.
@@ -2193,8 +2195,10 @@ class ODCSSource(StatefulIngestionSourceBase):
                 ).as_workunit(is_primary_source=False)
             entity_urn = physical_urn
         # Read later than a hold on the same urn: last one read wins, as for
-        # any shared urn.
-        self._held_contracts.pop(contract_urn, None)
+        # any shared urn. The held table keeps what an earlier run wrote.
+        superseded = self._held_contracts.pop(contract_urn, None)
+        if superseded is not None:
+            self._superseded_holds.append((contract_urn, superseded))
         self._contract_entities[contract_urn] = entity_urn
         yield from self._emit_data_contract(
             contract,
@@ -2359,6 +2363,21 @@ class ODCSSource(StatefulIngestionSourceBase):
         for contract_urn, held in self._held_contracts.items():
             if contract_urn not in writing and contract_urn not in failed:
                 self._report_still_held(contract_urn, held, unread, removed)
+        for contract_urn, held in self._superseded_holds:
+            kept = self._unwritten_blockers(held) - removed
+            for urn in kept:
+                self._keep_contract(urn)
+            self._warn_table_has_contract(
+                "A schema entry with the same data contract urn was read later and "
+                "wrote it to another table, so this table keeps the contracts an "
+                "earlier run wrote. Its assertions were written. Give each schema "
+                "entry a unique id or name.",
+                held.source_uri,
+                held.table_urn,
+                contract_urn,
+                held.blockers,
+                f" kept={', '.join(sorted(kept)) or 'none'}",
+            )
 
     def _build_held_contracts(
         self, unread: bool

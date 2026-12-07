@@ -169,6 +169,7 @@ class Outcome:
     skipped: int = 0
     soft_deleted: List[str] = field(default_factory=list)
     failed: bool = False
+    warnings: List[str] = field(default_factory=list, compare=False)
 
 
 def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> Outcome:
@@ -211,6 +212,7 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
         skipped=report.data_contracts_skipped_existing_contract,
         soft_deleted=sorted(soft_deleted),
         failed=bool(report.failures),
+        warnings=[str(w.title) for w in report.warnings],
     )
 
 
@@ -448,6 +450,18 @@ SCENARIOS = {
         ],
         [Outcome(live=[OURS]), Outcome(live=[OURS], skipped=1)],
     ),
+    "held-entry-superseded-by-a-later-entry-with-its-urn": (
+        [
+            Run({"a.yaml": _contract("c0", ["x"])}),
+            # Both entries key c1/y: the first is held on TABLE by c0/x, the
+            # second is written to the other table.
+            Run({"a.yaml": _contract("c1", ["y", "y@other"])}),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c0/x"]),
+            Outcome(live=["urn:li:dataContract:c0/x"], skipped=1),
+        ],
+    ),
     "held-entry-gains-an-id": (
         [
             Run({"a.yaml": _contract(), "d.yaml": _contract("c3", ["x@other"])}),
@@ -565,6 +579,7 @@ def test_held_contract_that_fails_to_write_keeps_the_old_one(
             second = _run(tmp_path, datahub, 1, Run({"c.yaml": _contract("c2")}))
     assert first == Outcome(live=[OURS])
     assert second == Outcome(live=[OURS], skipped=1)
+    assert "Could not write a held ODCS data contract" in second.warnings
 
 
 def test_held_contract_that_fails_to_write_stops_the_one_taking_its_table(

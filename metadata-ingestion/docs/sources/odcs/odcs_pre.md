@@ -67,8 +67,8 @@ how to disable replication.
   if this run moved those contracts elsewhere or stopped writing them, the new contract is
   written and the ones no longer written are soft-deleted, both reported. If part of the run couldn't be read (a
   file, contract or path, or the run reported a failure), the old ones are kept and the
-  warning names what couldn't be read. A contract that can't be written keeps the old-key
-  contracts it would have replaced. This is
+  warning names what couldn't be read. A contract that isn't written keeps the one an earlier
+  run wrote under its key, and the old-key contracts it would have replaced. This is
   checked with a DataHub connection; a failed check is a warning, the table gets no new
   contract in that run and keeps those an earlier run wrote, and without a connection the
   contract is written unchecked. When a one-server entry stops having a logical dataset, the
