@@ -18,7 +18,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.openapi import RelatedEntity, RelationshipDirection
 from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.odcs.odcs_mapper import odcs_data_contract_urn
-from datahub.ingestion.source.odcs.odcs_source import ODCSSourceReport
+from datahub.ingestion.source.odcs.odcs_source import ODCSSource, ODCSSourceReport
 from datahub.metadata.schema_classes import DataContractPropertiesClass, StatusClass
 
 FROZEN_TIME = "2024-01-15 12:00:00"
@@ -86,9 +86,9 @@ class FakeDataHub:
         graph.get_entities.side_effect = self._entities
         self.graph = graph
 
-    def put(self, urn: str, removed: bool = False) -> None:
+    def put(self, urn: str, removed: bool = False, entity: str = TABLE) -> None:
         self.contracts[urn] = {
-            "dataContractProperties": DataContractPropertiesClass(entity=TABLE),
+            "dataContractProperties": DataContractPropertiesClass(entity=entity),
             "status": StatusClass(removed=removed),
         }
 
@@ -159,6 +159,7 @@ class Run:
     files: Dict[str, str]
     before: Optional[Callable[[FakeDataHub], None]] = None
     stale_removal: bool = True
+    missing_path: bool = False
     fail_safe_threshold: float = 100.0
 
 
@@ -168,6 +169,11 @@ class Outcome:
     skipped: int = 0
     soft_deleted: List[str] = field(default_factory=list)
     failed: bool = False
+    build_failed: int = 0
+    warnings: List[str] = field(default_factory=list, compare=False)
+    warning_messages: List[str] = field(default_factory=list, compare=False)
+    # A warning title this run must report; checked apart from equality.
+    warns: Optional[str] = field(default=None, compare=False)
 
 
 def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> Outcome:
@@ -186,7 +192,8 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
             "source": {
                 "type": "odcs",
                 "config": {
-                    "path": str(contract_dir),
+                    "path": [str(contract_dir)]
+                    + ([str(contract_dir / "missing")] if run.missing_path else []),
                     "data_contract_urn": "id",
                     "bind_to_physical_dataset": True,
                     "stateful_ingestion": {
@@ -209,6 +216,9 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
         skipped=report.data_contracts_skipped_existing_contract,
         soft_deleted=sorted(soft_deleted),
         failed=bool(report.failures),
+        build_failed=report.data_contracts_skipped_build_failed,
+        warnings=[str(w.title) for w in report.warnings],
+        warning_messages=[str(w.message) for w in report.warnings],
     )
 
 
@@ -338,6 +348,174 @@ SCENARIOS = {
         ],
         [Outcome(live=[OURS]), Outcome(live=[OURS])],
     ),
+    "contract-id-renamed": (
+        [Run({"c.yaml": _contract("c1")}), Run({"c.yaml": _contract("c2")})],
+        [
+            Outcome(live=[OURS]),
+            Outcome(live=["urn:li:dataContract:c2/orders"], soft_deleted=[OURS]),
+        ],
+    ),
+    "contract-id-renamed-while-a-file-is-skipped": (
+        [
+            Run({"c.yaml": _contract("c1")}),
+            Run({"c.yaml": _contract("c2"), "broken.yaml": "id: [unclosed\n"}),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS], skipped=1)],
+    ),
+    "entry-moves-while-a-sibling-takes-its-table": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run({"c.yaml": _contract(entries=["orders@other", "orders_v2"])}),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=["urn:li:dataContract:c1/orders_v2"])],
+    ),
+    "two-contracts-trade-tables": (
+        [
+            Run({"c.yaml": _contract(entries=["a", "b@other"])}),
+            Run({"c.yaml": _contract(entries=["a@other", "b"])}),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c1/a"]),
+            Outcome(live=["urn:li:dataContract:c1/b"]),
+        ],
+    ),
+    "held-blocker-read-later-moves-away": (
+        [
+            Run(
+                {
+                    "b.yaml": _contract("c1"),
+                    "d.yaml": _contract("c3", ["x@other"]),
+                }
+            ),
+            Run(
+                {
+                    "a.yaml": _contract("c2", ["new"]),
+                    "b.yaml": _contract("c1", ["orders@other"]),
+                }
+            ),
+        ],
+        [
+            Outcome(live=[OURS]),
+            Outcome(
+                live=["urn:li:dataContract:c2/new"],
+                soft_deleted=["urn:li:dataContract:c3/x"],
+            ),
+        ],
+    ),
+    "two-held-contracts-want-one-table": (
+        [
+            Run({"x.yaml": _contract("c1")}),
+            Run({"a.yaml": _contract("c2"), "b.yaml": _contract("c3")}),
+        ],
+        [
+            Outcome(live=[OURS]),
+            Outcome(
+                live=["urn:li:dataContract:c2/orders"], skipped=1, soft_deleted=[OURS]
+            ),
+        ],
+    ),
+    "contract-id-renamed-beside-a-contract-without-schema": (
+        [
+            Run({"c.yaml": _contract("c1")}),
+            Run(
+                {
+                    "c.yaml": _contract("c2"),
+                    "empty.yaml": _contract("c9").split("\nschema:")[0] + "\n",
+                }
+            ),
+        ],
+        [
+            Outcome(live=[OURS]),
+            Outcome(live=["urn:li:dataContract:c2/orders"], soft_deleted=[OURS]),
+        ],
+    ),
+    "contract-id-renamed-while-a-path-is-missing": (
+        [
+            Run({"c.yaml": _contract("c1")}),
+            Run({"c.yaml": _contract("c2")}, missing_path=True),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS], skipped=1)],
+    ),
+    "entry-gains-an-id-beside-a-hand-written-contract": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run(
+                {"c.yaml": _contract(entries=["orders#ord"])},
+                before=lambda d: d.put(HAND_WRITTEN),
+            ),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS, HAND_WRITTEN], skipped=1)],
+    ),
+    "entry-moves-to-a-table-with-a-hand-written-contract": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run(
+                {"c.yaml": _contract(entries=["orders@other"])},
+                before=lambda d: d.put(HAND_WRITTEN, entity=OTHER_TABLE),
+            ),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS], skipped=1)],
+    ),
+    "held-entry-superseded-by-a-later-entry-with-its-urn": (
+        [
+            Run({"a.yaml": _contract("c0", ["x"])}),
+            # Both entries key c1/y: the first read takes TABLE, where c0/x is no
+            # longer written; the second is reported and its table keeps what it had.
+            Run({"a.yaml": _contract("c1", ["y", "y@other"])}),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c0/x"]),
+            Outcome(
+                live=["urn:li:dataContract:c1/y"],
+                skipped=1,
+                soft_deleted=["urn:li:dataContract:c0/x"],
+                warns="Physical table already has a data contract",
+            ),
+        ],
+    ),
+    "held-entry-with-an-old-key-superseded-by-a-later-entry-with-its-urn": (
+        [
+            Run(
+                {
+                    "a.yaml": _contract("c0", ["x"]),
+                    "b.yaml": _contract("c1", ["y@other"]),
+                }
+            ),
+            # y gains id "yid", so c1/y (which now also links TABLE) is its old
+            # key; the entry is held on TABLE by c0/x, and a second y entry
+            # with that urn, bound to the other table, is skipped.
+            Run(
+                {"b.yaml": _contract("c1", ["y#yid", "y#yid@other"])},
+                before=lambda d: d.put("urn:li:dataContract:c1/y"),
+            ),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c0/x"]),
+            # The first entry read takes TABLE, replacing c1/y and c0/x there.
+            Outcome(
+                live=["urn:li:dataContract:c1/yid"],
+                skipped=1,
+                soft_deleted=["urn:li:dataContract:c0/x", "urn:li:dataContract:c1/y"],
+            ),
+        ],
+    ),
+    "held-entry-gains-an-id": (
+        [
+            Run({"a.yaml": _contract(), "d.yaml": _contract("c3", ["x@other"])}),
+            Run(
+                {"a.yaml": _contract(entries=["orders#ord"])},
+                # c3/x, which the previous run wrote, now also links the table.
+                before=lambda d: d.put("urn:li:dataContract:c3/x"),
+            ),
+        ],
+        [
+            Outcome(live=[OURS]),
+            Outcome(
+                live=["urn:li:dataContract:c1/ord"],
+                soft_deleted=[OURS, "urn:li:dataContract:c3/x"],
+            ),
+        ],
+    ),
     "lookup-fails-while-an-entry-gains-an-id": (
         [
             Run({"c.yaml": _contract()}),
@@ -370,6 +548,9 @@ def test_contract_placement_over_runs(tmp_path: pathlib.Path, name: str) -> None
     ):
         outcomes = [_run(tmp_path, datahub, i, run) for i, run in enumerate(runs)]
     assert outcomes == expected
+    for outcome, want in zip(outcomes, expected, strict=True):
+        if want.warns:
+            assert want.warns in outcome.warnings
 
 
 OTHER_TABLE = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.other,PROD)"
@@ -409,3 +590,226 @@ def test_table_keeps_exactly_one_live_contract(
         for index, run in enumerate(EXACTLY_ONE[name]):
             outcome = _run(tmp_path, datahub, index, run)
             assert len(outcome.live) == 1, (index, outcome)
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_held_contract_that_fails_to_write_keeps_the_old_one(
+    tmp_path: pathlib.Path,
+) -> None:
+    datahub = FakeDataHub()
+    original = ODCSSource._emit_data_contract
+
+    def emit(self: ODCSSource, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("contract_urn") == "urn:li:dataContract:c2/orders":
+            raise ValueError("bad aspect")
+        return original(self, *args, **kwargs)
+
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        first = _run(tmp_path, datahub, 0, Run({"c.yaml": _contract("c1")}))
+        with patch.object(ODCSSource, "_emit_data_contract", emit):
+            second = _run(tmp_path, datahub, 1, Run({"c.yaml": _contract("c2")}))
+    assert first == Outcome(live=[OURS])
+    assert second == Outcome(live=[OURS], build_failed=1)
+    assert "Could not write a held ODCS data contract" in second.warnings
+
+
+def test_held_contract_that_fails_to_write_stops_the_one_taking_its_table(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Two contracts trade tables; one fails to write, so it stays on TABLE and
+    the other must not be written there too."""
+    datahub = FakeDataHub()
+    original = ODCSSource._emit_data_contract
+
+    def emit(self: ODCSSource, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("contract_urn") == "urn:li:dataContract:c1/a":
+            raise ValueError("bad aspect")
+        return original(self, *args, **kwargs)
+
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        first = _run(
+            tmp_path, datahub, 0, Run({"c.yaml": _contract(entries=["a", "b@other"])})
+        )
+        with patch.object(ODCSSource, "_emit_data_contract", emit):
+            second = _run(
+                tmp_path,
+                datahub,
+                1,
+                Run({"c.yaml": _contract(entries=["a@other", "b"])}),
+            )
+    assert first == Outcome(live=["urn:li:dataContract:c1/a"])
+    assert second == Outcome(
+        live=["urn:li:dataContract:c1/a"], skipped=1, build_failed=1
+    )
+
+
+def _live_by_table(datahub: FakeDataHub) -> Dict[str, List[str]]:
+    tables: Dict[str, List[str]] = {}
+    for urn, aspects in sorted(datahub.contracts.items()):
+        if not aspects["status"].removed:
+            tables.setdefault(aspects["dataContractProperties"].entity, []).append(urn)
+    return tables
+
+
+def _c(name: str) -> str:
+    return f"urn:li:dataContract:{name}"
+
+
+# Each: runs, the contract whose write raises in the last run (or None), and
+# the live contracts per table after the last run.
+LEFT_AS_BEFORE = {
+    "a-write-raises-while-files-are-read": (
+        [
+            Run({"a.yaml": _contract("c1", ["a"])}),
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a@other"]),
+                    "n.yaml": _contract("c2", ["n"]),
+                }
+            ),
+        ],
+        _c("c1/a"),
+        {TABLE: [_c("c1/a")]},
+    ),
+    "a-write-raises-while-stale-removal-is-skipped": (
+        [
+            Run({"a.yaml": _contract("c1", ["a"])}),
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a@other"]),
+                    "n.yaml": _contract("c2", ["n"]),
+                },
+                fail_safe_threshold=1.0,
+            ),
+        ],
+        _c("c1/a"),
+        {TABLE: [_c("c1/a")]},
+    ),
+    "a-replacing-write-raises": (
+        [
+            Run({"a.yaml": _contract("c1", ["orders"])}),
+            Run({"a.yaml": _contract("c1", ["orders#ord"])}),
+        ],
+        _c("c1/ord"),
+        {TABLE: [OURS]},
+    ),
+    "a-held-write-raises-so-its-blockers-stay": (
+        [
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a"]),
+                    "z.yaml": _contract("c9", ["z@other"]),
+                }
+            ),
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a@other"]),
+                    "n.yaml": _contract("c2", ["n"]),
+                }
+            ),
+        ],
+        _c("c2/n"),
+        {TABLE: [_c("c1/a")], OTHER_TABLE: [_c("c9/z")]},
+    ),
+    "held-entry-after-a-written-one-with-its-urn": (
+        [
+            Run({"a.yaml": _contract("c0", ["x"])}),
+            Run({"a.yaml": _contract("c1", ["y@other", "y"])}),
+        ],
+        None,
+        {TABLE: [_c("c0/x")], OTHER_TABLE: [_c("c1/y")]},
+    ),
+    "two-held-entries-share-a-urn": (
+        [
+            Run(
+                {
+                    "a.yaml": _contract("c0", ["x"]),
+                    "b.yaml": _contract("c9", ["z@other"]),
+                }
+            ),
+            Run({"a.yaml": _contract("c1", ["y", "y@other"])}),
+        ],
+        None,
+        {TABLE: [_c("c1/y")], OTHER_TABLE: [_c("c9/z")]},
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(LEFT_AS_BEFORE))
+def test_no_table_loses_its_contract(tmp_path: pathlib.Path, name: str) -> None:
+    runs, failing, expected = LEFT_AS_BEFORE[name]
+    datahub = FakeDataHub()
+    original = ODCSSource._emit_data_contract
+
+    def emit(self: ODCSSource, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("contract_urn") == failing:
+            raise ValueError("bad aspect")
+        return original(self, *args, **kwargs)
+
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        for i, run in enumerate(runs[:-1]):
+            _run(tmp_path, datahub, i, run)
+        with patch.object(ODCSSource, "_emit_data_contract", emit):
+            _run(tmp_path, datahub, len(runs) - 1, runs[-1])
+    assert _live_by_table(datahub) == expected
+
+
+def test_shared_urn_held_first_and_not_written_says_so(tmp_path: pathlib.Path) -> None:
+    # c1/y on TABLE is held first and stays blocked by c0/x, still written; the
+    # second entry with that urn is skipped, and its warning must not claim the
+    # urn was written elsewhere.
+    datahub = FakeDataHub()
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        _run(tmp_path, datahub, 0, Run({"a.yaml": _contract("c0", ["x"])}))
+        second = _run(
+            tmp_path,
+            datahub,
+            1,
+            Run(
+                {
+                    "a.yaml": _contract("c0", ["x"]),
+                    "b.yaml": _contract("c1", ["y", "y@other"]),
+                }
+            ),
+        )
+    assert _live_by_table(datahub) == {TABLE: [_c("c0/x")]}
+    assert any(
+        "was read first and holds it, but wasn't written in this run either" in m
+        for m in second.warning_messages
+    ), second.warning_messages

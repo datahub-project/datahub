@@ -1243,6 +1243,38 @@ def test_unreadable_table_contracts_warn_without_writing_one(
     assert src.report.data_contracts_skipped_lookup_failed == 1
 
 
+def test_unreadable_previous_run_state_fails_the_run_without_skipping_the_file(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _graph_with_table_contracts({_OTHER_CONTRACT_URN: _live_contract()})
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    config = ODCSSourceConfig.model_validate(
+        {
+            "path": str(contract_file),
+            "data_contract_urn": "id",
+            "bind_to_physical_dataset": True,
+            "stateful_ingestion": {"enabled": True, "remove_stale_metadata": True},
+        }
+    )
+    ctx = PipelineContext(run_id="test", pipeline_name="odcs-test")
+    ctx.graph = graph
+    src = ODCSSource(config=config, ctx=ctx)
+    with patch.object(
+        src.state_provider,
+        "get_last_checkpoint",
+        side_effect=RuntimeError("gms hiccup"),
+    ):
+        workunits = list(src.get_workunits_internal())
+
+    assert not _aspects_of(workunits, DataContractPropertiesClass)
+    assert _assertion_entities(workunits) == {_PHYSICAL_URN}
+    assert not src.report.files_skipped
+    assert [f.title for f in src.report.failures] == [
+        "Could not read the previous ODCS run's state"
+    ]
+    assert src.report.data_contracts_skipped_existing_contract == 1
+
+
 def test_table_contracts_unchecked_without_a_graph_is_noted(
     tmp_path: pathlib.Path,
 ) -> None:
