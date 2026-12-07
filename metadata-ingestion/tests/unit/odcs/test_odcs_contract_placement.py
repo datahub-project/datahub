@@ -184,7 +184,6 @@ class Outcome:
     failed: bool = False
     build_failed: int = 0
     warnings: List[str] = field(default_factory=list, compare=False)
-    warning_messages: List[str] = field(default_factory=list, compare=False)
     warning_contexts: List[str] = field(default_factory=list, compare=False)
     # A warning title this run must report; checked apart from equality.
     warns: Optional[str] = field(default=None, compare=False)
@@ -232,7 +231,6 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
         failed=bool(report.failures),
         build_failed=report.data_contracts_skipped_build_failed,
         warnings=[str(w.title) for w in report.warnings],
-        warning_messages=[str(w.message) for w in report.warnings],
         warning_contexts=[" ".join(map(str, w.context)) for w in report.warnings],
     )
 
@@ -887,6 +885,21 @@ LEFT_AS_BEFORE = {
         ],
         None,
         {TABLE: [_c("c1/a")], OTHER_TABLE: [_c("c1/b")]},
+    ),
+    "a-second-file-with-the-contract-id-keeps-its-contract-on-a-shared-table": (
+        [
+            Run({"b.yaml": _contract("c1", ["b"])}),
+            # a.yaml takes contract id c1 and binds the same table: b.yaml's
+            # earlier contract is kept there, not replaced as an old key of c1.
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a"]),
+                    "b.yaml": _contract("c1", ["b"]),
+                }
+            ),
+        ],
+        None,
+        {TABLE: [_c("c1/b")]},
     ),
     "held-entry-after-a-written-one-with-its-urn": (
         [

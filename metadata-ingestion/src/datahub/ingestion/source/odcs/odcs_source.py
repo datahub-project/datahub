@@ -2108,8 +2108,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                     log=False,
                 )
             return
-        # Claimed only by a file that writes contracts, so one without
-        # assertions can't keep another file's off the table.
+        # Claimed by the first file with assertions, before its tables are
+        # checked: a file without assertions can't keep another's off a table.
         id_file = self._seen_contract_ids.setdefault(
             contract_urn_part(contract.id), source_uri
         )
@@ -2672,6 +2672,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 return "kept"
             elif unread:
                 return "unread"
+        for urn in sorted(held.replacing):
+            # Kept for another reason (a second file with the contract id, a
+            # failed lookup), so it isn't replaced as an old key either.
+            if urn in self._kept_contract_urns:
+                return "kept"
         for urn in sorted(held.replacing - {held.name_urn}):
             # An old key not surely its own (an id changed or was dropped) may be
             # another entry's whose new key isn't written: it stays for that one.
