@@ -3,17 +3,19 @@ package com.linkedin.datahub.graphql.resolvers.connection;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.*;
 
 import com.datahub.authentication.Authentication;
-import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.connection.DataHubConnectionDetailsType;
 import com.linkedin.connection.DataHubJsonConnection;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.DataHubConnection;
 import com.linkedin.datahub.graphql.generated.UpsertDataHubConnectionInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.metadata.connection.ConnectionService;
+import com.linkedin.metadata.entity.WrittenEntity;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.services.SecretService;
@@ -53,7 +55,7 @@ public class UpsertConnectionResolver implements DataFetcher<CompletableFuture<D
           }
 
           try {
-            final Urn connectionUrn =
+            final WrittenEntity written =
                 _connectionService.upsertConnection(
                     context.getOperationContext(),
                     input.getId(),
@@ -69,9 +71,15 @@ public class UpsertConnectionResolver implements DataFetcher<CompletableFuture<D
                     input.getName());
 
             final EntityResponse connectionResponse =
-                _connectionService.getConnectionEntityResponse(
-                    context.getOperationContext(), connectionUrn);
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    written,
+                    ConnectionUtils.MAPPED_CONNECTION_ASPECTS,
+                    ConnectionUtils.MAPPED_CONNECTION_ASPECTS,
+                    _connectionService::getConnectionEntityResponse);
             return ConnectionMapper.map(context, connectionResponse, _secretService);
+          } catch (DataHubGraphQLException e) {
+            throw e;
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format("Failed to upsert a Connection from input %s", input), e);
