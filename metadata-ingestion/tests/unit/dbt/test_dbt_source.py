@@ -1,4 +1,6 @@
 import dataclasses
+import json
+import pathlib
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple, TypedDict, Union
@@ -64,6 +66,7 @@ from datahub.metadata.schema_classes import (
     AuditStampClass,
     CustomAssertionInfoClass,
     DatasetAssertionScopeClass,
+    DatasetProfileClass,
     GlobalTagsClass,
     GlossaryTermsClass,
     OwnerClass,
@@ -4042,6 +4045,153 @@ def test_extract_catalog_stats_partial_only_row_count() -> None:
     node = nodes[0]
     assert node.row_count == 500
     assert node.size_in_bytes is None  # Not present in catalog
+
+
+_PROFILE_COLUMNS = ["col_a", "col_b", "col_c"]
+
+
+def _run_dbt_core_and_get_profiles(
+    tmp_path: pathlib.Path,
+    adapter: str,
+    catalog_nodes: Dict[str, Any],
+) -> Tuple[List[DatasetProfileClass], DBTSourceReport]:
+    manifest_node = {
+        **_create_manifest_entity(name="my_model"),
+        "unique_id": "model.test.my_model",
+        "package_name": "test",
+        "columns": {
+            name: {
+                "name": name,
+                "data_type": "integer",
+                "description": "",
+                "meta": {},
+                "tags": [],
+            }
+            for name in _PROFILE_COLUMNS
+        },
+        "compiled_code": "select 1 as col_a, 2 as col_b, 3 as col_c",
+        "raw_code": "select 1 as col_a, 2 as col_b, 3 as col_c",
+        "language": "sql",
+        "original_file_path": "models/my_model.sql",
+        "checksum": {"name": "none", "checksum": ""},
+    }
+    manifest = {
+        "metadata": {
+            "dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v11.json",
+            "dbt_version": "1.8.0",
+            "adapter_type": adapter,
+            "project_name": "test",
+            "generated_at": "2026-01-01T00:00:00.000000Z",
+            "invocation_id": "invocation-1",
+        },
+        "nodes": {"model.test.my_model": manifest_node},
+        "sources": {},
+        "exposures": {},
+        "metrics": {},
+        "macros": {},
+        "child_map": {},
+        "parent_map": {},
+        "disabled": {},
+        "semantic_models": {},
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+
+    catalog_path = tmp_path / "catalog.json"
+    catalog_path.write_text(
+        json.dumps(
+            {
+                "metadata": {
+                    "dbt_schema_version": "https://schemas.getdbt.com/dbt/catalog/v1.json",
+                    "dbt_version": "1.8.0",
+                    "generated_at": "2026-01-01T00:00:00.000000Z",
+                    "invocation_id": "invocation-1",
+                },
+                "nodes": catalog_nodes,
+                "sources": {},
+            }
+        )
+    )
+
+    source = DBTCoreSource(
+        DBTCoreConfig(
+            manifest_path=str(manifest_path),
+            catalog_path=str(catalog_path),
+            target_platform=adapter,
+            write_semantics="OVERRIDE",
+            enable_meta_mapping=False,
+        ),
+        PipelineContext(run_id="dbt-catalog-stats-profile"),
+    )
+    profiles = [
+        wu.metadata.aspect
+        for wu in source.get_workunits()
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, DatasetProfileClass)
+    ]
+    return profiles, source.report
+
+
+def _catalog_entity_with_columns(**stats: Any) -> Dict[str, Any]:
+    entity = _create_catalog_entity_with_stats(**stats)
+    entity["columns"] = {
+        name: {"name": name, "type": "integer", "index": index, "comment": None}
+        for index, name in enumerate(_PROFILE_COLUMNS)
+    }
+    return entity
+
+
+def test_catalog_stats_profile_has_row_count_size_and_column_count(
+    tmp_path: pathlib.Path,
+) -> None:
+    profiles, report = _run_dbt_core_and_get_profiles(
+        tmp_path,
+        adapter="bigquery",
+        catalog_nodes={
+            "model.test.my_model": _catalog_entity_with_columns(
+                num_rows=1234.0, num_bytes=98765.0
+            )
+        },
+    )
+
+    assert len(profiles) == 1
+    assert profiles[0].rowCount == 1234
+    assert profiles[0].sizeInBytes == 98765
+    assert profiles[0].columnCount == 3
+    assert report.catalog_stats_extracted == 1
+
+
+def test_catalog_stats_profile_keeps_column_count_without_row_or_byte_stats(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Adapters such as postgres write only the synthetic has_stats entry, and
+    # snowflake writes its stats under ids the connector does not read.
+    profiles, report = _run_dbt_core_and_get_profiles(
+        tmp_path,
+        adapter="postgres",
+        catalog_nodes={"model.test.my_model": _catalog_entity_with_columns()},
+    )
+
+    assert len(profiles) == 1
+    assert profiles[0].columnCount == 3
+    assert profiles[0].rowCount is None
+    assert profiles[0].sizeInBytes is None
+    assert report.catalog_stats_extracted == 0
+    assert report.catalog_stats_column_count_only == 1
+    assert report.catalog_stats_skipped_no_data == 0
+
+
+def test_catalog_stats_profile_not_emitted_for_node_missing_from_catalog(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Columns of a node missing from the catalog come from the manifest, which
+    # may list only some of them, so they are not a column count.
+    profiles, report = _run_dbt_core_and_get_profiles(
+        tmp_path, adapter="postgres", catalog_nodes={}
+    )
+
+    assert profiles == []
+    assert report.catalog_stats_skipped_no_data == 1
 
 
 # =============================================================================
