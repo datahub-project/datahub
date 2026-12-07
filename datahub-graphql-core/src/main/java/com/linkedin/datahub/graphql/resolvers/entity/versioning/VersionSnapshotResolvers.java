@@ -80,7 +80,7 @@ public final class VersionSnapshotResolvers {
 
   /**
    * createVersionSnapshot: needs edit rights on the live entity and, when the entity already has a
-   * version set, on that set (which is authorized as its HEAD).
+   * version set, UPDATE on that set's own URN.
    */
   @RequiredArgsConstructor
   public static class CreateVersionSnapshotResolver
