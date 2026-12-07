@@ -6,13 +6,15 @@ namespace com.linkedin.common
  * fresh on each copy by createVersionSnapshot. They make the existing "latest versions only"
  * search clause hide the copy (isLatest = false) and let search tell it apart from live entities
  * (isSnapshot = true). Never written for live entities, so those stay unversioned (isLatest unset).
+ * Only the snapshot service writes it; SnapshotPropertiesValidator rejects other writes. The fields
+ * have no defaults, so a row without them never hides a live entity from search.
  */
 @Aspect = {
   "name": "snapshotProperties"
 }
 record SnapshotProperties {
   /**
-   * Always false on a snapshot entity. The search "latest only" clause admits isLatest = true or
+   * False on a snapshot entity. The search "latest only" clause admits isLatest = true or
    * isLatest unset, so false hides it.
    */
   @Searchable = {
@@ -20,17 +22,17 @@ record SnapshotProperties {
     "fieldType": "BOOLEAN",
     "fieldName": "isLatest"
   }
-  isLatest: boolean = false
+  isLatest: optional boolean
 
   /**
-   * Always true on a snapshot entity.
+   * True on a snapshot entity.
    */
   @Searchable = {
     "queryByDefault": false,
     "fieldType": "BOOLEAN",
     "fieldName": "isSnapshot"
   }
-  isSnapshot: boolean = true
+  isSnapshot: optional boolean
 
   /**
    * The live entity this one was copied from (for a column copy, HEAD's column URN; also carried
