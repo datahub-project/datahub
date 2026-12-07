@@ -27,8 +27,14 @@ logger = logging.getLogger(__name__)
 
 # datasetSettings.typeProperties keys that name the dataset. Any of them may be
 # dynamic content (e.g. @item().TableName in a ForEach), which only Fabric can
-# resolve at run time.
-_DATASET_NAME_KEYS = ("database", "schema", "table", "entityName", "location")
+# resolve at run time. "database" only names the dataset on three-part platforms.
+_DATASET_NAME_KEYS = ("schema", "table", "entityName", "location")
+_DATABASE_KEY = "database"
+
+
+def _literal(value: str) -> str:
+    """Unescape a pipeline string: a leading "@@" stands for a literal "@"."""
+    return value[1:] if value.startswith("@@") else value
 
 
 def _is_dynamic_expression(value: Any) -> bool:
@@ -116,16 +122,20 @@ class CopyActivityLineageExtractor:
             return self._resolve_onelake_urn(dataset_settings, activity, workspace_id)
 
         ds_type_properties = dataset_settings.get("typeProperties") or {}
+        include_database = platform in FABRIC_THREE_PART_NAME_PLATFORMS
+        name_keys = (
+            (*_DATASET_NAME_KEYS, _DATABASE_KEY)
+            if include_database
+            else _DATASET_NAME_KEYS
+        )
         if any(
-            _is_dynamic_expression(ds_type_properties.get(key))
-            for key in _DATASET_NAME_KEYS
+            _is_dynamic_expression(ds_type_properties.get(key)) for key in name_keys
         ):
             self._report.report_dynamic_dataset_name(activity.name)
             return None
 
         table_name = self._extract_table_name(
-            ds_type_properties,
-            include_database=platform in FABRIC_THREE_PART_NAME_PLATFORMS,
+            ds_type_properties, include_database=include_database
         )
         if not table_name:
             self._report.report_unnamed_dataset(activity.name)
@@ -134,7 +144,11 @@ class CopyActivityLineageExtractor:
         # Resolve platform instance: prefer per-connection mapping, fall back to global
         platform_instance = self._resolve_platform_instance(connection_name)
 
-        if self._convert_urns_to_lowercase:
+        # File paths stay as they are: storage connectors keep their case.
+        is_file_path = not (
+            ds_type_properties.get("table") or ds_type_properties.get("entityName")
+        )
+        if self._convert_urns_to_lowercase and not is_file_path:
             table_name = table_name.lower()
 
         return make_dataset_urn_with_platform_instance(
@@ -160,6 +174,7 @@ class CopyActivityLineageExtractor:
             → cache → (display_name, type)
         2b. connectionSettings (name, properties.type)
         3. linkedService (name, properties.type)
+        4. a connection ID missing from the cache → (connection ID, None)
         """
         conn_settings = dataset_settings.get("connectionSettings") or {}
         conn_settings_props = conn_settings.get("properties") or {}
@@ -207,7 +222,10 @@ class CopyActivityLineageExtractor:
             ls_name: Optional[str] = linked_service.get("name")
             return ls_name, ls_type
 
-        return None, None
+        # The connection is not readable (e.g. the service principal lacks
+        # access). Its ID still lets platform_instance_map pick an instance;
+        # the platform then comes from the dataset type.
+        return ds_conn_id or cs_conn_id, None
 
     def _resolve_platform_instance(
         self, connection_name: Optional[str]
@@ -341,15 +359,18 @@ class CopyActivityLineageExtractor:
         """
         table = ds_type_properties.get("table")
         if table:
-            parts = [ds_type_properties.get("schema"), table]
-            if include_database:
+            schema = ds_type_properties.get("schema")
+            parts = [schema, table]
+            # Without a schema, database.table matches no connector's name, so
+            # the database is only added to a full three-part name.
+            if include_database and schema:
                 parts.insert(0, ds_type_properties.get("database"))
-            return ".".join(part for part in parts if part)
+            return ".".join(_literal(part) for part in parts if part)
 
         # Dataverse / Dynamics 365 datasets name a table by its logical name.
         entity_name = ds_type_properties.get("entityName")
         if entity_name:
-            return entity_name
+            return _literal(entity_name)
 
         location = ds_type_properties.get("location") or {}
         return CopyActivityLineageExtractor._extract_file_path(location)

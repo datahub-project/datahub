@@ -98,7 +98,8 @@ class FabricDataFactorySourceConfig(
     platform_instance_map: dict[str, str] = Field(
         default_factory=dict,
         description=(
-            "Map connection names to DataHub platform instances. "
+            "Map connection names to DataHub platform instances. A connection "
+            "the service principal cannot read is matched by its connection ID. "
             "Example: {'my-snowflake-connection': 'prod_snowflake'}. "
             "Used for accurate lineage resolution to existing datasets."
         ),
@@ -107,8 +108,8 @@ class FabricDataFactorySourceConfig(
     convert_urns_to_lowercase: bool = Field(
         default=False,
         description=(
-            "Lowercase the names of external (non-OneLake) datasets in Copy activity "
-            "lineage. Enable it when the connector that ingests those datasets "
+            "Lowercase the table and entity names of external (non-OneLake) "
+            "datasets in Copy activity lineage; file paths keep their case. Enable it when the connector that ingests those datasets "
             "lowercases its URNs, as the Snowflake connector does by default. The "
             "auto_resolve_lineage_urns pipeline flag heals the casing of job inputs, "
             "but not of job outputs, such as a Copy activity's sink."

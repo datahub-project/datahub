@@ -656,6 +656,60 @@ class TestDataverseToSnowflakeCopy:
             == "my_schema.my_table"
         )
 
+    def test_database_needs_schema(self) -> None:
+        # database.table matches no connector's name; keep the old table-only name.
+        props = {"database": "my_db", "table": "my_table"}
+        assert (
+            CopyActivityLineageExtractor._extract_table_name(
+                props, include_database=True
+            )
+            == "my_table"
+        )
+
+    def test_unreadable_connection_matched_by_id(self) -> None:
+        extractor = CopyActivityLineageExtractor(
+            connections_cache={},
+            report=FabricDataFactorySourceReport(),
+            env="PROD",
+            platform_instance_map={"conn-not-in-cache": "my_instance"},
+        )
+        _, outputs = extractor.extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, SNOWFLAKE_SINK), WS_ID
+        )
+        assert outputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+            "my_instance.MY_DB.STAGE.MY_ENTITY,PROD)"
+        ]
+
+    def test_lowercase_keeps_file_paths(self) -> None:
+        conn = _make_connection("conn-blob", "storage-conn", "AzureBlobs")
+        extractor = CopyActivityLineageExtractor(
+            connections_cache={"conn-blob": conn},
+            report=FabricDataFactorySourceReport(),
+            env="PROD",
+            convert_urns_to_lowercase=True,
+        )
+        sink = _dataset_settings(
+            "DelimitedText",
+            {
+                "location": {
+                    "container": "Raw",
+                    "folderPath": "Data/In",
+                    "fileName": "File.csv",
+                }
+            },
+            connection_id="conn-blob",
+        )
+        inputs, outputs = extractor.extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
+        )
+        assert inputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:dataverse,my_entity,PROD)"
+        ]
+        assert outputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:abs,Raw/Data/In/File.csv,PROD)"
+        ]
+
 
 class TestDynamicDatasetNames:
     """A ForEach over a config table names datasets with expressions such as
@@ -715,7 +769,24 @@ class TestDynamicDatasetNames:
         _, outputs = _extractor(report).extract_lineage(
             _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
         )
-        assert len(outputs) == 1
+        assert outputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,STAGE.@my_table,PROD)"
+        ]
+        assert report.num_dynamic_dataset_names_skipped == 0
+
+    def test_dynamic_database_ignored_off_three_part_platforms(self) -> None:
+        # Dataverse names never include the database, so a dynamic one is harmless.
+        report = FabricDataFactorySourceReport()
+        source = _dataset_settings(
+            "CommonDataServiceForAppsEntity",
+            {"database": "@pipeline().parameters.Db", "entityName": "my_entity"},
+        )
+        inputs, _ = _extractor(report).extract_lineage(
+            _copy_activity(source, SNOWFLAKE_SINK), WS_ID
+        )
+        assert inputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:dataverse,my_entity,PROD)"
+        ]
         assert report.num_dynamic_dataset_names_skipped == 0
 
     def test_onelake_expression_artifact_is_skipped(self) -> None:

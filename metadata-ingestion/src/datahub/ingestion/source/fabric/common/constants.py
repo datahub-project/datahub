@@ -128,6 +128,8 @@ FABRIC_DATASET_TYPE_PLATFORM_MAP: Dict[str, str] = {
     "AzureSqlTable": "mssql",
     "AzureSqlMITable": "mssql",
     "AzurePostgreSqlTable": "postgres",
+    "PostgreSqlTable": "postgres",
+    "PostgreSqlV2Table": "postgres",
     "AmazonRedshiftTable": "redshift",
     "LakehouseTable": "fabric-onelake",
     "DataWarehouseTable": "fabric-onelake",

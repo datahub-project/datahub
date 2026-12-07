@@ -23,13 +23,13 @@ For lineage to connect properly to datasets ingested from other sources (e.g., S
 
 The connector automatically maps Fabric connection types to DataHub platforms (e.g., a `Snowflake` connection maps to the `snowflake` platform). See [`FABRIC_CONNECTION_PLATFORM_MAP`](https://github.com/datahub-project/datahub/blob/master/metadata-ingestion/src/datahub/ingestion/source/fabric/common/constants.py) for the full list of supported mappings. Unsupported connection types fall back to using the connection type string as the platform name.
 
-If a connection is not visible to the connector (for example, the service principal has no access to it), the platform comes from the Copy dataset's type instead, such as `SnowflakeTable` or `CommonDataServiceForAppsEntity`.
+If a connection is not visible to the connector (for example, the service principal has no access to it), the platform comes from the Copy dataset's type instead, such as `SnowflakeTable` or `CommonDataServiceForAppsEntity`. To give such a dataset a platform instance, key `platform_instance_map` by the connection ID instead of its name.
 
 Dataset names follow the connector that ingests the other side:
 
-- Snowflake, SQL Server and Azure SQL, PostgreSQL, and Redshift tables are named `database.schema.table`.
+- Snowflake, SQL Server and Azure SQL, PostgreSQL, and Redshift tables are named `database.schema.table` when the Copy dataset sets `database` and `schema`; otherwise `schema.table`, as before.
 - Microsoft Dataverse (Dynamics 365) tables use the `dataverse` platform and are named by their logical name, the dataset's `entityName`.
-- If that connector lowercases its URNs, as the Snowflake connector does by default, set `convert_urns_to_lowercase: true`. The `auto_resolve_lineage_urns` pipeline flag heals the casing of job inputs, but not of job outputs such as a Copy activity's sink.
+- If that connector lowercases its URNs, as the Snowflake connector does by default, set the top-level source option `convert_urns_to_lowercase: true`. It lowercases the table and entity names of every external Copy dataset, not only Snowflake ones; file paths keep their case. The `auto_resolve_lineage_urns` pipeline flag heals the casing of job inputs, but not of job outputs such as a Copy activity's sink.
 
 **Step 2: Platform Instance Mapping (for cross-recipe lineage)**
 
@@ -131,7 +131,7 @@ urn:li:dataFlow:(fabric-data-factory,{platform_instance}.{workspace_id}.{pipelin
 - **Lineage scope**: Only Copy and InvokePipeline activities produce dataset or pipeline lineage. Other activity types (Lookup, Wait, ForEach, Script, etc.) are ingested as DataJobs without dataset-level lineage.
 - **InvokePipeline Activity operation types**: Only the `InvokeFabricPipeline` operation type is supported for cross-pipeline lineage. Other operation types (`InvokeAdfPipeline`, `InvokeExternalPipeline`) are not resolved and will be skipped.
 - **Dynamic dataset names**: When a Copy dataset is named by a pipeline expression, such as `@item().TableName` inside a ForEach, the name is only known at run time. No lineage edge is emitted for that dataset; the run report counts it under `num_dynamic_dataset_names_skipped`.
-- **Query-based Copy sources**: When a Copy activity uses `sqlReaderQuery`, `sqlReaderStoredProcedureName` or a Dataverse FetchXML `query` instead of a direct table reference, lineage is **not extracted** for that dataset. The run report counts it under `num_unnamed_datasets_skipped`.
+- **Datasets without a table name**: When a Copy dataset names no table, entity or file, typically because the activity reads with `sqlReaderQuery`, `sqlReaderStoredProcedureName` or a Dataverse FetchXML `query`, lineage is **not extracted** for that dataset. The run report counts it under `num_unnamed_datasets_skipped`. A query on the activity does not skip a dataset that still names its table.
 - **No column-level lineage**: The connector extracts dataset-level lineage only. Column-to-column mappings from Copy activity translator configurations are not extracted.
 - **No Notebook/SparkJobDefinition lineage**: Notebook and SparkJobDefinition activities are ingested as DataJobs but their lineage is not resolved.
 - **Connection resolution**: Unmapped connection types fall back to using the connection type string as the platform name, which may not match your existing DataHub platform names. Use `platform_instance_map` to explicitly map connection names.
