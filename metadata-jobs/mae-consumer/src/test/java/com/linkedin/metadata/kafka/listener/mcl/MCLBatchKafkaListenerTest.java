@@ -138,7 +138,13 @@ public class MCLBatchKafkaListenerTest {
       listener.consumeBatch(records);
 
       verify(mockHook1)
-          .invokeBatch(any(OperationContext.class), argThat(events -> events.size() == 1));
+          .invokeBatch(
+              any(OperationContext.class),
+              argThat(events -> events.contains(live) && !events.contains(snapshot)));
+      verify(mockHook2)
+          .invokeBatch(
+              any(OperationContext.class),
+              argThat(events -> events.contains(live) && !events.contains(snapshot)));
     }
   }
 

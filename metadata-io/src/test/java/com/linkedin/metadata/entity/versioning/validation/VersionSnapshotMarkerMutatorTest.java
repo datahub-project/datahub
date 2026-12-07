@@ -125,4 +125,15 @@ public class VersionSnapshotMarkerMutatorTest {
     assertFalse(mutate(writer(false), item).get(0).getSecond());
     assertFalse(VersionSnapshotMarker.hasMarker(item.getSystemMetadata()));
   }
+
+  @Test
+  public void testForeignMarkerIsReplacedWithTheSnapshotsOwn() {
+    storeSnapshotKeyRow();
+    final ChangeMCP item = itemWith(VersionSnapshotMarker.mark(new SystemMetadata(), HEAD));
+
+    final List<Pair<ChangeMCP, Boolean>> result = mutate(writer(false), item);
+
+    assertTrue(result.get(0).getSecond());
+    assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, item.getSystemMetadata()));
+  }
 }

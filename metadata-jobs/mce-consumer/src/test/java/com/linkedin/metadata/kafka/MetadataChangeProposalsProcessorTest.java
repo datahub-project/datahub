@@ -123,7 +123,7 @@ public class MetadataChangeProposalsProcessorTest {
             .systemTelemetryContext(
                 SystemTelemetryContext.builder()
                     .metricUtils(metricUtils)
-                    .tracer(mock(Tracer.class))
+                    .tracer(mock(Tracer.class, Mockito.RETURNS_DEEP_STUBS))
                     .build())
             .build(opContext.getSystemActorContext().getAuthentication(), false);
 
@@ -353,34 +353,12 @@ public class MetadataChangeProposalsProcessorTest {
 
     eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord)).thenReturn(mcp);
 
-    // Queue spans need a working tracer once system metadata carries properties.
-    final OperationContext tracedContext =
-        opContext.toBuilder()
-            .systemTelemetryContext(
-                SystemTelemetryContext.builder()
-                    .metricUtils(metricUtils)
-                    .tracer(mock(Tracer.class, Mockito.RETURNS_DEEP_STUBS))
-                    .build())
-            .build(opContext.getSystemActorContext().getAuthentication(), false);
-    final MetadataChangeProposalsProcessor tracedProcessor =
-        new MetadataChangeProposalsProcessor(
-            mockKafkaThrottle,
-            mockProvider,
-            mockConsumerPauseSupport,
-            new MetadataChangeProposalConsumer(
-                tracedContext,
-                entityClient,
-                mockKafkaProducer,
-                new InboundContextResolver(Collections.emptyList())));
-    final java.lang.reflect.Field groupId =
-        MetadataChangeProposalsProcessor.class.getDeclaredField("mceConsumerGroupId");
-    groupId.setAccessible(true);
-    groupId.set(tracedProcessor, "MetadataChangeProposal-Consumer");
-    tracedProcessor.consume(mockConsumerRecord);
+    processor.consume(mockConsumerRecord);
 
     assertFalse(VersionSnapshotMarker.hasMarker(mcp.getSystemMetadata()));
     assertFalse(
         mcp.getSystemMetadata().getProperties().containsKey(VersionSnapshotMarker.HEAD_KEY));
+    verify(mockEntityService).ingestProposal(eq(opContext), any(), eq(false));
   }
 
   @Test

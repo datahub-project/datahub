@@ -1,7 +1,9 @@
 package com.linkedin.metadata.kafka.hook;
 
+import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.kafka.listener.EventHook;
+import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.mxe.MetadataChangeLog;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.Collection;
@@ -39,10 +41,15 @@ public interface MetadataChangeLogHook extends EventHook<MetadataChangeLog> {
    */
   static boolean isVersionSnapshotEventSkippedBy(
       @Nonnull MetadataChangeLogHook hook, @Nonnull MetadataChangeLog event) {
-    return !hook.appliesToVersionSnapshots()
-        && event.getEntityUrn() != null
+    if (hook.appliesToVersionSnapshots()) {
+      return false;
+    }
+    // A malformed URN must not fail the whole batch for this hook; such an event is not a
+    // snapshot event.
+    final Urn urn = UnknownDataGuard.urnOrNull(event::getEntityUrn);
+    return urn != null
         && VersionSnapshotMarker.isSnapshotEvent(
-            event.getEntityUrn(), event.getSystemMetadata(), event.getPreviousSystemMetadata());
+            urn, event.getSystemMetadata(), event.getPreviousSystemMetadata());
   }
 
   /**

@@ -163,91 +163,19 @@ public class PgQueueMaePollerSourcesConfigurationTest {
 
   @Test
   public void pgQueueMclHookSources_batchFlushHandlerInvokesHooks() throws Exception {
-    MetadataChangeLogHook hook = mock(MetadataChangeLogHook.class);
-    when(hook.isEnabled()).thenReturn(true);
-    when(hook.getConsumerGroupSuffix()).thenReturn("");
-    when(hook.executionOrder()).thenReturn(0);
+    MetadataChangeLogHook hook = enabledHook();
 
-    MetadataChangeLogConfig.BatchConfig batch =
-        MetadataChangeLogConfig.BatchConfig.builder()
-            .enabled(true)
-            .maxMessages(500)
-            .size(1048576)
-            .maxAgeMs(1000L)
-            .build();
-    stubMclConfiguration(true, batch);
-
-    MetadataQueueStore store = mock(MetadataQueueStore.class);
-    @SuppressWarnings("unchecked")
-    Deserializer<GenericRecord> deserializer = mock(Deserializer.class);
-    GenericRecord record = mock(GenericRecord.class);
-    when(deserializer.deserialize(anyString(), any(byte[].class))).thenReturn(record);
-
-    PgQueuePollerRegistration reg =
-        configuration
-            .pgQueueMclHookSources(
-                List.of(hook),
-                new ObjectMapper(),
-                mock(OperationContext.class),
-                new InboundContextResolver(Collections.emptyList()),
-                "mae-batch",
-                Topics.METADATA_CHANGE_LOG_VERSIONED,
-                Topics.METADATA_CHANGE_LOG_TIMESERIES)
-            .registrations()
-            .findFirst()
-            .orElseThrow();
-
-    MetadataChangeLog mcl = mock(MetadataChangeLog.class);
-    QueueReceivedMessage msg = sampleMessage();
-    PgQueuePollContext ctx =
-        new PgQueuePollContext(store, "mae-batch", Duration.ofSeconds(30), deserializer);
-
-    try (var eventUtils = mockStatic(EventUtils.class)) {
-      eventUtils.when(() -> EventUtils.avroToPegasusMCL(any())).thenReturn(mcl);
-      reg.flushHandler().flush(Topics.METADATA_CHANGE_LOG_VERSIONED, List.of(msg), ctx);
-    }
+    BatchFlush flushed = flushOneThroughBatchHandler(hook, mock(MetadataChangeLog.class));
 
     verify(hook).invokeBatch(any(OperationContext.class), any());
-    verify(store).commitForGroup(eq("mae-batch"), eq(List.of(msg.handle())), eq(true));
+    verify(flushed.store())
+        .commitForGroup(eq("mae-batch"), eq(List.of(flushed.msg().handle())), eq(true));
   }
 
   @Test
   public void pgQueueMclHookSources_batchFlushHandlerKeepsSnapshotEventsFromHooksThatDoNotOptIn()
       throws Exception {
-    MetadataChangeLogHook hook = mock(MetadataChangeLogHook.class);
-    when(hook.isEnabled()).thenReturn(true);
-    when(hook.getConsumerGroupSuffix()).thenReturn("");
-    when(hook.executionOrder()).thenReturn(0);
-
-    MetadataChangeLogConfig.BatchConfig batch =
-        MetadataChangeLogConfig.BatchConfig.builder()
-            .enabled(true)
-            .maxMessages(500)
-            .size(1048576)
-            .maxAgeMs(1000L)
-            .build();
-    stubMclConfiguration(true, batch);
-
-    MetadataQueueStore store = mock(MetadataQueueStore.class);
-    @SuppressWarnings("unchecked")
-    Deserializer<GenericRecord> deserializer = mock(Deserializer.class);
-    GenericRecord record = mock(GenericRecord.class);
-    when(deserializer.deserialize(anyString(), any(byte[].class))).thenReturn(record);
-
-    PgQueuePollerRegistration reg =
-        configuration
-            .pgQueueMclHookSources(
-                List.of(hook),
-                new ObjectMapper(),
-                mock(OperationContext.class),
-                new InboundContextResolver(Collections.emptyList()),
-                "mae-batch",
-                Topics.METADATA_CHANGE_LOG_VERSIONED,
-                Topics.METADATA_CHANGE_LOG_TIMESERIES)
-            .registrations()
-            .findFirst()
-            .orElseThrow();
-
+    MetadataChangeLogHook hook = enabledHook();
     Urn snapshotUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)");
     MetadataChangeLog mcl =
         new MetadataChangeLog()
@@ -256,17 +184,64 @@ public class PgQueueMaePollerSourcesConfigurationTest {
             .setAspectName("datasetProperties")
             .setChangeType(ChangeType.UPSERT)
             .setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn));
+
+    BatchFlush flushed = flushOneThroughBatchHandler(hook, mcl);
+
+    verify(hook, never()).invokeBatch(any(OperationContext.class), any());
+    verify(flushed.store())
+        .commitForGroup(eq("mae-batch"), eq(List.of(flushed.msg().handle())), eq(true));
+  }
+
+  private static MetadataChangeLogHook enabledHook() {
+    MetadataChangeLogHook hook = mock(MetadataChangeLogHook.class);
+    when(hook.isEnabled()).thenReturn(true);
+    when(hook.getConsumerGroupSuffix()).thenReturn("");
+    when(hook.executionOrder()).thenReturn(0);
+    return hook;
+  }
+
+  private record BatchFlush(MetadataQueueStore store, QueueReceivedMessage msg) {}
+
+  /** Registers {@code hook} in batch mode and flushes one message that decodes to {@code mcl}. */
+  private BatchFlush flushOneThroughBatchHandler(MetadataChangeLogHook hook, MetadataChangeLog mcl)
+      throws Exception {
+    MetadataChangeLogConfig.BatchConfig batch =
+        MetadataChangeLogConfig.BatchConfig.builder()
+            .enabled(true)
+            .maxMessages(500)
+            .size(1048576)
+            .maxAgeMs(1000L)
+            .build();
+    stubMclConfiguration(true, batch);
+
+    MetadataQueueStore store = mock(MetadataQueueStore.class);
+    @SuppressWarnings("unchecked")
+    Deserializer<GenericRecord> deserializer = mock(Deserializer.class);
+    GenericRecord record = mock(GenericRecord.class);
+    when(deserializer.deserialize(anyString(), any(byte[].class))).thenReturn(record);
+
+    PgQueuePollerRegistration reg =
+        configuration
+            .pgQueueMclHookSources(
+                List.of(hook),
+                new ObjectMapper(),
+                mock(OperationContext.class),
+                new InboundContextResolver(Collections.emptyList()),
+                "mae-batch",
+                Topics.METADATA_CHANGE_LOG_VERSIONED,
+                Topics.METADATA_CHANGE_LOG_TIMESERIES)
+            .registrations()
+            .findFirst()
+            .orElseThrow();
+
     QueueReceivedMessage msg = sampleMessage();
     PgQueuePollContext ctx =
         new PgQueuePollContext(store, "mae-batch", Duration.ofSeconds(30), deserializer);
-
     try (var eventUtils = mockStatic(EventUtils.class)) {
       eventUtils.when(() -> EventUtils.avroToPegasusMCL(any())).thenReturn(mcl);
       reg.flushHandler().flush(Topics.METADATA_CHANGE_LOG_VERSIONED, List.of(msg), ctx);
     }
-
-    verify(hook, never()).invokeBatch(any(OperationContext.class), any());
-    verify(store).commitForGroup(eq("mae-batch"), eq(List.of(msg.handle())), eq(true));
+    return new BatchFlush(store, msg);
   }
 
   @Test
