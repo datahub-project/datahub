@@ -83,12 +83,18 @@ def test_powerbi_ingest(
 @time_machine.travel(FROZEN_TIME, tick=False)
 @mock.patch("msal.ConfidentialClientApplication", side_effect=mock_msal_cca)
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    "report_edge_config",
+    [{}, {"emit_report_dataset_edges": False}],
+    ids=["default", "opt-out"],
+)
 def test_powerbi_paginated_report_rdl_lineage(
     mock_msal: MagicMock,
     pytestconfig: pytest.Config,
     tmp_path: str,
     mock_time: datetime.datetime,
     requests_mock: Any,
+    report_edge_config: dict[str, bool],
 ) -> None:
     """Paginated reports without a shared dataset_id must emit upstream
     lineage via the per-report /datasources endpoint."""
@@ -111,6 +117,7 @@ def test_powerbi_paginated_report_rdl_lineage(
                     **default_source_config(),
                     "extract_reports": True,
                     "extract_lineage": True,
+                    **report_edge_config,
                     # "Sql" must be in dataset_type_mapping for the embedded
                     # SQL datasource to produce lineage.
                     "dataset_type_mapping": {
