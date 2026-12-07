@@ -104,6 +104,22 @@ traceparent: 00-00062c53a468cbd8077e7dd079846870-9199effb49910b4e-01
 ]
 ```
 
+#### Trace IDs from outside DataHub
+
+If a request already carries a `traceparent` header, for example one added by a service mesh such as Istio or
+by an OpenTelemetry-instrumented client, DataHub continues that trace and reports its trace ID. DataHub-issued
+trace IDs encode when the request was made; trace IDs from outside DataHub don't, which limits what the Trace API
+can tell you:
+
+- A write is found only by its trace ID, in both primary storage and search. A match is reported as
+  `ACTIVE_STATE` (or `NO_OP`); anything else is `UNKNOWN`.
+- Failures, overwrites and ordering aren't detected. A failed write stays `UNKNOWN`, so `ASYNC_WAIT` keeps
+  polling until its `wait_timeout`.
+- One trace can span several requests. If it includes more than one write to the same aspect, the first write
+  already matches, so `ASYNC_WAIT` can return before the later writes are done.
+- Search reports `UNKNOWN` rather than `PENDING` until the write is indexed, so the write may not be searchable
+  yet when `ASYNC_WAIT` returns.
+
 ### Write States
 
 As mentioned earlier, there are multiple states for an aspect write both storage systems. These states are as follows:
@@ -117,6 +133,9 @@ As mentioned earlier, there are multiple states for an aspect write both storage
 | `NO_OP`                 | The write is not applicable for a given storage system.                                                |
 | `UNKNOWN`               | We are unable to determine the state of the write and no record of its failure exists either.          |
 | `TRACE_NOT_IMPLEMENTED` | We have not yet implemented tracing a particular aspect type. This applies to Timeseries aspects.      |
+
+For trace IDs that DataHub did not issue, `UNKNOWN` is more common; see
+[Trace IDs from outside DataHub](#trace-ids-from-outside-datahub).
 
 ### Using the Trace API
 
