@@ -113,12 +113,13 @@ can tell you:
 
 - A write is found only by its trace ID, in both primary storage and search. A match is reported as
   `ACTIVE_STATE` (or `NO_OP`); anything else is `UNKNOWN`.
-- Failures, overwrites and ordering aren't detected. A failed write stays `UNKNOWN`, so `ASYNC_WAIT` keeps
-  polling until its `wait_timeout`.
+- Failures, overwrites and ordering aren't detected. A write that fails before it reaches primary storage stays
+  `UNKNOWN`, so `ASYNC_WAIT` keeps polling until its `wait_timeout`.
 - One trace can span several requests. If it includes more than one write to the same aspect, the first write
   already matches, so `ASYNC_WAIT` can return before the later writes are done.
-- Search reports `UNKNOWN` rather than `PENDING` until the write is indexed, so the write may not be searchable
-  yet when `ASYNC_WAIT` returns.
+- Search reports `UNKNOWN` rather than `PENDING` until the write is indexed, and a failed search write also
+  stays `UNKNOWN`. `ASYNC_WAIT` returns once primary storage has the write, so the write may not be searchable
+  yet, or at all.
 
 ### Write States
 
