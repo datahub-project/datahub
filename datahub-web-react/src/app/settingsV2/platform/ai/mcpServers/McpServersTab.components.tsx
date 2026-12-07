@@ -108,8 +108,11 @@ export function McpSingleServerCard({
                     </Text>
                     <Text color="gray">{t('platform.ai.mcpServer.switchHelp')}</Text>
                 </HeaderText>
+                {/* The heading beside it names the switch; its own label is empty. */}
                 <Switch
                     label=""
+                    aria-labelledby={undefined}
+                    aria-label={t('platform.ai.mcpServer.switchLabel')}
                     isChecked={enabled}
                     isDisabled={loading}
                     onChange={(e) => onToggle(e.target.checked)}

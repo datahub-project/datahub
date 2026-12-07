@@ -38,7 +38,8 @@ const Wrapped = styled.div`
     max-width: 300px;
 `;
 
-// antd Tooltip binds hover to its child; an inline-flex wrapper gives the +N pill a box to hover over.
+// The Tooltip binds hover and focus to its child; an inline-flex wrapper gives the +N pill a box to
+// hover over, and tabIndex lets keyboard users focus it to read the hidden tools.
 const TooltipTarget = styled.span`
     display: inline-flex;
     flex-shrink: 0;
@@ -107,7 +108,7 @@ export function ToolPillRow({ items }: ToolPillRowProps) {
                         </Wrapped>
                     }
                 >
-                    <TooltipTarget>
+                    <TooltipTarget tabIndex={0} data-testid="mcp-tool-pill-more">
                         <Pill label={`+${hidden.length}`} color="gray" size="sm" clickable />
                     </TooltipTarget>
                 </Tooltip>

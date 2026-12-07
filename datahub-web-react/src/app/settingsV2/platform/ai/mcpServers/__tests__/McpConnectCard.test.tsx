@@ -4,7 +4,7 @@ import { BrowserRouter, MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { McpConnectCard } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard';
-import { isPublicHttpsUrl } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard.utils';
+import { isPublicHttpsUrl, writeToClipboard } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard.utils';
 import CustomThemeProvider from '@src/CustomThemeProvider';
 import { resetCachedBasePath } from '@utils/runtimeBasePath';
 
@@ -192,5 +192,30 @@ describe('isPublicHttpsUrl', () => {
         expect(isPublicHttpsUrl('https://[::1]/mcp')).toBe(false);
         expect(isPublicHttpsUrl('https://datahub.local/mcp')).toBe(false);
         expect(isPublicHttpsUrl('https://datahub/mcp')).toBe(false);
+    });
+
+    it('rejects absolute local names and IPv4-mapped IPv6 addresses', () => {
+        expect(isPublicHttpsUrl('https://localhost./mcp')).toBe(false);
+        expect(isPublicHttpsUrl('https://datahub.local./mcp')).toBe(false);
+        expect(isPublicHttpsUrl('https://[::ffff:10.0.0.1]/mcp')).toBe(false);
+    });
+});
+
+describe('writeToClipboard', () => {
+    const setClipboard = (clipboard: Partial<Clipboard> | undefined) =>
+        Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true });
+
+    afterEach(() => setClipboard(undefined));
+
+    it('reports whether the browser copied the value', async () => {
+        setClipboard({ writeText: vi.fn().mockResolvedValue(undefined) });
+        expect(await writeToClipboard('x')).toBe(true);
+
+        setClipboard({ writeText: vi.fn().mockRejectedValue(new Error('denied')) });
+        expect(await writeToClipboard('x')).toBe(false);
+
+        // Outside a secure context (DataHub over plain HTTP) there is no Clipboard API.
+        setClipboard(undefined);
+        expect(await writeToClipboard('x')).toBe(false);
     });
 });

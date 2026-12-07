@@ -95,6 +95,7 @@ describe('McpServersTab', () => {
         expect(screen.getByTestId('mcp-connect-card')).toBeInTheDocument();
         // One switch: the default server has no switch of its own.
         expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+        expect(screen.getByRole('checkbox', { name: 'Enable MCP Server' })).toBeInTheDocument();
     });
 
     it('asks for confirmation before turning the MCP server off', () => {
@@ -167,12 +168,26 @@ describe('McpServersTab', () => {
 
         expect(screen.getByTestId('mcp-server-name-__default__')).toHaveTextContent('Default');
         expect(screen.getByText('Search')).toBeInTheDocument();
-        expect(screen.getByTestId('mcp-server-toggle-finance')).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: 'Finance' })).toBe(screen.getByTestId('mcp-server-toggle-finance'));
+        expect(screen.getByRole('checkbox', { name: 'Enable MCP Servers' })).toBeInTheDocument();
+        expect(screen.getByTestId('mcp-connect-card')).toBeInTheDocument();
 
         fireEvent.click(screen.getByTestId('mcp-master-switch'));
         fireEvent.click(screen.getByTestId('modal-confirm-button'));
         expect(mockToggleGlobalEnabled).toHaveBeenCalledWith(false);
         expect(mockToggleSingleServer).not.toHaveBeenCalled();
+    });
+
+    it('hides the connect card when scoped servers are on but the default server is off', () => {
+        mockFlags.createMcpServersEnabled = true;
+        mockUseGetMcpServersQuery.mockReturnValue({
+            ...settings(true, [SCOPED_SERVER], DISABLED_DEFAULT),
+            refetch: vi.fn(),
+        });
+        renderTab();
+
+        expect(screen.getByTestId('mcp-servers-table')).toBeInTheDocument();
+        expect(screen.queryByTestId('mcp-connect-card')).not.toBeInTheDocument();
     });
 
     it('shows the Scope column and flags a deleted View when scoped servers are on', () => {
