@@ -870,6 +870,28 @@ def test_schema_entries_with_the_same_name_in_one_file_are_reported(
     )
 
 
+def test_contract_id_reused_across_files_keeps_separate_contracts_unbound(
+    tmp_path: pathlib.Path,
+) -> None:
+    # As before physical binding: each file's entries get their contracts.
+    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(
+        tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY.replace("name: t\n", "name: u\n")
+    )
+    src = _make_source(tmp_path, data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert {_mcp(wu).entityUrn for wu in _contract_workunits(workunits)} == {
+        "urn:li:dataContract:test-contract-1/t",
+        "urn:li:dataContract:test-contract-1/u",
+    }
+    assert src.report.data_contracts_skipped_shared_id == 0
+    assert any(
+        i.title == "ODCS contract id used by more than one file"
+        for i in src.report.infos
+    )
+
+
 def test_contract_id_reused_across_files_keys_only_the_first_files_contracts(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -877,7 +899,7 @@ def test_contract_id_reused_across_files_keys_only_the_first_files_contracts(
     _write(
         tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY.replace("name: t\n", "name: u\n")
     )
-    src = _make_source(tmp_path, data_contract_urn="id")
+    src = _make_source(tmp_path, data_contract_urn="id", bind_to_physical_dataset=True)
     workunits = list(src.get_workunits_internal())
 
     assert {_mcp(wu).entityUrn for wu in _contract_workunits(workunits)} == {
