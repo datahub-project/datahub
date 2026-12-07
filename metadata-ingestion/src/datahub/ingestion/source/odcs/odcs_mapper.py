@@ -311,15 +311,39 @@ class ResolvedServer:
     mapping: Optional[ServerMapping]
 
 
+def _overrides_for_contract(
+    contract: ODCSContract, overrides: List[ServerMapping]
+) -> List[ServerMapping]:
+    """The mappings that apply to the contract: its own, then those for every
+    contract, so the first match is the most specific."""
+    contract_id = contract.id.strip()
+    own = [
+        m
+        for m in overrides
+        if m.contract is not None and m.contract.strip() == contract_id
+    ]
+    return own + [m for m in overrides if m.contract is None]
+
+
 def _override_for_server(
-    server_name: str, overrides: List[ServerMapping]
+    server_name: str, contract: ODCSContract, overrides: List[ServerMapping]
 ) -> Optional[ServerMapping]:
-    named = next(
-        (m for m in overrides if not m.match_any and m.server == server_name), None
-    )
-    if named is not None:
-        return named
-    return next((m for m in overrides if m.match_any), None)
+    """Most specific first: the contract's mapping for the server, its
+    catch-all, then the mapping for the server and the catch-all for every
+    contract."""
+    applicable = _overrides_for_contract(contract, overrides)
+    for scoped in (True, False):
+        candidates = [m for m in applicable if (m.contract is not None) is scoped]
+        named = next(
+            (m for m in candidates if not m.match_any and m.server == server_name),
+            None,
+        )
+        if named is not None:
+            return named
+        catch_all = next((m for m in candidates if m.match_any), None)
+        if catch_all is not None:
+            return catch_all
+    return None
 
 
 # AWS Glue endpoints, including FIPS and China regions.
@@ -404,7 +428,7 @@ def _resolve_server(
         )
     unmappable: List[str] = []
     for server in contract.servers:
-        mapping = _override_for_server(server.server, config.server_overrides)
+        mapping = _override_for_server(server.server, contract, config.server_overrides)
         if mapping is not None and mapping.platform:
             platform: Optional[str] = mapping.platform
         else:
@@ -610,7 +634,9 @@ def odcs_to_physical_bindings(
                     logical_urn=logical_urn,
                     override=overrides[schema_entry.name],
                     resolved=resolved,
-                    server_overrides=config.server_overrides,
+                    server_overrides=_overrides_for_contract(
+                        contract, config.server_overrides
+                    ),
                 )
             )
             continue
@@ -2436,22 +2462,32 @@ def odcs_data_contract_urn(entity_urn: str) -> str:
 
 
 def odcs_data_contract_id_urn(
-    contract: ODCSContract, schema_name: str, prefix: Optional[str]
+    contract: ODCSContract, schema_entry: ODCSSchemaObject, prefix: Optional[str]
 ) -> str:
     """The contract urn keyed on the ODCS `id` and schema entry.
 
-    The schema name is always part of it, so an entry keeps its urn when the
-    contract gains or loses another entry. A `/` inside the id or schema name
-    is encoded, so `a/b` + `c` and `a` + `b/c` stay distinct.
+    The schema entry is always part of it, so an entry keeps its urn when the
+    contract gains or loses another entry. A `/` inside the id or schema entry
+    key is encoded, so `a/b` + `c` and `a` + `b/c` stay distinct.
     """
-    parts = [contract_urn_part(contract.id), contract_urn_part(schema_name)]
+    parts = [
+        contract_urn_part(contract.id),
+        contract_urn_part(schema_entry_key(schema_entry)),
+    ]
     if prefix:
         parts.insert(0, prefix)
     return DataContractUrn("/".join(parts)).urn()
 
 
+def schema_entry_key(schema_entry: ODCSSchemaObject) -> str:
+    """The schema entry's part of an id-keyed contract urn: its ODCS `id`, which
+    the spec says should stay stable across versions, else its `name`, which
+    may change when the contract is refactored."""
+    return (schema_entry.id or "").strip() or schema_entry.name
+
+
 def contract_urn_part(value: str) -> str:
-    """An id or schema name as it appears in an id-keyed contract urn."""
+    """An id or schema entry key as it appears in an id-keyed contract urn."""
     return value.strip().replace("%", "%25").replace("/", "%2F")
 
 

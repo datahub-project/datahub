@@ -110,7 +110,8 @@ on it. Resolution per `schema[]` entry, in priority order:
    back to derivation; keys that match no schema entry warn. A value that is not a dataset
    URN leaves the entry unbound and is reported as a warning.
 2. The contract's first mappable `servers[]` entry. The platform comes from the
-   spec-required `servers[].type` (or a matching `server_overrides` entry), and the table
+   spec-required `servers[].type` (or a matching `server_overrides` entry: one for the
+   contract, `contract: <id>`, wins over one for every contract), and the table
    name (`physicalName`, falling back to `name`) is qualified with the server's own fields
    per the platform's URN convention:
 
