@@ -2734,6 +2734,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         )
 
     def _finish_retired_contracts(self) -> Iterable[MetadataWorkUnit]:
+        unread = self._unread_input_names()
         for urn, retired in self._retired_contracts.items():
             if urn in self._emitted_contract_urns:
                 self.report.info(
@@ -2754,6 +2755,17 @@ class ODCSSource(StatefulIngestionSourceBase):
                     message="Another schema entry with this urn wasn't written in "
                     "this run, so the data contract an earlier run wrote is kept.",
                     context=f"{retired.context} urn={urn}",
+                    log=False,
+                )
+            elif unread:
+                # A file or contract this run couldn't read may still put this
+                # urn in force, so nothing is deleted until a complete run.
+                self.report.info(
+                    title="Retired ODCS contract's data contract kept: part of the run unread",
+                    message="Part of this run couldn't be read, and it may still use "
+                    "this urn, so the data contract an earlier run wrote is kept.",
+                    context=f"{retired.context} urn={urn} "
+                    f"unread={', '.join(unread[:5])}",
                     log=False,
                 )
             # Only a contract that exists is deleted, so none is created just
