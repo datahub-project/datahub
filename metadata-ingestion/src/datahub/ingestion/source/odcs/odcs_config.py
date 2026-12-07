@@ -186,7 +186,7 @@ class ODCSSourceConfig(
     # AFTER they were existence-verified with their original casing.
     lowercase_physical_urns: bool = Field(
         default=True,
-        description="Lowercase physical dataset names for platforms whose connectors lowercase urns (Snowflake, Glue). Logical `odcs` urns keep the contract's casing.",
+        description="Lowercase physical dataset names for platforms whose connectors lowercase urns (Snowflake, Glue, and Iceberg servers bound to Glue). Logical `odcs` urns keep the contract's casing.",
     )
     verify_physical_urns_exist: bool = Field(
         default=True,
@@ -211,7 +211,8 @@ class ODCSSourceConfig(
     )
     replicate_contract_metadata: bool = Field(
         default=True,
-        description="Write the contract's owners and top-level tags to its logical datasets. Turn off to keep owners and tags edited in DataHub.",
+        description="Write the contract's owners and top-level tags to its logical datasets. Turn off to keep owners edited in DataHub. "
+        "Schema-entry tags are always written and replace the dataset's tags.",
     )
     odcs_versions: List[str] = Field(
         default_factory=lambda: ["3.0.0", "3.0.1", "3.0.2", "3.1.0", "3.2.0"],
@@ -401,7 +402,8 @@ class ODCSSourceConfig(
     )
     emit_domain_association: bool = Field(
         default=False,
-        description="Set the Domain the contract's `domain` names on its logical datasets.",
+        description="Set the Domain the contract's `domain` names on its logical datasets. A contract without `domain` clears it; "
+        "a value that doesn't resolve leaves it unchanged.",
     )
     verify_domain_exists: bool = Field(
         default=False,
@@ -431,7 +433,8 @@ class ODCSSourceConfig(
     )
     follow_symlinks: bool = Field(
         default=False,
-        description="Follow symlinks when scanning directories. Targets must stay inside the configured root.",
+        description="Follow symlinks. Those found in a directory or glob must point inside it; a symlink named directly in "
+        "`path` is read wherever it points.",
     )
 
     # Removed when ODCS pivoted from emitting `dataContract` entities to logical

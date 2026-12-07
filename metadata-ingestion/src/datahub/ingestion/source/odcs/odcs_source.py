@@ -722,6 +722,29 @@ class ODCSSource(StatefulIngestionSourceBase):
             return False
         return common == str(root_resolved)
 
+    def _reached_through_symlink(
+        self, candidate: pathlib.Path, root: Optional[pathlib.Path]
+    ) -> bool:
+        """True if the candidate, or a directory between `root` and it, is a symlink.
+
+        A recursive glob descends into symlinked directories, so checking only the
+        file would let `follow_symlinks: false` read files outside the root.
+        """
+        if candidate.is_symlink():
+            return True
+        if root is None:
+            return False
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError:
+            return False
+        current = root
+        for part in relative.parts[:-1]:
+            current = current / part
+            if current.is_symlink():
+                return True
+        return False
+
     def _accept_symlink_target(
         self, candidate: pathlib.Path, root: Optional[pathlib.Path]
     ) -> bool:
@@ -731,7 +754,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         warning and returns False when the candidate is rejected.
         """
         try:
-            is_symlink = candidate.is_symlink()
+            is_symlink = self._reached_through_symlink(candidate, root)
         except OSError as e:
             self._unread_inputs.append(str(candidate))
             self.report.warning(

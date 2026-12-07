@@ -222,6 +222,56 @@ def test_symlink_outside_root_rejected(tmp_path: pathlib.Path) -> None:
     assert len(src.report.warnings) >= 1
 
 
+def _symlinked_subdir(tmp_path: pathlib.Path, target_inside: bool) -> pathlib.Path:
+    """`contracts/` holding a symlink `linked/` to a directory with one contract."""
+    contracts = tmp_path / "contracts"
+    contracts.mkdir()
+    _write(contracts / "real.odcs.yaml")
+    target = (contracts if target_inside else tmp_path) / "target"
+    target.mkdir()
+    _write(target / "via_link.odcs.yaml")
+    (contracts / "linked").symlink_to(target, target_is_directory=True)
+    return contracts
+
+
+@pytest.mark.parametrize("target_inside", [False, True], ids=["outside", "inside"])
+def test_glob_skips_files_reached_through_a_symlinked_directory(
+    tmp_path: pathlib.Path, target_inside: bool
+) -> None:
+    contracts = _symlinked_subdir(tmp_path, target_inside)
+
+    src = _make_source(tmp_path, path=str(contracts / "**" / "*.odcs.yaml"))
+    found = {str(p) for p in src._resolve_paths()}
+
+    assert str(contracts / "real.odcs.yaml") in found
+    assert str(contracts / "linked" / "via_link.odcs.yaml") not in found
+    assert any(w.title == "Skipping ODCS symlink" for w in src.report.warnings)
+
+
+@pytest.mark.parametrize(
+    "target_inside, kept",
+    [(False, False), (True, True)],
+    ids=["escapes-root", "stays-inside"],
+)
+def test_followed_symlinked_directory_must_stay_inside_the_glob_root(
+    tmp_path: pathlib.Path, target_inside: bool, kept: bool
+) -> None:
+    contracts = _symlinked_subdir(tmp_path, target_inside)
+
+    src = _make_source(
+        tmp_path,
+        path=str(contracts / "**" / "*.odcs.yaml"),
+        follow_symlinks=True,
+    )
+    found = {str(p) for p in src._resolve_paths()}
+
+    assert (str(contracts / "linked" / "via_link.odcs.yaml") in found) is kept
+    escaped = any(
+        w.title == "ODCS symlink escapes configured root" for w in src.report.warnings
+    )
+    assert escaped is not kept
+
+
 # ---------------------------------------------------------------------------
 # max_input_file_bytes
 # ---------------------------------------------------------------------------
@@ -4723,6 +4773,7 @@ schema:
         mustBeLessThan: 10
     properties:
       - name: col_a
+        physicalName: COL_A
         unique: true
         semanticType: 5
         transformLogic: [a, b]
@@ -4739,6 +4790,8 @@ def test_lossy_fields_are_reported(tmp_path: pathlib.Path) -> None:
     ignored = " ".join(src.report.spec_fields_ignored)
     # Read by the model but not mapped.
     assert "<root>.schema[*].properties[*].unique" in ignored
+    # Binds columns and names SLA elements, so it is mapped.
+    assert "physicalName" not in ignored
     warnings = _messages(src.report.warnings)
     # Off-spec values dropped by the model.
     assert "schema[0].deprecated" in warnings
