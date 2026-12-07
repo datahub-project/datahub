@@ -84,4 +84,14 @@ public class MetadataChangeLogHookTest {
         MetadataChangeLogHook.visibleTo(hook(false), batch), List.of(live, headWithForeignMarker));
     assertSame(MetadataChangeLogHook.visibleTo(hook(true), batch), batch);
   }
+
+  @Test
+  public void testEventWithMalformedUrnStaysVisible() {
+    MetadataChangeLog malformed =
+        mcl(SNAPSHOT, VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT), null);
+    malformed.data().put("entityUrn", "not a urn");
+    List<MetadataChangeLog> batch = List.of(malformed);
+
+    assertSame(MetadataChangeLogHook.visibleTo(hook(false), batch), batch);
+  }
 }

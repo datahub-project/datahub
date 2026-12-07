@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity.versioning.validation;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -23,6 +24,8 @@ import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
+import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -135,5 +138,17 @@ public class VersionSnapshotMarkerMutatorTest {
 
     assertTrue(result.get(0).getSecond());
     assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, item.getSystemMetadata()));
+  }
+
+  @Test
+  public void testKeyRowIsReadFromPrimaryStorage() {
+    storeSnapshotKeyRow();
+    final OperationContext ctx = mock(OperationContext.class);
+    final OperationContext primary = mock(OperationContext.class);
+    when(ctx.withReadPreference(ReadPreference.PRIMARY)).thenReturn(primary);
+    final ChangeMCP item = itemWith(new SystemMetadata());
+
+    assertTrue(mutate(ctx, item).get(0).getSecond());
+    verify(aspectRetriever).getLatestSystemAspects(same(primary), any());
   }
 }
