@@ -166,7 +166,8 @@ The asset added is the **physical dataset** when the contract binds to one — t
 table consumers actually query, and it renders without the Logical Models beta flag. An
 unbound contract contributes its logical `odcs` dataset instead. The DataContract entity
 itself is never the asset: DataHub's `DataProductContains` relationship accepts datasets,
-jobs, dashboards and the like, not contracts.
+jobs, dashboards and the like, not contracts. A `retired` contract adds nothing; a
+membership an earlier run added is kept, reported as an info.
 
 The product is expected to exist already, so the `dataProduct` value is resolved against
 DataHub in order:
@@ -377,7 +378,8 @@ without a link, are now reported.
   assertions on the logical dataset; they cannot be evaluated against a physical table.
   Deleting a property's `deprecated` key does not undo an earlier run; set
   `deprecated: false` instead. On a schema object of an active contract, deleting the key
-  clears the deprecation ODCS set when there is a DataHub connection to read it. The contract owns a field's synonyms: they **replace** synonyms set on that field
+  clears the deprecation an earlier ODCS run set when there is a DataHub connection to read
+  it. The contract owns a field's synonyms: they **replace** synonyms set on that field
   in DataHub. Only an explicit `synonyms: []` clears them; deleting the key, or a list with no
   usable entry, leaves earlier synonyms in place. With a DataHub connection the field's other
   AI context (instructions, examples) is kept, and the field is skipped with a warning if that

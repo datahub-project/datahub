@@ -17,15 +17,57 @@ the one you are on and the one you are moving to, not just the target.
 
 ### ODCS: deprecated and retired contracts ([#21893](https://github.com/datahub-project/datahub/pull/21893))
 
-**Affected:** ODCS ingestion of contracts whose `status` is `deprecated` or `retired`. Contracts that are `active`, `draft` or `proposed` are unchanged.
+**Affected:** ODCS ingestion of contracts whose `status` is `deprecated` or `retired`, and of `active` contracts whose schema entry no longer sets `deprecated`. Contracts that are `draft` or `proposed` are unchanged.
 
 **Now:**
 
 - A `deprecated` contract shows as active, because it stays in force until it is retired.
-- A `retired` contract no longer gets a data contract or assertions. With a DataHub connection, the data contract an earlier run created is removed at the end of the run, unless another contract in the same run emits that data contract urn or part of the run couldn't be read; stale removal cleans up its assertions. A contract on a physical table that may be hand-written is reported instead of removed.
+- A `retired` contract no longer gets a data contract or assertions, and doesn't add its table to its data product. With `emit_data_contract` on (the default) and a DataHub connection, the data contract an earlier run created is removed at the end of the run, unless another contract in the same run emits that data contract urn or part of the run couldn't be read; stale removal cleans up its assertions. Restoring it in DataHub lasts until the next run. A contract on a physical table that may be hand-written is reported instead of removed.
 - Both mark the contract's logical `odcs` dataset deprecated, when it has one. A one-server contract bound to its physical table has none, so its status is only reported.
+- Deleting `deprecated` from an `active` contract's schema entry now clears the deprecation an earlier run set on its logical dataset, with a DataHub connection. Before, the dataset stayed deprecated until the entry said `deprecated: false`.
 
-**Action:** none. When a contract is `active` again, ODCS clears the deprecation it set, with a DataHub connection; a deprecation set by hand in DataHub is left alone.
+**Action:** none. When a contract is `active` again, ODCS clears the deprecation an earlier run set, with a DataHub connection; an active contract sharing the dataset with a deprecated or retired one in the same run wins without one. A deprecation set by hand in DataHub is left alone. To keep a logical dataset deprecated, keep `deprecated: true` on its schema entry.
+
+### Dremio: glossary terms from Dremio tags no longer replace other terms on a dataset ([#21760](https://github.com/datahub-project/datahub/pull/21760))
+
+**Affected:** Dremio recipes where datasets have tags in Dremio. Each tag becomes a glossary term on the
+dataset.
+
+**Before:** each run wrote the dataset's full list of glossary terms. Terms that a user added in the
+UI, or that another source wrote, were removed on the next Dremio run.
+
+**Now:** Dremio adds and removes only its own terms, and each one is marked as coming from Dremio.
+When a tag is removed in Dremio, its term is removed on the next run. Other terms on the dataset are
+kept. Two exceptions:
+
+- A term added in the UI that matches a tag in Dremio becomes Dremio's, so it is removed when the tag
+  is removed.
+- When a dataset's last tag is removed in Dremio, its term stays in DataHub, as before; remove it in
+  the UI.
+
+**After upgrading:**
+
+- Terms that Dremio wrote before this release are not marked as coming from Dremio. On the first run,
+  those that still match a tag in Dremio are marked as coming from Dremio. A term whose tag was
+  removed in Dremio before you upgraded stays on the dataset; remove it in the UI.
+- If your Dremio recipe uses the `set_attribution` transformer, Dremio's terms are now marked as
+  coming from Dremio instead of from the source you configured. The terms written under your
+  configured source before the upgrade stay, so each term shows twice. Remove the old ones in the UI.
+
+### Term transformers no longer replace terms that a source adds by patch ([#21759](https://github.com/datahub-project/datahub/pull/21759))
+
+**Affected:** recipes that use `simple_add_dataset_terms`, `pattern_add_dataset_terms` or `tags_to_term`
+with a source that adds glossary terms by patch, such as BigID. This covers datasets, and containers for
+`tags_to_term`.
+
+**Before:** with the default `semantics: OVERWRITE`, the transformer wrote the full list of glossary
+terms for such a dataset or container at the end of the run, holding only its own terms. That removed
+the terms the source had just added, and terms added in the UI. With `semantics: PATCH`, it read the
+terms on the server and wrote them back with its own. If that read came before the source's patch was
+applied, it undid the source's changes from that run.
+
+**Now:** for such a dataset or container, the transformer adds its own terms and keeps all others,
+with either `semantics` setting. `replace_existing: true` and `semantics: OVERWRITE` have no effect on them, so the source's terms stay; if your recipe sets either explicitly, the run logs a warning once. Entities whose source writes the full term list are not affected.
 
 ### dbt Ingestion column lineage keeps the model's column casing ([#20242](https://github.com/datahub-project/datahub/pull/20242))
 
