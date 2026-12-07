@@ -38,15 +38,21 @@ from datahub.ingestion.source.common.object_store_files import (
     read_file_as_bytes,
 )
 from datahub.ingestion.source.gcs.gcs_utils import is_gcs_uri
-from datahub.ingestion.source.odcs.odcs_config import ODCS_PLATFORM, ODCSSourceConfig
+from datahub.ingestion.source.odcs.odcs_config import (
+    ODCS_PLATFORM,
+    DataContractUrnMode,
+    ODCSSourceConfig,
+)
 from datahub.ingestion.source.odcs.odcs_constants import VARIABLE_MARKER
 from datahub.ingestion.source.odcs.odcs_mapper import (
     PhysicalBinding,
     RefusalKind,
+    contract_urn_part,
     duplicate_latency_slas,
     has_object_placeholder,
     has_object_reference,
     iter_schema_rules,
+    odcs_data_contract_id_urn,
     odcs_to_assertion_mcps,
     odcs_to_data_contract_mcps,
     odcs_to_data_product_output_port_mcps,
@@ -58,6 +64,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_to_physical_bindings,
     odcs_to_schema_assertion_mcps,
     odcs_to_sla_freshness_assertion_mcps,
+    redact_url_credentials,
     substitute_object_placeholder,
     unconvertible_latency_slas,
     unlinked_support_channels,
@@ -66,6 +73,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     unplaced_sla_entries,
     unresolved_term_references,
     unstorable_authoritative_definition_urls,
+    urn_encoded_length,
 )
 from datahub.ingestion.source.odcs.odcs_models import (
     KNOWN_UNMAPPED_AUTHDEF_FIELDS,
@@ -293,6 +301,29 @@ _CREATED_DOMAIN_DESCRIPTION = (
 )
 
 
+# GMS rejects urns longer than this (UrnValidationUtil.URN_NUM_BYTES_LIMIT).
+MAX_URN_BYTES = 512
+# Kept well under the default Kafka message size, since every schema entry of
+# a file stores the whole file.
+MAX_RAW_CONTRACT_BYTES = 1_000_000
+
+
+class _ContractAssertions(BaseModel):
+    """The assertion urns a schema entry's data contract references."""
+
+    schema_urn: Optional[str] = None
+    quality_urns: List[str] = []
+    freshness_urns: List[str] = []
+
+    @property
+    def is_empty(self) -> bool:
+        return (
+            self.schema_urn is None
+            and not self.quality_urns
+            and not self.freshness_urns
+        )
+
+
 @dataclass
 class _EntityResolution:
     """Outcome of resolving a contract's `dataProduct` or `domain` value to a urn.
@@ -414,6 +445,14 @@ class ODCSSource(StatefulIngestionSourceBase):
         # logicalParent is single-valued, so a second contract binding the same
         # physical dataset silently overwrites the first (last-writer-wins).
         self._seen_physical_urns: Dict[str, str] = {}
+        # Id-keyed contract urn -> the file and schema entry that emitted it this
+        # run, to warn when two entries collapse onto one contract.
+        self._seen_contract_urns: Dict[str, str] = {}
+        # Normalised ODCS id -> the first file that used it this run.
+        self._seen_contract_ids: Dict[str, str] = {}
+        # Every contract id read this run, to report contract-scoped
+        # server_overrides that name none of them.
+        self._contract_ids_read: Set[str] = set()
         # Per-run cache for graph existence checks (one lookup per unique URN).
         self._urn_exists_cache: Dict[str, bool] = {}
         # Per-run cache of the persisted `logicalParent` target already on each
@@ -1055,9 +1094,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         if loaded is None:
             self.report.contracts_skipped += 1
             return
-        _raw_text, raw_dict = loaded
+        raw_text, raw_dict = loaded
         yield from self._process_document(
-            raw_dict, source_uri=str(file_path), source_file=file_path.name
+            raw_dict, raw_text, source_uri=str(file_path), source_file=file_path.name
         )
 
     def _process_uri(self, uri: str) -> Iterable[MetadataWorkUnit]:
@@ -1067,13 +1106,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         if loaded is None:
             self.report.contracts_skipped += 1
             return
-        _raw_text, raw_dict = loaded
+        raw_text, raw_dict = loaded
         yield from self._process_document(
-            raw_dict, source_uri=uri, source_file=_uri_basename(uri)
+            raw_dict, raw_text, source_uri=uri, source_file=_uri_basename(uri)
         )
 
     def _process_document(
-        self, raw_dict: dict, *, source_uri: str, source_file: str
+        self, raw_dict: dict, raw_text: str, *, source_uri: str, source_file: str
     ) -> Iterable[MetadataWorkUnit]:
         if not self._validate(raw_dict, source_uri):
             self.report.contracts_skipped += 1
@@ -1119,6 +1158,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._report_sla_and_support(contract, source_uri)
         self._report_lossy_mappings(raw_dict, contract, source_uri)
 
+        self._contract_ids_read.add(contract.id)
         overrides = self.config.physical_urn_overrides.get(contract.id)
         if overrides:
             schema_names = {entry.name for entry in contract.schema_ or []}
@@ -1140,19 +1180,19 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
 
         self.report.contracts_parsed += 1
-        yield from self._emit_bindings(contract, bindings, source_uri, source_file)
+        yield from self._emit_bindings(
+            contract, bindings, raw_text, source_uri, source_file
+        )
 
     def _emit_bindings(
         self,
         contract: ODCSContract,
         bindings: List[PhysicalBinding],
+        raw_text: str,
         source_uri: str,
         source_file: str,
     ) -> Iterable[MetadataWorkUnit]:
-        # One binding == one ODCS schema entry. Each concern is a focused
-        # helper; the physical-binding helper is last because it depends on the
-        # logical dataset the first helper emits. Assertion URNs are captured so
-        # the native contract can reference them without re-deriving them.
+        # One binding == one ODCS schema entry.
         for binding in bindings:
             logical_name = odcs_to_logical_dataset_name(
                 contract, binding.schema_entry, self.config
@@ -1170,38 +1210,24 @@ class ODCSSource(StatefulIngestionSourceBase):
                 not self.config.verify_physical_urns_exist
                 or self._physical_urn_exists(binding.physical_urn)
             )
-            assertion_urns: List[str] = []
-            freshness_urns: List[str] = []
-            schema_assertion_urn: Optional[str] = None
+            assertions = _ContractAssertions()
             if self.config.emit_assertions:
-                assertion_urns = yield from self._emit_assertions(
+                assertions.quality_urns = yield from self._emit_assertions(
                     contract, binding, source_uri, physical_usable
                 )
-                freshness_urns = yield from self._emit_freshness_assertions(
+                assertions.freshness_urns = yield from self._emit_freshness_assertions(
                     contract, binding
                 )
             if self.config.emit_schema_assertion:
-                schema_assertion_urn = yield from self._emit_schema_assertion(
+                assertions.schema_urn = yield from self._emit_schema_assertion(
                     contract, binding
                 )
-            yield from self._emit_logical_contract(
-                contract,
-                binding.logical_urn,
-                schema_assertion_urn,
-                assertion_urns,
-                freshness_urns,
-            )
             physical_urn = yield from self._emit_logical_parent(
                 contract, binding, source_uri, physical_usable
             )
-            if physical_urn is not None:
-                yield from self._emit_physical_contract(
-                    contract,
-                    physical_urn,
-                    schema_assertion_urn,
-                    assertion_urns,
-                    freshness_urns,
-                )
+            yield from self._emit_contracts(
+                contract, binding, physical_urn, raw_text, source_uri, assertions
+            )
             self._record_data_product_asset(contract, binding, source_uri)
             # Best-effort, opt-in feature: a failure here must not drop the rest
             # of the file, whose skipped datasets stale-removal would then delete.
@@ -1709,89 +1735,150 @@ class ODCSSource(StatefulIngestionSourceBase):
 
         return physical_urn
 
-    def _emit_logical_contract(
-        self,
-        contract: ODCSContract,
-        logical_urn: str,
-        schema_assertion_urn: Optional[str],
-        assertion_urns: List[str],
-        freshness_urns: List[str],
-    ) -> Iterable[MetadataWorkUnit]:
-        # The logical dataset is the self-consistent contract home: the assertions
-        # target it, so contract.entity == assertion.entity and results resolve
-        # directly. It renders under the LOGICAL_MODELS_ENABLED flag.
-        if not self.config.emit_data_contract:
-            return
-        # A contract only means something if it pins at least one assertion.
-        if schema_assertion_urn is None and not assertion_urns and not freshness_urns:
-            self.report.data_contracts_skipped_no_assertions += 1
-            return
-        yield from self._emit_data_contract(
-            contract,
-            logical_urn,
-            schema_assertion_urn,
-            assertion_urns,
-            freshness_urns,
-            is_primary_source=True,
+    @property
+    def _physical_contract_enabled(self) -> bool:
+        # emit_logical_parent is the master switch for writes onto physical datasets.
+        return (
+            self.config.emit_physical_data_contract and self.config.emit_logical_parent
         )
 
-    def _emit_physical_contract(
+    def _report_unmatched_contract_overrides(self) -> None:
+        unmatched = sorted(
+            {
+                m.contract
+                for m in self.config.server_overrides
+                if m.contract is not None and m.contract not in self._contract_ids_read
+            }
+        )
+        if unmatched:
+            self.report.warning(
+                title="server_overrides contracts match no contract",
+                message="These server_overrides entries name a contract id that no "
+                "contract read in this run has, so they applied to nothing. Check for "
+                "typos or renamed ids.",
+                context=f"contracts={unmatched}",
+            )
+
+    def _emit_contracts(
         self,
         contract: ODCSContract,
-        physical_urn: str,
-        schema_assertion_urn: Optional[str],
-        assertion_urns: List[str],
-        freshness_urns: List[str],
+        binding: PhysicalBinding,
+        physical_urn: Optional[str],
+        raw_text: str,
+        source_uri: str,
+        assertions: _ContractAssertions,
     ) -> Iterable[MetadataWorkUnit]:
-        # Opt-in: also surface the contract on the physical table consumers
-        # browse. Off by default and always non-primary — the contract URN
-        # collides with the hand-authored SDK convention, so a primary write here
-        # would overwrite and (on stale removal) soft-delete a user's
-        # hand-authored contract. Gated on emit_logical_parent, the master switch
-        # for writing any aspect onto physical datasets.
-        #
-        # emit_data_contract is the global switch: disabling contract emission
-        # turns off both the logical and physical destinations.
         if not self.config.emit_data_contract:
             return
-        if not (
-            self.config.emit_physical_data_contract and self.config.emit_logical_parent
-        ):
+        if self.config.data_contract_urn is DataContractUrnMode.ID:
+            yield from self._emit_id_keyed_contract(
+                contract, binding, physical_urn, raw_text, source_uri, assertions
+            )
             return
-        if schema_assertion_urn is None and not assertion_urns and not freshness_urns:
+        # The logical contract is ODCS's own (primary). The physical one shares
+        # its urn with a hand-written contract on that table, so it is never
+        # stale-removed.
+        yield from self._emit_data_contract(
+            contract, binding.logical_urn, assertions, is_primary_source=True
+        )
+        if physical_urn is not None and self._physical_contract_enabled:
+            yield from self._emit_data_contract(
+                contract, physical_urn, assertions, is_primary_source=False
+            )
+
+    def _emit_id_keyed_contract(
+        self,
+        contract: ODCSContract,
+        binding: PhysicalBinding,
+        physical_urn: Optional[str],
+        raw_text: str,
+        source_uri: str,
+        assertions: _ContractAssertions,
+    ) -> Iterable[MetadataWorkUnit]:
+        # No hand-written contract shares an id-keyed urn, so ODCS owns it
+        # wherever it points.
+        contract_urn = odcs_data_contract_id_urn(
+            contract, binding.schema_entry, self.config.data_contract_urn_prefix
+        )
+        if assertions.is_empty:
             self.report.data_contracts_skipped_no_assertions += 1
             return
+        entry = f"{source_uri}#{binding.index}:{binding.schema_entry.name}"
+        prior = self._seen_contract_urns.setdefault(contract_urn, entry)
+        collides = prior != entry
+        if collides:
+            self.report.warning(
+                title="ODCS schema entries share a data contract urn",
+                message="The last one read replaces the other's data contract. Give "
+                "each contract a unique id and each schema entry a unique id or name.",
+                context=f"urn={contract_urn} entries={prior}, {entry}",
+            )
+        id_file = self._seen_contract_ids.setdefault(
+            contract_urn_part(contract.id), source_uri
+        )
+        if id_file != source_uri and not collides:
+            self.report.info(
+                title="ODCS contract id used by more than one file",
+                message="Their schema entries keep separate data contracts while "
+                "their ids or names differ.",
+                context=f"id={contract.id} files={id_file}, {source_uri}",
+                log=False,
+            )
+        if urn_encoded_length(contract_urn) > MAX_URN_BYTES:
+            self.report.warning(
+                title="ODCS data contract urn too long",
+                message="DataHub limits urns to 512 bytes once URL-encoded, so no data "
+                "contract was emitted for this schema entry. Its dataset and "
+                "assertions were. Shorten the contract id, schema entry id or name, "
+                "or prefix.",
+                context=f"file={source_uri} urn={contract_urn}",
+            )
+            return
+        raw_contract: Optional[str] = redact_url_credentials(raw_text)
+        # Measured as the JSON string it is sent as, where quotes and newlines grow.
+        raw_bytes = len(json.dumps(raw_contract).encode())
+        if raw_bytes > MAX_RAW_CONTRACT_BYTES:
+            self.report.warning(
+                title="ODCS contract too large to store in full",
+                message="The data contract was emitted without its `rawContract` "
+                "text, which would exceed the size DataHub accepts for one aspect.",
+                context=f"file={source_uri} bytes={raw_bytes}",
+            )
+            raw_contract = None
+        # The contract stays with its assertions, on the logical dataset; the
+        # config refuses emit_physical_data_contract in this mode.
         yield from self._emit_data_contract(
             contract,
-            physical_urn,
-            schema_assertion_urn,
-            assertion_urns,
-            freshness_urns,
-            is_primary_source=False,
+            binding.logical_urn,
+            assertions,
+            is_primary_source=True,
+            contract_urn=contract_urn,
+            raw_contract=raw_contract,
         )
 
     def _emit_data_contract(
         self,
         contract: ODCSContract,
         entity_urn: str,
-        schema_assertion_urn: Optional[str],
-        assertion_urns: List[str],
-        freshness_urns: List[str],
+        assertions: _ContractAssertions,
         is_primary_source: bool,
+        contract_urn: Optional[str] = None,
+        raw_contract: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:
-        # is_primary_source drives stale removal. The logical contract is ODCS's
-        # own (primary): drop the schema entry and it soft-deletes. The optional
-        # physical contract collides with the hand-authored SDK urn, so it is
-        # non-primary — ODCS never soft-deletes a contract on a dataset it does
-        # not own.
-        contract_urn, contract_mcps = odcs_to_data_contract_mcps(
+        # A contract only means something if it pins at least one assertion.
+        if assertions.is_empty:
+            self.report.data_contracts_skipped_no_assertions += 1
+            return
+        emitted_urn, contract_mcps = odcs_to_data_contract_mcps(
             contract=contract,
             entity_urn=entity_urn,
-            schema_assertion_urn=schema_assertion_urn,
-            data_quality_assertion_urns=assertion_urns,
-            freshness_assertion_urns=freshness_urns,
+            schema_assertion_urn=assertions.schema_urn,
+            data_quality_assertion_urns=assertions.quality_urns,
+            freshness_assertion_urns=assertions.freshness_urns,
+            contract_urn=contract_urn,
+            raw_contract=raw_contract,
         )
-        if contract_urn is None:
+        if emitted_urn is None:
             return
         self.report.data_contracts_emitted += 1
         for mcp in contract_mcps:
@@ -2252,6 +2339,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 self.report.files_skipped.append(uri)
                 self.report.contracts_skipped += 1
 
+        self._report_unmatched_contract_overrides()
         # After all contracts are read, so a product named by several gets one patch.
         yield from self._emit_data_product_output_ports()
 
