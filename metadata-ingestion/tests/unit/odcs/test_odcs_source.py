@@ -2110,8 +2110,18 @@ def test_a_cleared_description_isnt_kept_when_its_table_cannot_be_checked(
     with patch.object(
         src.state_provider, "get_last_checkpoint", side_effect=last_checkpoint
     ):
-        list(src.get_workunits_internal())
+        workunits = list(src.get_workunits_internal())
 
+    removals = [
+        op
+        for wu in workunits
+        if getattr(wu.metadata, "aspectName", None) == "documentation"
+        and getattr(wu.metadata, "entityUrn", None) == _PHYSICAL_URN
+        and not isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        for op in json.loads(wu.metadata.aspect.value)["patch"]
+        if op["op"] == "remove"
+    ]
+    assert len(removals) == 1
     assert any(i.title == "ODCS description removed" for i in src.report.infos)
     assert description not in src._term_state.recorded_targets()
 
