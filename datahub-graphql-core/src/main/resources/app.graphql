@@ -804,6 +804,12 @@ type FeatureFlagsConfig {
   hideDbtSourceInLineage: Boolean!
 
   """
+  Default state of the lineage "Show Hidden Edges" switch for users who have not set it themselves.
+  A user's saved choice always takes precedence.
+  """
+  lineageShowHiddenEdgesDefault: Boolean!
+
+  """
   If turned on, schema field lineage will always fetch ghost entities and present them as real
   """
   schemaFieldLineageIgnoreStatus: Boolean!

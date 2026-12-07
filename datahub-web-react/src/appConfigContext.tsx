@@ -94,6 +94,7 @@ export const DEFAULT_APP_CONFIG = {
         schemaFieldLineageIgnoreStatus: false,
         showManageStructuredProperties: false,
         hideDbtSourceInLineage: false,
+        lineageShowHiddenEdgesDefault: false,
         showNavBarRedesign: false,
         showAutoCompleteResults: false,
         entityVersioningEnabled: false,

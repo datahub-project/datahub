@@ -1,32 +1,31 @@
 import { useCallback, useState } from 'react';
 
 import { useIgnoreSchemaFieldStatus } from '@app/lineageV3/common';
+import { useAppConfig } from '@app/useAppConfig';
 
 import { EntityType } from '@types';
 
 export default function useShouldShowGhostEntities(type: EntityType): [boolean, (value: boolean) => void] {
     const ignoreSchemaFieldStatus = useIgnoreSchemaFieldStatus();
-    const defaultValue = inLocalStorage() ? loadFromLocalStorage() : false;
-    const [showGhostEntities, setShowGhostEntities] = useState(defaultValue);
+    const adminDefault = useAppConfig().config.featureFlags.lineageShowHiddenEdgesDefault;
+    // Derived rather than seeded into state, so the admin default applies once app config finishes loading.
+    const [savedValue, setSavedValue] = useState<boolean | null>(loadFromLocalStorage);
     const setter = useCallback((value: boolean) => {
-        setShowGhostEntities(value);
+        setSavedValue(value);
         saveToLocalStorage(value);
     }, []);
 
     if (type === EntityType.SchemaField && ignoreSchemaFieldStatus) {
         return [true, () => {}];
     }
-    return [showGhostEntities, setter];
+    return [savedValue ?? adminDefault, setter];
 }
 
 const SHOW_GHOST_ENTITIES_KEY = 'lineageV2__showGhostEntities';
 
-function inLocalStorage(): boolean {
-    return localStorage.getItem(SHOW_GHOST_ENTITIES_KEY) !== null;
-}
-
-function loadFromLocalStorage(): boolean {
-    return localStorage.getItem(SHOW_GHOST_ENTITIES_KEY) === 'true';
+function loadFromLocalStorage(): boolean | null {
+    const value = localStorage.getItem(SHOW_GHOST_ENTITIES_KEY);
+    return value === null ? null : value === 'true';
 }
 
 function saveToLocalStorage(showGhostEntities: boolean) {

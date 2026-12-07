@@ -613,6 +613,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "featureFlags.graphServiceDiffModeEnabled",
           "featureFlags.hideDbtSourceInLineage",
           "featureFlags.lineageSearchCacheEnabled",
+          "featureFlags.lineageShowHiddenEdgesDefault",
           "featureFlags.logicalModelsEnabled",
           "featureFlags.metricsEnabled",
           "featureFlags.nestedDomainsEnabled",

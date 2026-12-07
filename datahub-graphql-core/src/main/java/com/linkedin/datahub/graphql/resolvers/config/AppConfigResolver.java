@@ -288,6 +288,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                       _featureFlags.isShowManageStructuredProperties())
                   .setSchemaFieldCLLEnabled(_featureFlags.isSchemaFieldCLLEnabled())
                   .setHideDbtSourceInLineage(_featureFlags.isHideDbtSourceInLineage())
+                  .setLineageShowHiddenEdgesDefault(_featureFlags.isLineageShowHiddenEdgesDefault())
                   .setSchemaFieldLineageIgnoreStatus(
                       _featureFlags.isSchemaFieldLineageIgnoreStatus())
                   .setShowNavBarRedesign(_featureFlags.isShowNavBarRedesign())
