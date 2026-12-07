@@ -355,6 +355,53 @@ def test_terms_are_kept_when_a_run_skips_a_file(
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
+def test_terms_are_kept_when_a_configured_path_is_missing(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    """A missing path is unread, not a skipped file: the contracts in it may
+    still give their terms, though another path's contract was read."""
+    active = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    (dir_a / "c.odcs.yaml").write_text(active, encoding="utf-8")
+    (dir_b / "other.odcs.yaml").write_text(
+        _contract_body(_SCHEMA_SHIPMENTS).replace(
+            "id: stateful-contract", "id: other-contract"
+        ),
+        encoding="utf-8",
+    )
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        both = [str(dir_a), str(dir_b)]
+        run_and_get_pipeline(
+            _pipeline_config(
+                dir_a, tmp_path / "run1.json", {**_RETENTION_CONFIG, "path": both}
+            )
+        )
+        dir_a.rename(tmp_path / "moved")
+        run_and_get_pipeline(
+            _pipeline_config(
+                dir_a, tmp_path / "run2.json", {**_RETENTION_CONFIG, "path": both}
+            )
+        )
+
+    logical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
+    )
+    # The other contract gives no terms, so it gets an empty patch each run.
+    assert _term_patches(tmp_path / "run1.json")[logical_urn] == [
+        "urn:li:glossaryTerm:Retention.1Year"
+    ]
+    assert logical_urn not in _term_patches(tmp_path / "run2.json")
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
 def test_terms_are_kept_when_a_contract_fails_validation(
     tmp_path: pathlib.Path,
     mock_datahub_graph: MagicMock,  # noqa: F811

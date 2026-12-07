@@ -2036,21 +2036,32 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not self._term_state.saves_state():
             # With ignore_new_state this run's targets are not kept, so
             # removing the earlier ones would repeat on every run.
-            return
-        if (
-            self.report.files_skipped
-            # A contract without schema entries gives no terms, so it is no reason
-            # to keep earlier ones.
-            or self.report.contracts_skipped > self.report.contracts_without_schema
-            # Only a run that read no contract at all is suspect.
-            or not (
-                self.report.contracts_parsed or self.report.contracts_without_schema
+            self.report.info(
+                title="ODCS glossary terms not removed with ignore_new_state",
+                message="This run keeps no state, so no glossary term an earlier "
+                "run wrote was removed.",
+                context=str(self._term_state.job_id),
+                log=False,
             )
-        ):
-            # A contract this run skipped or could not read may still give
-            # these terms, and a run that read none is more likely misconfigured.
+            return
+        # Files, paths or contracts this run couldn't read, as for held and
+        # retired contracts; a contract without schema entries isn't one.
+        unread = self._unread_input_names()
+        # Only a run that read no contract at all is suspect.
+        if not (self.report.contracts_parsed or self.report.contracts_without_schema):
+            unread.append("no contract read")
+        if unread:
+            # What this run couldn't read may still give these terms, and a run
+            # that read none is more likely misconfigured.
             for target in previous:
                 self._term_state.record(target)
+            self.report.info(
+                title="ODCS glossary terms not removed: part of the run unread",
+                message="Part of this run couldn't be read, or it read no contract, "
+                "so no glossary term an earlier run wrote was removed.",
+                context=f"targets={len(previous)} unread={', '.join(unread[:5])}",
+                log=False,
+            )
             return
         current = self._term_state.recorded_targets()
         for target in previous:

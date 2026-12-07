@@ -298,12 +298,14 @@ and matches each by physical name, exactly or else ignoring case when only one c
 other columns are reported instead of written. With stateful ingestion, terms on a column,
 table or contract a run no longer writes to (a dropped column, a retired or deleted contract,
 a table no longer bound) are removed at the end of the run. Nothing is removed when a
-file or contract was skipped, no contract was read, the run keeps no new state
-(`ignore_new_state`), or a table's columns could not be read.
+file, path or contract couldn't be read, the run reported a failure, no contract was read,
+the run keeps no new state (`ignore_new_state`), or a table's columns could not be read;
+the run reports which.
 
 #### What changes for existing users
 
-There are no new config options. Re-ingesting a contract now adds:
+Re-ingesting a contract now adds the following with no config change
+(`classification_glossary_term_mapping` and `retention_glossary_terms` are opt-in):
 
 - a freshness assertion per `latency` SLA, referenced from the logical `dataContract`'s
   `freshness` (with `emit_assertions`, the default);
