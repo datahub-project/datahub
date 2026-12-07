@@ -12,6 +12,7 @@ import com.datahub.authentication.AuthenticationUnavailableException;
 import com.datahub.authentication.token.ActorNotActiveException;
 import com.datahub.authentication.token.TokenException;
 import com.datahub.plugins.auth.authentication.Authenticator;
+import java.util.List;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
 
@@ -117,13 +118,16 @@ public class AuthenticatorChainTest {
         authenticatorChain.authenticate(Mockito.mock(AuthenticationRequest.class), false);
 
     assertNull(result.authentication());
-    assertEquals(result.failureReasons().size(), 2, result.failureReasons().toString());
-    assertTrue(
-        result.failureReasons().stream().anyMatch(r -> r.endsWith(": AuthenticationException")),
-        result.failureReasons().toString());
-    assertTrue(
-        result.failureReasons().stream().anyMatch(r -> r.endsWith(": declined")),
-        result.failureReasons().toString());
+    final String decliningName =
+        declining
+            .getClass()
+            .getName()
+            .substring(declining.getClass().getName().lastIndexOf('.') + 1);
+    final String failingName =
+        failing.getClass().getName().substring(failing.getClass().getName().lastIndexOf('.') + 1);
+    assertEquals(
+        result.failureReasons(),
+        List.of(failingName + ": AuthenticationException", decliningName + ": declined"));
   }
 
   @Test

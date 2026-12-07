@@ -242,10 +242,10 @@ public class StatelessTokenServiceTest {
                 Mockito.any(OperationFingerprint.class), Mockito.any(), Mockito.any()))
         .thenReturn(Map.of(UrnUtils.getUrn("urn:li:corpuser:deleteduser"), Collections.emptyMap()));
 
-    // Validation should fail due to missing CorpUserKey aspect
-    ActorNotActiveException exception =
+    // Validation should fail due to missing CorpUserKey aspect, as a not-found actor
+    ActorNotFoundException exception =
         expectThrows(
-            ActorNotActiveException.class, () -> statelessTokenService.validateAccessToken(token));
+            ActorNotFoundException.class, () -> statelessTokenService.validateAccessToken(token));
     assertEquals(exception.getMessage(), "Actor is not active");
   }
 
@@ -284,6 +284,7 @@ public class StatelessTokenServiceTest {
     ActorNotActiveException exception =
         expectThrows(
             ActorNotActiveException.class, () -> statelessTokenService.validateAccessToken(token));
+    assertFalse(exception instanceof ActorNotFoundException);
     assertEquals(exception.getMessage(), "Actor is not active");
   }
 
@@ -324,7 +325,33 @@ public class StatelessTokenServiceTest {
     ActorNotActiveException exception =
         expectThrows(
             ActorNotActiveException.class, () -> statelessTokenService.validateAccessToken(token));
+    assertFalse(exception instanceof ActorNotFoundException);
     assertEquals(exception.getMessage(), "Actor is not active");
+  }
+
+  @Test
+  public void testValidateAccessTokenSucceedsWhenNewUserIsOnlyVisibleOnPrimary() throws Exception {
+    AspectRetriever mockAspectRetriever = Mockito.mock(AspectRetriever.class);
+    OperationContext mockContext =
+        TestOperationContexts.systemContextNoSearchAuthorization(mockAspectRetriever);
+
+    StatelessTokenService statelessTokenService =
+        new StatelessTokenService(mockContext, TEST_SIGNING_KEY, "HS256");
+    String token =
+        statelessTokenService.generateAccessToken(
+            TokenType.PERSONAL, new Actor(ActorType.USER, "newuser"));
+
+    Urn userUrn = UrnUtils.getUrn("urn:li:corpuser:newuser");
+    CorpUserKey corpUserKey = new CorpUserKey().setUsername("newuser");
+    // The first read lags the create; the re-read from the primary store sees the user.
+    Mockito.when(
+            mockAspectRetriever.getLatestAspectObjects(
+                Mockito.any(OperationFingerprint.class), Mockito.any(), Mockito.any()))
+        .thenReturn(Map.of(userUrn, Collections.emptyMap()))
+        .thenReturn(Map.of(userUrn, Map.of("corpUserKey", new Aspect(corpUserKey.data()))));
+
+    TokenClaims claims = statelessTokenService.validateAccessToken(token);
+    assertEquals(claims.getActorId(), "newuser");
   }
 
   @Test
