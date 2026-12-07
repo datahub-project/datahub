@@ -7,7 +7,7 @@ to its logical model, and that a re-run merges into AI context a user edited.
 
 import logging
 import pathlib
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -115,7 +115,9 @@ def _run_odcs(
     pipeline.run()
     pipeline.raise_from_status()
     wait_for_writes_to_sync()
-    return cast(ODCSSourceReport, pipeline.source.get_report())
+    report = pipeline.source.get_report()
+    assert isinstance(report, ODCSSourceReport)
+    return report
 
 
 def _seed_physical_table(graph_client: DataHubGraph, urn: str) -> None:

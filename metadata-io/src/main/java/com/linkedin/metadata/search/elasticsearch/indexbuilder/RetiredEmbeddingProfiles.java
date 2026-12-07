@@ -28,7 +28,44 @@ final class RetiredEmbeddingProfiles {
           + RETIRED_PARAM
           + ") { embeddings.remove(key); } }";
 
+  private static final String V2_BASE_FIELDS_PARAM = "fields";
+
+  private static final String REMOVE_V2_BASE_FIELDS_SCRIPT =
+      "for (def field : params." + V2_BASE_FIELDS_PARAM + ") { ctx._source.remove(field); }";
+
   private RetiredEmbeddingProfiles() {}
+
+  /**
+   * The semantic-only root fields ({@link SemanticEmbeddingMappings#V2_BASE_EXCLUDED_ROOT_FIELDS})
+   * that {@code mappings} declares. A V2 base entity index should declare none of them: the
+   * semantic sidecar holds the vectors and skip markers, and a base index that maps them
+   * dynamically rejects multi-chunk vectors on Elasticsearch 8.
+   */
+  @Nonnull
+  static Set<String> declaredV2BaseExcludedFields(@Nonnull Map<String, Object> mappings) {
+    if (!(mappings.get("properties") instanceof Map<?, ?> fields)) {
+      return Set.of();
+    }
+    Set<String> declared = new TreeSet<>();
+    for (String field : SemanticEmbeddingMappings.V2_BASE_EXCLUDED_ROOT_FIELDS) {
+      if (fields.containsKey(field)) {
+        declared.add(field);
+      }
+    }
+    return declared;
+  }
+
+  /** The reindex script that removes the semantic-only root fields from every copied document. */
+  @Nonnull
+  static Script v2BaseFieldRemovalScript() {
+    return new Script(
+        ScriptType.INLINE,
+        Script.DEFAULT_SCRIPT_LANG,
+        REMOVE_V2_BASE_FIELDS_SCRIPT,
+        Map.of(
+            V2_BASE_FIELDS_PARAM,
+            List.copyOf(SemanticEmbeddingMappings.V2_BASE_EXCLUDED_ROOT_FIELDS)));
+  }
 
   /**
    * Profile keys the source index maps under {@code embeddings} and the destination does not. A
