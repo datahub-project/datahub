@@ -32,7 +32,6 @@ import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.utils.QueryUtils;
 import com.linkedin.metadata.utils.CriterionUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
-import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
 import java.util.Collection;
@@ -111,7 +110,7 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
     }
     for (ChangeMCP item : changeMCPs) {
       final VersionProperties proposed = item.getAspect(VersionProperties.class);
-      if (proposed == null || isSystemUpdate(operationFingerprint, item)) {
+      if (proposed == null || VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item)) {
         continue;
       }
       final VersionProperties stored = item.getPreviousAspect(VersionProperties.class);
@@ -298,19 +297,5 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       }
     }
     return exceptions.streamAllExceptions();
-  }
-
-  /**
-   * True for a system-update rewrite (an upgrade step or restore replaying stored rows), which
-   * writes labels and flags as they were stored.
-   */
-  private static boolean isSystemUpdate(
-      @Nullable OperationFingerprint operationFingerprint, @Nonnull BatchItem mcpItem) {
-    final SystemMetadata sm = mcpItem.getSystemMetadata();
-    return operationFingerprint != null
-        && operationFingerprint.isSystemAuth()
-        && sm != null
-        && sm.hasProperties()
-        && SYSTEM_UPDATE_SOURCE.equals(sm.getProperties().get(APP_SOURCE));
   }
 }
