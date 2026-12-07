@@ -1490,7 +1490,7 @@ elasticsearch:
       businessAttributeExpansionEnabled: ${SEARCH_V3_BUSINESS_ATTRIBUTE_EXPANSION_ENABLED:false}
       # When a template search ranks a window wider than the page, read the matched-field source
       # fields for the returned page only, in one extra request, instead of for the whole window.
-      deferMatchedFieldSource: ${SEARCH_V3_DEFER_MATCHED_FIELD_SOURCE:true}
+      deferMatchedFieldSource: ${SEARCH_V3_DEFER_MATCHED_FIELD_SOURCE:false}
       templates:
         enabled: ${SEARCH_V3_TEMPLATES_ENABLED:true}
         # Per-surface rollout. The flag above is the rollback to the Java V2.5 builder: false
