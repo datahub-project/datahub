@@ -70,11 +70,9 @@ public class GraphFilters {
     final Set<String> canonical = new HashSet<>();
     final Set<String> unknown = new TreeSet<>();
     for (String type : entityTypes) {
-      try {
-        canonical.add(entityRegistry.getEntitySpec(type).getName());
-      } catch (IllegalArgumentException e) {
-        unknown.add(type);
-      }
+      entityRegistry
+          .findEntitySpec(type)
+          .ifPresentOrElse(spec -> canonical.add(spec.getName()), () -> unknown.add(type));
     }
     if (!unknown.isEmpty()) {
       throw new IllegalArgumentException("Unknown entityTypes: " + unknown);

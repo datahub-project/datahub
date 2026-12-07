@@ -34,6 +34,7 @@ import io.datahubproject.openapi.v3.models.ScrollRelationshipsRequestBody;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -249,7 +250,7 @@ public class RelationshipControllerTest extends AbstractTestNGSpringContextTests
   private void stubEntitySpec(String lookup, String registeredName) {
     EntitySpec spec = mock(EntitySpec.class);
     when(spec.getName()).thenReturn(registeredName);
-    when(entityRegistry.getEntitySpec(lookup)).thenReturn(spec);
+    when(entityRegistry.findEntitySpec(lookup)).thenReturn(Optional.of(spec));
   }
 
   @Test
@@ -306,8 +307,7 @@ public class RelationshipControllerTest extends AbstractTestNGSpringContextTests
   @Test
   public void testGetRelationshipsByTypeRejectsUnknownEntityType() throws Exception {
     clearInvocations(mockGraphService);
-    when(entityRegistry.getEntitySpec("notAnEntity"))
-        .thenThrow(new IllegalArgumentException("Failed to find entity with name notAnEntity"));
+    when(entityRegistry.findEntitySpec("notAnEntity")).thenReturn(Optional.empty());
 
     mockMvc
         .perform(
@@ -423,8 +423,7 @@ public class RelationshipControllerTest extends AbstractTestNGSpringContextTests
   @Test
   public void testGetRelationshipsByTypeRejectsUnknownDestinationType() throws Exception {
     clearInvocations(mockGraphService);
-    when(entityRegistry.getEntitySpec("notAnEntity"))
-        .thenThrow(new IllegalArgumentException("Failed to find entity with name notAnEntity"));
+    when(entityRegistry.findEntitySpec("notAnEntity")).thenReturn(Optional.empty());
 
     mockMvc
         .perform(
