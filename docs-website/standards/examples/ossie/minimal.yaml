@@ -1,0 +1,16 @@
+version: "0.3.0.dev0"
+name: sales
+datasets:
+  - name: orders
+    source: analytics.public.orders
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+metrics:
+  - name: order_count
+    expression:
+      sql: COUNT(orders.order_id)
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: COUNT(orders.order_id)

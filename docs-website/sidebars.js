@@ -366,6 +366,12 @@ module.exports = {
               className: "saasOnly",
             },
             {
+              label: "Open Standards",
+              type: "category",
+              collapsed: true,
+              items: ["docs/standards/apache-ossie"],
+            },
+            {
               label: "Ontology",
               type: "category",
               collapsed: true,
