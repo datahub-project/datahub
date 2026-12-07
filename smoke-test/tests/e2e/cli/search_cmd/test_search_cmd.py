@@ -364,28 +364,31 @@ class TestSearchPagination:
     def test_offset_returns_different_results(
         self, auth_session, search_data: SearchTestData
     ):
+        # Restrict the search to this run's 5 URNs, so entities that other
+        # workers create or delete can neither enter the result set nor shift
+        # the ranking between the two page fetches.
+        own_urns_filter = json.dumps(
+            {
+                "field": "urn",
+                "condition": "EQUAL",
+                "values": list(search_data.all_test_urns),
+            }
+        )
         page1 = _search_json(
-            auth_session, [search_data.ns, "--limit", "3", "--offset", "0"]
+            auth_session,
+            ["*", "--filters", own_urns_filter, "--limit", "3", "--offset", "0"],
         )
         page2 = _search_json(
-            auth_session, [search_data.ns, "--limit", "3", "--offset", "3"]
+            auth_session,
+            ["*", "--filters", own_urns_filter, "--limit", "3", "--offset", "3"],
         )
 
-        # The namespace query also matches entities other workers create and
-        # delete (including their copies of this fixture), which shifts the
-        # ranking between the two fetches. Pages only have to be disjoint when
-        # both came from the same result set, so a total that moved between
-        # them fails here and the retry fetches both pages again.
-        assert page1["total"] == page2["total"], (
-            f"Result set changed between pages: {page1['total']} -> {page2['total']}"
-        )
-        # This run alone seeds 5 entities that match the namespace.
-        assert page1["total"] > 3
-
+        assert page1["total"] == page2["total"] == len(search_data.all_test_urns)
         urns1 = {r["entity"]["urn"] for r in page1["searchResults"]}
         urns2 = {r["entity"]["urn"] for r in page2["searchResults"]}
-        assert urns1 and urns2
+        assert len(urns1) == 3 and len(urns2) == 2
         assert not urns1 & urns2, f"Pages should not overlap, shared: {urns1 & urns2}"
+        assert urns1 | urns2 == set(search_data.all_test_urns)
 
     def test_total_is_consistent_across_pages(
         self, auth_session, search_data: SearchTestData
