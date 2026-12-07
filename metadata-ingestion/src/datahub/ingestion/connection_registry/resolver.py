@@ -159,6 +159,9 @@ class PlatformInstanceRegistryReport(Report):
     resolved_disputed: int = 0
     disputed_connections: LossySet[str] = field(default_factory=LossySet)
     drift: LossyList[str] = field(default_factory=LossyList)
+    # Connections the recipe maps itself whose server could not be read, so they were
+    # not compared with the registry. The recipe's mapping is used as it is.
+    not_checked: LossySet[str] = field(default_factory=LossySet)
 
 
 class PlatformInstanceResolver:

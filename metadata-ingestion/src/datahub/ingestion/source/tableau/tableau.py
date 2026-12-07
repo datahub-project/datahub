@@ -90,7 +90,6 @@ from datahub.ingestion.api.source import (
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.connection_registry.config import (
     PlatformInstanceRegistryConsumerConfigMixin,
-    PlatformInstanceRegistryOverrideConfigMixin,
 )
 from datahub.ingestion.connection_registry.resolver import (
     PlatformInstanceRegistryReport,
@@ -139,6 +138,7 @@ from datahub.ingestion.source.tableau.tableau_common import (
     query_metadata_cursor_based_pagination,
     sheet_graphql_query,
     tableau_field_to_schema_field,
+    upstream_env,
     with_inherited_field_descriptions,
     workbook_graphql_query,
 )
@@ -545,7 +545,6 @@ class TableauConfig(
     TableauConnectionConfig,
     TableauPageSizeConfig,
     PlatformInstanceRegistryConsumerConfigMixin,
-    PlatformInstanceRegistryOverrideConfigMixin,
 ):
     projects: Optional[List[str]] = Field(
         default=["default"],
@@ -1327,6 +1326,9 @@ class TableauSiteSource:
         self.config: TableauConfig = config
         self.report = report
         self.platform_instance_resolver = platform_instance_resolver
+        # A claim's env applies to an upstream table only when the recipe left env
+        # at its default: a recipe that sets DEV on purpose keeps DEV.
+        self._env_is_default = "env" not in config.model_fields_set
         self.server: Server = server
         self.ctx: PipelineContext = ctx
         self.platform = platform
@@ -2346,6 +2348,7 @@ class TableauSiteSource:
                 database_server_hostname_map=self.database_server_hostname_map,
                 platform_instance_resolver=self.platform_instance_resolver,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
+                env_is_default=self._env_is_default,
             )
             table_id_to_urn[table[c.ID]] = table_urn
 
@@ -3059,7 +3062,7 @@ class TableauSiteSource:
 
         if func_overridden_info is not None:
             # Override the information as per configuration
-            upstream_db, platform_instance, platform, _ = func_overridden_info(
+            upstream_db, platform_instance, platform, _, claim = func_overridden_info(
                 connection_type=database_connection_type,
                 upstream_db=database_name,
                 upstream_db_id=database_id,
@@ -3070,6 +3073,7 @@ class TableauSiteSource:
                 platform_instance_resolver=self.platform_instance_resolver,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
             )
+            env = upstream_env(claim, env, self._env_is_default)
 
         logger.debug(
             f"Overridden info upstream_db={upstream_db}, platform_instance={platform_instance}, platform={platform}"
@@ -3253,7 +3257,7 @@ class TableauSiteSource:
             if not self.config.initial_sql_as_lineage:
                 continue
 
-            upstream_db, platform_instance, platform, _ = get_overridden_info(
+            upstream_db, platform_instance, platform, _, claim = get_overridden_info(
                 connection_type=conn.connection_type,
                 upstream_db=conn.database,
                 # Initial SQL is read from the workbook/datasource definition XML,
@@ -3286,7 +3290,7 @@ class TableauSiteSource:
                     default_schema=conn.schema,
                     platform=platform,
                     platform_instance=platform_instance,
-                    env=self.config.env,
+                    env=upstream_env(claim, self.config.env, self._env_is_default),
                     graph=self.ctx.graph,
                     schema_aware=not self.config.sql_parsing_disable_schema_awareness,
                 )
@@ -4671,6 +4675,7 @@ class TableauSiteSource:
                 platform_instance,
                 platform,
                 _,
+                claim,
             ) = get_overridden_info(
                 connection_type=connection_type,
                 upstream_db=database_name,
@@ -4694,7 +4699,7 @@ class TableauSiteSource:
                 platform=platform,
                 name=fully_qualified_name,
                 platform_instance=platform_instance,
-                env=self.config.env,
+                env=upstream_env(claim, self.config.env, self._env_is_default),
             )
 
         except Exception as e:
