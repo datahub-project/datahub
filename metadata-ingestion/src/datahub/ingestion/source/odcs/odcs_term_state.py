@@ -100,6 +100,12 @@ class ODCSTermStateHandler(
             ) and target.entity_urn.startswith(entity_urn_prefix):
                 self.record(target)
 
+    def forget(self, target: TermTarget) -> None:
+        """Drops a target this run recorded, so its state doesn't keep it."""
+        current = self._current()
+        if current is not None and target in current.state.targets:
+            current.state.targets.remove(target)
+
     def discard_current(self) -> None:
         """Commits no state this run: with the previous targets unknown, this
         run's alone would replace them, and theirs would never be removed."""

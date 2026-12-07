@@ -2072,6 +2072,50 @@ def test_unreadable_term_state_commits_no_term_state(tmp_path: pathlib.Path) -> 
     assert src.state_provider.cur_checkpoints.get(src._term_state.job_id) is None
 
 
+def test_a_cleared_description_isnt_kept_when_its_table_cannot_be_checked(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The run can't check the table, so it keeps what an earlier run wrote
+    there, but not the description it has just removed."""
+    graph = _graph_with_table_contracts({})
+    graph.exists.side_effect = RuntimeError("gms hiccup")
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    config = ODCSSourceConfig.model_validate(
+        {
+            "path": str(contract_file),
+            "data_contract_urn": "id",
+            "bind_to_physical_dataset": True,
+            "stateful_ingestion": {"enabled": True, "remove_stale_metadata": True},
+        }
+    )
+    ctx = PipelineContext(run_id="test", pipeline_name="odcs-test")
+    ctx.graph = graph
+    src = ODCSSource(config=config, ctx=ctx)
+    description = TermTarget(
+        entity_urn=_PHYSICAL_URN,
+        attribution="urn:li:dataContract:test-contract-1/t",
+        aspect="documentation",
+    )
+
+    def last_checkpoint(job_id: Any, state_class: Any) -> Any:
+        if state_class is not ODCSTermCheckpointState:
+            return None
+        return Checkpoint(
+            job_name=job_id,
+            pipeline_name="odcs-test",
+            run_id="earlier",
+            state=ODCSTermCheckpointState(targets=[description]),
+        )
+
+    with patch.object(
+        src.state_provider, "get_last_checkpoint", side_effect=last_checkpoint
+    ):
+        list(src.get_workunits_internal())
+
+    assert any(i.title == "ODCS description removed" for i in src.report.infos)
+    assert description not in src._term_state.recorded_targets()
+
+
 def test_classification_terms_replace_derived_terms(tmp_path: pathlib.Path) -> None:
     body = _VALID_CONTRACT_BODY.replace(
         "        logicalType: number\n",

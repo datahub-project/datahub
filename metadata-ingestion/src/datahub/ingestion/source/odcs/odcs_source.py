@@ -2177,6 +2177,10 @@ class ODCSSource(StatefulIngestionSourceBase):
         """Removes the terms an earlier run wrote to targets this run did not
         write to: a dropped column or contract, a retired contract, or a table
         no longer bound."""
+        # A description this run cleared is gone already, so no keep of the
+        # table it was on (a check that failed, a skipped file) records it again.
+        for target in self._descriptions_cleared:
+            self._term_state.forget(target)
         if not self._term_state.is_checkpointing_enabled():
             if self.report.governance_terms_entities_patched:
                 self.report.info(
