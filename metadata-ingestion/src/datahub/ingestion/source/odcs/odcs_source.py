@@ -2047,6 +2047,21 @@ class ODCSSource(StatefulIngestionSourceBase):
                 f"schema_index={binding.index}",
             )
             return
+        if assertions.is_empty:
+            self.report.data_contracts_skipped_no_assertions += 1
+            if contract_urn in self._previous_run_contract_urns():
+                self.report.info(
+                    title="ODCS data contract left to stale removal",
+                    message="Its schema entry has no assertions now, so this run did "
+                    "not write the data contract an earlier run wrote, and stale "
+                    "removal soft-deletes it. It comes back once the entry has a "
+                    "quality rule or schema again.",
+                    context=f"file={source_uri} urn={contract_urn}",
+                    log=False,
+                )
+            return
+        # Claimed only by a file that writes contracts, so one without
+        # assertions can't keep another file's off the table.
         id_file = self._seen_contract_ids.setdefault(
             contract_urn_part(contract.id), source_uri
         )
@@ -2059,18 +2074,6 @@ class ODCSSource(StatefulIngestionSourceBase):
                 "datasets and assertions were emitted. Give each contract a unique id.",
                 context=f"id={contract.id} files={id_file}, {source_uri}",
             )
-            return
-        if assertions.is_empty:
-            self.report.data_contracts_skipped_no_assertions += 1
-            if contract_urn in self._previous_run_contract_urns():
-                self.report.info(
-                    title="ODCS data contract left to stale removal",
-                    message="Its schema entry has no assertions now, so this run did "
-                    "not write the data contract an earlier run wrote, and stale "
-                    "removal soft-deletes it. It comes back once the entry has a "
-                    "quality rule or schema again.",
-                    context=f"file={source_uri} urn={contract_urn}",
-                )
             return
         entry = f"{source_uri}#{binding.index}:{binding.schema_entry.name}"
         prior = self._seen_contract_urns.setdefault(contract_urn, entry)
@@ -2129,6 +2132,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     "soft-deleted contract can be restored.",
                     context=f"file={source_uri} table={physical_urn} "
                     f"new={contract_urn} removed={', '.join(sorted(replaced))}",
+                    log=False,
                 )
             for urn in sorted(replaced):
                 self.report.data_contracts_retired += 1
@@ -2181,17 +2185,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 # Not a failure, which would skip stale removal for the whole
                 # source on every run while the error lasts.
                 self.report.data_contracts_skipped_lookup_failed += 1
-                self.report.warning(
-                    title="Could not read the physical table's data contracts",
-                    message="No data contract was written to the table in this run, "
-                    "and one an earlier run wrote is kept. Its assertions were.",
-                    context=f"file={source_uri} table={table_urn}",
-                    exc=e,
-                )
-                if contract_urn in self._previous_run_contract_urns():
-                    self.stale_entity_removal_handler.add_entity_to_state(
-                        "", contract_urn
-                    )
+                self._keep_earlier_contracts(contract_urn, table_urn, source_uri, e)
                 return None
         claimed = self._physical_contract_claims.get(table_urn)
         if claimed is not None and claimed != contract_urn:
@@ -2243,6 +2237,41 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not retired:
             return set()
         return retired & self._previous_run_contract_urns()
+
+    def _keep_earlier_contracts(
+        self, contract_urn: str, table_urn: str, source_uri: str, error: Exception
+    ) -> None:
+        """After a failed lookup, keeps every contract this ODCS contract's
+        previous run wrote, including an entry's old-key one, so stale removal
+        can't leave the table without its contract."""
+        own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
+        try:
+            earlier = {
+                urn
+                for urn in self._previous_run_contract_urns()
+                if urn.startswith(own_prefix)
+            }
+        except Exception as e:
+            # A failure, so stale removal removes nothing this run.
+            self.report.failure(
+                title="Could not read the physical table's data contracts",
+                message="No data contract was written to the table in this run, and "
+                "the previous run's state could not be read either, so stale removal "
+                "is skipped. Its assertions were written.",
+                context=f"file={source_uri} table={table_urn}",
+                exc=e,
+            )
+            return
+        self.report.warning(
+            title="Could not read the physical table's data contracts",
+            message="No data contract was written to the table in this run, and those "
+            "an earlier run wrote are kept. Its assertions were.",
+            context=f"file={source_uri} table={table_urn} "
+            f"kept={', '.join(sorted(earlier)) or 'none'}",
+            exc=error,
+        )
+        for urn in earlier:
+            self.stale_entity_removal_handler.add_entity_to_state("", urn)
 
     def _previous_run_contract_urns(self) -> Set[str]:
         """Urns the previous run wrote, when stale removal is on; else none."""

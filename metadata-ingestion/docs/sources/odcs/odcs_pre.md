@@ -59,11 +59,12 @@ how to disable replication.
   names both; the assertions still are, and a contract an earlier run wrote there is kept,
   not stale-removed. When an entry gains or changes its `id`, the new contract replaces its
   contract under the old key, soft-deleted and reported in the same run, if `remove_stale_metadata` is
-  on and the previous run wrote it; otherwise the old one blocks it until you delete it.
+  on, the previous run wrote it and no other live contract blocks the table; otherwise the
+  old one blocks it until you delete it.
   When a contract's `id` or `data_contract_urn_prefix` changes, its old contracts are left
   to stale removal, and block the new ones until they are removed. This is
   checked with a DataHub connection; a failed check is a warning, the table gets no new
-  contract in that run and keeps one an earlier run wrote, and without a connection the
+  contract in that run and keeps those an earlier run wrote, and without a connection the
   contract is written unchecked. When a one-server entry stops having a logical dataset, the
   `logicalParent` link an earlier run wrote from the table to it is cleared.
   Column assertions on the table use each property's `physicalName`, matched against the
@@ -90,8 +91,8 @@ how to disable replication.
   `data_contract_urn: id` to key each `schema[]` entry's contract as
   `urn:li:dataContract:<id>/<schema entry>`, with `data_contract_urn_prefix: <org>/<repo>` in
   front if ids are only unique within a repository. Ids must be unique among the files a
-  source reads: only the first file read with an id gets data contracts, and the others are
-  reported. The schema entry part is the entry's
+  source reads: only the first file read that writes data contracts with an id gets them, and the
+  others are reported. The schema entry part is the entry's
   `id` (ODCS v3.1+), which the spec keeps stable across versions, else its `name`; give
   entries an `id` so renaming one keeps its contract. Characters DataHub reserves in URNs are
   percent-encoded, and so is a `/` inside the id or schema entry part. Each entry with at least one

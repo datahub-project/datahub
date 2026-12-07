@@ -338,6 +338,18 @@ SCENARIOS = {
         ],
         [Outcome(live=[OURS]), Outcome(live=[OURS])],
     ),
+    "lookup-fails-while-an-entry-gains-an-id": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run({"c.yaml": _contract(entries=["orders#ord"])}, before=_fail_reads),
+            Run({"c.yaml": _contract(entries=["orders#ord"])}),
+        ],
+        [
+            Outcome(live=[OURS]),
+            Outcome(live=[OURS]),
+            Outcome(live=["urn:li:dataContract:c1/ord"], soft_deleted=[OURS]),
+        ],
+    ),
 }
 
 
@@ -362,8 +374,8 @@ def test_contract_placement_over_runs(tmp_path: pathlib.Path, name: str) -> None
 
 OTHER_TABLE = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.other,PROD)"
 
-# Runs after which TABLE must not have two live contracts, whatever else happens.
-AT_MOST_ONE = {
+# Runs after which TABLE has exactly one live contract, whatever else happens.
+EXACTLY_ONE = {
     "id-change-while-stale-removal-is-skipped": [
         Run({"c.yaml": _contract(entries=["orders", "other@other"])}),
         Run(
@@ -379,8 +391,10 @@ AT_MOST_ONE = {
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
-@pytest.mark.parametrize("name", list(AT_MOST_ONE))
-def test_table_never_has_two_live_contracts(tmp_path: pathlib.Path, name: str) -> None:
+@pytest.mark.parametrize("name", list(EXACTLY_ONE))
+def test_table_keeps_exactly_one_live_contract(
+    tmp_path: pathlib.Path, name: str
+) -> None:
     datahub = FakeDataHub()
     with (
         patch(
@@ -392,6 +406,6 @@ def test_table_never_has_two_live_contracts(tmp_path: pathlib.Path, name: str) -
             return_value=datahub.graph,
         ),
     ):
-        for index, run in enumerate(AT_MOST_ONE[name]):
+        for index, run in enumerate(EXACTLY_ONE[name]):
             outcome = _run(tmp_path, datahub, index, run)
-            assert len(outcome.live) <= 1, (index, outcome)
+            assert len(outcome.live) == 1, (index, outcome)
