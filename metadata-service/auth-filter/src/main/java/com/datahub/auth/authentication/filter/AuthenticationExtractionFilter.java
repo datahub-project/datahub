@@ -84,6 +84,18 @@ public class AuthenticationExtractionFilter extends OncePerRequestFilter {
   public static final String AUTHENTICATION_UNAVAILABLE_ATTRIBUTE =
       "com.datahub.auth.authenticationUnavailable";
 
+  /**
+   * Request attribute holding, as a {@code String}, why the credentials on the request were
+   * refused. Set only when the request carried credentials that failed. {@link
+   * AuthenticationEnforcementFilter} adds it to its 401 log line, because the extraction filter
+   * logs the reason only at DEBUG. It is for logs only and must never be written to a response: it
+   * says whether, for example, an account exists but is inactive.
+   */
+  public static final String AUTHENTICATION_FAILURE_REASON_ATTRIBUTE =
+      "com.datahub.auth.authenticationFailureReason";
+
+  private static final String TOKEN_EXPIRED_REASON = "token expired";
+
   @Autowired private ConfigurationProvider configurationProvider;
 
   @Autowired
@@ -165,7 +177,12 @@ public class AuthenticationExtractionFilter extends OncePerRequestFilter {
 
     try {
       // Attempt to authenticate the request
-      authentication = authenticatorChain.authenticate(authRequest, _logAuthenticatorExceptions);
+      final AuthenticationOutcome outcome =
+          authenticatorChain.authenticate(authRequest, _logAuthenticatorExceptions);
+      authentication = outcome.authentication();
+      if (authentication == null && !outcome.failureReasons().isEmpty()) {
+        recordFailureReason(request, authRequest, String.join("; ", outcome.failureReasons()));
+      }
 
       if (authentication != null) {
         log.debug(
@@ -176,7 +193,9 @@ public class AuthenticationExtractionFilter extends OncePerRequestFilter {
 
     } catch (AuthenticationExpiredException e) {
       // Authentication token expired - log as info and handle gracefully
-      log.info("Authentication token expired, will set anonymous context: {}", e.getMessage());
+      // A fixed text, not e.getMessage(): plugin authenticators write their own messages.
+      recordFailureReason(request, authRequest, TOKEN_EXPIRED_REASON);
+      log.info("Authentication token expired, will set anonymous context");
     } catch (AuthenticationUnavailableException e) {
       // Credentials could not be checked (e.g. the token store is unreachable). They may be valid,
       // so flag the request for a retryable error rather than letting it look unauthenticated.
@@ -205,6 +224,18 @@ public class AuthenticationExtractionFilter extends OncePerRequestFilter {
     } finally {
       // Clean up authentication context after request processing
       AuthenticationContext.remove();
+    }
+  }
+
+  /**
+   * Stores why the credentials were refused, but only for requests that carried an {@code
+   * Authorization} header. Without credentials every authenticator declines (and a plugin may throw
+   * on the missing header), and reporting that as "credentials refused" would be wrong.
+   */
+  private static void recordFailureReason(
+      HttpServletRequest request, AuthenticationRequest authRequest, String reason) {
+    if (authRequest.getRequestHeaders().containsKey(AUTHORIZATION_HEADER_NAME)) {
+      request.setAttribute(AUTHENTICATION_FAILURE_REASON_ATTRIBUTE, reason);
     }
   }
 
