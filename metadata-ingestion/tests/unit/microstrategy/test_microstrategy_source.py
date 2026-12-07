@@ -2,6 +2,7 @@ import contextlib
 import itertools
 import json
 import logging
+from collections import Counter
 from types import GeneratorType
 from typing import (
     Any,
@@ -5813,8 +5814,13 @@ def test_semantic_model_reuses_metric_models_from_dashboard_enrichment() -> None
 
     # M-NET is fetched once for both passes; the failed M-BROKEN is retried by
     # the semantic model and, with no graph to confirm it exists, skipped, and
-    # only the metric the dashboards never saw is new.
-    assert client.metric_model_calls == ["M-NET", "M-BROKEN", "M-BROKEN", "M-CATALOG"]
+    # only the metric the dashboards never saw is new. The semantic model reads
+    # metrics on parallel workers, so the calls are counted, not ordered.
+    assert Counter(client.metric_model_calls) == {
+        "M-NET": 1,
+        "M-BROKEN": 2,
+        "M-CATALOG": 1,
+    }
     assert not source.report.failures
     assert "MicroStrategy Metric Model Unavailable" in {
         warning.title for warning in source.report.warnings

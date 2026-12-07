@@ -135,7 +135,7 @@ athena = [
     "sqlalchemy-bigquery>=1.5.0,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "tenacity!=8.4.0,<9.0.0",
 ]
 
@@ -176,7 +176,7 @@ bigquery = [
     "sqlalchemy-bigquery>=1.5.0,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -192,7 +192,7 @@ bigquery-queries = [
     "sqlalchemy-bigquery>=1.5.0,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -222,7 +222,7 @@ clickhouse = [
     "greenlet<4.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "zstd<1.5.6.8",
 ]
 
@@ -232,7 +232,7 @@ clickhouse-usage = [
     "greenlet<4.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "zstd<1.5.6.8",
 ]
 
@@ -246,7 +246,7 @@ cockroachdb = [
     "sqlalchemy-cockroachdb>=2.0.0,<3.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 confluence = [
@@ -282,7 +282,7 @@ databricks = [
     "requests<3.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "tzdata>=2022.7,<2030",
 ]
 
@@ -294,7 +294,7 @@ datahub = [
     "pymysql[rsa]>=1.0.2,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 datahub-business-glossary = []
@@ -359,7 +359,7 @@ db2 = [
     "pyodbc<6.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 dbt = [
@@ -413,7 +413,7 @@ doris = [
     "pymysql[rsa]>=1.0.2,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 dremio = [
@@ -422,7 +422,7 @@ dremio = [
     "requests<3.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 druid = [
@@ -431,7 +431,7 @@ druid = [
     "pydruid>=0.6.2,<=0.6.9",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 duckdb = [
@@ -481,7 +481,7 @@ fabric-onelake = [
     "requests>=2.28.0,<3.0",
     "sqlalchemy>=1.4,<3.0",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 feast = [
@@ -571,7 +571,7 @@ glue = [
     "botocore!=1.23.0,<2.0.0",
     "cachetools<6.0.0",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 google-drive = [
@@ -600,7 +600,7 @@ hana = [
     "sqlalchemy-hana>=4.0.0,<5.0.0; platform_machine != 'aarch64' and platform_machine != 'arm64'",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 hex = [
@@ -611,7 +611,7 @@ hex = [
 hightouch = [
     "requests<3.0.0",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 hive = [
@@ -621,7 +621,7 @@ hive = [
     "pure-sasl>=0.6.2,<1.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "thrift-sasl>=0.4.3,<1.0.0",
 ]
 
@@ -635,7 +635,7 @@ hive-metastore = [
     "pymysql[rsa]>=1.0.2,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "tenacity>=8.0.1,<9.0.0",
     "thrift-sasl>=0.4.3,<1.0.0",
 ]
@@ -683,7 +683,7 @@ kafka-connect = [
     "requests<3.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 kinesis = [
@@ -728,13 +728,13 @@ mariadb = [
     "pymysql[rsa]>=1.0.2,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 matillion-dpc = [
     "requests<3.0.0",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 metabase = [
@@ -745,7 +745,7 @@ metabase = [
 microstrategy = [
     "requests<3.0.0",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 mlflow = [
@@ -777,7 +777,7 @@ mssql = [
     "sqlalchemy-pytds>=1.0.0,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 mssql-odbc = [
@@ -788,7 +788,7 @@ mssql-odbc = [
     "sqlalchemy-pytds>=1.0.0,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 mysql = [
@@ -799,7 +799,7 @@ mysql = [
     "pymysql[rsa]>=1.0.2,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 neo4j = [
@@ -855,7 +855,7 @@ oracle = [
     "oracledb<4.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 pinecone = [
@@ -871,7 +871,7 @@ postgres = [
     "psycopg2-binary<3.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 powerbi = [
@@ -879,7 +879,7 @@ powerbi = [
     "more-itertools<11.0.0",
     "msal>=1.31.1,<2.0.0",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 powerbi-report-server = [
@@ -898,7 +898,7 @@ presto = [
     "presto-python-client>=0.8.4,<1.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "trino[sqlalchemy]>=0.308,<=0.336.0",
 ]
 
@@ -912,7 +912,7 @@ presto-on-hive = [
     "pymysql[rsa]>=1.0.2,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "tenacity>=8.0.1,<9.0.0",
     "thrift-sasl>=0.4.3,<1.0.0",
 ]
@@ -956,7 +956,7 @@ redshift = [
     "sqlalchemy-redshift>=1.0.0,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -968,7 +968,7 @@ redshift-slim = [
     "redshift-connector>=2.1.14,<3.0.0",
     "sqlalchemy-redshift>=1.0.0,<2.0.0",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -1029,7 +1029,7 @@ sap-datasphere = [
 sigma = [
     "requests>=2.27,<3.0.0",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 slack = [
@@ -1050,7 +1050,7 @@ snowflake = [
     "snowflake-sqlalchemy>=1.11.0,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "tenacity>=8.0.1,<9.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
@@ -1066,7 +1066,7 @@ snowflake-queries = [
     "snowflake-sqlalchemy>=1.11.0,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "tenacity>=8.0.1,<9.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
@@ -1094,7 +1094,7 @@ snowflake-summary = [
     "snowflake-sqlalchemy>=1.11.0,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "tenacity>=8.0.1,<9.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
@@ -1117,7 +1117,7 @@ sql-queries = [
     "botocore!=1.23.0,<2.0.0",
     "smart-open[s3]>=5.2.1,<8.0.0",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 sqlalchemy = [
@@ -1125,7 +1125,7 @@ sqlalchemy = [
     "greenlet<4.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 sqs = [
@@ -1138,7 +1138,7 @@ starburst-trino-usage = [
     "greenlet<4.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "trino[sqlalchemy]>=0.308,<=0.336.0",
 ]
 
@@ -1148,7 +1148,7 @@ starrocks = [
     "lark>=1.3.1,<2.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "starrocks>=1.3.3,<2.0",
 ]
 
@@ -1171,7 +1171,7 @@ teradata = [
     "greenlet<4.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "teradatasqlalchemy>=20.0.0.9,<21.0.0.0",
 ]
 
@@ -1188,7 +1188,7 @@ tidb = [
     "pymysql[rsa]>=1.0.2,<2.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 timescaledb = [
@@ -1200,7 +1200,7 @@ timescaledb = [
     "psycopg2-binary<3.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 trino = [
@@ -1208,7 +1208,7 @@ trino = [
     "greenlet<4.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "trino[sqlalchemy]>=0.308,<=0.336.0",
 ]
 
@@ -1221,7 +1221,7 @@ unity-catalog = [
     "requests<3.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "tzdata>=2022.7,<2030",
 ]
 
@@ -1245,7 +1245,7 @@ vertica = [
     "sqlalchemy-vertica-python>=0.6.3,<0.7.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
 ]
 
 # All plugins (excluding: airflow, confluence, datahub-documents, datahub-lite, debug-recording, duckdb, feast, google-drive, great-expectations, mssql-odbc, notion, onnx-embeddings, sqlmesh, unstructured)
@@ -1357,7 +1357,7 @@ all = [
     "sqlalchemy-vertica-python>=0.6.3,<0.7.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "starrocks>=1.3.3,<2.0",
     "tableauserverclient>=0.34,<=0.40",
     "tableschema>=1.20.2,<2.0.0",
@@ -1530,7 +1530,7 @@ dev = [
     "sqlalchemy-vertica-python>=0.6.3,<0.7.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "starlette>=1.3.1,<2.0.0",
     "tableauserverclient>=0.34,<=0.40",
     "tableschema>=1.20.2,<2.0.0",
@@ -1729,7 +1729,7 @@ docs = [
     "sqlalchemy-vertica-python>=0.6.3,<0.7.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "starlette>=1.3.1,<2.0.0",
     "tableauserverclient>=0.34,<=0.40",
     "tableschema>=1.20.2,<2.0.0",
@@ -1843,7 +1843,7 @@ integration-tests = [
     "sqlalchemy-vertica-python>=0.6.3,<0.7.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
-    "sqlparse>=0.6.0,<1.0.0",
+    "sqlparse>=0.6.1,<1.0.0",
     "starlette>=1.3.1,<2.0.0",
     "starrocks>=1.3.3,<2.0",
     "tableschema>=1.20.2,<2.0.0",
@@ -2098,7 +2098,7 @@ environments = [
 # Security constraints applied during resolution (see each comment).
 constraint-dependencies = [
     "jaraco-context>=6.1.0,<7",  # GHSA-58pv-8j8x-9vj2 (path traversal)
-    "pypdf>=6.19.0,<7.0.0",  # GHSA-4pxv-j86v-mhcw; CVE-2026-103000 / GHSA-w23x-9jrw-r45c (page-label DoS). Cap major until reviewed.
+    "pypdf>=7.0.0,<8.0.0",  # GHSA-4pxv-j86v-mhcw; CVE-2026-103000 / GHSA-w23x-9jrw-r45c (page-label DoS); CVE-2026-134364, CVE-2026-134366, CVE-2026-134367 fixed in 7.0.0. Cap major until reviewed.
     "authlib>=1.9.0,<2.0.0",  # GHSA-jj8c-mmj3-mmgv (OAuth cache CSRF); CVE-2026-96760 fixed in 1.9.0
     # CVE-2026-102946: fixed in joserfc 1.7.4. Transitive via authlib, whose own floor
     # (joserfc>=1.6.8) still admits vulnerable versions.
@@ -2163,6 +2163,11 @@ constraint-dependencies = [
     # fixed in 0.6.5. Transitive via rsa / pyasn1-modules (google-auth, ldap); not in
     # setup.py. Docker snippet: docker/snippets/ingestion/constraints.txt.
     "pyasn1>=0.6.5,<0.7.0",
+    # filelock: CVE-2026-144334, CVE-2026-144335, CVE-2026-144340, CVE-2026-144349,
+    # CVE-2026-144395; fixed in 4.3.0. setup.py stays Airflow-satisfiable
+    # (filelock>=3.13.1); enforced here at lock time and in
+    # docker/snippets/ingestion/constraints.txt.
+    "filelock>=4.3.0,<5.0.0",
     # numpy 1.x ships no 3.13 wheels and does not build there. setup.py only caps
     # numpy<2 below 3.13, but without this uv still reuses the <3.13 fork's 1.26.4
     # for 3.13 (numpy comes in through extras such as file_profiling and feast).

@@ -1423,6 +1423,33 @@ def test_get_dossier_visualization_does_not_retry_other_errors(
     assert error is not None and error.status_code == 403
 
 
+def test_executing_visualization_read_uses_the_execution_bounds(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client({"warehouse_lineage_sql_timeout_seconds": 90})
+    calls: List[Dict[str, Any]] = []
+
+    def fake_get_json(path: str, **kwargs: Any) -> Dict[str, Any]:
+        calls.append(kwargs)
+        if kwargs.get("params"):
+            raise MicroStrategyAPIError("bad limit", status_code=400)
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+    client.get_dossier_visualization(
+        "project-1", "dossier-1", "inst-1", "K1", "K2", executes=True
+    )
+    client.get_dossier_visualization(
+        "project-1", "dossier-1", "inst-1", "K1", "K3", executes=True
+    )
+
+    # The limited request, its 400 fallback, then a read once the limit is known rejected.
+    assert len(calls) == 3
+    for call in calls:
+        assert call["timeout_seconds"] == 90
+        assert call["max_attempts"] == 1
+
+
 def test_retry_wait_with_a_stop_event_wakes_when_auth_is_lost() -> None:
     client, _ = _make_client()
     stop = threading.Event()
