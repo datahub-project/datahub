@@ -335,6 +335,22 @@ public class MCLBatchKafkaListenerTest {
   }
 
   @Test
+  public void testConsumeBatchSnapshotCheckFailureSkipsOnlyThatHook() throws Exception {
+    MetadataChangeLog mcl = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    List<ConsumerRecord<String, GenericRecord>> records = List.of(createMockConsumerRecord(0));
+    doThrow(new RuntimeException("hook1 check failed")).when(mockHook1).appliesToVersionSnapshots();
+
+    try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils.when(() -> EventUtils.avroToPegasusMCL(any())).thenReturn(mcl);
+
+      listener.consumeBatch(records);
+
+      verify(mockHook1, never()).invokeBatch(any(OperationContext.class), any());
+      verify(mockHook2).invokeBatch(any(OperationContext.class), any());
+    }
+  }
+
+  @Test
   public void testConsumeBatchAllEventsDroppedSkipsHooks() throws Exception {
     MetadataChangeLog dropped1 = createTestMCL("deprecation", ChangeType.UPSERT);
     MetadataChangeLog dropped2 = createTestMCL("status", ChangeType.UPSERT);
