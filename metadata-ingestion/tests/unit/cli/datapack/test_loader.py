@@ -2147,6 +2147,32 @@ class TestFailedLoadRecord:
         ]
         assert get_load_record("demo") is None
 
+    def test_hard_unload_keeps_a_run_whose_entities_were_kept(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        save_load_record(self._pack(), "run-1", server=SERVER_A)
+        kept = "urn:li:corpuser:shared"
+        with (
+            patch(
+                "datahub.cli.datapack.loader.DataHubGraph",
+                return_value=self._graph(SERVER_A),
+            ),
+            patch(
+                "datahub.cli.cli_utils.post_rollback_endpoint",
+                return_value=([], 2, 3, 1, 1, [{"urn": kept}]),
+            ),
+        ):
+            unload_pack("demo", hard=True)
+
+        # The kept entity's key still carries run-1; without the record a
+        # later hard unload could not find it.
+        record = get_load_record("demo")
+        assert record is not None
+        assert [run.run_id for run in record.all_runs] == ["run-1"]
+        out = capsys.readouterr().out
+        assert kept in out
+        assert "partly unloaded" in out
+
     @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
     @patch("datahub.cli.datapack.loader._generate_run_id", return_value="run-1")
     def test_record_exists_while_ingest_runs(
