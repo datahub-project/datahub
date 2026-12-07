@@ -590,7 +590,9 @@ def test_retired_contract_emits_no_data_contract(tmp_path: pathlib.Path) -> None
         ("ODCS contract test-contract-1 is deprecated", True),
         ("Marked deprecated in ODCS contract test-contract-1", True),
         ("ODCS contract test-contract-10 is retired", True),
+        ("Marked deprecated in ODCS contract test-contract-10", True),
         ("ODCS contract test-contract-1 is deprecated, see the wiki", False),
+        ("Marked deprecated in ODCS contract test-contract-1, see the wiki", False),
         ("Replaced by the orders_v2 table", False),
     ],
 )
@@ -605,6 +607,22 @@ def test_reactivated_contract_clears_only_odcs_deprecations(
         assert [d.deprecated for d in deprecations] == [False]
     else:
         assert not deprecations
+
+
+def test_reactivated_contract_with_a_spaced_id_clears_its_own_deprecation(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An id with whitespace is matched exactly against the active contract's
+    own notes, though another contract's would not be."""
+    body = _VALID_CONTRACT_BODY.replace(
+        "id: test-contract-1", 'id: "orders contract"', 1
+    )
+    _write(tmp_path / "c.odcs.yaml", body)
+    graph = _graph_with_deprecation("ODCS contract orders contract is deprecated")
+    src = _make_source(tmp_path, graph=graph)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert [d.deprecated for d in deprecations] == [False]
 
 
 def _soft_deleted_urns(workunits: List) -> List[Optional[str]]:

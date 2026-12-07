@@ -1229,20 +1229,32 @@ def is_contract_deprecated_or_retired(contract: ODCSContract) -> bool:
     )
 
 
-# The exact notes _entry_deprecation_note and _status_deprecation_note write,
-# for any contract id.
+# The notes _entry_deprecation_note and _status_deprecation_note write for a
+# contract id without whitespace, so a note with a reason added doesn't match.
 _ODCS_DEPRECATION_NOTE = re.compile(
-    rf"Marked deprecated in ODCS contract .+|ODCS contract .+ is "
+    rf"Marked deprecated in ODCS contract \S+|ODCS contract \S+ is "
     rf"(?:{CONTRACT_STATUS_DEPRECATED}|{CONTRACT_STATUS_RETIRED})"
 )
 
 
-def is_odcs_deprecation(deprecation: DeprecationClass) -> bool:
+def is_odcs_deprecation(
+    contracts: Iterable[ODCSContract], deprecation: DeprecationClass
+) -> bool:
     """Whether an ODCS contract's mapping set the deprecation, not someone in
-    DataHub. Any contract's note counts: one that shared the logical dataset
-    may be gone, and its deprecation must not stay for good."""
-    return bool(deprecation.deprecated) and bool(
-        _ODCS_DEPRECATION_NOTE.fullmatch(deprecation.note or "")
+    DataHub: the exact note one of `contracts` writes, or any contract's. A
+    contract that shared the logical dataset may be gone, and its deprecation
+    must not stay for good."""
+    if not deprecation.deprecated:
+        return False
+    note = deprecation.note or ""
+    return bool(_ODCS_DEPRECATION_NOTE.fullmatch(note)) or any(
+        note
+        in (
+            _entry_deprecation_note(contract),
+            _status_deprecation_note(contract, CONTRACT_STATUS_DEPRECATED),
+            _status_deprecation_note(contract, CONTRACT_STATUS_RETIRED),
+        )
+        for contract in contracts
     )
 
 

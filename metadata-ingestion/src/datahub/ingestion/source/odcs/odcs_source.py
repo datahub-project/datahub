@@ -519,9 +519,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         # two contracts resolve to the same {contract_id}.{schema_name}.
         self._seen_logical_urns: Set[str] = set()
         self._ai_context_unmerged_reported = False
-        # Logical datasets an active contract may lift an ODCS-set deprecation
-        # on, checked in batches at the end of the run.
-        self._deprecations_to_check: Set[str] = set()
+        # Logical dataset -> the active contracts that may lift an ODCS-set
+        # deprecation on it, checked in batches at the end of the run.
+        self._deprecations_to_check: Dict[str, List[ODCSContract]] = {}
         # Logical datasets a schema entry marks `deprecated: true` this run,
         # whatever its contract's status: no other contract's clear undoes that.
         self._deprecated_by_flag: Set[str] = set()
@@ -1511,7 +1511,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         elif deprecation is not None and deprecation.deprecated:
             self._deprecated_by_flag.add(logical_urn)
         elif is_contract_active(contract):
-            self._deprecations_to_check.add(logical_urn)
+            self._deprecations_to_check.setdefault(logical_urn, []).append(contract)
         for mcp in logical_mcps:
             is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"
             if is_field and isinstance(mcp.aspect, AiContextClass):
@@ -1765,7 +1765,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract that is active again, reading their deprecation in batches. A
         deprecation someone set in DataHub is left alone."""
         for urn in self._deprecated_by_flag:
-            self._deprecations_to_check.discard(urn)
+            self._deprecations_to_check.pop(urn, None)
         if not self._deprecations_to_check:
             return
         # An active contract sharing a logical dataset with a deprecated or
@@ -1774,7 +1774,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         for urn in [
             u for u in self._deprecations_to_check if u in self._deprecated_this_run
         ]:
-            self._deprecations_to_check.discard(urn)
+            del self._deprecations_to_check[urn]
             yield MetadataChangeProposalWrapper(
                 entityUrn=urn,
                 aspect=DeprecationClass(deprecated=False, note="", actor=ODCS_ACTOR),
@@ -1809,7 +1809,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 found = entities.get(urn, {}).get(DeprecationClass.ASPECT_NAME)
                 existing = found[0] if found else None
                 if isinstance(existing, DeprecationClass) and is_odcs_deprecation(
-                    existing
+                    self._deprecations_to_check[urn], existing
                 ):
                     yield MetadataChangeProposalWrapper(
                         entityUrn=urn,
