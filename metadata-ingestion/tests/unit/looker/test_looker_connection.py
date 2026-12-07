@@ -159,13 +159,91 @@ def test_api_connection_resolves_instance_from_registry(tmp_path: pathlib.Path) 
     assert definition.platform_env == "DEV"
 
 
-def test_mapped_connection_ignores_registry(tmp_path: pathlib.Path) -> None:
+_WAREHOUSE = DBConnection(
+    name="warehouse",
+    dialect_name="snowflake",
+    host="acme-prod.snowflakecomputing.com",
+    database="analytics",
+)
+
+
+def _mapped_config(
+    tmp_path: pathlib.Path, platform_instance: Optional[str] = None
+) -> LookMLSourceConfig:
+    config = _config(tmp_path, with_map=True)
+    assert config.connection_to_platform_map is not None
+    config.connection_to_platform_map["warehouse"].platform_instance = platform_instance
+    return config
+
+
+def test_mapped_connection_without_instance_is_filled_from_registry(
+    tmp_path: pathlib.Path,
+) -> None:
+    client = _client(_WAREHOUSE)
+    config = _mapped_config(tmp_path)
+    resolver = _registry("prod_a", "DEV")
+    for _ in range(2):
+        definition = get_connection_def_based_on_connection_string(
+            connection="warehouse",
+            source_config=config,
+            looker_client=client,
+            reporter=LookMLSourceReport(),
+            platform_instance_resolver=resolver,
+        )
+    assert definition is not None
+    assert definition.platform_instance == "prod_a"
+    assert definition.platform_env == "DEV"
+    # The host is read once per run, not once per view.
+    client.connection.assert_called_once_with("warehouse")
+
+
+def test_mapped_instance_wins_and_disagreement_is_reported(
+    tmp_path: pathlib.Path,
+) -> None:
+    resolver = _registry("prod_a", "DEV")
     definition = get_connection_def_based_on_connection_string(
         connection="warehouse",
-        source_config=_config(tmp_path, with_map=True),
-        looker_client=_client(None),
+        source_config=_mapped_config(tmp_path, platform_instance="legacy"),
+        looker_client=_client(_WAREHOUSE),
         reporter=LookMLSourceReport(),
-        platform_instance_resolver=_registry("prod_a", "PROD"),
+        platform_instance_resolver=resolver,
     )
     assert definition is not None
-    assert definition.platform_instance is None
+    assert definition.platform_instance == "legacy"
+    # The env belongs to the claim that was not used.
+    assert definition.platform_env is None
+    assert len(resolver.report.drift) == 1
+
+
+def test_registry_overrides_mapped_instance_when_asked(tmp_path: pathlib.Path) -> None:
+    resolver = _registry("prod_a", "DEV")
+    resolver.registry_overrides_config = True
+    definition = get_connection_def_based_on_connection_string(
+        connection="warehouse",
+        source_config=_mapped_config(tmp_path, platform_instance="legacy"),
+        looker_client=_client(_WAREHOUSE),
+        reporter=LookMLSourceReport(),
+        platform_instance_resolver=resolver,
+    )
+    assert definition is not None
+    assert definition.platform_instance == "prod_a"
+
+
+def test_mapped_connection_is_kept_when_looker_does_not_give_the_host(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Reading a connection needs admin credentials; without them the mapping stands.
+    for client in (_client(None), None):
+        resolver = _registry("prod_a", "PROD")
+        reporter = LookMLSourceReport()
+        definition = get_connection_def_based_on_connection_string(
+            connection="warehouse",
+            source_config=_mapped_config(tmp_path, platform_instance="legacy"),
+            looker_client=client,
+            reporter=reporter,
+            platform_instance_resolver=resolver,
+        )
+        assert definition is not None
+        assert definition.platform_instance == "legacy"
+        assert "warehouse" in resolver.report.not_checked
+        assert not reporter.warnings and not reporter.failures
