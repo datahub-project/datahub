@@ -103,6 +103,30 @@ public class AuthenticatorChainTest {
   }
 
   @Test
+  public void testDecliningAuthenticatorIsReported() throws Exception {
+    final AuthenticatorChain authenticatorChain = new AuthenticatorChain();
+    final Authenticator declining = Mockito.mock(Authenticator.class);
+    final Authenticator failing = Mockito.mock(Authenticator.class);
+    Mockito.when(declining.authenticate(Mockito.any())).thenReturn(null);
+    Mockito.when(failing.authenticate(Mockito.any()))
+        .thenThrow(new AuthenticationException("message-secret"));
+    authenticatorChain.register(declining);
+    authenticatorChain.register(failing);
+
+    final AuthenticationOutcome result =
+        authenticatorChain.authenticate(Mockito.mock(AuthenticationRequest.class), false);
+
+    assertNull(result.authentication());
+    assertEquals(result.failureReasons().size(), 2, result.failureReasons().toString());
+    assertTrue(
+        result.failureReasons().stream().anyMatch(r -> r.endsWith(": AuthenticationException")),
+        result.failureReasons().toString());
+    assertTrue(
+        result.failureReasons().stream().anyMatch(r -> r.endsWith(": declined")),
+        result.failureReasons().toString());
+  }
+
+  @Test
   public void testAuthenticateUnavailableThrowsAfterChain() throws Exception {
     final AuthenticatorChain authenticatorChain = new AuthenticatorChain();
     final Authenticator unavailableAuthenticator = Mockito.mock(Authenticator.class);

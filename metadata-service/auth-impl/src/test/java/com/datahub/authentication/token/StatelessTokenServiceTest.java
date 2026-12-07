@@ -243,8 +243,9 @@ public class StatelessTokenServiceTest {
         .thenReturn(Map.of(UrnUtils.getUrn("urn:li:corpuser:deleteduser"), Collections.emptyMap()));
 
     // Validation should fail due to missing CorpUserKey aspect
-    TokenException exception =
-        expectThrows(TokenException.class, () -> statelessTokenService.validateAccessToken(token));
+    ActorNotActiveException exception =
+        expectThrows(
+            ActorNotActiveException.class, () -> statelessTokenService.validateAccessToken(token));
     assertEquals(exception.getMessage(), "Actor is not active");
   }
 
@@ -280,8 +281,9 @@ public class StatelessTokenServiceTest {
                     "corpUserKey", new Aspect(corpUserKey.data()))));
 
     // Validation should fail due to removed status
-    TokenException exception =
-        expectThrows(TokenException.class, () -> statelessTokenService.validateAccessToken(token));
+    ActorNotActiveException exception =
+        expectThrows(
+            ActorNotActiveException.class, () -> statelessTokenService.validateAccessToken(token));
     assertEquals(exception.getMessage(), "Actor is not active");
   }
 
@@ -319,8 +321,9 @@ public class StatelessTokenServiceTest {
                     "corpUserKey", new Aspect(corpUserKey.data()))));
 
     // Validation should fail due to suspended status
-    TokenException exception =
-        expectThrows(TokenException.class, () -> statelessTokenService.validateAccessToken(token));
+    ActorNotActiveException exception =
+        expectThrows(
+            ActorNotActiveException.class, () -> statelessTokenService.validateAccessToken(token));
     assertEquals(exception.getMessage(), "Actor is not active");
   }
 

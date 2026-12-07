@@ -60,6 +60,7 @@ public class AuthenticatorChain {
 
     ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
     List<Pair<String, Exception>> authenticationFailures = new ArrayList<>();
+    List<String> declinedReasons = new ArrayList<>();
     AuthenticationUnavailableException unavailable = null;
     for (final Authenticator authenticator : this.authenticators) {
       try {
@@ -79,6 +80,9 @@ public class AuthenticatorChain {
           // Authentication was successful - Short circuit
           return AuthenticationOutcome.authenticated(result);
         }
+        // Declining by returning null is allowed; record it so a refused request is not left
+        // without any reason.
+        declinedReasons.add(simpleName(authenticator.getClass().getName()) + ": declined");
       } catch (AuthenticationExpiredException e) {
         // Throw if it's an AuthenticationException to propagate the error message to the end user
         log.debug(
@@ -126,10 +130,12 @@ public class AuthenticatorChain {
     if (unavailable != null) {
       throw unavailable;
     }
-    return AuthenticationOutcome.unauthenticated(
+    final List<String> reasons =
         authenticationFailures.stream()
             .map(p -> simpleName(p.getFirst()) + ": " + describe(p.getSecond()))
-            .collect(Collectors.toList()));
+            .collect(Collectors.toCollection(ArrayList::new));
+    reasons.addAll(declinedReasons);
+    return AuthenticationOutcome.unauthenticated(reasons);
   }
 
   private static String simpleName(@Nullable final String className) {

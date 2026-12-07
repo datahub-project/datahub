@@ -142,6 +142,37 @@ public class AuthenticationExtractionFilterTest extends AbstractTestNGSpringCont
   }
 
   @Test
+  public void testExpiredTokenWithoutAuthorizationHeaderRecordsNoReason()
+      throws ServletException, IOException, AuthenticationException {
+    FilterConfig mockFilterConfig = mock(FilterConfig.class);
+    when(mockFilterConfig.getInitParameterNames()).thenReturn(Collections.emptyEnumeration());
+    authenticationExtractionFilter.init(mockFilterConfig);
+
+    HttpServletRequest servletRequest = mock(HttpServletRequest.class);
+    HttpServletResponse servletResponse = mock(HttpServletResponse.class);
+    final Authentication[] capturedAuth = new Authentication[1];
+    FilterChain filterChain =
+        (req, resp) -> capturedAuth[0] = AuthenticationContext.getAuthentication();
+
+    // A plugin authenticator can raise "expired" for a request that sent no credentials.
+    when(servletRequest.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
+    when(servletRequest.getServletPath()).thenReturn("/api/v2/graphql");
+
+    AuthenticatorChain mockAuthenticatorChain = mock(AuthenticatorChain.class);
+    when(mockAuthenticatorChain.authenticate(any(), anyBoolean()))
+        .thenThrow(new AuthenticationExpiredException("plugin-written-message"));
+    ReflectionTestUtils.setField(
+        authenticationExtractionFilter, "authenticatorChain", mockAuthenticatorChain);
+
+    authenticationExtractionFilter.doFilter(servletRequest, servletResponse, filterChain);
+
+    assertEquals(capturedAuth[0].getActor().getId(), ANONYMOUS_ACTOR_ID);
+    verify(servletRequest, never())
+        .setAttribute(
+            eq(AuthenticationExtractionFilter.AUTHENTICATION_FAILURE_REASON_ATTRIBUTE), any());
+  }
+
+  @Test
   public void testAuthenticationUnavailableFlagsRequest()
       throws ServletException, IOException, AuthenticationException {
     FilterConfig mockFilterConfig = mock(FilterConfig.class);

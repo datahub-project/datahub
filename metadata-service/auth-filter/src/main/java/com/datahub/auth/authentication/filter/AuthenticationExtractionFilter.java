@@ -180,12 +180,8 @@ public class AuthenticationExtractionFilter extends OncePerRequestFilter {
       final AuthenticationOutcome outcome =
           authenticatorChain.authenticate(authRequest, _logAuthenticatorExceptions);
       authentication = outcome.authentication();
-      // Without credentials every authenticator declines, which is not worth reporting.
-      if (authentication == null
-          && !outcome.failureReasons().isEmpty()
-          && authRequest.getRequestHeaders().containsKey(AUTHORIZATION_HEADER_NAME)) {
-        request.setAttribute(
-            AUTHENTICATION_FAILURE_REASON_ATTRIBUTE, String.join("; ", outcome.failureReasons()));
+      if (authentication == null && !outcome.failureReasons().isEmpty()) {
+        recordFailureReason(request, authRequest, String.join("; ", outcome.failureReasons()));
       }
 
       if (authentication != null) {
@@ -198,8 +194,8 @@ public class AuthenticationExtractionFilter extends OncePerRequestFilter {
     } catch (AuthenticationExpiredException e) {
       // Authentication token expired - log as info and handle gracefully
       // A fixed text, not e.getMessage(): plugin authenticators write their own messages.
-      request.setAttribute(AUTHENTICATION_FAILURE_REASON_ATTRIBUTE, TOKEN_EXPIRED_REASON);
-      log.info("Authentication token expired, will set anonymous context: {}", e.getMessage());
+      recordFailureReason(request, authRequest, TOKEN_EXPIRED_REASON);
+      log.info("Authentication token expired, will set anonymous context");
     } catch (AuthenticationUnavailableException e) {
       // Credentials could not be checked (e.g. the token store is unreachable). They may be valid,
       // so flag the request for a retryable error rather than letting it look unauthenticated.
@@ -228,6 +224,18 @@ public class AuthenticationExtractionFilter extends OncePerRequestFilter {
     } finally {
       // Clean up authentication context after request processing
       AuthenticationContext.remove();
+    }
+  }
+
+  /**
+   * Stores why the credentials were refused, but only for requests that carried an {@code
+   * Authorization} header. Without credentials every authenticator declines (and a plugin may throw
+   * on the missing header), and reporting that as "credentials refused" would be wrong.
+   */
+  private static void recordFailureReason(
+      HttpServletRequest request, AuthenticationRequest authRequest, String reason) {
+    if (authRequest.getRequestHeaders().containsKey(AUTHORIZATION_HEADER_NAME)) {
+      request.setAttribute(AUTHENTICATION_FAILURE_REASON_ATTRIBUTE, reason);
     }
   }
 
