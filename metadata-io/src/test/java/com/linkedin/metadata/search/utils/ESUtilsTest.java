@@ -28,7 +28,7 @@ import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
 import com.linkedin.metadata.config.resolver.ConfigKeyConstants;
-import com.linkedin.metadata.config.search.QueryFilterRewriterConfiguration;
+import com.linkedin.metadata.config.search.DomainExpansionRewriterConfiguration;
 import com.linkedin.metadata.dao.throttle.APIThrottleException;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.models.EntitySpec;
@@ -522,7 +522,7 @@ public class ESUtilsTest {
     QueryFilterRewriteChain chain =
         QueryFilterRewriteChain.of(
             DomainExpansionRewriter.builder()
-                .config(QueryFilterRewriterConfiguration.ExpansionRewriterConfiguration.DEFAULT)
+                .config(new DomainExpansionRewriterConfiguration(false, 100, 100, false))
                 .build());
     Filter filter =
         new Filter()

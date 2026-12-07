@@ -22,7 +22,7 @@ import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
-import com.linkedin.metadata.config.search.QueryFilterRewriterConfiguration;
+import com.linkedin.metadata.config.search.DomainExpansionRewriterConfiguration;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.graph.cache.EntityGraphBinding;
 import com.linkedin.metadata.graph.cache.EntityGraphCache;
@@ -104,7 +104,7 @@ public class DomainExpansionRewriterTest
   @Override
   DomainExpansionRewriter getTestRewriter() {
     return DomainExpansionRewriter.builder()
-        .config(QueryFilterRewriterConfiguration.ExpansionRewriterConfiguration.DEFAULT)
+        .config(new DomainExpansionRewriterConfiguration(false, 100, 100, false))
         .build();
   }
 
@@ -359,8 +359,7 @@ public class DomainExpansionRewriterTest
   public void testTermsQueryRewritePagination() {
     DomainExpansionRewriter test =
         DomainExpansionRewriter.builder()
-            .config(
-                new QueryFilterRewriterConfiguration.ExpansionRewriterConfiguration(true, 1, 100))
+            .config(new DomainExpansionRewriterConfiguration(true, 1, 100, false))
             .build();
 
     // Setup nested
@@ -488,8 +487,7 @@ public class DomainExpansionRewriterTest
   public void testNestedBoolQueryRewrite() {
     DomainExpansionRewriter test =
         DomainExpansionRewriter.builder()
-            .config(
-                new QueryFilterRewriterConfiguration.ExpansionRewriterConfiguration(true, 1, 100))
+            .config(new DomainExpansionRewriterConfiguration(true, 1, 100, false))
             .build();
 
     // Setup nested

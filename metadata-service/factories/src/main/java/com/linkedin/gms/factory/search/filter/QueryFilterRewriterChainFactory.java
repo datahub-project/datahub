@@ -50,11 +50,7 @@ public class QueryFilterRewriterChainFactory {
       final ConfigurationProvider configurationProvider) {
     DomainExpansionRewriterConfiguration config =
         configurationProvider.getSearchService().getQueryFilterRewriter().getDomainExpansion();
-    DomainExpansionRewriter rewriter =
-        DomainExpansionRewriter.builder()
-            .config(config)
-            .includeDataProducts(config.isIncludeDataProducts())
-            .build();
+    DomainExpansionRewriter rewriter = DomainExpansionRewriter.builder().config(config).build();
     rewriter.setMetricUtils(metricUtils);
     return rewriter;
   }

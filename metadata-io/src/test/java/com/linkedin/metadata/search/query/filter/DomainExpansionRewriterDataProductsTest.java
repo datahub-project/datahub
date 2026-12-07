@@ -23,7 +23,7 @@ import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
 import com.linkedin.metadata.config.resolver.ConfigKeyConstants;
-import com.linkedin.metadata.config.search.QueryFilterRewriterConfiguration;
+import com.linkedin.metadata.config.search.DomainExpansionRewriterConfiguration;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.graph.cache.EntityGraphBinding;
 import com.linkedin.metadata.graph.cache.EntityGraphCache;
@@ -198,9 +198,7 @@ public class DomainExpansionRewriterDataProductsTest {
 
   private static DomainExpansionRewriter rewriter(boolean includeDataProducts, int limit) {
     return DomainExpansionRewriter.builder()
-        .config(
-            new QueryFilterRewriterConfiguration.ExpansionRewriterConfiguration(false, 100, limit))
-        .includeDataProducts(includeDataProducts)
+        .config(new DomainExpansionRewriterConfiguration(false, 100, limit, includeDataProducts))
         .build();
   }
 
