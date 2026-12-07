@@ -33,6 +33,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Workspace,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.dataflow_definition_parser import (
+    bindings_used_by,
     compose_let_expression,
     parse_dataflow_definition,
     parse_section_document,
@@ -311,6 +312,38 @@ def test_dataflow_entities_are_emitted_with_upstream_lineage() -> None:
     assert not api.reporter.warnings
 
 
+@pytest.mark.parametrize("workspace_containers", [True, False])
+def test_dataflow_container_parent_follows_workspace_containers(
+    workspace_containers: bool,
+) -> None:
+    """The parent is derived from the dataflow's own workspace, never from
+    whatever workspace container the mapper emitted last."""
+    config = _config(extract_workspaces_to_containers=workspace_containers)
+    api = _api(config)
+    workspace = _workspace()
+    dataflow = _fetched_dataflow(api, workspace)
+    mapper = _mapper(api, config)
+
+    mcps = mapper.to_datahub_dataflow(dataflow, workspace)
+
+    container_urn = next(
+        mcp.entityUrn
+        for mcp in mcps
+        if isinstance(mcp.aspect, ContainerPropertiesClass)
+    )
+    parents = [
+        mcp.aspect.container
+        for mcp in mcps
+        if isinstance(mcp.aspect, ContainerClass) and mcp.entityUrn == container_urn
+    ]
+    expected = (
+        [mapper.make_container_urn_for_workspace(workspace)]
+        if workspace_containers
+        else []
+    )
+    assert parents == expected
+
+
 def test_two_dataflows_with_the_same_entity_name_get_distinct_urns() -> None:
     api = _api()
     workspace = _workspace()
@@ -406,12 +439,19 @@ def test_definition_fetch_failure_is_a_failure(status: int, title: str) -> None:
     assert [f.title for f in api.reporter.failures] == [title]
 
 
-def test_definition_without_mashup_is_a_failure() -> None:
+@pytest.mark.parametrize(
+    "mashup",
+    [
+        pytest.param(None, id="no_mashup_part"),
+        pytest.param("section Section1;", id="empty_section"),
+    ],
+)
+def test_definition_without_mashup_is_a_failure(mashup: Optional[str]) -> None:
     api = _api()
     workspace = _workspace()
     with requests_mock.Mocker() as m:
         _register_items(m)
-        m.post(DEFINITION_URL, json=_definition_body(mashup=None))
+        m.post(DEFINITION_URL, json=_definition_body(mashup=mashup))
         api.fill_metadata_from_definitions([workspace])
 
     assert workspace.dataflows == {}
@@ -549,7 +589,8 @@ def test_reference_to_dataflow_outside_the_run_skips_the_edge(
     """A skipped edge is only a warning when dataflows are being ingested; with
     extract_dataflows off (always so in admin_scan) it is expected on every run
     and reported as info, with advice that fits the mode."""
-    api = _api(_config(metadata_api_mode=mode, extract_dataflows=extract_dataflows))
+    config = _config(metadata_api_mode=mode, extract_dataflows=extract_dataflows)
+    api = _api(config)
     workspace = _workspace()
     if listed:
         with requests_mock.Mocker() as m:
@@ -560,8 +601,9 @@ def test_reference_to_dataflow_outside_the_run_skips_the_edge(
         dataflow_table_expression(OTHER_WORKSPACE_ID, OTHER_DATAFLOW_ID)
     )
 
-    mapper = _mapper(api, api._PowerBiAPI__config)  # type: ignore[attr-defined]
+    mapper = _mapper(api, config)
     mcps = mapper.extract_lineage(table, MODEL_TABLE_URN, workspace)
+    # The same table is mapped again for every report and tile that reads it.
     mapper.extract_lineage(table, MODEL_TABLE_URN, workspace)
 
     assert mcps == []
@@ -570,8 +612,9 @@ def test_reference_to_dataflow_outside_the_run_skips_the_edge(
     reported_as = api.reporter.warnings if is_warning else api.reporter.infos
     other = api.reporter.infos if is_warning else api.reporter.warnings
     entry = next(e for e in reported_as if e.title == "Dataflow Not Ingested")
-    assert advice in str(entry.message)
-    assert OTHER_DATAFLOW_ID in str(entry.context)
+    assert len(entry.context) == 1
+    assert advice in entry.context[0]
+    assert OTHER_DATAFLOW_ID in entry.context[0]
     assert "Dataflow Not Ingested" not in {e.title for e in other}
 
 
@@ -686,6 +729,11 @@ def test_dataflows_are_emitted_even_when_their_workspace_fails_phase_2() -> None
             id="attribute_record_strings_and_line_comment",
         ),
         pytest.param(
+            "section S;\n\u00c5lder = 1;\n_Base = 2;",
+            [("\u00c5lder", False, "1"), ("_Base", False, "2")],
+            id="unicode_and_underscore_identifiers",
+        ),
+        pytest.param(
             "sectionData = 1;\nsharedX = 2;",
             [("sectionData", False, "1"), ("sharedX", False, "2")],
             id="keyword_prefixed_names",
@@ -704,6 +752,26 @@ def test_parse_section_document_collects_unrecognised_members() -> None:
     assert document.failed_members == ["not a member"]
     with pytest.raises(ValueError):
         parse_section_document('A = "unterminated;')
+
+
+def test_unterminated_attribute_record_fails_only_its_member() -> None:
+    document = parse_section_document("section S;\n[Attr = 1 shared B = 2;\nA = 1;")
+    assert [m.name for m in document.members] == ["A"]
+    assert document.failed_members == ["[Attr = 1 shared B = 2"]
+
+
+def test_bindings_used_by_follows_references_transitively() -> None:
+    bindings = {
+        "Base": 'Sql.Database("host", "db")',
+        "Staging Rows": "Base",
+        "Unrelated": 'Snowflake.Databases("acct", "wh")',
+        "Entity": 'Table.SelectRows(#"Staging Rows", each true)',
+    }
+    assert list(bindings_used_by(bindings, "Entity")) == [
+        "Base",
+        "Staging Rows",
+        "Entity",
+    ]
 
 
 def test_compose_let_expression() -> None:

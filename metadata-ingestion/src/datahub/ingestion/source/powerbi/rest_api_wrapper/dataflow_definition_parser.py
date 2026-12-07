@@ -39,7 +39,8 @@ BINDING_SEPARATOR = ",\n"
 # How much of an unrecognised member is kept for the report context.
 FAILED_MEMBER_EXCERPT = 80
 
-_PLAIN_IDENTIFIER = re.compile(r"[A-Za-z_][\w.]*")
+# M identifiers may start with any Unicode letter or an underscore.
+_PLAIN_IDENTIFIER = re.compile(r"[^\W\d][\w.]*")
 _QUOTED_IDENTIFIER = re.compile(r'#"((?:[^"]|"")*)"')
 
 
@@ -60,8 +61,8 @@ class SectionDocument:
 @dataclass
 class ParsedDataflow:
     queries: List[DataflowQuery] = field(default_factory=list)
-    # True when a mashup.pq part was present and could be tokenised, even if
-    # some (or all) of its members did not parse.
+    # True when a mashup.pq part was present, could be tokenised and held at
+    # least one statement, even if some (or all) of its members did not parse.
     has_mashup: bool = False
     # Paths of parts that were present but could not be parsed.
     failed_parts: List[str] = field(default_factory=list)
@@ -88,7 +89,9 @@ def parse_dataflow_definition(parts: List[DefinitionPart]) -> ParsedDataflow:
                 parsed.failed_parts.append(part.path)
     if section is None:
         return parsed
-    parsed.has_mashup = True
+    # A section with no statements at all (`section Section1;`) defines
+    # nothing; treat it as a definition failure, not an empty dataflow.
+    parsed.has_mashup = bool(section.members or section.failed_members)
     parsed.failed_members = section.failed_members
     parsed.queries = [
         DataflowQuery(
@@ -215,7 +218,12 @@ def _skip_attribute_record(text: str, index: int) -> int:
 def _parse_member(statement: str) -> Optional[SectionMember]:
     index = 0
     if statement.startswith(ATTRIBUTE_OPEN):
-        index = _skip_attribute_record(statement, 0)
+        try:
+            index = _skip_attribute_record(statement, 0)
+        except ValueError:
+            # Only this statement is malformed; the caller records it in
+            # failed_members and keeps the rest of the section.
+            return None
     rest = statement[index:].lstrip()
     is_shared = _starts_with_keyword(rest, SHARED_KEYWORD)
     if is_shared:
@@ -242,6 +250,30 @@ def _parse_member(statement: str) -> Optional[SectionMember]:
 
 def quote_identifier(name: str) -> str:
     return f'{QUOTED_IDENTIFIER_PREFIX}{name.replace(STRING_QUOTE, STRING_QUOTE * 2)}"'
+
+
+def _reference_pattern(name: str) -> "re.Pattern[str]":
+    quoted = re.escape(quote_identifier(name))
+    plain = rf"(?<![\w.#]){re.escape(name)}(?![\w.])"
+    return re.compile(f"{quoted}|{plain}")
+
+
+def bindings_used_by(bindings: Dict[str, str], target: str) -> Dict[str, str]:
+    """The subset of *bindings* that *target* reaches through query
+    references, in their original order. Composing only these keeps the
+    per-entity parse proportional to what the entity reads rather than to the
+    whole mashup. A name that only appears inside a string literal is kept as
+    well; an extra binding is harmless, a missing one loses lineage."""
+    patterns = {name: _reference_pattern(name) for name in bindings}
+    reached = {target}
+    pending = [target]
+    while pending:
+        expression = bindings[pending.pop()]
+        for name, pattern in patterns.items():
+            if name not in reached and pattern.search(expression):
+                reached.add(name)
+                pending.append(name)
+    return {name: bindings[name] for name in bindings if name in reached}
 
 
 def compose_let_expression(bindings: Dict[str, str], target: str) -> str:

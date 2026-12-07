@@ -87,6 +87,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     FABRIC_ARTIFACT_SQL_ANALYTICS_ENDPOINT,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.dataflow_definition_parser import (
+    bindings_used_by,
     compose_let_expression,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerBiAPI
@@ -157,6 +158,10 @@ logger = logging.getLogger(__name__)
 
 # Most filters serialized into the `filters` custom property of a report or page.
 MAX_FILTERS_IN_PROPERTY = 50
+DATAFLOW_NOT_INGESTED_MESSAGE = (
+    "A semantic model reads a dataflow that was not ingested in this run, "
+    "so the lineage edge is skipped."
+)
 FILTER_PROPERTY_KEYS = (
     Constant.FILTERS,
     Constant.FILTER_COUNT,
@@ -877,7 +882,7 @@ class Mapper:
 
         self._resolve_fabric_endpoint_references(upstream_lineage, workspace, ds_urn)
 
-        self._add_upstreams_from_m_lineage(
+        dataflow_resolved = self._add_upstreams_from_m_lineage(
             upstream_lineage, ds_urn, upstream, cll_lineage, column_lineage=True
         )
 
@@ -890,17 +895,15 @@ class Mapper:
             (upstream or cll_lineage)
             and table.expression
             and not table.calculated_expression
-            and not any(
-                lineage.upstreams or lineage.dataflow_references
-                for lineage in upstream_lineage
-            )
+            and not dataflow_resolved
+            and not any(lineage.upstreams for lineage in upstream_lineage)
         ):
-            # The M source resolved to nothing this run (parse failure or an
-            # unsupported source). An aspect with only the model-internal edges
-            # would replace external lineage emitted by earlier runs, so keep
-            # the stored lineage. A calculated table has no M source: the admin
-            # scan stores its DAX in `expression`, and its DAX table edges are
-            # its whole lineage.
+            # The M source resolved to nothing this run (parse failure, an
+            # unsupported source, or a dataflow that was not ingested). An
+            # aspect with only the model-internal edges would replace external
+            # lineage emitted by earlier runs, so keep the stored lineage. A
+            # calculated table has no M source: the admin scan stores its DAX
+            # in `expression`, and its DAX table edges are its whole lineage.
             self.__reporter.model_internal_lineage_withheld += 1
             return mcps
         if (upstream or cll_lineage) and not composite_resolved:
@@ -1124,10 +1127,12 @@ class Mapper:
         upstream: List[UpstreamClass],
         cll_lineage: List[FineGrainedLineage],
         column_lineage: bool,
-    ) -> None:
+    ) -> bool:
         """Turn parsed M lineage into upstream edges on *ds_urn*: external
         tables filtered by dataset_type_mapping, plus dataflow entities that
-        were ingested in this run."""
+        were ingested in this run. Returns whether any dataflow reference
+        resolved to an edge."""
+        dataflow_resolved = False
         for lineage in upstream_lineage:
             mapped_upstreams = 0
             for upstream_dpt in lineage.upstreams:
@@ -1169,9 +1174,11 @@ class Mapper:
                 entity_urn = self._ingested_dataflow_entity_urn(reference, ds_urn)
                 if entity_urn is None:
                     continue
+                dataflow_resolved = True
                 upstream.append(
                     UpstreamClass(entity_urn, DatasetLineageTypeClass.TRANSFORMED)
                 )
+        return dataflow_resolved
 
     def _ingested_dataflow_entity_urn(
         self,
@@ -1197,26 +1204,35 @@ class Mapper:
             else None
         )
         if dataflow is None:
-            if first_sighting:
-                self.__reporter.dataflow_references_not_ingested += 1
-            # Without extract_dataflows (always the case in admin_scan) no
-            # dataflow is ingested by choice, so a skipped edge is expected on
-            # every run and is not something to fix: report it as info.
-            report_skip = (
-                self.__reporter.warning
-                if self.__config.extract_dataflows
-                else self.__reporter.info
-            )
-            report_skip(
-                title="Dataflow Not Ingested",
-                message=self._dataflow_not_ingested_advice(reference.dataflow_id),
-                context=context,
-            )
+            # The same table, dataflow and entity is mapped again for every
+            # report and tile that reads it; report it once.
+            if not first_sighting:
+                return None
+            self.__reporter.dataflow_references_not_ingested += 1
+            context = f"{context}, advice={self._dataflow_not_ingested_advice(reference.dataflow_id)}"
+            if self.__config.extract_dataflows:
+                self.__reporter.warning(
+                    title="Dataflow Not Ingested",
+                    message=DATAFLOW_NOT_INGESTED_MESSAGE,
+                    context=context,
+                )
+            else:
+                # Without extract_dataflows (always the case in admin_scan) no
+                # dataflow is ingested by choice, so a skipped edge is expected
+                # on every run and is not something to fix: report it as an
+                # info, one per table, without a log line.
+                self.__reporter.info(
+                    title="Dataflow Not Ingested",
+                    message=DATAFLOW_NOT_INGESTED_MESSAGE,
+                    context=context,
+                    log=False,
+                )
             return None
         entity = dataflow.get_entity(reference.entity)
         if entity is None:
-            if first_sighting:
-                self.__reporter.dataflow_references_not_ingested += 1
+            if not first_sighting:
+                return None
+            self.__reporter.dataflow_references_not_ingested += 1
             self.__reporter.warning(
                 title="Dataflow Not Ingested",
                 message=(
@@ -1231,25 +1247,23 @@ class Mapper:
         return self.make_dataset_urn_for_dataflow_entity(dataflow, entity)
 
     def _dataflow_not_ingested_advice(self, dataflow_id: str) -> str:
-        skipped = "A semantic model reads a dataflow that was not ingested in this run, so the lineage edge is skipped. "
         if self.__config.metadata_api_mode != PowerBiMetadataApiMode.WORKSPACE_APIS:
             return (
-                skipped + "Dataflow ingestion needs metadata_api_mode: workspace_apis "
+                "Dataflow ingestion needs metadata_api_mode: workspace_apis "
                 "with extract_dataflows enabled."
             )
         if not self.__config.extract_dataflows:
-            return skipped + "Enable extract_dataflows to ingest dataflows."
+            return "Enable extract_dataflows to ingest dataflows."
         if (
             self.__powerbi_client is not None
             and self.__powerbi_client.was_dataflow_listed(dataflow_id)
         ):
             return (
-                skipped
-                + "The dataflow was listed but its definition could not be fetched "
+                "The dataflow was listed but its definition could not be fetched "
                 "or parsed; see the failure reported for it."
             )
         return (
-            skipped + "Include the dataflow's workspace in workspace_id_pattern. Only "
+            "Include the dataflow's workspace in workspace_id_pattern. Only "
             "Dataflow Gen2 items are ingested, so a Gen1 dataflow is never resolved."
         )
 
@@ -1290,7 +1304,9 @@ class Mapper:
         table = powerbi_data_classes.Table(
             name=entity.name,
             full_name=f"{dataflow.name}.{entity.name}",
-            expression=compose_let_expression(bindings, entity.name),
+            expression=compose_let_expression(
+                bindings_used_by(bindings, entity.name), entity.name
+            ),
         )
         upstream_lineage = parser.get_upstream_tables(
             table=table,
@@ -1397,7 +1413,13 @@ class Mapper:
                 container_key=dataflow_key,
                 name=dataflow.name,
                 description=dataflow.description,
-                parent_container_key=self.workspace_key,
+                # Explicit rather than self.workspace_key, which is only set
+                # as a side effect of emitting the workspace container.
+                parent_container_key=(
+                    self.make_container_key_for_workspace(workspace)
+                    if self.__config.extract_workspaces_to_containers
+                    else None
+                ),
                 sub_types=[BIContainerSubTypes.POWERBI_DATAFLOW],
                 external_url=dataflow.webUrl,
                 extra_properties={Constant.DATAFLOW_ID_PROPERTY: dataflow.id},
@@ -3838,10 +3860,8 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                 ),
             )
 
-    def _workspace_workunits(
-        self, workspace: powerbi_data_classes.Workspace
-    ) -> Iterable[MetadataWorkUnit]:
-        yield from self.get_phase1_workspace_workunits(workspace)
+    def _fetch_phase2(self, workspace: powerbi_data_classes.Workspace) -> bool:
+        """Fill the workspace's Phase 2 detail; False (reported) on failure."""
         try:
             self.powerbi_client.fill_regular_metadata_detail(workspace=workspace)
         except Exception as e:
@@ -3861,8 +3881,15 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                 context=f"workspace={workspace.name} id={workspace.id}",
                 exc=e,
             )
-            return
-        yield from self.get_workspace_workunit(workspace)
+            return False
+        return True
+
+    def _workspace_workunits(
+        self, workspace: powerbi_data_classes.Workspace, phase2_fetched: bool
+    ) -> Iterable[MetadataWorkUnit]:
+        yield from self.get_phase1_workspace_workunits(workspace)
+        if phase2_fetched:
+            yield from self.get_workspace_workunit(workspace)
 
     def get_phase1_workspace_workunits(
         self, workspace: powerbi_data_classes.Workspace
@@ -4052,8 +4079,19 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                     continue
                 workspace = workspaces[workspace_id]
                 logger.info(f"Processing workspace id: {workspace.id}")
+                phase2_fetched = self._fetch_phase2(workspace)
+                workunits = self._workspace_workunits(workspace, phase2_fetched)
 
-                if self.source_config.modified_since:
+                if self.source_config.modified_since and not phase2_fetched:
+                    # Only the container and dataflows are emitted. Running
+                    # this workspace's stale-entity removal would soft-delete
+                    # its reports, dashboards and semantic models, and admin_scan
+                    # reports the failure as a warning that does not stop it,
+                    # so leave its checkpoint untouched.
+                    yield from self._apply_workunit_processors(
+                        super().get_workunit_processors(), workunits
+                    )
+                elif self.source_config.modified_since:
                     # Per-workspace checkpointing: each workspace gets its own checkpoint job_id.
                     # Because job_id is used as a dictionary key, we have to set a new job_id.
                     # Refer to https://github.com/datahub-project/datahub/blob/master/metadata-ingestion/src/datahub/ingestion/source/state/stateful_ingestion_base.py#L390
@@ -4073,11 +4111,11 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                                 self.stale_entity_removal_handler,
                             ),
                         ],
-                        self._workspace_workunits(workspace),
+                        workunits,
                     )
                 else:
                     # Maintain backward compatibility
-                    yield from self._workspace_workunits(workspace)
+                    yield from workunits
 
                 # Fully emitted and never revisited; drop it to free its
                 # scan_result and parsed children.
