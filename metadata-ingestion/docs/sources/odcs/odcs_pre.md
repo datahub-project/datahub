@@ -120,8 +120,8 @@ how to disable replication.
   DataHub, unless its own schema entry sets `deprecated: true`. It never lifts a
   `deprecated: true` that any schema entry sets in the same run, whatever that contract's
   status. Lifting a deprecation an
-  earlier run wrote needs a DataHub connection, and covers one any ODCS contract set, such as
-  a contract that shared the dataset and is gone (when its id has no whitespace). Only ODCS's
+  earlier run wrote needs a DataHub connection, and covers a deprecation set by any ODCS
+  contract, such as one that shared the dataset and is gone (when its id has no whitespace). Only ODCS's
   exact notes count: a deprecation set by hand in DataHub, or an ODCS note with text added, is
   left alone. The ODCS status itself stays in the `odcs.status` property. A one-server contract
   bound to its physical table has no logical dataset to deprecate, so its status is only
