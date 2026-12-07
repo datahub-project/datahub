@@ -20,8 +20,12 @@ REGRESSION_SEEDS = [53, 76, 125, 216, 352, 564, 705, 1105, 1832, 1861]
 
 def _allowed(violation: dict) -> bool:
     # Documented limit: when schema entries share a data contract urn, the table
-    # the losing entry is bound to may be left without a contract (with a warning).
-    return violation["kind"] == "table-emptied" and violation.get("shared_urn", False)
+    # the losing entry is bound to may be left without a contract, with a warning.
+    return (
+        violation["kind"] == "table-emptied"
+        and violation.get("shared_urn", False)
+        and violation.get("shared_urn_reported", False)
+    )
 
 
 @pytest.mark.parametrize("seed", sorted(set(range(SEEDS)) | set(REGRESSION_SEEDS)))
