@@ -20,9 +20,11 @@ CLUSTER_API_URL = "http://localhost:9080/nifi-api"
 
 
 def _processors(api_url: str, group_id: str = "root") -> Iterator[Dict]:
-    flow = requests.get(f"{api_url}/flow/process-groups/{group_id}", timeout=30).json()[
-        "processGroupFlow"
-    ]["flow"]
+    # raise_for_status turns an error page served during startup into a
+    # RequestException, which the wait retries, instead of a KeyError on the body.
+    response = requests.get(f"{api_url}/flow/process-groups/{group_id}", timeout=30)
+    response.raise_for_status()
+    flow = response.json()["processGroupFlow"]["flow"]
     for processor in flow["processors"]:
         yield processor["component"]
     for child in flow["processGroups"]:
@@ -31,7 +33,7 @@ def _processors(api_url: str, group_id: str = "root") -> Iterator[Dict]:
 
 def _has_provenance_event(api_url: str, processor_id: str, event_type: str) -> bool:
     # The same search the source submits, so a hit here means the source will see it.
-    query = requests.post(
+    submitted = requests.post(
         f"{api_url}/provenance",
         json={
             "provenance": {
@@ -46,15 +48,17 @@ def _has_provenance_event(api_url: str, processor_id: str, event_type: str) -> b
             }
         },
         timeout=30,
-    ).json()["provenance"]
+    )
+    submitted.raise_for_status()
+    query = submitted.json()["provenance"]
     try:
         for _ in range(50):
             if query["finished"]:
                 return bool(query["results"].get("provenanceEvents"))
             time.sleep(0.2)
-            query = requests.get(
-                f"{api_url}/provenance/{query['id']}", timeout=30
-            ).json()["provenance"]
+            polled = requests.get(f"{api_url}/provenance/{query['id']}", timeout=30)
+            polled.raise_for_status()
+            query = polled.json()["provenance"]
         return False
     finally:
         requests.delete(f"{api_url}/provenance/{query['id']}", timeout=30)
@@ -89,6 +93,10 @@ def _wait_for_lineage_provenance(api_url: str, timeout: float) -> None:
         except requests.RequestException as e:
             logging.info(f"NiFi API not ready: {e}")
             pending = [{"name": "<NiFi API unreachable>", "type": ""}]
+        if not pending and not ready:
+            # The flow's processors have not started yet, so there is nothing to wait
+            # on; returning now would ingest before any provenance exists.
+            pending = [{"name": "<no lineage processor running yet>", "type": ""}]
         if not pending:
             return
         if time.monotonic() >= deadline:
