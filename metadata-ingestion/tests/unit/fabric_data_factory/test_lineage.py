@@ -682,6 +682,31 @@ class TestDynamicDatasetNames:
             "Copy activity dataset name is dynamic"
         ]
 
+    def test_query_source_without_entity_is_skipped_and_counted(self) -> None:
+        # A Dataverse source that reads with FetchXML carries the query on the
+        # activity's source block; its dataset names no entity.
+        report = FabricDataFactorySourceReport()
+        activity = _make_activity(
+            name="CopyEntity",
+            type_properties={
+                "source": {
+                    "type": "CommonDataServiceForAppsSource",
+                    "query": "<fetch><entity name='my_entity' /></fetch>",
+                    "datasetSettings": _dataset_settings(
+                        "CommonDataServiceForAppsEntity", {}
+                    ),
+                },
+                "sink": {"datasetSettings": SNOWFLAKE_SINK},
+            },
+        )
+        inputs, outputs = _extractor(report).extract_lineage(activity, WS_ID)
+        assert inputs == []
+        assert len(outputs) == 1
+        assert report.num_unnamed_datasets_skipped == 1
+        assert [info.title for info in report.infos] == [
+            "Copy activity dataset has no table name"
+        ]
+
     def test_escaped_at_sign_is_a_literal(self) -> None:
         report = FabricDataFactorySourceReport()
         sink = _dataset_settings(

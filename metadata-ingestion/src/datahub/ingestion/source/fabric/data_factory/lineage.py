@@ -128,12 +128,7 @@ class CopyActivityLineageExtractor:
             include_database=platform in FABRIC_THREE_PART_NAME_PLATFORMS,
         )
         if not table_name:
-            logger.debug(
-                "Could not extract table name from datasetSettings "
-                "of activity '%s' (connection_type=%s).",
-                activity.name,
-                connection_type,
-            )
+            self._report.report_unnamed_dataset(activity.name)
             return None
 
         # Resolve platform instance: prefer per-connection mapping, fall back to global
