@@ -70,7 +70,14 @@ def make_api(
     the HTTP layer through requests_mock."""
     api = PowerBiAPI.__new__(PowerBiAPI)
     api._PowerBiAPI__config = config  # type: ignore[attr-defined]
-    api.reporter = PowerBiDashboardSourceReport()
+    # Both names, as the constructor sets them: some paths report through the
+    # private attribute.
+    reporter = PowerBiDashboardSourceReport()
+    api.reporter = reporter
+    api._PowerBiAPI__reporter = reporter  # type: ignore[attr-defined]
+    api._PowerBiAPI__admin_api_resolver = MagicMock()  # type: ignore[attr-defined]
+    # The registries below are plain dicts, so there is no file to close.
+    api._file_backed_conn = MagicMock()
     api.dataset_registry = dataset_registry if dataset_registry is not None else {}
     api.datasets_by_workspace_and_name = {}
     api.ambiguous_remote_model_keys = set()
