@@ -232,6 +232,7 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                     env=self.config.env,
                     platform_instance=self.config.platform_instance,
                     platform_instance_map=self.config.platform_instance_map,
+                    convert_urns_to_lowercase=self.config.convert_urns_to_lowercase,
                 )
                 self._invoke_pipeline_extractor = InvokePipelineLineageExtractor(
                     pipeline_activities_cache=self._pipeline_activities_cache,

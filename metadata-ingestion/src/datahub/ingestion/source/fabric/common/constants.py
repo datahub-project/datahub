@@ -108,4 +108,33 @@ FABRIC_CONNECTION_PLATFORM_MAP: Dict[str, str] = {
     "Looker": "looker",
     # --- Delta Lake / Delta Sharing ---
     "DeltaSharing": "delta-lake",
+    # --- Microsoft Dataverse (Dynamics 365) ---
+    "CommonDataService": "dataverse",
+    "CommonDataServiceForApps": "dataverse",
+    "Dataverse": "dataverse",
+    "Dynamics": "dataverse",
+    "DynamicsCrm": "dataverse",
 }
+
+# Fallback when a Copy activity's connection is not in the connections cache
+# (e.g. the service principal cannot read it). The dataset type is always
+# present in pipeline-content.json, keyed by datasetSettings.type.
+FABRIC_DATASET_TYPE_PLATFORM_MAP: Dict[str, str] = {
+    "CommonDataServiceForAppsEntity": "dataverse",
+    "DynamicsEntity": "dataverse",
+    "DynamicsCrmEntity": "dataverse",
+    "SnowflakeTable": "snowflake",
+    "SqlServerTable": "mssql",
+    "AzureSqlTable": "mssql",
+    "AzureSqlMITable": "mssql",
+    "AzurePostgreSqlTable": "postgres",
+    "AmazonRedshiftTable": "redshift",
+    "LakehouseTable": "fabric-onelake",
+    "DataWarehouseTable": "fabric-onelake",
+}
+
+# Platforms whose DataHub connectors name tables database.schema.table. For
+# these, a Copy dataset's "database" property is part of the dataset name.
+FABRIC_THREE_PART_NAME_PLATFORMS = frozenset(
+    {"snowflake", "mssql", "postgres", "redshift"}
+)

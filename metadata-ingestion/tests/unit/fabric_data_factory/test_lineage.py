@@ -543,3 +543,169 @@ class TestInvokePipelineExtractLineage:
         assert result is not None
         assert result.child_datajob_urn is not None
         assert result.custom_properties["calls_workspace_id"] == other_ws
+
+
+def _dataset_settings(
+    dataset_type: str,
+    type_properties: Dict[str, Any],
+    connection_id: str = "conn-not-in-cache",
+) -> Dict[str, Any]:
+    """datasetSettings as pipeline-content.json stores them: the connection is
+    only an ID, so a cache miss leaves just the dataset type."""
+    return {
+        "type": dataset_type,
+        "typeProperties": type_properties,
+        "externalReferences": {"connection": connection_id},
+    }
+
+
+def _copy_activity(
+    source_ds: Dict[str, Any], sink_ds: Dict[str, Any]
+) -> PipelineActivity:
+    return _make_activity(
+        name="CopyEntity",
+        type_properties={
+            "source": {"datasetSettings": source_ds},
+            "sink": {"datasetSettings": sink_ds},
+        },
+    )
+
+
+def _extractor(
+    report: Optional[FabricDataFactorySourceReport] = None,
+) -> CopyActivityLineageExtractor:
+    return CopyActivityLineageExtractor(
+        connections_cache={},
+        report=report or FabricDataFactorySourceReport(),
+        env="PROD",
+    )
+
+
+DATAVERSE_SOURCE = _dataset_settings(
+    "CommonDataServiceForAppsEntity", {"entityName": "my_entity"}
+)
+SNOWFLAKE_SINK = _dataset_settings(
+    "SnowflakeTable",
+    {"database": "MY_DB", "schema": "STAGE", "table": "MY_ENTITY"},
+)
+
+
+class TestDatasetTypeFallback:
+    """A connection the service principal cannot read is missing from the
+    cache; the dataset type still identifies the platform."""
+
+    def test_dataset_type_resolves_platform(self) -> None:
+        extractor = _extractor()
+        assert extractor._resolve_platform(None, "SnowflakeTable") == "snowflake"
+        assert (
+            extractor._resolve_platform(None, "CommonDataServiceForAppsEntity")
+            == "dataverse"
+        )
+
+    def test_connection_type_wins_over_dataset_type(self) -> None:
+        assert _extractor()._resolve_platform("SQL", "SnowflakeTable") == "mssql"
+
+    def test_nothing_known_returns_none(self) -> None:
+        assert _extractor()._resolve_platform(None, "UnknownTable") is None
+
+
+class TestDataverseToSnowflakeCopy:
+    def test_entity_source_and_three_part_sink(self) -> None:
+        inputs, outputs = _extractor().extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, SNOWFLAKE_SINK), WS_ID
+        )
+        assert inputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:dataverse,my_entity,PROD)"
+        ]
+        assert outputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,MY_DB.STAGE.MY_ENTITY,PROD)"
+        ]
+
+    def test_lowercase_with_platform_instance(self) -> None:
+        conn = _make_connection("conn-sf", "warehouse-conn", "Snowflake")
+        extractor = CopyActivityLineageExtractor(
+            connections_cache={"conn-sf": conn},
+            report=FabricDataFactorySourceReport(),
+            env="PROD",
+            platform_instance_map={"warehouse-conn": "my_instance"},
+            convert_urns_to_lowercase=True,
+        )
+        sink = _dataset_settings(
+            "SnowflakeTable",
+            {"database": "MY_DB", "schema": "STAGE", "table": "MY_ENTITY"},
+            connection_id="conn-sf",
+        )
+        _, outputs = extractor.extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
+        )
+        assert outputs == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+            "my_instance.my_db.stage.my_entity,PROD)"
+        ]
+
+    def test_database_only_for_three_part_platforms(self) -> None:
+        props = {"database": "my_db", "schema": "my_schema", "table": "my_table"}
+        assert (
+            CopyActivityLineageExtractor._extract_table_name(
+                props, include_database=True
+            )
+            == "my_db.my_schema.my_table"
+        )
+        assert (
+            CopyActivityLineageExtractor._extract_table_name(props)
+            == "my_schema.my_table"
+        )
+
+
+class TestDynamicDatasetNames:
+    """A ForEach over a config table names datasets with expressions such as
+    @item().TableName. They are resolved only at run time and must not end up
+    inside URNs."""
+
+    def test_expression_names_are_skipped_and_counted(self) -> None:
+        report = FabricDataFactorySourceReport()
+        source = _dataset_settings(
+            "CommonDataServiceForAppsEntity",
+            {"entityName": {"value": "@item().TableName", "type": "Expression"}},
+        )
+        sink = _dataset_settings(
+            "SnowflakeTable",
+            {"database": "MY_DB", "schema": "STAGE", "table": "@{item().TableName}"},
+        )
+        inputs, outputs = _extractor(report).extract_lineage(
+            _copy_activity(source, sink), WS_ID
+        )
+        assert inputs == []
+        assert outputs == []
+        assert report.num_dynamic_dataset_names_skipped == 2
+        assert [info.title for info in report.infos] == [
+            "Copy activity dataset name is dynamic"
+        ]
+
+    def test_escaped_at_sign_is_a_literal(self) -> None:
+        report = FabricDataFactorySourceReport()
+        sink = _dataset_settings(
+            "SnowflakeTable", {"schema": "STAGE", "table": "@@my_table"}
+        )
+        _, outputs = _extractor(report).extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
+        )
+        assert len(outputs) == 1
+        assert report.num_dynamic_dataset_names_skipped == 0
+
+    def test_onelake_expression_artifact_is_skipped(self) -> None:
+        report = FabricDataFactorySourceReport()
+        sink = _dataset_settings(
+            "LakehouseTable",
+            {
+                "artifactId": "@pipeline().parameters.LakehouseId",
+                "workspaceId": WS_ID,
+                "schema": "dbo",
+                "table": "my_table",
+            },
+        )
+        _, outputs = _extractor(report).extract_lineage(
+            _copy_activity(DATAVERSE_SOURCE, sink), WS_ID
+        )
+        assert outputs == []
+        assert report.num_dynamic_dataset_names_skipped == 1

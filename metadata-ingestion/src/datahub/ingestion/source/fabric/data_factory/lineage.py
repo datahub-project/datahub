@@ -1,9 +1,12 @@
 import logging
 from typing import Any, Dict, List, Optional
 
+from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
 from datahub.ingestion.source.azure.constants import ADF_LINKED_SERVICE_PLATFORM_MAP
 from datahub.ingestion.source.fabric.common.constants import (
     FABRIC_CONNECTION_PLATFORM_MAP,
+    FABRIC_DATASET_TYPE_PLATFORM_MAP,
+    FABRIC_THREE_PART_NAME_PLATFORMS,
 )
 from datahub.ingestion.source.fabric.common.models import FabricConnection
 from datahub.ingestion.source.fabric.common.urn_generator import (
@@ -19,9 +22,25 @@ from datahub.ingestion.source.fabric.data_factory.models import (
 from datahub.ingestion.source.fabric.data_factory.report import (
     FabricDataFactorySourceReport,
 )
-from datahub.metadata.urns import DatasetUrn
 
 logger = logging.getLogger(__name__)
+
+# datasetSettings.typeProperties keys that name the dataset. Any of them may be
+# dynamic content (e.g. @item().TableName in a ForEach), which only Fabric can
+# resolve at run time.
+_DATASET_NAME_KEYS = ("database", "schema", "table", "entityName", "location")
+
+
+def _is_dynamic_expression(value: Any) -> bool:
+    """True for Fabric dynamic content: {"value": ..., "type": "Expression"} or
+    a string starting with "@" ("@@" escapes a literal "@")."""
+    if isinstance(value, dict):
+        return value.get("type") == "Expression" or any(
+            _is_dynamic_expression(v) for v in value.values()
+        )
+    if isinstance(value, str):
+        return value.startswith("@") and not value.startswith("@@")
+    return False
 
 
 class CopyActivityLineageExtractor:
@@ -38,12 +57,14 @@ class CopyActivityLineageExtractor:
         env: str,
         platform_instance: Optional[str] = None,
         platform_instance_map: Optional[Dict[str, str]] = None,
+        convert_urns_to_lowercase: bool = False,
     ) -> None:
         self._connections_cache = connections_cache
         self._report = report
         self._env = env
         self._platform_instance = platform_instance
         self._platform_instance_map = platform_instance_map or {}
+        self._convert_urns_to_lowercase = convert_urns_to_lowercase
 
     def extract_lineage(
         self,
@@ -80,21 +101,31 @@ class CopyActivityLineageExtractor:
         connection_name, connection_type = self._resolve_connection_and_type(
             dataset_settings
         )
-        if not connection_type:
+        platform = self._resolve_platform(
+            connection_type, dataset_type=dataset_settings.get("type")
+        )
+        if not platform:
             logger.debug(
-                "Could not resolve connection type for activity '%s'. "
+                "Could not resolve connection or dataset type for activity '%s'. "
                 "This may indicate an unsupported connection format.",
                 activity.name,
             )
             return None
 
-        platform = self._resolve_platform(connection_type)
-
         if platform == FABRIC_ONELAKE_PLATFORM:
             return self._resolve_onelake_urn(dataset_settings, activity, workspace_id)
 
+        ds_type_properties = dataset_settings.get("typeProperties") or {}
+        if any(
+            _is_dynamic_expression(ds_type_properties.get(key))
+            for key in _DATASET_NAME_KEYS
+        ):
+            self._report.report_dynamic_dataset_name(activity.name)
+            return None
+
         table_name = self._extract_table_name(
-            dataset_settings.get("typeProperties", {}) or {}
+            ds_type_properties,
+            include_database=platform in FABRIC_THREE_PART_NAME_PLATFORMS,
         )
         if not table_name:
             logger.debug(
@@ -108,13 +139,14 @@ class CopyActivityLineageExtractor:
         # Resolve platform instance: prefer per-connection mapping, fall back to global
         platform_instance = self._resolve_platform_instance(connection_name)
 
-        return str(
-            DatasetUrn.create_from_ids(
-                platform_id=platform,
-                table_name=table_name,
-                env=self._env,
-                platform_instance=platform_instance,
-            )
+        if self._convert_urns_to_lowercase:
+            table_name = table_name.lower()
+
+        return make_dataset_urn_with_platform_instance(
+            platform=platform,
+            name=table_name,
+            platform_instance=platform_instance,
+            env=self._env,
         )
 
     def _resolve_connection_and_type(
@@ -196,22 +228,38 @@ class CopyActivityLineageExtractor:
                 return mapped
         return self._platform_instance
 
-    def _resolve_platform(self, connection_type: str) -> str:
-        """Map a connection type to a DataHub platform identifier."""
-        platform = FABRIC_CONNECTION_PLATFORM_MAP.get(connection_type)
-        if platform is None:
-            # Fallback: connection type may be an ADF LinkedService type
-            # (e.g. AzureBlobStorage, AzureSqlDatabase) rather than a
-            # Fabric connection type.
-            platform = ADF_LINKED_SERVICE_PLATFORM_MAP.get(connection_type)
-        if platform is None:
+    def _resolve_platform(
+        self,
+        connection_type: Optional[str],
+        dataset_type: Optional[str] = None,
+    ) -> Optional[str]:
+        """Map a connection type, then the dataset type, to a DataHub platform.
+
+        Returns None only when neither is known. An unmapped connection type
+        with no mapped dataset type falls back to the connection type string.
+        """
+        if connection_type:
+            # The connection type may also be an ADF LinkedService type
+            # (e.g. AzureBlobStorage, AzureSqlDatabase).
+            platform = FABRIC_CONNECTION_PLATFORM_MAP.get(
+                connection_type
+            ) or ADF_LINKED_SERVICE_PLATFORM_MAP.get(connection_type)
+            if platform:
+                return platform
+
+        if dataset_type:
+            platform = FABRIC_DATASET_TYPE_PLATFORM_MAP.get(dataset_type)
+            if platform:
+                return platform
+
+        if connection_type:
             logger.warning(
                 "Unmapped connection type '%s', defaulting to connection type as platform",
                 connection_type,
             )
             self._report.report_unmapped_connection_type(connection_type)
             return connection_type
-        return platform
+        return None
 
     def _resolve_onelake_urn(
         self,
@@ -252,6 +300,18 @@ class CopyActivityLineageExtractor:
             or pipeline_workspace_id
         )
 
+        if any(
+            _is_dynamic_expression(value)
+            for value in (
+                artifact_id,
+                resolved_workspace_id,
+                ds_type_props.get("schema"),
+                ds_type_props.get("table"),
+            )
+        ):
+            self._report.report_dynamic_dataset_name(activity.name)
+            return None
+
         # 1. Structured: schema + table
         table = ds_type_props.get("table")
         if table:
@@ -277,12 +337,24 @@ class CopyActivityLineageExtractor:
     @staticmethod
     def _extract_table_name(
         ds_type_properties: Dict[str, Any],
+        include_database: bool = False,
     ) -> Optional[str]:
-        """Extract a qualified table or file path from datasetSettings."""
-        schema = ds_type_properties.get("schema")
+        """Extract a qualified table, Dataverse entity or file path.
+
+        ``include_database`` prefixes the dataset's ``database`` property, for
+        platforms whose connectors name tables database.schema.table.
+        """
         table = ds_type_properties.get("table")
         if table:
-            return f"{schema}.{table}" if schema else table
+            parts = [ds_type_properties.get("schema"), table]
+            if include_database:
+                parts.insert(0, ds_type_properties.get("database"))
+            return ".".join(part for part in parts if part)
+
+        # Dataverse / Dynamics 365 datasets name a table by its logical name.
+        entity_name = ds_type_properties.get("entityName")
+        if entity_name:
+            return entity_name
 
         location = ds_type_properties.get("location") or {}
         return CopyActivityLineageExtractor._extract_file_path(location)

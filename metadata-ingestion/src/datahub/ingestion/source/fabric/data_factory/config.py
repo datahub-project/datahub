@@ -104,6 +104,17 @@ class FabricDataFactorySourceConfig(
         ),
     )
 
+    convert_urns_to_lowercase: bool = Field(
+        default=False,
+        description=(
+            "Lowercase the names of external (non-OneLake) datasets in Copy activity "
+            "lineage. Enable it when the connector that ingests those datasets "
+            "lowercases its URNs, as the Snowflake connector does by default. The "
+            "auto_resolve_lineage_urns pipeline flag heals the casing of job inputs, "
+            "but not of job outputs, such as a Copy activity's sink."
+        ),
+    )
+
     # API timeout
     api_timeout: int = Field(
         default=30,
