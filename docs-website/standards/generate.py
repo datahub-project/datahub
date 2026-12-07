@@ -70,6 +70,30 @@ def versions_table(config: dict[str, Json]) -> str:
     return table(["Version", "Date or period", "Status", "Use it?"], rows)
 
 
+def bundle_blocks(config: dict[str, Json]) -> dict[str, str]:
+    from checks.okf import check_bundle
+
+    pins = [mapping(item) for item in sequence(config["rulesets"])]
+    ids = {string(pin["id"]) for pin in pins}
+    blocks: dict[str, str] = {}
+    for item in sequence(config["examples"]):
+        entry = mapping(item)
+        path = ROOT / string(entry["file"])
+        if string(entry["rules"]) not in ids:
+            raise ValueError(f"Unknown example rule pin: {entry['rules']}")
+        own = check_bundle(path, string(entry["rules"]), require_version=True)
+        if own.errors:
+            raise ValueError(f"{entry['file']}: {own.errors}")
+        if "expected_paths" in entry and own.paths != mapping(entry["expected_paths"]):
+            raise ValueError(f"Path resolution differs: {entry['file']}")
+        print(f"PASS {entry['file']} against {entry['rules']}")
+        if "marker" in entry:
+            files = sorted(path.rglob("*.md"))
+            tree = "bundle/\n" + "\n".join("  " + file.relative_to(path).as_posix() for file in files)
+            blocks[string(entry["marker"])] = "```text\n" + tree + "\n```\n\n" + "\n\n".join(
+                f"`{file.relative_to(path)}`:\n\n{fenced(file.read_text().rstrip(), 'markdown')}" for file in files)
+    return blocks
+
 
 def replace_block(page: str, name: str, content: str) -> str:
     start = f"<!-- generated:{name} start -->"
@@ -93,7 +117,9 @@ def generate(standard: str, check: bool) -> bool:
         validator_for(schema).check_schema(schema)
         schemas[string(snapshot["id"])] = schema
     blocks = {"versions": versions_table(config)}
-    for item in sequence(config["examples"]):
+    if config.get("checker") == "okf":
+        blocks.update(bundle_blocks(config))
+    for item in ([] if config.get("checker") == "okf" else sequence(config["examples"])):
         example = mapping(item)
         source = (ROOT / string(example["file"])).read_text()
         # Reject YAML dates, non-finite numbers and other non-JSON values before validation.
@@ -120,7 +146,7 @@ def generate(standard: str, check: bool) -> bool:
             blocks[string(example["marker"])] = fenced(
                 display, string(example.get("display_language", language))
             )
-    spec_path = "core-spec/spec.md"
+    spec_path = "SPEC.md" if config.get("checker") == "okf" else "core-spec/spec.md"
     blocks["checked"] = (f"Last checked against the [upstream specification]("
                          f"{config['repository']}/blob/{config['upstream_commit']}/{spec_path})"
                          f": {config['last_checked']}.")
@@ -135,7 +161,7 @@ def generate(standard: str, check: bool) -> bool:
             return False
         path.write_text(generated)
         print(f"WROTE {config['page']}")
-    pins = f"{len(schemas)} pinned schemas"
+    pins = f"{len(sequence(config['rulesets']))} pinned rule sets" if config.get("checker") == "okf" else f"{len(schemas)} pinned schemas"
     print(f"PASS {standard}: {pins}; generated blocks "
           f"{'are current' if check else 'regenerated'}")
     return True
