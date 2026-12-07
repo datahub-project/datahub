@@ -22,9 +22,6 @@ from datahub.configuration.source_common import (
     DatasetSourceConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
 )
-from datahub.ingestion.connection_registry.config import (
-    PlatformInstanceRegistryProducerConfigMixin,
-)
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.confluent.config import ConfluentStreamCatalogConfig
 from datahub.ingestion.source.kafka.kafka_constants import (
@@ -318,7 +315,6 @@ class KafkaSourceConfig(
     StatefulIngestionConfigBase,
     DatasetSourceConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
-    PlatformInstanceRegistryProducerConfigMixin,
 ):
     connection: KafkaConsumerConnectionConfig = Field(
         default_factory=KafkaConsumerConnectionConfig

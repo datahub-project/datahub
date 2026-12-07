@@ -72,12 +72,6 @@ from datahub.ingestion.api.source import (
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.connection_registry.claims import (
-    ConnectionClaim,
-    claim_platform_instance_connections,
-    read_fingerprint_or_report,
-)
-from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.source.aws import s3_util
 from datahub.ingestion.source.aws.s3_util import (
     make_s3_urn_for_lineage,
@@ -677,14 +671,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         self._resolve_semantic_model_emission()
 
-        if self.config.claim_platform_instance_connections:
-            claim_platform_instance_connections(
-                self.ctx,
-                self.report,
-                self._build_workspace_claims,
-                "Databricks workspace",
-            )
-
         if self.config.include_ownership:
             with self.report.new_stage("Ingest service principals"):
                 self.build_service_principal_map()
@@ -900,33 +886,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         for urn in kept:
             current_state.add_checkpoint_urn(type=guess_entity_type(urn), urn=urn)
         return kept
-
-    def _build_workspace_claims(self) -> List[ConnectionClaim]:
-        """Claims the workspace host. Several workspaces can share one metastore, and
-        each workspace's recipe claims its own host; the metastore id is the
-        fingerprint that recognizes the workspace after a URL change."""
-        key = make_connection_key(self.config.workspace_url, platform="databricks")
-        if key is None:
-            return []
-
-        def read_metastore_id() -> Optional[str]:
-            metastore = self.unity_catalog_api_proxy.assigned_metastore()
-            if metastore and metastore.metastore_id:
-                return f"databricks:metastore:{metastore.metastore_id}".lower()
-            return None
-
-        return [
-            ConnectionClaim(
-                key=key,
-                instance=self.config.platform_instance,
-                env=self.config.env,
-                fingerprints=read_fingerprint_or_report(
-                    self.report.platform_instance_claims,
-                    "the assigned metastore",
-                    read_metastore_id,
-                ),
-            )
-        ]
 
     def process_metastores(self) -> Iterable[MetadataWorkUnit]:
         metastore: Optional[Metastore] = None

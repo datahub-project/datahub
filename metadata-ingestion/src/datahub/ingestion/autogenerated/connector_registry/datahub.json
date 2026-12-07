@@ -868,13 +868,6 @@
       "platform_name": "File Based Lineage",
       "support_status": "GA"
     },
-    "datahub-lineage-ghosts": {
-      "capabilities": [],
-      "classname": "datahub.ingestion.source.lineage_ghosts.lineage_ghosts.LineageGhostsSource",
-      "platform_id": "datahublineageghosts",
-      "platform_name": "DataHubLineageGhosts",
-      "support_status": "BETA"
-    },
     "dataplex": {
       "capabilities": [
         {
