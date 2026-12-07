@@ -159,7 +159,9 @@ public class VersionSnapshotMarkersTest {
 
   @Test
   public void testStampChangeLogMarksAReplayForASnapshotWithItsOwnUrnAndHead() {
-    VersionSnapshotMarkers.remember(SNAPSHOT, HEAD);
+    SystemMetadata keyRow = VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT);
+    keyRow.getProperties().put(VersionSnapshotMarker.HEAD_KEY, HEAD.toString());
+    storeKeyRow(SNAPSHOT, keyRow);
     MetadataChangeLog replay = new MetadataChangeLog().setSystemMetadata(new SystemMetadata());
 
     VersionSnapshotMarkers.stampChangeLog(ctx, SNAPSHOT, replay);
@@ -181,5 +183,17 @@ public class VersionSnapshotMarkersTest {
     assertFalse(noTilde.hasSystemMetadata());
     // Only the "~" URN is read; the other fails the pre-filter.
     verify(aspectRetriever, times(1)).getLatestSystemAspects(any(), any());
+  }
+
+  @Test
+  public void testStampChangeLogIgnoresAStaleCachedSnapshot() {
+    // Another pod hard-deleted the snapshot and a live entity now has its URN.
+    VersionSnapshotMarkers.remember(SNAPSHOT, HEAD);
+    storeKeyRow(SNAPSHOT, new SystemMetadata());
+    MetadataChangeLog replay = new MetadataChangeLog();
+
+    VersionSnapshotMarkers.stampChangeLog(ctx, SNAPSHOT, replay);
+
+    assertFalse(replay.hasSystemMetadata());
   }
 }

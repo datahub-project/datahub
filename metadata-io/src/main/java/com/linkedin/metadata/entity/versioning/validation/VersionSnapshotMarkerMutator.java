@@ -13,6 +13,8 @@ import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
+import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -99,6 +101,11 @@ public class VersionSnapshotMarkerMutator extends MutationHook {
       @Nonnull RetrieverContext retrieverContext,
       @Nonnull EntityRegistry registry,
       @Nonnull Set<Urn> urns) {
+    // Primary storage: a lagging replica would miss the key row and leave the write unmarked.
+    final OperationFingerprint primary =
+        operationContext instanceof OperationContext opContext
+            ? opContext.withReadPreference(ReadPreference.PRIMARY)
+            : operationContext;
     final Map<Urn, SystemMetadata> keyRows = new HashMap<>();
     final Map<String, List<Urn>> urnsByType =
         urns.stream().collect(Collectors.groupingBy(Urn::getEntityType));
@@ -107,7 +114,7 @@ public class VersionSnapshotMarkerMutator extends MutationHook {
       final Map<Urn, Set<String>> request = new HashMap<>();
       entry.getValue().forEach(urn -> request.put(urn, Set.of(keyAspect)));
       final Map<Urn, Map<String, SystemAspect>> stored =
-          retrieverContext.getAspectRetriever().getLatestSystemAspects(operationContext, request);
+          retrieverContext.getAspectRetriever().getLatestSystemAspects(primary, request);
       for (Urn urn : entry.getValue()) {
         final SystemAspect key = stored.getOrDefault(urn, Map.of()).get(keyAspect);
         if (key != null && VersionSnapshotMarker.isSnapshotWrite(urn, key.getSystemMetadata())) {

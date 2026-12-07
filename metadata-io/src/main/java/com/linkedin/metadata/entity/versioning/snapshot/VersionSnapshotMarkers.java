@@ -89,13 +89,17 @@ public final class VersionSnapshotMarkers {
   @Nonnull
   public static Set<Urn> snapshotsAmong(
       @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
-    return lookup(ctx, urns).keySet();
+    return lookup(ctx, urns, true).keySet();
   }
 
-  /** Snapshot URN to HEAD URN string ("" when the key row has no HEAD pointer), in one pass. */
+  /**
+   * Snapshot URN to HEAD URN string ("" when the key row has no HEAD pointer), in one pass.
+   *
+   * @param useCache false to read every candidate from storage, ignoring the positive cache
+   */
   @Nonnull
   private static Map<Urn, String> lookup(
-      @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
+      @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns, final boolean useCache) {
     final Map<Urn, String> result = new HashMap<>();
     final Map<String, Set<Urn>> toRead = new HashMap<>();
     final EntityRegistry registry = ctx.getEntityRegistry();
@@ -103,7 +107,7 @@ public final class VersionSnapshotMarkers {
       if (!mightBeSnapshot(registry, urn)) {
         continue;
       }
-      final String cached = POSITIVE.getIfPresent(urn);
+      final String cached = useCache ? POSITIVE.getIfPresent(urn) : null;
       if (cached != null) {
         result.put(urn, cached);
       } else {
@@ -156,7 +160,7 @@ public final class VersionSnapshotMarkers {
    */
   @Nonnull
   public static Optional<Urn> headOf(@Nonnull OperationContext ctx, @Nonnull Urn urn) {
-    final String head = lookup(ctx, Set.of(urn)).get(urn);
+    final String head = lookup(ctx, Set.of(urn), true).get(urn);
     return head == null || head.isEmpty() ? Optional.empty() : Optional.of(UrnUtils.getUrn(head));
   }
 
@@ -164,9 +168,10 @@ public final class VersionSnapshotMarkers {
    * Stamps the snapshot marker, and the HEAD pointer, on a change log for a snapshot URN that
    * carries no marker on either side. Replays (restore and backfill steps) can emit change logs
    * with empty or fresh system metadata; without the marker, consumers would treat the snapshot as
-   * a live entity. URNs that fail the pre-filter cost nothing; the others cost one key-row read
-   * unless the snapshot is cached. A hard delete is not stamped here: its key row is gone, and its
-   * previous system metadata already carries the marker of the deleted row.
+   * a live entity. URNs that fail the pre-filter cost nothing; the others cost one primary key-row
+   * read. The positive cache is not trusted here: another pod may have hard-deleted the snapshot
+   * and a live entity may have taken its URN. A hard delete is not stamped here: its key row is
+   * gone, and its previous system metadata already carries the marker of the deleted row.
    *
    * @param ctx context whose aspect retriever reads the key row
    * @param urn the change log's entity URN
@@ -179,7 +184,7 @@ public final class VersionSnapshotMarkers {
             urn, changeLog.getSystemMetadata(), changeLog.getPreviousSystemMetadata())) {
       return;
     }
-    final String head = lookup(ctx, Set.of(urn)).get(urn);
+    final String head = lookup(ctx, Set.of(urn), false).get(urn);
     if (head == null) {
       return;
     }
