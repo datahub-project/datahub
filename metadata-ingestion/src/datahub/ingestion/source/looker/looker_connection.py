@@ -29,9 +29,22 @@ def get_connection_def_based_on_connection_string(
     assert source_config.connection_to_platform_map is not None
 
     connection_def: Optional[LookerConnectionDefinition] = None
+    env_is_default = "env" not in source_config.model_fields_set
 
     if connection in source_config.connection_to_platform_map:
         connection_def = source_config.connection_to_platform_map[connection]
+        if (
+            platform_instance_resolver is not None
+            and not connection_def._registry_checked
+        ):
+            connection_def._registry_checked = True
+            _check_mapped_connection(
+                connection,
+                connection_def,
+                looker_client,
+                platform_instance_resolver,
+                env_is_default,
+            )
     elif looker_client:
         try:
             looker_connection: DBConnection = looker_client.connection(connection)
@@ -45,12 +58,13 @@ def get_connection_def_based_on_connection_string(
                 connection_def = LookerConnectionDefinition.from_looker_connection(
                     looker_connection
                 )
+                connection_def._registry_checked = True
                 if platform_instance_resolver is not None:
                     _resolve_platform_instance(
                         connection_def,
                         looker_connection,
                         platform_instance_resolver,
-                        env_is_default="env" not in source_config.model_fields_set,
+                        env_is_default,
                     )
 
                 # Populate the cache (using the config map) to avoid calling looker again for this connection
@@ -65,14 +79,40 @@ def get_connection_def_based_on_connection_string(
     return connection_def
 
 
+def _check_mapped_connection(
+    connection: str,
+    connection_def: LookerConnectionDefinition,
+    looker_client: Optional[LookerAPI],
+    resolver: PlatformInstanceResolver,
+    env_is_default: bool,
+) -> None:
+    """Compares a connection the recipe maps itself with the registry. The mapping
+    names no host, so the Looker API is asked for it when there is a client. Without
+    one, or when the call fails (it needs admin credentials), the mapping is used as
+    it is: it already answers the question, so this is never an error."""
+    looker_connection: Optional[DBConnection] = None
+    if looker_client is not None:
+        try:
+            looker_connection = looker_client.connection(connection)
+        except SDKError as e:
+            logger.debug(f"Could not read connection {connection} from Looker: {e}")
+    if looker_connection is None or not looker_connection.host:
+        resolver.report.not_checked.add(connection)
+        return
+    _resolve_platform_instance(
+        connection_def, looker_connection, resolver, env_is_default
+    )
+
+
 def _resolve_platform_instance(
     connection_def: LookerConnectionDefinition,
     looker_connection: DBConnection,
     resolver: PlatformInstanceResolver,
     env_is_default: bool,
 ) -> None:
-    """Fills the instance (and env) of a connection the recipe did not map, from the
-    claim the upstream platform's own connector made for the same server."""
+    """Fills the instance (and env) of a connection from the claim the upstream
+    platform's own connector made for the same server. An instance or env the recipe
+    mapped is kept; the resolver reports a claim that disagrees with it as drift."""
     if not looker_connection.host:
         return
     host = looker_connection.host
@@ -81,10 +121,12 @@ def _resolve_platform_instance(
     resolution = resolver.resolve(
         platform=connection_def.platform,
         connection=host,
+        configured_instance=connection_def.platform_instance,
     )
     if not resolution.resolved:
         return
     connection_def.platform_instance = resolution.instance
     connection_def.platform_env = resolution.env_or(
-        connection_def.platform_env, env_is_default
+        connection_def.platform_env,
+        env_is_default and connection_def.platform_env is None,
     )
