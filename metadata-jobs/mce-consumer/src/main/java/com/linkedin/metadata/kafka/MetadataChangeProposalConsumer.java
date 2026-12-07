@@ -91,9 +91,7 @@ public class MetadataChangeProposalConsumer {
     final MetadataChangeProposal event;
     try {
       event = EventUtils.avroToPegasusMCP(record);
-      // The snapshot marker is set by GMS only; GMS re-stamps it from the snapshot's key row. This
-      // works because the snapshot writers ingest synchronously; an exempt write sent through this
-      // topic would lose its marker.
+      // Only GMS may set snapshot markers, so drop any that arrive on the MCP topic.
       VersionSnapshotMarker.strip(event.getSystemMetadata());
 
       eventContext.withQueueSpan(

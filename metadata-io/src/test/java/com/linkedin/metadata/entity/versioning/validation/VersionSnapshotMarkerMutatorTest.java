@@ -4,6 +4,8 @@ import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -116,7 +118,7 @@ public class VersionSnapshotMarkerMutatorTest {
   }
 
   @Test
-  public void testOrdinaryWriterIsLeftUnmarkedForTheValidatorToReject() {
+  public void testOrdinaryWriterIsLeftUnmarkedWithoutReadingTheKeyRow() {
     storeSnapshotKeyRow();
     final ChangeMCP item = itemWith(new SystemMetadata());
 
@@ -124,6 +126,7 @@ public class VersionSnapshotMarkerMutatorTest {
 
     assertFalse(result.get(0).getSecond());
     assertFalse(VersionSnapshotMarker.hasMarker(item.getSystemMetadata()));
+    verify(aspectRetriever, never()).getLatestSystemAspects(any(OperationFingerprint.class), any());
   }
 
   @Test

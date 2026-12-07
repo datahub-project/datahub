@@ -6,7 +6,6 @@ import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.VERSION_OF_RELATIONSHIP_NAME;
 import static com.linkedin.metadata.search.utils.QueryUtils.createRelationshipFilter;
 import static com.linkedin.metadata.search.utils.QueryUtils.newRelationshipFilter;
 import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
@@ -222,7 +221,8 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
     final boolean snapshotEvent =
         VersionSnapshotMarker.isSnapshotEvent(
             urn, event.getSystemMetadata(), event.getPreviousSystemMetadata());
-    final Predicate<Edge> edgeFilter = snapshotEvent ? snapshotEdgeFilter(opContext) : edge -> true;
+    final Predicate<Edge> edgeFilter =
+        snapshotEvent ? VersionSnapshotMarkers.snapshotEdgeFilter(opContext) : edge -> true;
 
     RecordTemplate aspect = event.getRecordTemplate();
 
@@ -408,7 +408,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
           && aspect != null
           && STRUCTURED_PROPERTIES_ASPECT_NAME.equals(aspectSpec.getName())) {
         updateStructuredPropertyGraphEdges(
-            opContext, urn, aspect, null, event.getSystemMetadata(), false);
+            opContext, urn, aspect, null, event.getSystemMetadata(), false, edge -> true);
       }
     }
 
@@ -420,18 +420,6 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
             || STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(aspectSpec.getName()))) {
       graphService.removeEdgesByLifecycleOwner(opContext, urn);
     }
-  }
-
-  /**
-   * Edge filter for events on a version snapshot: keeps {@code VersionOf} edges and edges whose
-   * destination is itself a snapshot. Destinations are resolved in one batch per aspect event.
-   */
-  private static Predicate<Edge> snapshotEdgeFilter(@Nonnull final OperationContext opContext) {
-    final Map<Urn, Boolean> cache = new HashMap<>();
-    return edge ->
-        VERSION_OF_RELATIONSHIP_NAME.equals(edge.getRelationshipType())
-            || cache.computeIfAbsent(
-                edge.getDestination(), d -> VersionSnapshotMarkers.isSnapshot(opContext, d));
   }
 
   /**
