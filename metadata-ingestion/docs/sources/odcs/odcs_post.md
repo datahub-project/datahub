@@ -67,18 +67,33 @@ are the one addition (see [Glossary terms](#glossary-terms)).
   physical datasets.
 - Domains are only set on logical datasets, so a one-server contract gets none (reported).
 - Two contracts bound to one table are reported.
-- DataHub shows one data contract per dataset, so when the table already has another live
+- DataHub shows one data contract per dataset. If the table already has another live
   contract (hand-written, made in the UI, another source's, or another `schema[]` entry's,
-  including one in the same contract or the same run), the data contract isn't written and a warning names both; the
-  assertions still are, and a contract an earlier run wrote there is kept, not
-  stale-removed. When an entry gains or changes its `id`, the new contract replaces its
-  contract under the old key, soft-deleted and reported in the same run, if
-  `remove_stale_metadata` is on, the previous run wrote it and no other live contract blocks
-  the table; otherwise the old one blocks it until you delete it. When a contract's `id` or
-  `data_contract_urn_prefix` changes, its old contracts are left to stale removal, and block
-  the new ones until they are removed. This needs a DataHub connection: a failed check is a
-  warning, the table gets no new contract in that run and keeps those an earlier run wrote,
-  and without a connection the contract is written unchecked.
+  including one in the same contract or run), the data contract isn't written and a warning
+  names both. The assertions still are, and a contract an earlier run wrote there is kept,
+  not stale-removed.
+- When an entry gains or changes its `id`, the new contract replaces the one under its old
+  key, soft-deleted and reported in the same run, if `remove_stale_metadata` is on, the
+  previous run wrote it and no other live contract blocks the table. Otherwise the old one
+  blocks it until you delete it.
+- With a DataHub connection, every contract bound to a physical table is decided once every
+  file is read, so the outcome doesn't depend on read order. A table held only by contracts
+  this source wrote in the previous run takes the new contract if this run moved those
+  elsewhere or stopped writing them, for example after an `id` or
+  `data_contract_urn_prefix` change. The ones no longer written are soft-deleted, and both
+  are reported.
+- A contract that isn't written, or fails to build, keeps the one an earlier run wrote under
+  its key and the old-key contracts it would have replaced. When its key is new, the
+  contracts an earlier run wrote for the same ODCS contract that no entry has now are kept
+  too, with a warning, since one may be its contract under its old key; stale removal
+  removes them in the first run that writes the new contract with nothing unread.
+- A contract keyed on an entry's `name` belongs to that entry once it has an `id`: another
+  entry on the same table waits for it. Any other old key of the same ODCS contract is
+  replaced only in a run that writes every one of its entries with a new key.
+- If part of the run can't be read (a file, contract, path, a table's contracts, or the run
+  reported a failure), stale removal removes nothing in that run and a warning names what
+  couldn't be read. A table whose contracts couldn't be looked up gets no new contract in
+  that run. Without a DataHub connection the contract is written unchecked.
 
 #### Data contracts
 
@@ -113,7 +128,8 @@ With `id`:
   `name`, are blank, without a contract (reported).
 - `rawContract` holds the whole file, not only the entry, with `user:password@` in URLs
   redacted. Anyone who can view the contract can read it, so keep secrets out of contract
-  files. A file too large for one aspect is left out, with a warning.
+  files. If the file would make the aspect too large, only `rawContract` is left
+  out, with a warning; the data contract is still written.
 - Keep ids unique among the files a source reads. Files that share an id keep separate data
   contracts while their entries' keys differ, reported as an info. With
   `bind_to_physical_dataset`, only the first file read with an id whose entries have

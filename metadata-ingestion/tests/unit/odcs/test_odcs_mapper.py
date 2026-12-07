@@ -460,10 +460,10 @@ def test_id_keyed_contract_urn_falls_back_to_the_schema_name(
     entry: Dict[str, Any] = {"name": "orders", "physicalName": "o"}
     if schema_id is not None:
         entry["id"] = schema_id
-    contract = _make_contract(contract_id="orders", schema=[entry])
+    contract = _make_contract(contract_id="contract-1", schema=[entry])
     assert (
         odcs_data_contract_id_urn(contract, _first_schema(contract), None)
-        == "urn:li:dataContract:orders/orders"
+        == "urn:li:dataContract:contract-1/orders"
     )
 
 
@@ -2400,6 +2400,28 @@ def test_override_table_name_strips_contract_server_instance() -> None:
     assert bindings[2].table_name is None
     # The contract's own instance is stripped in any case.
     assert bindings[3].table_name == "db.sch.d"
+
+
+def test_override_table_name_not_guessed_for_another_contracts_instance() -> None:
+    contract = _make_contract(
+        servers=[{"server": "srv", "type": "postgres", "database": "db"}],
+        schema=[{"name": "a"}],
+    )
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(
+            server_overrides=[
+                {"server": "srv", "contract": "other", "platform_instance": "instb"}
+            ],
+            physical_urn_overrides={
+                "c1": {
+                    "a": "urn:li:dataset:(urn:li:dataPlatform:postgres,instb.db.sch.a,PROD)"
+                }
+            },
+        ),
+    )
+    assert bindings[0].physical_urn is not None
+    assert bindings[0].table_name is None
 
 
 def test_override_table_name_unknown_without_a_resolved_server() -> None:
