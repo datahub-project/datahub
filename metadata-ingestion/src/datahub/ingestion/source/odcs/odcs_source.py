@@ -385,6 +385,8 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     data_contracts_emitted: int = 0
     data_contracts_skipped_no_assertions: int = 0
     data_contracts_skipped_existing_contract: int = 0
+    data_contracts_skipped_empty_urn_part: int = 0
+    data_contracts_skipped_lookup_failed: int = 0
     physical_first_bindings: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
@@ -495,6 +497,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._existing_contracts_unchecked_reported = False
         # Physical table urn -> the id-keyed contract urn written to it this run.
         self._physical_contract_claims: Dict[str, str] = {}
+        # Per-run caches of the physical-table contract lookups.
+        self._linked_contracts_by_table: Dict[str, List[str]] = {}
+        self._contract_is_live: Dict[str, bool] = {}
         # The urns in the previous run's checkpoint, read when first needed.
         self._previous_run_urns: Optional[Set[str]] = None
         # Every contract id read this run, to report contract-scoped
@@ -953,7 +958,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                         context=f"{source_uri}: {path_hint}.{key} (model={model_cls.__name__})",
                     )
                     continue
-                if key in read_unmapped:
+                if key in read_unmapped or (
+                    model_cls is ODCSSchemaObject
+                    and key == "id"
+                    and not self._schema_entry_id_used
+                ):
                     spec_ignored.append(f"{path_hint}.{key}")
                 if (
                     model_cls is ODCSContract
@@ -1164,6 +1173,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Recorded before validation, so a skipped contract's server_overrides
         # aren't reported as naming no contract.
         raw_id = raw_dict.get("id")
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+            raw_id = str(raw_id)
         if isinstance(raw_id, str):
             self._contract_ids_read.add(raw_id.strip())
         if not self._validate(raw_dict, source_uri):
@@ -2024,6 +2035,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not contract_urn_part(contract.id) or not contract_urn_part(
             schema_entry_key(binding.schema_entry)
         ):
+            self.report.data_contracts_skipped_empty_urn_part += 1
             self.report.warning(
                 title="ODCS data contract urn has an empty part",
                 message="The contract id, or the schema entry's id and name, are empty, "
@@ -2128,20 +2140,14 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
         else:
             try:
-                linked = [
-                    related.urn
-                    for related in graph.get_related_entities(
-                        entity_urn=table_urn,
-                        relationship_types=[_CONTRACT_FOR_RELATIONSHIP],
-                        direction=RelationshipDirection.INCOMING,
-                    )
-                ]
+                linked = self._linked_contracts(graph, table_urn)
                 retiring = self._retiring_contracts(contract_urn, current_urns, linked)
                 live = self._other_live_contracts(
                     graph, {contract_urn} | retiring, linked
                 )
             except Exception as e:
                 # A failure, so stale removal keeps what earlier runs wrote.
+                self.report.data_contracts_skipped_lookup_failed += 1
                 self.report.failure(
                     title="Could not read the physical table's data contracts",
                     message="No data contract was written to the table in this run. "
@@ -2210,30 +2216,53 @@ class ODCSSource(StatefulIngestionSourceBase):
             self._previous_run_urns = set(last.state.urns) if last else set()
         return retired & self._previous_run_urns
 
-    @staticmethod
+    @property
+    def _schema_entry_id_used(self) -> bool:
+        """A schema entry's id is read only to key id-keyed data contract urns."""
+        return (
+            self.config.emit_data_contract
+            and self.config.data_contract_urn is DataContractUrnMode.ID
+        )
+
+    def _linked_contracts(self, graph: DataHubGraph, table_urn: str) -> List[str]:
+        # Read once per table per run; this run's own writes are tracked by
+        # _physical_contract_claims.
+        if table_urn not in self._linked_contracts_by_table:
+            self._linked_contracts_by_table[table_urn] = [
+                related.urn
+                for related in graph.get_related_entities(
+                    entity_urn=table_urn,
+                    relationship_types=[_CONTRACT_FOR_RELATIONSHIP],
+                    direction=RelationshipDirection.INCOMING,
+                )
+            ]
+        return self._linked_contracts_by_table[table_urn]
+
     def _other_live_contracts(
-        graph: DataHubGraph, own_urns: Set[str], linked: List[str]
+        self, graph: DataHubGraph, own_urns: Set[str], linked: List[str]
     ) -> List[str]:
         others = [urn for urn in linked if urn not in own_urns]
-        if not others:
-            return []
-        aspects_by_urn = graph.get_entities(
-            entity_name=DataContractUrn.ENTITY_TYPE,
-            urns=others,
-            aspects=[DataContractPropertiesClass.ASPECT_NAME, StatusClass.ASPECT_NAME],
-        )
-        live = []
-        for urn in others:
-            aspects = aspects_by_urn.get(urn, {})
-            # No properties: hard-deleted while the relationship index still links it.
-            if DataContractPropertiesClass.ASPECT_NAME not in aspects:
-                continue
-            entry = aspects.get(StatusClass.ASPECT_NAME)
-            status = entry[0] if entry is not None else None
-            if isinstance(status, StatusClass) and status.removed:
-                continue
-            live.append(urn)
-        return live
+        unread = [urn for urn in others if urn not in self._contract_is_live]
+        if unread:
+            aspects_by_urn = graph.get_entities(
+                entity_name=DataContractUrn.ENTITY_TYPE,
+                urns=unread,
+                aspects=[
+                    DataContractPropertiesClass.ASPECT_NAME,
+                    StatusClass.ASPECT_NAME,
+                ],
+            )
+            for urn in unread:
+                aspects = aspects_by_urn.get(urn, {})
+                entry = aspects.get(StatusClass.ASPECT_NAME)
+                status = entry[0] if entry is not None else None
+                # No properties: hard-deleted while the relationship index
+                # still links it.
+                self._contract_is_live[urn] = (
+                    DataContractPropertiesClass.ASPECT_NAME in aspects
+                    and not (isinstance(status, StatusClass) and status.removed)
+                )
+        return [urn for urn in others if self._contract_is_live[urn]]
 
     def _emit_data_contract(
         self,
