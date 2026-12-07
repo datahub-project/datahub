@@ -7,14 +7,14 @@ README and the source files do not become public docs pages.
 Run commands below from the repository root. Python 3.11 or newer is supported.
 
 ```bash
-uv run --with jsonschema --with pyyaml docs-website/standards/generate.py --standard ossie
-uv run --with jsonschema --with pyyaml docs-website/standards/generate.py --standard ossie --check
+uv run --with-requirements docs-website/standards/requirements.txt docs-website/standards/generate.py --standard ossie
+uv run --with-requirements docs-website/standards/requirements.txt docs-website/standards/generate.py --standard ossie --check
 ```
 
-Run the focused generator regression checks with:
+Run the focused generator and upstream-verifier regression checks with:
 
 ```bash
-uv run --with jsonschema --with pyyaml python -m unittest discover -s docs-website/standards -p test_generate.py
+uv run --with-requirements docs-website/standards/requirements.txt python -m unittest discover -s docs-website/standards -p 'test_*.py'
 ```
 
 Omit `--standard` to process every `versions/*.yaml` manifest. The generator checks
@@ -61,8 +61,9 @@ upstream checkout or network access once Python dependencies are installed.
    failures. Otherwise it shows the first structural error and notes a version
    mismatch when present.
 4. Update the handwritten migration guidance and compatibility claims. Set
-   `last_checked` and `upstream_commit` only after reviewing upstream. Source dates
-   in the generated bibliography use this review date; recheck product docs too.
+   `last_checked` and `upstream_commit` only after reviewing upstream. Commit dates
+   in the generated bibliography come from `commit_metadata`; `last_checked`
+   supplies the “Read <date>” suffix. Recheck product docs too.
 5. Regenerate, then run `--check` with the commands above. Run the repository's
    Markdown, workflow, and sidebar formatting checks. If formatting changes a
    generated table, fix the generator so regeneration and formatting agree.
@@ -74,7 +75,7 @@ upstream checkout or network access once Python dependencies are installed.
    byte identity, all upstream links, and this metadata with:
 
    ```bash
-   uv run --with jsonschema --with pyyaml docs-website/standards/verify_upstream.py --standard ossie --upstream /path/to/ossie
+   uv run --with-requirements docs-website/standards/requirements.txt docs-website/standards/verify_upstream.py --standard ossie --upstream /path/to/ossie
    ```
 
    Review the diff before committing.

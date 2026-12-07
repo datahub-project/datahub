@@ -84,7 +84,7 @@ versions:
       - commit: 7e984cb15815e4c9efc5885aa753163afb83106d
         summary: Open vendor_name strings.
       - commit: 6c3173054f2b0556bd7bedbb3f204ee5712f1600
-        summary: Add Field.datatype and Metric.datatype.
+        summary: "Add Field.datatype and Metric.datatype; reframe dimension.is_time as a temporal-role marker independent of datatype, defaulting to true for temporal types and false otherwise, with explicit values taking precedence."
       - commit: c02409cf746e0150ed4134185e3d9ac93fdca143
         summary: Rename osi-schema.json to ossie-schema.json.
       - commit: be2c73ff79dfeb39791807947bbf5989e9e00b83
@@ -191,6 +191,7 @@ snapshots:
 current_schema: 0.3.0.dev0@43b84be
 matrix_schemas:
   - 0.1.1@faf5810
+  - 0.2.0.dev0@3f22030
   - 0.2.0.dev0@21e849d
   - 0.3.0.dev0@c1a3318
   - 0.3.0.dev0@1b1ebb6

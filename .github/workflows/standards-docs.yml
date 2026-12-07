@@ -5,7 +5,9 @@ on:
     paths:
       - "docs/standards/**"
       - "docs-website/standards/**"
+      - "docs-website/standards/requirements.txt"
       - "docs-website/sidebars.js"
+      - ".github/actions/setup-toolchain/**"
       - ".github/workflows/standards-docs.yml"
   push:
     branches:
@@ -13,7 +15,9 @@ on:
     paths:
       - "docs/standards/**"
       - "docs-website/standards/**"
+      - "docs-website/standards/requirements.txt"
       - "docs-website/sidebars.js"
+      - ".github/actions/setup-toolchain/**"
       - ".github/workflows/standards-docs.yml"
 
 permissions:
@@ -34,6 +38,6 @@ jobs:
           java: false
           gradle: false
       - name: Test generator
-        run: uv run --with jsonschema --with pyyaml python -m unittest discover -s docs-website/standards -p test_generate.py
+        run: uv run --with-requirements docs-website/standards/requirements.txt python -m unittest discover -s docs-website/standards -p 'test_*.py'
       - name: Validate examples and generated content
-        run: uv run --with jsonschema --with pyyaml docs-website/standards/generate.py --check
+        run: uv run --with-requirements docs-website/standards/requirements.txt docs-website/standards/generate.py --check

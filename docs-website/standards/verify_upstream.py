@@ -7,7 +7,7 @@ import argparse
 import re
 import subprocess
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -21,6 +21,17 @@ def verify(standard: str, upstream: Path) -> None:
         return subprocess.check_output(['git', '-C', str(upstream), *args])
 
     snapshots = sequence(config['snapshots'])
+    metadata = mapping(config['commit_metadata'])
+    commits = [config['upstream_commit'], *metadata]
+    commits.extend(mapping(item)['commit'] for item in snapshots)
+    for item in sequence(config['versions']):
+        version = mapping(item)
+        commits.extend(sequence(version['commits']))
+        commits.extend(mapping(change)['commit'] for change in sequence(version['changes']))
+    for commit in commits:
+        if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}', commit):
+            raise ValueError(f'Invalid pinned commit {commit!r}: expected 40 lowercase hexadecimal characters')
+
     for item in snapshots:
         pin = mapping(item)
         original = git('show', f"{pin['commit']}:{pin['upstream_path']}")
@@ -33,13 +44,13 @@ def verify(standard: str, upstream: Path) -> None:
     repository = re.escape(string(config['repository']))
     urls = sorted(set(re.findall(repository + r'/(?:blob|tree|commit)/[^\s)]+', text)))
     for url in urls:
-        kind, ref, *rest = url.removeprefix(string(config['repository']) + '/').split('/')
-        path = unquote('/'.join(rest).split('#')[0])
+        clean_url = urlsplit(url)._replace(query='', fragment='').geturl()
+        _, ref, *rest = clean_url.removeprefix(string(config['repository']) + '/').split('/')
+        path = unquote('/'.join(rest))
         target = f'{ref}:{path}' if path else f'{ref}^{{commit}}'
         git('cat-file', '-e', target)
     print(f'PASS {len(urls)} upstream commit/tag/path links: git cat-file -e succeeded for every target')
 
-    metadata = mapping(config['commit_metadata'])
     for sha, item in metadata.items():
         date, subject = git('show', '-s', '--format=%cs%n%s', sha).decode().strip().split('\n', 1)
         if mapping(item) != {'date': date, 'subject': subject}:
