@@ -560,6 +560,15 @@ SCENARIOS = {
             Outcome(live=[], soft_deleted=["urn:li:dataContract:c1/ord"]),
         ],
     ),
+    "entry-with-a-blank-key-keeps-the-earlier-contract": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run(
+                {"c.yaml": _contract().replace("  - name: orders\n", '  - name: ""\n')}
+            ),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS])],
+    ),
     "lookup-fails-while-an-entry-gains-an-id": (
         [
             Run({"c.yaml": _contract()}),
