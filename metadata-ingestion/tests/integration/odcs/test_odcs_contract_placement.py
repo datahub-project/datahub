@@ -18,7 +18,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.openapi import RelatedEntity, RelationshipDirection
 from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.odcs.odcs_mapper import odcs_data_contract_urn
-from datahub.ingestion.source.odcs.odcs_source import ODCSSourceReport
+from datahub.ingestion.source.odcs.odcs_source import ODCSSource, ODCSSourceReport
 from datahub.metadata.schema_classes import DataContractPropertiesClass, StatusClass
 
 FROZEN_TIME = "2024-01-15 12:00:00"
@@ -86,9 +86,9 @@ class FakeDataHub:
         graph.get_entities.side_effect = self._entities
         self.graph = graph
 
-    def put(self, urn: str, removed: bool = False) -> None:
+    def put(self, urn: str, removed: bool = False, entity: str = TABLE) -> None:
         self.contracts[urn] = {
-            "dataContractProperties": DataContractPropertiesClass(entity=TABLE),
+            "dataContractProperties": DataContractPropertiesClass(entity=entity),
             "status": StatusClass(removed=removed),
         }
 
@@ -159,6 +159,7 @@ class Run:
     files: Dict[str, str]
     before: Optional[Callable[[FakeDataHub], None]] = None
     stale_removal: bool = True
+    missing_path: bool = False
     fail_safe_threshold: float = 100.0
 
 
@@ -186,7 +187,8 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
             "source": {
                 "type": "odcs",
                 "config": {
-                    "path": str(contract_dir),
+                    "path": [str(contract_dir)]
+                    + ([str(contract_dir / "missing")] if run.missing_path else []),
                     "data_contract_urn": "id",
                     "bind_to_physical_dataset": True,
                     "stateful_ingestion": {
@@ -419,6 +421,50 @@ SCENARIOS = {
             Outcome(live=["urn:li:dataContract:c2/orders"], soft_deleted=[OURS]),
         ],
     ),
+    "contract-id-renamed-while-a-path-is-missing": (
+        [
+            Run({"c.yaml": _contract("c1")}),
+            Run({"c.yaml": _contract("c2")}, missing_path=True),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS], skipped=1)],
+    ),
+    "entry-gains-an-id-beside-a-hand-written-contract": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run(
+                {"c.yaml": _contract(entries=["orders#ord"])},
+                before=lambda d: d.put(HAND_WRITTEN),
+            ),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS, HAND_WRITTEN], skipped=1)],
+    ),
+    "entry-moves-to-a-table-with-a-hand-written-contract": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run(
+                {"c.yaml": _contract(entries=["orders@other"])},
+                before=lambda d: d.put(HAND_WRITTEN, entity=OTHER_TABLE),
+            ),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS], skipped=1)],
+    ),
+    "held-entry-gains-an-id": (
+        [
+            Run({"a.yaml": _contract(), "d.yaml": _contract("c3", ["x@other"])}),
+            Run(
+                {"a.yaml": _contract(entries=["orders#ord"])},
+                # c3/x, which the previous run wrote, now also links the table.
+                before=lambda d: d.put("urn:li:dataContract:c3/x"),
+            ),
+        ],
+        [
+            Outcome(live=[OURS]),
+            Outcome(
+                live=["urn:li:dataContract:c1/ord"],
+                soft_deleted=[OURS, "urn:li:dataContract:c3/x"],
+            ),
+        ],
+    ),
     "lookup-fails-while-an-entry-gains-an-id": (
         [
             Run({"c.yaml": _contract()}),
@@ -490,3 +536,32 @@ def test_table_keeps_exactly_one_live_contract(
         for index, run in enumerate(EXACTLY_ONE[name]):
             outcome = _run(tmp_path, datahub, index, run)
             assert len(outcome.live) == 1, (index, outcome)
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_held_contract_that_fails_to_write_keeps_the_old_one(
+    tmp_path: pathlib.Path,
+) -> None:
+    datahub = FakeDataHub()
+    original = ODCSSource._emit_data_contract
+
+    def emit(self: ODCSSource, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("contract_urn") == "urn:li:dataContract:c2/orders":
+            raise ValueError("bad aspect")
+        return original(self, *args, **kwargs)
+
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        first = _run(tmp_path, datahub, 0, Run({"c.yaml": _contract("c1")}))
+        with patch.object(ODCSSource, "_emit_data_contract", emit):
+            second = _run(tmp_path, datahub, 1, Run({"c.yaml": _contract("c2")}))
+    assert first == Outcome(live=[OURS])
+    assert second == Outcome(live=[OURS])
