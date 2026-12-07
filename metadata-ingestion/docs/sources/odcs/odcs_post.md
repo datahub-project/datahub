@@ -69,6 +69,18 @@ are the one addition (see [Glossary terms](#glossary-terms)).
   physical datasets.
 - Domains are only set on logical datasets, so a one-server contract gets none (reported).
 - Two contracts bound to one table are reported.
+- DataHub shows one data contract per dataset, so when the table already has another live
+  contract (hand-written, made in the UI, another source's, or another `schema[]` entry's,
+  including one in the same contract or the same run), the data contract isn't written and a warning names both; the
+  assertions still are, and a contract an earlier run wrote there is kept, not
+  stale-removed. When an entry gains or changes its `id`, the new contract replaces its
+  contract under the old key, soft-deleted and reported in the same run, if
+  `remove_stale_metadata` is on, the previous run wrote it and no other live contract blocks
+  the table; otherwise the old one blocks it until you delete it. When a contract's `id` or
+  `data_contract_urn_prefix` changes, its old contracts are left to stale removal, and block
+  the new ones until they are removed. This needs a DataHub connection: a failed check is a
+  warning, the table gets no new contract in that run and keeps those an earlier run wrote,
+  and without a connection the contract is written unchecked.
 
 #### Data contracts
 
@@ -79,10 +91,10 @@ assertions.
 
 **Contract urns**
 
-| `data_contract_urn` | Urn                                                      | Goes on                                                                                           | Owned by ODCS                                                                            |
-| ------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `entity` (default)  | Derived from the dataset, as the DataHub SDK does        | The logical dataset; also the bound physical table with `emit_physical_data_contract`             | The logical one only; the physical copy can be hand-written, so it's never stale-removed |
-| `id`                | `urn:li:dataContract:[<prefix>/]<odcs id>/<schema name>` | The physical table with `bind_to_physical_dataset` or `emit_physical_data_contract`, else logical | Yes, managed by stale removal                                                            |
+| `data_contract_urn` | Urn                                                       | Goes on                                                                               | Owned by ODCS                                                                            |
+| ------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `entity` (default)  | Derived from the dataset, as the DataHub SDK does         | The logical dataset; also the bound physical table with `emit_physical_data_contract` | The logical one only; the physical copy can be hand-written, so it's never stale-removed |
+| `id`                | `urn:li:dataContract:[<prefix>/]<odcs id>/<schema entry>` | The physical table with `bind_to_physical_dataset`, else logical                      | Yes, managed by stale removal                                                            |
 
 With `entity`, the logical contract only renders under `LOGICAL_MODELS_ENABLED`, so the table
 people browse has no contract until the flag is on or `emit_physical_data_contract` is set
@@ -93,25 +105,34 @@ contract, and two contracts bound to one table share it.
 With `id`:
 
 - `data_contract_urn_prefix` (e.g. `<org>/<repo>`) only needs ids to be unique per repository.
+- The schema entry part is the entry's `id` (ODCS v3.1+), which the spec keeps stable across
+  versions, else its `name`. Give entries an `id` so renaming one keeps its contract.
+- With `emit_data_contract` on, `emit_physical_data_contract` is refused, since it would move the contract onto the
+  physical table without its assertions; `bind_to_physical_dataset` moves both.
 - Characters DataHub reserves in urns are percent-encoded, and so is a `/` inside the id or
-  schema name. A urn longer than 512 bytes once URL-encoded is skipped with a warning; the dataset and
-  assertions are still emitted.
-- `rawContract` holds the full YAML, with `user:password@` in URLs redacted.
-- An ODCS id used by two files is reported.
+  schema entry part. A urn longer than 512 bytes once URL-encoded is skipped with a warning; the dataset and
+  assertions are still emitted. So is an entry whose contract id, or schema entry `id` and
+  `name`, are blank, without a contract (reported).
+- `rawContract` holds the whole file, not only the entry, with `user:password@` in URLs
+  redacted. Anyone who can view the contract can read it, so keep secrets out of contract
+  files. A file too large for one aspect is left out, with a warning.
+- Ids must be unique among the files a source reads: only the first file read that writes
+  data contracts with an id gets them, and the others are reported.
 - Switching an existing source from `entity` to `id` replaces the contracts on its logical
   datasets, which stale removal soft-deletes on the next run. A contract an earlier run wrote
-  on a physical table is left in place.
+  on a physical table with `emit_physical_data_contract` isn't removed, and as another live
+  contract it keeps the new one off that table, with a warning, until you delete it.
 
 **Contract status**
 
 DataHub has no deprecated contract state, so ODCS `status` maps like this:
 
-| ODCS `status`              | Contract state | Logical dataset | Notes                                                                                                                                                                                                                                                                                                                                          |
-| -------------------------- | -------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `active`                   | `ACTIVE`       | —               |                                                                                                                                                                                                                                                                                                                                                |
-| `deprecated`               | `ACTIVE`       | Deprecated      | Still in force until retired.                                                                                                                                                                                                                                                                                                                  |
-| `retired`                  | Not emitted    | Deprecated      | No assertions either. With `emit_data_contract` on, the contract an earlier run emitted is soft-deleted at the end of the run (with a DataHub connection, or by stale removal), unless another contract in this run emits the same data contract urn. A dataset-keyed contract on a physical table may be hand-written, so it's only reported. |
-| `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                                                                                                                                                                |
+| ODCS `status`              | Contract state | Logical dataset | Notes                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------- | -------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `active`                   | `ACTIVE`       | —               |                                                                                                                                                                                                                                                                                                                                                             |
+| `deprecated`               | `ACTIVE`       | Deprecated      | Still in force until retired.                                                                                                                                                                                                                                                                                                                               |
+| `retired`                  | Not emitted    | Deprecated      | No assertions either. With `emit_data_contract` on, the contract an earlier run emitted is soft-deleted and reported at the end of the run (with a DataHub connection, or by stale removal), unless another contract in this run emits the same data contract urn. A dataset-keyed contract on a physical table may be hand-written, so it's only reported. |
+| `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                                                                                                                                                                             |
 
 An active contract sharing the logical dataset with a deprecated or retired one in the same
 run wins without reading DataHub, unless its own schema entry sets `deprecated: true`. Once a
@@ -164,7 +185,10 @@ Each `schema[]` entry is resolved to a physical table in this order:
 | anything else            | —                   | Unbound; the logical dataset and its assertions are still emitted |
 
 - `server_overrides` refines `env`, `platform_instance` or `platform` per `servers[].server`
-  (`match_any: true` for a catch-all).
+  (`match_any: true` for a catch-all). Add `contract: <odcs id>` to apply an entry to one
+  contract only; it wins over entries for every contract, so one server name can be DEV in
+  one contract and PROD in another. Entries whose `contract` matches no contract read in the run are
+  reported.
 - Snowflake and Glue names are lowercased to match their connectors;
   `lowercase_physical_urns: false` turns that off for both. Set it to `false` only if your
   Snowflake ingestion runs with `convert_urns_to_lowercase: false` and your contracts already
@@ -359,8 +383,8 @@ only the terms that contract gave, so terms from people or other sources stay.
   table or contract it no longer writes to (a dropped column, a retired or deleted contract, a
   table no longer bound), unless a file or contract was skipped, no contract
   was read, the run keeps no new state (`ignore_new_state`), or a table's columns couldn't be
-  read (those columns keep their terms). Without stateful ingestion this
-  cleanup doesn't happen, and that's reported.
+  read (those columns keep their terms). Each removal is reported with the entity and
+  attribution. Without stateful ingestion this cleanup doesn't happen, and that's reported.
 
 #### Owners and tags
 
