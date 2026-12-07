@@ -1,5 +1,6 @@
 """grep_documents: regex excerpts from document bodies, within one output budget."""
 
+import json
 from typing import Any, Optional, Sequence, cast
 from unittest.mock import MagicMock, patch
 
@@ -480,6 +481,21 @@ def test_reading_a_body_shows_the_card_without_repeating_it() -> None:
     assert doc["card"]["concept_id"] == "tables/orders"
     assert "card_matches" not in doc
     assert "card" not in later["results"][0]
+
+
+@pytest.mark.parametrize("context_chars", [0, 200, 8000])
+def test_a_long_card_line_keeps_the_match(context_chars: int) -> None:
+    page: JsonObject = {
+        "type": "Table",
+        "frontmatter": json.dumps({"notes": "a" * 5000 + " NEEDLE " + "b" * 5000}),
+    }
+    backend = FakeBackend({DOC1: DEPLOY_GUIDE}, okf={DOC1: page})
+
+    result = _grep(backend, urns=[DOC1], pattern="NEEDLE", context_chars=context_chars)
+
+    (line,) = result["results"][0]["card_matches"]
+    assert "NEEDLE" in line and line.startswith("notes: ...")
+    assert len(line) <= 1000 + len("notes: ......")
 
 
 def test_a_card_that_does_not_match_costs_no_budget() -> None:

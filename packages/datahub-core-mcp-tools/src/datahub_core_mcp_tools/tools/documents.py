@@ -915,25 +915,30 @@ _CARD_MATCHES_CHARS = 5000
 def _card_matches(
     card: Optional[Dict[str, Any]], regex: "re2._Regexp", context_chars: int
 ) -> List[str]:
-    """The card lines the pattern matches; a long line is cut to the match and
-    context_chars around it, and to _CARD_MATCH_LINE_CHARS."""
+    """The card lines the pattern matches. A long line keeps its key and a window of
+    at most _CARD_MATCH_LINE_CHARS around the match: up to context_chars each side,
+    less when the limit needs it, and only the match's start when the match alone is
+    longer."""
     out = []
     for line in card_text(card).splitlines():
         match = regex.search(line)
         if match is None:
             continue
-        if len(line) > match.end() - match.start() + 2 * context_chars:
-            key = line.split(": ", 1)[0]
-            start = max(len(key) + 2, match.start() - context_chars)
-            end = min(len(line), match.end() + context_chars)
+        key = line.split(": ", 1)[0]
+        value_start = len(key) + 2
+        context = min(
+            context_chars,
+            max(0, (_CARD_MATCH_LINE_CHARS - (match.end() - match.start())) // 2),
+        )
+        start = max(value_start, match.start() - context)
+        end = min(len(line), match.end() + context, start + _CARD_MATCH_LINE_CHARS)
+        if start > value_start or end < len(line):
             line = (
                 f"{key}: "
-                + ("..." if start > len(key) + 2 else "")
+                + ("..." if start > value_start else "")
                 + line[start:end]
                 + ("..." if end < len(line) else "")
             )
-        if len(line) > _CARD_MATCH_LINE_CHARS:
-            line = line[:_CARD_MATCH_LINE_CHARS] + "..."
         out.append(line)
     return out
 

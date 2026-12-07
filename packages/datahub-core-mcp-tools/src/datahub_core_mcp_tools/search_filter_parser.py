@@ -667,10 +667,12 @@ def _range_values(field: str, values: Sequence[str]) -> List[str]:
     out = []
     for value in values:
         # A date first: 20260131 is a basic-format date, not 20 seconds after 1970.
+        # Eight digits are always meant as a date, so one that is not a real day
+        # (20261331) is an error rather than a time in early 1970.
         try:
             moment = datetime.fromisoformat(value)
         except ValueError:
-            if re.fullmatch(r"-?\d+", value):
+            if re.fullmatch(r"-?\d+", value) and len(value.lstrip("-")) != 8:
                 out.append(value)
                 continue
             raise ValueError(

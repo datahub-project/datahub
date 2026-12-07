@@ -205,7 +205,7 @@ def test_okf_stale_after_takes_a_date_as_utc_epoch_ms() -> None:
     assert _rules("okf_stale_after < 20260101") == _rules(
         f"okf_stale_after < {midnight}"
     )
-    for bad in ("soon", "--1"):
+    for bad in ("soon", "--1", "20261331"):
         with pytest.raises(ValueError):
             parse_filter_string(f"okf_stale_after < {bad}")
 
