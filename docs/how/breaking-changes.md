@@ -560,8 +560,10 @@ reported success. These now fail with an error that names the write and the reas
 - When metadata change proposals are read from Kafka one at a time (batch consumption turned off),
   a rejected write now goes to the failed metadata change proposal topic instead of being logged as
   processed.
-- A Rest.li write for an entity type the server does not know, and a synchronous Rest.li write with
-  an unsupported change type, now fail with HTTP 400 instead of HTTP 500.
+- A synchronous Rest.li write with an unsupported change type now fails with HTTP 400 instead of
+  HTTP 500. A Rest.li write for an entity type the server does not know fails with HTTP 400 only
+  when unknown entity and aspect tolerance is on (`UNKNOWN_ENTITY_ASPECT_TOLERANCE_ENABLED`, or
+  `UNKNOWN_DATA_TOLERANCE_ENABLED`); with it off, the default, it still fails with HTTP 500 as before.
 
 Ingestion recipes and scripts now report a rejected write as a failure when it is sent on its own
 or when every write in its batch is rejected. With the default settings, ingestion sends writes in
