@@ -110,6 +110,18 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
 
 **Action:** none. To keep prompted dashboards from running, set `answer_dashboard_prompts: false`.
 
+### Tableau: upstream tables are emitted only with `ingest_tables_external` ([#21802](https://github.com/datahub-project/datahub/pull/21802))
+
+**Affected config:** Tableau recipes with `ingest_tables_external: false` (the default).
+
+**Before:** Tableau skipped only upstream tables it reports as external (`isEmbedded: false`) and emitted every other one, replacing the schema and browse paths that the warehouse's own connector had ingested.
+
+**Now:** with stateful ingestion and stale-entity removal enabled (the default), the first Tableau run after upgrading soft-deletes every upstream table it used to emit, including warehouse tables that another connector owns. Soft-delete hides the whole entity, so those tables, with the warehouse connector's schema, lineage and ownership, disappear from search and the UI until that connector runs again. A table the warehouse connector's filters exclude stays hidden. This happens once: later Tableau runs no longer track those tables. If the soft-delete exceeds `fail_safe_threshold` (75% of the previous run's entities), the run fails instead.
+
+Tableau now emits no upstream tables. Data sources still record them as upstreams, but a table that no other connector ingests, such as a CSV or Excel file (platform `external`), no longer exists as an entity and is not shown in the lineage graph.
+
+**Action:** to bring the tables back sooner, run each warehouse connector right after the first Tableau run following the upgrade. If the Tableau run fails on the fail-safe, raise `fail_safe_threshold` for one run. To keep emitting upstream tables from Tableau, including file tables, set `ingest_tables_external: true`.
+
 ### MicroStrategy: warehouse upstreams for datasets without report SQL ([#21713](https://github.com/datahub-project/datahub/pull/21713))
 
 **Affected config:** MicroStrategy recipes with `extract_lineage` and `extract_model_lineage` on (both default) whose
