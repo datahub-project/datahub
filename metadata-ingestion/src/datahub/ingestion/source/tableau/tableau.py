@@ -594,7 +594,7 @@ class TableauConfig(
     )
     ingest_tables_external: bool = Field(
         default=False,
-        description="Ingest details for tables external to (not embedded in) tableau as entities.",
+        description="Emit the upstream tables Tableau data sources read from as datasets: schema and browse paths where Tableau has them, otherwise just the entity. Enable when no other connector ingests them, such as CSV or Excel files. Leave disabled when the warehouse has its own connector, otherwise Tableau overwrites its schema and browse paths.",
     )
     ingest_virtual_connections: bool = Field(
         default=True,
@@ -3698,6 +3698,9 @@ class TableauSiteSource:
             yield from self.emit_datasource(datasource)
 
     def emit_upstream_tables(self) -> Iterable[MetadataWorkUnit]:
+        if not self.config.ingest_tables_external:
+            return
+
         tableau_database_table_id_to_urn_map: Dict[str, str] = dict()
         for urn, tbl in self.database_tables.items():
             # only tables that came from Tableau metadata have id
@@ -3726,23 +3729,15 @@ class TableauSiteSource:
                 tableau_database_table_id_to_urn_map[tableau_table[c.ID]]
             ]
             tableau_columns = tableau_table.get(c.COLUMNS, [])
-            is_embedded = tableau_table.get(c.IS_EMBEDDED) or False
-            if not is_embedded and not self.config.ingest_tables_external:
-                logger.debug(
-                    f"Skipping external table {database_table.urn} as ingest_tables_external is set to False"
-                )
-                continue
-
             yield from self.emit_table(database_table, tableau_columns)
             emitted_urns.add(database_table.urn)
 
         # Phase 2: Emit remaining tables: SQL-parsed (no Tableau ID) and
         # tables not returned by Tableau re-query (no column metadata)
-        if self.config.ingest_tables_external:
-            for database_table in self.database_tables.values():
-                if database_table.urn not in emitted_urns:
-                    yield from self.emit_table(database_table, None)
-                    emitted_urns.add(database_table.urn)
+        for database_table in self.database_tables.values():
+            if database_table.urn not in emitted_urns:
+                yield from self.emit_table(database_table, None)
+                emitted_urns.add(database_table.urn)
 
     def emit_table(
         self,
