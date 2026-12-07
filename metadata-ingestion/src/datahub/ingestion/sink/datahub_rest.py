@@ -20,6 +20,8 @@ from datahub.configuration.common import (
     ConfigEnum,
     ConfigurationError,
     OperationalError,
+    TraceTimeoutError,
+    TraceValidationError,
 )
 from datahub.configuration.env_vars import (
     get_emit_mode,
@@ -369,9 +371,7 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 self.report.report_record_written(record_envelope)
                 write_callback.on_success(record_envelope, {})
             elif isinstance(e, OperationalError):
-                # In async_batch mode every record of a failed batch receives
-                # the same exception, so annotate a copy of its info: writing
-                # into e.info would leave every report naming the last record.
+                # async_batch gives every record of a failed batch the same exception, so annotate a copy.
                 info = dict(e.info)
                 # only OperationalErrors should be ignored
                 # trim exception stacktraces in all cases when reporting
@@ -388,6 +388,13 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                     info["urn"] = record_urn
                 if workunit_id := record_envelope.metadata.get("workunit_id"):
                     info["workunit_id"] = workunit_id
+                # A trace error fails every record of the batch, though only some of
+                # their writes failed or timed out, so this record's may have succeeded.
+                if (
+                    isinstance(e, (TraceTimeoutError, TraceValidationError))
+                    and self.config.mode == RestSinkMode.ASYNC_BATCH
+                ):
+                    info["batch_error"] = True
 
                 if not self.treat_errors_as_warnings:
                     self.report.report_failure({"error": e.message, "info": info})
