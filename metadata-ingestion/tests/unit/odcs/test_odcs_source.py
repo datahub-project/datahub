@@ -2117,9 +2117,10 @@ def test_a_cleared_description_isnt_kept_when_its_table_cannot_be_checked(
     removals = [
         op
         for wu in workunits
-        if getattr(wu.metadata, "aspectName", None) == "documentation"
-        and getattr(wu.metadata, "entityUrn", None) == _PHYSICAL_URN
-        and not isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        if isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.aspectName == "documentation"
+        and wu.metadata.entityUrn == _PHYSICAL_URN
+        and wu.metadata.aspect is not None
         for op in json.loads(wu.metadata.aspect.value)["patch"]
         if op["op"] == "remove"
     ]
