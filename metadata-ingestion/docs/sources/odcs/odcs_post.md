@@ -301,9 +301,11 @@ their terms merged onto it, with a warning. A measure is not a column, so the ta
 none of its terms. With stateful ingestion and `remove_stale_metadata` on (the default),
 terms on a column, table or contract a run no longer writes to (a dropped column, a retired
 or deleted contract, a table no longer bound) are removed at the end of the run. A logical
-dataset the run no longer writes keeps its terms, because stale removal soft-deletes it. A
-table that is missing from DataHub, or that the run could not check, gets no patch, which
-would bring a missing table back as a bare entity. Nothing is removed when a file, path or
+dataset the run no longer writes keeps its terms, because stale removal soft-deletes it.
+With a DataHub connection, the source checks a table before removing its terms: a missing
+table gets no patch, which would bring it back as a bare entity, and a table whose check
+fails keeps its terms until a run can check it. Without a connection there is no check and
+the patch is written. Nothing is removed when a file, path or
 contract couldn't be read, the run reported a failure, no contract was read, the run keeps
 no new state (`ignore_new_state`), or `remove_stale_metadata` is off. While a table's
 columns can't be read, or a property matches none of them, the column terms that could be

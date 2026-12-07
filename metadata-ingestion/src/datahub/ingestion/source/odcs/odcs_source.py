@@ -147,6 +147,7 @@ from datahub.metadata.schema_classes import (
     AiContextClass,
     DataContractPropertiesClass,
     DataProductPropertiesClass,
+    DatasetKeyClass,
     DeprecationClass,
     DomainPropertiesClass,
     DomainsClass,
@@ -375,9 +376,10 @@ def _term_target_dataset(entity_urn: str) -> Optional[str]:
         return entity_urn
     if entity_urn.startswith("urn:li:schemaField:"):
         try:
-            return SchemaFieldUrn.from_string(entity_urn).parent
+            parent = SchemaFieldUrn.from_string(entity_urn).parent
         except InvalidUrnError:
             return None
+        return parent if parent.startswith("urn:li:dataset:") else None
     return None
 
 
@@ -2152,6 +2154,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 log=False,
             )
             return
+        self._check_tables_exist(
+            urn
+            for urn in (_term_target_dataset(t.entity_urn) for t in dropped)
+            if urn is not None and not urn.startswith(_LOGICAL_DATASET_URN_PREFIX)
+        )
         for target in dropped:
             dataset_urn = _term_target_dataset(target.entity_urn)
             context = f"entity={target.entity_urn} attribution={target.attribution}"
@@ -2191,12 +2198,41 @@ class ODCSSource(StatefulIngestionSourceBase):
                 target.entity_urn, [], target.attribution, primary=primary
             )
 
+    def _check_tables_exist(self, dataset_urns: Iterable[str]) -> None:
+        """Reads whether these tables exist into the per-run existence cache, in
+        batches. A failed batch is cached as present but unverified, as a failed
+        single lookup is."""
+        graph = self.ctx.graph
+        unread = sorted({u for u in dataset_urns if u not in self._urn_exists_cache})
+        if graph is None or not unread:
+            return
+        for start in range(0, len(unread), GMS_READ_BATCH_SIZE):
+            batch = unread[start : start + GMS_READ_BATCH_SIZE]
+            try:
+                found = graph.get_entities(
+                    "dataset", batch, aspects=[DatasetKeyClass.ASPECT_NAME]
+                )
+            except Exception as e:
+                self.report.warning(
+                    title="Could not check the tables of glossary terms to remove",
+                    message="Their terms stay until a run can check the tables.",
+                    context=f"tables={len(batch)}",
+                    exc=e,
+                )
+                self._urn_verify_failed.update(batch)
+                self._urn_exists_cache.update(dict.fromkeys(batch, True))
+                continue
+            for urn in batch:
+                self._urn_exists_cache[urn] = DatasetKeyClass.ASPECT_NAME in found.get(
+                    urn, {}
+                )
+
     def _table_exists_for_removal(
         self, target: TermTarget, dataset_urn: str, context: str
     ) -> bool:
         """Whether a removal patch may be written to a target on this table: a
-        patch would bring a missing table back as a bare entity. One cached
-        lookup per table; without a connection the patch is written."""
+        patch would bring a missing table back as a bare entity. Read from the
+        per-run cache; without a connection the patch is written."""
         exists = self._urn_exists_in_graph(dataset_urn)
         if dataset_urn in self._urn_verify_failed:
             # Unchecked, so kept for a run that can check it.

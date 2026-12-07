@@ -2652,14 +2652,13 @@ def test_terms_on_a_table_this_run_never_looked_up_are_checked_first(
     entity."""
     graph = _graph_with_table_contracts({})
 
-    def table_exists(urn: str) -> bool:
-        if urn != _OTHER_TABLE:
-            return True
+    def get_entities(entity_name: str, urns: List[str], aspects: List[str]) -> Any:
+        assert entity_name == "dataset" and aspects == ["datasetKey"]
         if exists is None:
             raise RuntimeError("gms hiccup")
-        return exists
+        return {} if not exists else {u: {"datasetKey": (None, None)} for u in urns}
 
-    graph.exists.side_effect = table_exists
+    graph.get_entities.side_effect = get_entities
     dropped = TermTarget(
         entity_urn=f"urn:li:schemaField:({_OTHER_TABLE},id)",
         attribution="urn:li:dataContract:gone/t",
@@ -2669,6 +2668,32 @@ def test_terms_on_a_table_this_run_never_looked_up_are_checked_first(
     assert dropped.entity_urn not in _term_patches(workunits)
     assert (dropped in src._term_state.recorded_targets()) is kept
     assert any(i.title == info for i in src.report.infos)
+
+
+def test_tables_of_dropped_terms_are_read_in_one_batch(tmp_path: pathlib.Path) -> None:
+    graph = _graph_with_table_contracts({})
+    reads: List[List[str]] = []
+
+    def get_entities(entity_name: str, urns: List[str], aspects: List[str]) -> Any:
+        if aspects != ["datasetKey"]:
+            return {}
+        reads.append(list(urns))
+        return {u: {"datasetKey": (None, None)} for u in urns}
+
+    graph.get_entities.side_effect = get_entities
+    tables = [
+        f"urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.t{i},PROD)"
+        for i in range(5)
+    ]
+    previous = [
+        TermTarget(entity_urn=table, attribution="urn:li:dataContract:gone/t")
+        for table in tables
+    ]
+    _, workunits = _stateful_term_source(tmp_path, graph, previous)
+
+    assert reads == [sorted(tables)]
+    patches = _term_patches(workunits)
+    assert all(patches[table][1] == [] for table in tables)
 
 
 def test_an_unmatched_property_keeps_only_its_own_column_terms(
