@@ -123,8 +123,11 @@ With `id`:
 - `rawContract` holds the whole file, not only the entry, with `user:password@` in URLs
   redacted. Anyone who can view the contract can read it, so keep secrets out of contract
   files. A file too large for one aspect is left out, with a warning.
-- Ids must be unique among the files a source reads: only the first file read that writes
-  data contracts with an id gets them, and the others are reported.
+- Keep ids unique among the files a source reads. Files that share an id keep separate data
+  contracts while their entries' keys differ, reported as an info. With
+  `bind_to_physical_dataset`, only the first file read with an id whose entries have
+  assertions gets its data contracts; the contracts an earlier run wrote for the others are
+  kept, and a warning names the files.
 - Switching an existing source from `entity` to `id` replaces the contracts on its logical
   datasets, which stale removal soft-deletes on the next run. A contract an earlier run wrote
   on a physical table with `emit_physical_data_contract` isn't removed, and as another live
