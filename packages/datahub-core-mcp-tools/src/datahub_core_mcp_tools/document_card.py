@@ -11,9 +11,6 @@ the page's own keys under ``facts``, and the ids and bundle the ``okf_*`` filter
 Keys a reader gets elsewhere (owners, domain, tags, links) or that only the producer
 uses (provenance) are left off the card; every other key is a fact, with no special
 meaning to the tools.
-
-Same shape as DataHub Cloud's card, plus ``concept_id``, ``declared_id``, ``bundle``
-and ``bundle_root``.
 """
 
 from __future__ import annotations

@@ -6,7 +6,7 @@ query documentContent($urns: [String!]!) {
     ... on Document {
       subType
       # Shown and matched as a card (document_card.py).
-      okfProperties { #[since oss=1.10.0 cloud=2.4.4]
+      okfProperties { #[since oss=1.10.0]
         type
         description
         status

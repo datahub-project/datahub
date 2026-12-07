@@ -258,8 +258,8 @@ def test_okf_properties_are_read_only_from_servers_that_have_them(
     older = compiled("v1.9.0")
     parse(older)
     assert "okfProperties" not in older
-    # Cloud has every selected field from 2.4.4; 2.4.3 has none.
-    assert "okfProperties" not in compiled("v2.4.3", server_env="cloud")
+    # OSS only: never selected on a Cloud server.
+    assert "okfProperties" not in compiled("v2.5.0", server_env="cloud")
     newer = compiled("v1.10.0")
     parse(newer)
     for selection in (
@@ -272,7 +272,6 @@ def test_okf_properties_are_read_only_from_servers_that_have_them(
         "generated",
     ):
         assert selection in newer
-    assert "okfProperties" in compiled("v2.4.4", server_env="cloud")
 
 
 def test_lineage_nodes_do_not_read_okf_properties() -> None:

@@ -776,8 +776,7 @@ def search_documents(
     finds them. To read a matched document's full body, pass its URN to
     grep_documents().
 
-    OKF DOCUMENTS: on DataHub 1.10.0+ (Cloud 2.4.4+), each document published from a
-    context repo (OKF frontmatter) has a `card`: its type, description, status (none
+    OKF DOCUMENTS: on DataHub 1.10.0+, each document published from a context repo (OKF frontmatter) has a `card`: its type, description, status (none
     means stable), stale_after and whether it has passed (`stale`), who verified it,
     and the facts its frontmatter states under `facts` (a table's grain, a metric's
     timezone), plus concept_id, declared_id, bundle and bundle_root. The body often

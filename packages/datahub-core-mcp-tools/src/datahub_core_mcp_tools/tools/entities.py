@@ -786,8 +786,8 @@ class SchemaFieldsTool:
         Each column's role and expression are `semanticFieldAnnotation`, returned with
         `schemaMetadata` or `schema_columns`.
 
-        A document published from a context repo (OKF frontmatter, DataHub 1.10.0+,
-        Cloud 2.4.4+) has a `card`, always returned: its type, description, status (none
+        A document published from a context repo (OKF frontmatter, DataHub 1.10.0+)
+        has a `card`, always returned: its type, description, status (none
         means stable), stale_after and whether it has passed (`stale`), who verified or
         generated it, and the facts its frontmatter states under `facts` (a table's
         grain, a metric's timezone), which the body often leaves out. `facts_omitted`
