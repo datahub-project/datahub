@@ -262,6 +262,32 @@ public class GenericEntityTest {
 
   @Test
   @SuppressWarnings({"unchecked", "rawtypes"})
+  public void testAspectsAreKeyedByTheRegistryTypeFromTheUrn() {
+    final DataLoader loader = mock(DataLoader.class);
+    when(loader.load(any())).thenReturn(CompletableFuture.completedFuture(List.of()));
+    final DataLoaderRegistry loaders = mock(DataLoaderRegistry.class);
+    when(loaders.getDataLoader(WeaklyTypedAspectsResolver.LOADER_NAME)).thenReturn(loader);
+    final DataFetchingEnvironment environment = mock(DataFetchingEnvironment.class);
+    when(environment.getDataLoaderRegistry()).thenReturn(loaders);
+    final Entity plugin = UrnToEntityMapper.map(context, PLUGIN_A);
+    when(environment.getSource()).thenReturn(plugin);
+    final Dataset dataset = new Dataset();
+    dataset.setUrn(DATASET.toString());
+    dataset.setType(EntityType.DATASET);
+
+    new WeaklyTypedAspectsResolver().get(environment);
+    when(environment.getSource()).thenReturn(dataset);
+    new WeaklyTypedAspectsResolver().get(environment);
+
+    final ArgumentCaptor<WeaklyTypedAspectsResolver.AspectsKey> keys =
+        ArgumentCaptor.forClass(WeaklyTypedAspectsResolver.AspectsKey.class);
+    verify(loader, times(2)).load(keys.capture());
+    assertEquals(keys.getAllValues().get(0).getEntityType(), "pluginThing");
+    assertEquals(keys.getAllValues().get(1).getEntityType(), "dataset");
+  }
+
+  @Test
+  @SuppressWarnings({"unchecked", "rawtypes"})
   public void testBatchGetKeepsGenericEntitiesInPlace() {
     // As for entities(urns:) and a structured property's valueEntities: plugin entities load
     // through the generic type, and every result stays at its input's position.

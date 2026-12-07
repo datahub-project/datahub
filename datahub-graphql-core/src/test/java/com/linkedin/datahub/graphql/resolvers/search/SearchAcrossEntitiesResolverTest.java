@@ -495,6 +495,62 @@ public class SearchAcrossEntitiesResolverTest {
   }
 
   @Test
+  public static void testEntityTypeNamesReachTheSearch() throws Exception {
+    ViewService mockService = Mockito.mock(ViewService.class);
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    Mockito.when(
+            mockClient.searchAcrossEntities(
+                any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        .thenReturn(
+            new SearchResult()
+                .setEntities(new SearchEntityArray())
+                .setNumEntities(0)
+                .setFrom(0)
+                .setPageSize(0)
+                .setMetadata(new SearchResultMetadata()));
+    SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();
+    input.setTypes(ImmutableList.of(EntityType.DATASET));
+    input.setEntityTypeNames(ImmutableList.of(Constants.CHART_ENTITY_NAME));
+    input.setQuery("query");
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(input);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    new SearchAcrossEntitiesResolver(mockClient, mockService).get(mockEnv).get();
+
+    Mockito.verify(mockClient, Mockito.times(1))
+        .searchAcrossEntities(
+            any(),
+            eq(ImmutableList.of(Constants.DATASET_ENTITY_NAME, Constants.CHART_ENTITY_NAME)),
+            eq("query"),
+            any(),
+            anyInt(),
+            anyInt(),
+            any(),
+            any());
+  }
+
+  @Test
+  public static void testUnsupportedEntityTypeNameIsRejected() {
+    SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();
+    input.setEntityTypeNames(ImmutableList.of("noSuchType"));
+    input.setQuery("query");
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(input);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+
+    Assert.assertThrows(
+        com.linkedin.datahub.graphql.exception.ValidationException.class,
+        () ->
+            new SearchAcrossEntitiesResolver(mockClient, Mockito.mock(ViewService.class))
+                .get(mockEnv));
+    Mockito.verifyNoInteractions(mockClient);
+  }
+
+  @Test
   public static void testSearchWithStructuredPropertyFacets() throws Exception {
     ViewService mockService = Mockito.mock(ViewService.class);
     EntityClient mockClient = Mockito.mock(EntityClient.class);
