@@ -1960,11 +1960,12 @@ class ODCSSource(StatefulIngestionSourceBase):
     def _keep_physical_terms(
         self, attribution: str, physical_urn: str, columns_only: bool = False
     ) -> None:
-        self._term_state.keep_previous(
-            attribution, f"urn:li:schemaField:({physical_urn},"
-        )
+        # Under any of this ODCS contract's keys: an entry that gained or
+        # changed its id has its earlier terms under its old key.
+        owner = _contract_urn_owner_prefix(attribution)
+        self._term_state.keep_previous(owner, f"urn:li:schemaField:({physical_urn},")
         if not columns_only:
-            self._term_state.keep_previous(attribution, physical_urn)
+            self._term_state.keep_previous(owner, physical_urn)
 
     def _physical_columns(
         self, physical_urn: str, source_uri: str
@@ -2022,6 +2023,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 context=str(self._term_state.job_id),
                 exc=self._term_state.read_error,
             )
+            self._term_state.discard_current()
             return
         if not previous and not self.report.governance_terms_entities_patched:
             # Nothing to track, so no checkpoint is written for this job.
@@ -3336,11 +3338,9 @@ class ODCSSource(StatefulIngestionSourceBase):
 
     @property
     def _schema_entry_id_used(self) -> bool:
-        """A schema entry's id is read only to key id-keyed data contract urns."""
-        return (
-            self.config.emit_data_contract
-            and self.config.data_contract_urn is DataContractUrnMode.ID
-        )
+        """A schema entry's id keys id-keyed urns: the data contract's, and the
+        attribution of the glossary terms a contract puts on a table."""
+        return self.config.data_contract_urn is DataContractUrnMode.ID
 
     def _linked_contracts(self, graph: DataHubGraph, table_urn: str) -> List[str]:
         # Read once per table per run; this run's own writes are tracked by

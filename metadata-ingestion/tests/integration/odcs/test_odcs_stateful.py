@@ -449,7 +449,13 @@ def test_unbinding_a_table_removes_its_terms(
     assert _term_patches(out1) == {physical_urn: [term]}
     assert _term_patches(out2) == {logical_urn: [term], physical_urn: []}
     removed = [i for i in reports[1].infos if i.title == "ODCS glossary terms removed"]
-    assert len(removed) == 1 and physical_urn in removed[0].context[0]
+    assert len(removed) == 1
+    assert f"entity={physical_urn}" in removed[0].context[0]
+    assert (
+        "attribution=urn:li:dataContract:stateful-contract/orders"
+        in (removed[0].context[0])
+    )
+    assert reports[1].governance_terms_removed == 1
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
