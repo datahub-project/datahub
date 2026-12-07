@@ -61,8 +61,12 @@ how to disable replication.
   contract under the old key, soft-deleted and reported in the same run, if `remove_stale_metadata` is
   on, the previous run wrote it and no other live contract blocks the table; otherwise the
   old one blocks it until you delete it.
-  When a contract's `id` or `data_contract_urn_prefix` changes, its old contracts are left
-  to stale removal, and block the new ones until they are removed. This is
+  When a contract's `id` or `data_contract_urn_prefix` changes, or an entry moves to another
+  table while another entry takes its old one, a table held only by contracts this source
+  wrote in the previous run is decided at the end of the run: if this run moved those
+  contracts elsewhere or stopped writing them, the new contract is written and the ones no
+  longer written are soft-deleted, both reported; if a file was skipped, the old ones are
+  kept. This is
   checked with a DataHub connection; a failed check is a warning, the table gets no new
   contract in that run and keeps those an earlier run wrote, and without a connection the
   contract is written unchecked. When a one-server entry stops having a logical dataset, the

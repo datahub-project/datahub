@@ -338,6 +338,27 @@ SCENARIOS = {
         ],
         [Outcome(live=[OURS]), Outcome(live=[OURS])],
     ),
+    "contract-id-renamed": (
+        [Run({"c.yaml": _contract("c1")}), Run({"c.yaml": _contract("c2")})],
+        [
+            Outcome(live=[OURS]),
+            Outcome(live=["urn:li:dataContract:c2/orders"], soft_deleted=[OURS]),
+        ],
+    ),
+    "contract-id-renamed-while-a-file-is-skipped": (
+        [
+            Run({"c.yaml": _contract("c1")}),
+            Run({"c.yaml": _contract("c2"), "broken.yaml": "id: [unclosed\n"}),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=[OURS], skipped=1)],
+    ),
+    "entry-moves-while-a-sibling-takes-its-table": (
+        [
+            Run({"c.yaml": _contract()}),
+            Run({"c.yaml": _contract(entries=["orders@other", "orders_v2"])}),
+        ],
+        [Outcome(live=[OURS]), Outcome(live=["urn:li:dataContract:c1/orders_v2"])],
+    ),
     "lookup-fails-while-an-entry-gains-an-id": (
         [
             Run({"c.yaml": _contract()}),
