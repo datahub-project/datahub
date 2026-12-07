@@ -765,6 +765,33 @@ def test_active_contract_deprecation_flag_decides_a_shared_dataset(
     assert [d.deprecated for d in deprecations] == expected
 
 
+def test_active_contracts_own_deprecation_is_not_cleared_by_another(
+    tmp_path: pathlib.Path,
+) -> None:
+    """One active contract marks the shared dataset deprecated; another active
+    one without the flag must not clear it after."""
+    _write(
+        tmp_path / "a.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace(
+            "    physicalName: t\n", "    physicalName: t\n    deprecated: true\n"
+        ),
+    )
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated"),
+    )
+    _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.return_value = {}
+    src = _make_source(tmp_path, graph=graph)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert deprecations
+    assert deprecations[-1].deprecated
+
+
 def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
     src, workunits = _status_run(tmp_path, "retired")
 
