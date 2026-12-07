@@ -229,8 +229,10 @@ Order of resolution for each datastore:
    invisible and it silently misleads.
 
 Configured platform names validate at parse time through the shared
-`common.data_platforms.validate_known_data_platform` (extracted from montecarlo), so `snowflke` fails the recipe instead of
-producing orphaned assertions.
+`common.data_platforms.validate_known_data_platform` (extracted from montecarlo), so
+`snowflke` fails the recipe instead of producing orphaned assertions, on installs that
+ship the connector registry. Where the registry is missing, including released wheels
+(see the upstream bug below), validation is skipped and a typo passes config.
 
 **`platform_instance` is never inferred from the `base_url` host.** Standards forbid
 deriving URN ids from mutable values, and a hostname is one. The initial plan proposed

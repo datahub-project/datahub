@@ -36,6 +36,23 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
+def _redact_userinfo(url: str) -> str:
+    """Mask any ``user:password@`` in a URL so validation errors cannot leak it.
+
+    Applied to input that may not parse as a URL at all (a missing scheme), so it
+    masks everything before the last ``@`` of the authority rather than relying on
+    ``urlsplit``.
+    """
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        scheme, rest = "", url
+    authority, slash, path = rest.partition("/")
+    if "@" not in authority:
+        return url
+    host = authority.rsplit("@", 1)[1]
+    return f"{scheme}{sep}***@{host}{slash}{path}"
+
+
 class QualyticsPlatformDetail(EnvConfigMixin, PlatformInstanceConfigMixin):
     """Where a Qualytics datastore's assets live in DataHub.
 
@@ -310,7 +327,8 @@ class QualyticsSourceConfig(
         v = v.strip().rstrip("/")
         if not v.startswith(("http://", "https://")):
             raise ValueError(
-                f"URL must include a scheme, e.g. https://acme.qualytics.io/api (got {v!r})"
+                f"URL must include a scheme, e.g. https://acme.qualytics.io/api "
+                f"(got {_redact_userinfo(v)!r})"
             )
         return v
 
@@ -325,6 +343,7 @@ class QualyticsSourceConfig(
         if parts.scheme == "http" and parts.hostname not in _LOOPBACK_HOSTS:
             raise ValueError(
                 f"base_url must use https://, since the API token is sent on every "
-                f"request (got {v!r}). Plain http:// is accepted only for localhost."
+                f"request (got {_redact_userinfo(v)!r}). Plain http:// is accepted "
+                f"only for localhost."
             )
         return v

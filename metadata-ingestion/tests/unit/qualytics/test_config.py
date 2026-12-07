@@ -71,6 +71,23 @@ def test_plain_http_base_url_is_allowed_on_loopback(base_url: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://user:s3cret@acme.qualytics.io/api",
+        "user:s3cret@acme.qualytics.io/api",
+    ],
+)
+def test_url_errors_do_not_echo_credentials(base_url: str) -> None:
+    # Validation errors end up in logs and the ingestion UI.
+    with pytest.raises(ValidationError) as exc:
+        QualyticsSourceConfig.model_validate(_minimal(base_url=base_url))
+
+    message = str(exc.value)
+    assert "s3cret" not in message
+    assert "***@acme.qualytics.io/api" in message
+
+
 def test_the_schema_accepts_the_relative_start_time_the_docs_promise() -> None:
     # Schema-driven validation (the ingestion UI, IDEs) reads the JSON schema, not the
     # runtime validator; a bare datetime field advertised date-time only.
