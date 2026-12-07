@@ -806,6 +806,13 @@ class ODCSSource(StatefulIngestionSourceBase):
                 expanded = os.path.join(str(root_dir), expanded)
             if any(ch in expanded for ch in ("*", "?", "[")):
                 glob_root = self._glob_root(expanded)
+                if glob_root.is_symlink() and not self.config.follow_symlinks:
+                    self.report.warning(
+                        title="Skipping ODCS symlink",
+                        message="The directory this glob starts from is a symlink; set follow_symlinks=true to opt in.",
+                        context=str(glob_root),
+                    )
+                    continue
                 matches = sorted(glob.glob(expanded, recursive=True))
                 for m in matches:
                     p = pathlib.Path(m)

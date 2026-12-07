@@ -52,12 +52,12 @@ change again, because repeating a create can make a duplicate.
 
 **Now:** re-ingesting a contract adds:
 
-- a freshness assertion per `latency` SLA, referenced from the data contract (with `emit_assertions`, the default);
-- each `support` channel's URL as a link on the logical dataset;
+- a freshness assertion per `latency` SLA (with `emit_assertions`, the default), referenced from the data contract when one is written;
+- each `support` channel's URL as a link on the logical dataset, for entries that have one;
 - glossary terms on fields, from `classification` and property business definitions;
-- a `**Business name:**` line in field descriptions.
+- a `**Business name:**` line in the logical dataset's field descriptions.
 
-Property business definitions such as `term:order_line` are no longer reported as skipped links. Latency SLAs that can't be placed or converted, and support channels without a URL, are now reported.
+Property business definitions such as `term:order_line` are no longer reported as skipped links. Latency SLAs that can't be placed or converted (with `emit_assertions` on), and support channels without a URL DataHub can store, are now reported.
 
 **Action:** none.
 

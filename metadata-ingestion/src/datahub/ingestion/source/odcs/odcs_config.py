@@ -165,7 +165,7 @@ class ODCSSourceConfig(
     )
     gcs_connection: Optional[GCSConnectionConfig] = Field(
         default=None,
-        description="GCS HMAC credentials for `gs://` paths.",
+        description="GCS HMAC credentials for `gs://` paths. Required when any `path` entry is a GCS URI.",
     )
     git_info: Optional[GitInfo] = Field(
         default=None,
@@ -211,8 +211,8 @@ class ODCSSourceConfig(
     )
     replicate_contract_metadata: bool = Field(
         default=True,
-        description="Write the contract's owners and top-level tags to its logical datasets. Turn off to keep owners edited in DataHub. "
-        "Schema-entry tags are always written and replace the dataset's tags.",
+        description="Write the contract's owners and top-level tags to its logical datasets. Turn off to stop writing both, "
+        "which keeps owners edited in DataHub. Schema-entry tags are always written and replace the dataset's tags.",
     )
     odcs_versions: List[str] = Field(
         default_factory=lambda: ["3.0.0", "3.0.1", "3.0.2", "3.1.0", "3.2.0"],
@@ -398,7 +398,8 @@ class ODCSSourceConfig(
     )
     verify_data_product_exists: bool = Field(
         default=True,
-        description="Only add to Data Products that exist. Turn off to create a missing product at `urn:li:dataProduct:<value>`.",
+        description="Only add to Data Products that exist. Turn off to create a product DataHub confirms is missing at "
+        "`urn:li:dataProduct:<value>`; with a file sink the id-derived urn is used unverified and nothing is created.",
     )
     emit_domain_association: bool = Field(
         default=False,
@@ -407,7 +408,8 @@ class ODCSSourceConfig(
     )
     verify_domain_exists: bool = Field(
         default=False,
-        description="Only set Domains that exist. Off by default, so a missing domain is created at `urn:li:domain:<value>`.",
+        description="Only set Domains that exist. Off by default, so a domain DataHub confirms is missing is created at "
+        "`urn:li:domain:<value>`; with a file sink the id-derived urn is set unverified and nothing is created.",
     )
     physical_urn_overrides: Dict[str, Dict[str, str]] = Field(
         default_factory=dict,

@@ -248,6 +248,41 @@ def test_glob_skips_files_reached_through_a_symlinked_directory(
     assert any(w.title == "Skipping ODCS symlink" for w in src.report.warnings)
 
 
+def test_wildcard_only_glob_skips_files_reached_through_a_symlinked_directory(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contracts = _symlinked_subdir(tmp_path, target_inside=False)
+    monkeypatch.chdir(contracts)
+
+    src = _make_source(tmp_path, path="**/*.odcs.yaml")
+    found = {str(p) for p in src._resolve_paths()}
+
+    assert "real.odcs.yaml" in found
+    assert str(pathlib.Path("linked") / "via_link.odcs.yaml") not in found
+    assert any(w.title == "Skipping ODCS symlink" for w in src.report.warnings)
+
+
+@pytest.mark.parametrize("follow", [False, True], ids=["default", "follow"])
+def test_glob_whose_root_is_a_symlink_follows_the_symlink_policy(
+    tmp_path: pathlib.Path, follow: bool
+) -> None:
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    _write(target / "c.odcs.yaml")
+    link = tmp_path / "link"
+    link.symlink_to(target, target_is_directory=True)
+
+    src = _make_source(
+        tmp_path, path=str(link / "**" / "*.odcs.yaml"), follow_symlinks=follow
+    )
+    found = {str(p) for p in src._resolve_paths()}
+
+    # Named in `path`, so with follow_symlinks it is read wherever it points.
+    assert (str(link / "c.odcs.yaml") in found) is follow
+    skipped = any(w.title == "Skipping ODCS symlink" for w in src.report.warnings)
+    assert skipped is not follow
+
+
 @pytest.mark.parametrize(
     "target_inside, kept",
     [(False, False), (True, True)],

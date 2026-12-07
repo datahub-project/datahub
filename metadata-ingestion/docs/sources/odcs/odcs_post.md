@@ -347,7 +347,8 @@ DataHub are kept and shown instead.
 
 The logical dataset links to the contract's web `authoritativeDefinitions` URLs (contract,
 table and property level), labelled with their `type`, and to each `support` channel's `url`,
-labelled `Support: <channel>`. A support channel without a URL is reported as an info. A
+labelled `Support: <channel>` plus its `tool` and `description` when set. A support channel
+without a URL DataHub can store is reported as an info. A
 bound entry with no logical dataset gets no links.
 
 #### Glossary terms
