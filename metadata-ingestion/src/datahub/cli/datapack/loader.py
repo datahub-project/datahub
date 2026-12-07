@@ -2010,8 +2010,12 @@ def unload_pack(
     )
 
     if total_unsafe > 0 and hard:
-        shown = ", ".join(kept_urns[:10])
-        more = f" and {len(kept_urns) - 10} more" if len(kept_urns) > 10 else ""
+        # GMS caps the list it returns, so count what is not shown from the
+        # total it reports rather than from the list.
+        shown_urns = kept_urns[:10]
+        shown = ", ".join(shown_urns)
+        hidden = total_unsafe - len(shown_urns)
+        more = f" and {hidden} more" if shown and hidden > 0 else ""
         click.echo(
             f"Warning: {total_unsafe} entities were kept because other runs also "
             f"wrote to them{': ' + shown + more if shown else ''}. Run(s) "
@@ -2025,8 +2029,11 @@ def unload_pack(
         )
 
     if kept_runs:
-        click.echo(f"Data pack '{pack_name}' partly unloaded from {server}.")
-        return
+        # A non-zero exit, so scripts do not treat a pack that still has
+        # entities in DataHub as unloaded.
+        raise click.ClickException(
+            f"Data pack '{pack_name}' was only partly unloaded from {server}."
+        )
     click.echo(f"Data pack '{pack_name}' unloaded successfully from {server}.")
     if not hard:
         click.echo(

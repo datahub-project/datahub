@@ -2159,8 +2159,10 @@ class TestFailedLoadRecord:
             ),
             patch(
                 "datahub.cli.cli_utils.post_rollback_endpoint",
-                return_value=([], 2, 3, 1, 1, [{"urn": kept}]),
+                # GMS caps the list it returns, so the count can exceed it.
+                return_value=([], 2, 3, 1, 12, [{"urn": kept}] * 11),
             ),
+            pytest.raises(click.ClickException, match="partly unloaded"),
         ):
             unload_pack("demo", hard=True)
 
@@ -2171,7 +2173,7 @@ class TestFailedLoadRecord:
         assert [run.run_id for run in record.all_runs] == ["run-1"]
         out = capsys.readouterr().out
         assert kept in out
-        assert "partly unloaded" in out
+        assert "and 2 more" in out
 
     @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
     @patch("datahub.cli.datapack.loader._generate_run_id", return_value="run-1")
