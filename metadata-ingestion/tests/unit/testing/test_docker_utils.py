@@ -209,13 +209,15 @@ class _FlakyPullCompose(_FakeCompose):
     ) -> None:
         super().__init__()
         self.pull_failures = pull_failures
-        self.error = error
+        self.registry_error = error
 
     def execute(self, subcommand: str, **kwargs: Any) -> bytes:
         self.calls.append(subcommand)
         if subcommand.startswith("pull") and self.pull_failures > 0:
             self.pull_failures -= 1
-            raise Exception(f'Command {subcommand} returned 1: """{self.error}""".')
+            raise Exception(
+                f'Command {subcommand} returned 1: """{self.registry_error}""".'
+            )
         return b""
 
 
@@ -254,7 +256,7 @@ def test_pull_images_gives_up_without_raising() -> None:
         "failed to resolve reference: unexpected status from HEAD request: 502 Bad Gateway",
         "toomanyrequests: You have reached your pull rate limit",
         "Error response from daemon: too many connections",
-        "Get \"https://registry-1.docker.io/v2/\": net/http: TLS handshake timeout",
+        'Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout',
         "dial tcp 1.2.3.4:443: i/o timeout",
         "read tcp: connection reset by peer",
         "error pulling image configuration: unexpected EOF",
