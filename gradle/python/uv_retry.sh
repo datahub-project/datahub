@@ -7,13 +7,19 @@
 # a resolution error or a missing package, is returned unchanged.
 # Test: gradle/python/test_uv_retry.sh
 
-uv() {
-  command uv "$@"
-  local status=$?
+# retry_on_segfault CMD [ARGS...]: run CMD, and run it once more if it segfaulted.
+# The status is captured with `||` so a caller running under `set -e` still retries.
+retry_on_segfault() {
+  local status=0
+  "$@" || status=$?
   if [[ ${status} -eq 139 ]]; then
-    echo "uv crashed with a segfault (exit 139); retrying once: uv $*" >&2
-    command uv "$@"
-    status=$?
+    echo "command crashed with a segfault (exit 139); retrying once: $*" >&2
+    status=0
+    "$@" || status=$?
   fi
   return "${status}"
+}
+
+uv() {
+  retry_on_segfault command uv "$@"
 }
