@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 import pytest
 import requests
@@ -108,3 +108,27 @@ def test_setup_without_a_connection_fails_instead_of_running_the_tests(
 
     with pytest.raises(RuntimeError, match="connection"):
         airbyte_test_setup.setup_airbyte_connections(tmp_path)
+
+
+def test_create_that_completes_during_the_retry_wait_is_not_duplicated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed: List[Dict[str, str]] = []
+    # The timed-out create lands while the setup waits to retry.
+    monkeypatch.setattr(
+        airbyte_test_setup.time,
+        "sleep",
+        lambda seconds: listed.append(_connection("c-late")),
+    )
+    with requests_mock.Mocker() as mocker:
+        create = mocker.post(
+            f"{API_URL}/connections/create", exc=requests.exceptions.ReadTimeout
+        )
+        mocker.post(
+            f"{API_URL}/connections/list",
+            json=lambda request, context: {"connections": list(listed)},
+        )
+        created_ids = _create(mocker)
+
+    assert created_ids["mysql_to_pg_connection_id"] == "c-late"
+    assert create.call_count == 1

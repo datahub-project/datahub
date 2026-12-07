@@ -829,15 +829,14 @@ def _create_mysql_connection(
         except requests.exceptions.RequestException as e:
             print(f"Connection create attempt {attempt} failed: {e}")
 
-        # A create that timed out may still have completed; reuse it rather than
-        # creating a second connection between the same source and destination.
+        # A create that timed out may still complete. Look for it after the wait, so
+        # one that lands during it is reused rather than created a second time.
+        time.sleep(15)
         existing_id = _find_connection(api_url, auth, workspace_id, source_id, dest_id)
         if existing_id:
             print(f"Found the connection created by attempt {attempt}: {existing_id}")
             created_ids["mysql_to_pg_connection_id"] = existing_id
             return
-        if attempt < _CONNECTION_CREATE_ATTEMPTS:
-            time.sleep(15)
 
     print("ERROR: Failed to create the MySQL to Postgres connection")
 
