@@ -54,8 +54,8 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
   }
 
   /**
-   * Rejects a change of the versioning scheme, and, outside the snapshot service, a change of the
-   * server-managed fields.
+   * Rejects a change of the versioning scheme, and, outside the snapshot service and system-update
+   * rewrites, a change of the server-managed fields.
    *
    * @param operationFingerprint the write's context; the snapshot service marks it exempt
    * @param changeMCPs versionSetProperties writes, with their stored value
@@ -73,7 +73,9 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
         continue;
       }
       final VersionSetProperties stored = item.getPreviousAspect(VersionSetProperties.class);
-      if (!snapshotWriter) {
+      // A system-update rewrite (upgrade or restore) puts the stored server fields back as they
+      // were.
+      if (!snapshotWriter && !VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item)) {
         serverFieldChange(stored, proposed)
             .ifPresent(
                 field ->

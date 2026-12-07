@@ -1,5 +1,7 @@
 package com.linkedin.metadata.entity.versioning.validation;
 
+import static com.linkedin.metadata.Constants.APP_SOURCE;
+import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -7,13 +9,16 @@ import static org.mockito.Mockito.when;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.testng.Assert;
 import org.testng.annotations.Test;
@@ -119,5 +124,29 @@ public class VersionSetPropertiesValidatorTest {
         validate(exempt, set(), set().setHead(HEAD_URN).setLastServerLabel(1L))
             .findAny()
             .isEmpty());
+  }
+
+  /** A restore replays the stored set, head included, onto a row that may not exist yet. */
+  @Test
+  public void testSystemUpdateRestoresServerFields() {
+    VersionSetProperties restored =
+        set().setHead(HEAD_URN).setUrnKeyField("name").setLastServerLabel(3L);
+    ChangeMCP item = change(null, restored);
+    SystemMetadata sm = new SystemMetadata();
+    sm.setProperties(new StringMap(Map.of(APP_SOURCE, SYSTEM_UPDATE_SOURCE)));
+    when(item.getSystemMetadata()).thenReturn(sm);
+    OperationFingerprint system = mock(OperationFingerprint.class);
+    when(system.isSystemAuth()).thenReturn(true);
+    OperationFingerprint user = mock(OperationFingerprint.class);
+    when(user.isSystemAuth()).thenReturn(false);
+
+    Assert.assertTrue(
+        VersionSetPropertiesValidator.validatePropertiesUpserts(system, List.of(item))
+            .findAny()
+            .isEmpty());
+    Assert.assertTrue(
+        VersionSetPropertiesValidator.validatePropertiesUpserts(user, List.of(item))
+            .findAny()
+            .isPresent());
   }
 }
