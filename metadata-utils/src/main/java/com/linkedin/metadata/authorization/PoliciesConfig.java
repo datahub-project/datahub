@@ -804,6 +804,7 @@ public class PoliciesConfig {
               EDIT_ENTITY_OWNERS_PRIVILEGE,
               EDIT_TAG_COLOR_PRIVILEGE,
               EDIT_ENTITY_DOCS_PRIVILEGE,
+              EDIT_ENTITY_PROPERTIES_PRIVILEGE,
               EDIT_ENTITY_PRIVILEGE,
               DELETE_ENTITY_PRIVILEGE,
               CREATE_ENTITY_PRIVILEGE,

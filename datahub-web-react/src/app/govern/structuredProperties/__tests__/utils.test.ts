@@ -232,8 +232,8 @@ describe('APPLIES_TO_ENTITIES', () => {
         '../../../../../../metadata-models/src/main/resources/entity-registry.yml',
     );
     // Entities with the structuredProperties aspect that are deliberately left out of "Applies to".
-    // User and group profiles have no Properties tab to show or edit values on.
-    const EXCLUDED = new Set(['corpuser', 'corpGroup']);
+    // User, group and tag profiles have no Properties tab to show or edit values on.
+    const EXCLUDED = new Set(['corpuser', 'corpGroup', 'tag']);
 
     it('offers every entity with the structuredProperties aspect that has a UI', () => {
         const uiRegistry = buildEntityRegistryV2();
