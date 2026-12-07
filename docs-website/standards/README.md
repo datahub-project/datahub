@@ -9,11 +9,12 @@ packages in `requirements.txt`:
 ```bash
 python docs-website/standards/generate.py
 python docs-website/standards/generate.py --standard ossie --check
+python docs-website/standards/generate.py --standard okf --check
 python -m unittest discover -s docs-website/standards -p 'test_*.py'
 ```
 
 Omit `--standard` to process every `versions/*.yaml` manifest. The generator
-checks schema checksums and schema validity, validates examples
+checks schema checksums and schema validity, validates schema-backed and OKF examples
 against their pins, identifies vendor-documented examples without a matching schema, and writes only the version table,
 embedded examples, and last-checked line. `--check` does the same checks without
 writing and fails if any generated block differs. No upstream checkout or
@@ -89,3 +90,44 @@ python docs-website/standards/verify_upstream.py \
   --standard ossie --upstream /path/to/ossie \
   --related-upstream /path/to/ossie-converters
 ```
+
+## OKF: checking a standard without a JSON Schema
+
+The OKF manifest selects `checker: okf`. Its reviewed field facts and sources
+come from prose, rather than a machine-discovered schema. Update them together.
+`checks/okf.py` checks frontmatter mappings, concept classification, timestamp
+syntax, reserved-file restrictions, log dates, and file-relative paths. It keeps
+`0.2-original` separate from the offset-requiring `0.2-offset` text. The July 0.2
+text uses dates for `stale_after`, `sources[].last_modified`, and `usage_window`
+endpoints, and datetimes with optional offsets for `generated.at` and
+`verified[].at`. Version 0.3
+accepts RFC 3339 dates or offset datetimes. The loader uses YAML 1.2 core scalar
+rules, preserves implicit dates as text, and rejects duplicate keys.
+
+These are focused producer checks. They do not cover every optional-family
+constraint or run upstream code, computations, executors, or attesters. They
+report malformed timestamps even though 0.3 says unexpected field values do not
+invalidate a bundle. Broken targets and unknown keys are accepted. Version 0.3
+excludes dot paths and external symlinks. External path targets are never read.
+
+Each example is a directory. Its `rules` entry selects the pin it must pass.
+An optional `expected_paths` mapping checks resolved paths. The embedded bundle
+comes from those exact files. Regression tests retain checks for differences
+between historical rule sets without generating a cross-version matrix.
+
+Every fixture's root index must declare a quoted `okf_version`. This is a docs
+policy; OKF makes that declaration optional. A 0.3 Markdown file without `type`
+is a non-concept. The root index can have bundle frontmatter; nested indexes
+and 0.3 logs cannot.
+
+```bash
+python docs-website/standards/verify_upstream.py \
+  --standard okf --upstream /path/to/okf \
+  --related-upstream /path/to/okf-gcp \
+  --related-upstream /path/to/knowledge-catalog
+```
+
+Related clones are matched by their origin URL. The verifier checks commit and
+file existence, line-anchor bounds, and committer metadata. It uses
+`git cat-file` for metadata to avoid requesting unavailable blobs in partial
+clones. It never runs upstream code. Normal generation and CI need no clones.

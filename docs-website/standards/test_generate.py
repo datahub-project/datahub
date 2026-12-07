@@ -91,7 +91,7 @@ class GenerationTest(unittest.TestCase):
 class FenceTest(unittest.TestCase):
     def test_fence_is_the_shortest_safe_length(self) -> None:
         self.assertEqual(generate.fenced("# Title", "markdown"), "```markdown\n# Title\n```")
-        self.assertTrue(generate.fenced("a\n```yaml\nb\n```", "markdown").startswith("````markdown\n"))
+        self.assertEqual(generate.fenced("a\n```yaml\nb\n```", "markdown"), "````markdown\na\n```yaml\nb\n```\n````")
 
 
 if __name__ == "__main__":

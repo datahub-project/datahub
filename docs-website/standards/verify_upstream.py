@@ -15,17 +15,32 @@ import yaml
 from generate import REPO, ROOT, mapping, sequence, string
 
 
+def canonical_repository(remote: str) -> str:
+    match = re.fullmatch(r'(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)([^/]+/[^/]+?)(?:\.git)?/?', remote)
+    return f'https://github.com/{match[1]}' if match else remote.removesuffix('.git')
+
+
 def verify(standard: str, upstream: Path, related: list[Path] | None = None) -> None:
     config = mapping(yaml.safe_load((ROOT / 'versions' / f'{standard}.yaml').read_text()))
 
-    clones = {string(config['repository']): upstream}
+    clones = {canonical_repository(string(config['repository'])): upstream}
     for clone in related or []:
-        remote = subprocess.check_output(['git', '-C', str(clone), 'config', '--get', 'remote.origin.url']).decode().strip().removesuffix('.git')
-        clones[remote] = clone
+        remote = subprocess.check_output(['git', '-C', str(clone), 'config', '--get', 'remote.origin.url']).decode().strip()
+        clones[canonical_repository(remote)] = clone
 
     def git(*args: str, repository: str | None = None) -> bytes:
-        clone = clones[repository or string(config['repository'])]
+        clone = clones[canonical_repository(repository or string(config['repository']))]
         return subprocess.check_output(['git', '-C', str(clone), *args])
+
+    def owning_repository(sha: str) -> str:
+        # Look up a commit no link cites instead of assuming the primary clone. A SHA names one
+        # object, so a commit shared through imported history may appear in several clones.
+        owners = [repo for repo, clone in clones.items()
+                  if subprocess.run(['git', '-C', str(clone), 'cat-file', '-e', f'{sha}^{{commit}}'],
+                                    capture_output=True).returncode == 0]
+        if not owners:
+            raise ValueError(f'Commit {sha} is in none of the clones')
+        return owners[0]
 
     snapshots = sequence(config['snapshots'])
     metadata = mapping(config['commit_metadata'])
@@ -52,7 +67,7 @@ def verify(standard: str, upstream: Path, related: list[Path] | None = None) -> 
     commit_repositories: dict[str, str] = {}
     repositories = [string(config['repository'])] + [string(repo) for repo in sequence(config.get('other_repositories', []))]
     for repository in repositories:
-        if repository not in clones:
+        if canonical_repository(repository) not in clones:
             raise ValueError(f'Missing read-only clone for {repository}; pass --related-upstream')
         urls = sorted(set(re.findall(re.escape(repository) + r'/(?:blob|tree|commit)/[^\s)\]<>]+', text)))
         for url in urls:
@@ -74,7 +89,8 @@ def verify(standard: str, upstream: Path, related: list[Path] | None = None) -> 
     for sha, item in metadata.items():
         # cat-file reads only the object. git show can request absent blobs from a
         # partial clone even for metadata-only output. Never fetch during checks.
-        raw = git('cat-file', 'commit', sha, repository=commit_repositories.get(sha)).decode()
+        repository = commit_repositories.get(sha) or owning_repository(sha)
+        raw = git('cat-file', 'commit', sha, repository=repository).decode()
         match = re.search(r'^committer .* (\d+) ([+-]\d{4})$', raw, re.MULTILINE)
         if match is None:
             raise ValueError(f'Missing committer timestamp: {sha}')
