@@ -2,6 +2,7 @@ package com.linkedin.metadata.entity.versioning.policy;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -96,5 +97,14 @@ public class VersionSnapshotPolicyDefaultsTest {
             .getEntitySnapshotPolicy()
             .getExcludedAspects()
             .isEmpty());
+  }
+
+  @Test
+  public void testListShapedSectionFailsTheLoad() throws Exception {
+    Path plugins = Files.createTempDirectory("snapshot-policies");
+    Files.writeString(
+        plugins.resolve("list.yaml"), "entities:\n  - name: api\n    urnKeyField: id\n");
+
+    assertThrows(IllegalArgumentException.class, () -> load(plugins.toString()));
   }
 }
