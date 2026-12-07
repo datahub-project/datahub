@@ -611,12 +611,12 @@ def physical_urn_overrides_for(
     """The contract's `physical_urn_overrides` entry: the exact id's, else the
     one whose stripped key is the stripped id, as server_overrides' `contract`
     is matched."""
-    exact = config.physical_urn_overrides.get(contract.id)
-    if exact is not None:
-        return exact
     contract_id = contract.id.strip()
     if not contract_id:
         return None
+    exact = config.physical_urn_overrides.get(contract.id)
+    if exact is not None:
+        return exact
     return next(
         (
             entries
