@@ -69,6 +69,15 @@ how to disable replication.
   no longer written are soft-deleted, both reported. A contract that isn't written, or fails
   to build, keeps the one an earlier run wrote under its key and the old-key contracts it
   would have replaced, and the contracts that would have moved off its table stay there.
+  When its key is new (the entry gained or changed its id, or is new), the contracts an
+  earlier run wrote for the same ODCS contract that no entry has now are kept too, on
+  whichever table they are, since one may be that entry's contract under its old key; a
+  warning names them, and stale removal removes them in the first run that writes the new
+  contract with nothing unread. A
+  contract keyed on an entry's `name` belongs to that entry once it has an `id`: another
+  entry on the same table waits for it rather than replacing it. Any other old key of the
+  same ODCS contract (an `id` that changed or was dropped) is replaced only in a run that
+  writes every one of that contract's entries with a new key.
   If part of the run couldn't be read (a file, contract or path, a table's contracts, or the
   run reported a failure), stale removal removes nothing in that run, the contracts on
   tables it may still write are kept, and a warning names what couldn't be read; a table
