@@ -310,17 +310,17 @@ describe('OkfFrontmatterCard', () => {
         expect(screen.queryByTestId('okf-missing-reference')).not.toBeInTheDocument();
     });
 
-    it('shows the first five items of a long list and expands the rest on demand', () => {
+    it('shows the first two items of a long list and expands the rest on demand', () => {
         const aliases = Array.from({ length: 12 }, (_, i) => `alias ${i + 1}`);
         renderCard(buildOkf({ frontmatter: JSON.stringify({ aliases }) }));
         const table = screen.getByTestId('okf-frontmatter-table');
 
-        expect(table).toHaveTextContent('alias 1, alias 2, alias 3, alias 4, alias 5');
-        expect(table).not.toHaveTextContent('alias 6');
-        fireEvent.click(screen.getByText('+7 more'));
+        expect(table).toHaveTextContent('alias 1, alias 2 +10 more');
+        expect(table).not.toHaveTextContent('alias 3');
+        fireEvent.click(screen.getByText('+10 more'));
         expect(table).toHaveTextContent('alias 12');
         fireEvent.click(screen.getByText('Show less'));
-        expect(table).not.toHaveTextContent('alias 6');
+        expect(table).not.toHaveTextContent('alias 3');
     });
 
     it('clips long text values with a Show more toggle', () => {

@@ -49,7 +49,7 @@ const Value = styled.dd`
 `;
 
 // How many items of a list show before the "+N more" toggle.
-const OKF_LIST_PREVIEW_COUNT = 5;
+const OKF_LIST_PREVIEW_COUNT = 2;
 // How many characters of a long text value show before "Show more".
 const OKF_TEXT_PREVIEW_LENGTH = 240;
 
