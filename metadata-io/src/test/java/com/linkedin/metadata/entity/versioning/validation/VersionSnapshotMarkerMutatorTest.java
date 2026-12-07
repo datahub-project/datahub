@@ -118,14 +118,25 @@ public class VersionSnapshotMarkerMutatorTest {
   }
 
   @Test
-  public void testOrdinaryWriterIsLeftUnmarkedWithoutReadingTheKeyRow() {
+  public void testOrdinaryWriterOfAWritableAspectGetsTheMarker() {
     storeSnapshotKeyRow();
     final ChangeMCP item = itemWith(new SystemMetadata());
 
     final List<Pair<ChangeMCP, Boolean>> result = mutate(writer(false), item);
 
+    assertTrue(result.get(0).getSecond());
+    assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, item.getSystemMetadata()));
+  }
+
+  @Test
+  public void testUrnsThatCannotBeSnapshotsCostNoRead() {
+    final ChangeMCP item = mock(ChangeMCP.class);
+    when(item.getUrn()).thenReturn(HEAD);
+    when(item.getSystemMetadata()).thenReturn(new SystemMetadata());
+
+    final List<Pair<ChangeMCP, Boolean>> result = mutate(writer(false), item);
+
     assertFalse(result.get(0).getSecond());
-    assertFalse(VersionSnapshotMarker.hasMarker(item.getSystemMetadata()));
     verify(aspectRetriever, never()).getLatestSystemAspects(any(OperationFingerprint.class), any());
   }
 

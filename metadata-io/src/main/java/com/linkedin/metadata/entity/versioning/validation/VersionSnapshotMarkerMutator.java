@@ -2,6 +2,7 @@ package com.linkedin.metadata.entity.versioning.validation;
 
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
@@ -26,10 +27,12 @@ import lombok.Setter;
 import lombok.experimental.Accessors;
 
 /**
- * Copies the snapshot marker from a snapshot's stored KEY row onto rows that an allowed writer
- * writes to that snapshot. Allowed writers are named exempt writers (the snapshot service and the
- * versioning side effects) and system-update rewrites ({@link
- * VersionSnapshotWriters#isSystemUpdate}). The write validator handles writes from everyone else.
+ * Copies the snapshot marker, and the HEAD pointer, from a snapshot's stored KEY row onto every
+ * write to that snapshot that does not carry its own marker. That covers aspects callers may still
+ * write (such as {@code status}), system-update rewrites and server writers. Callers cannot set the
+ * marker themselves: proposal validation, which runs before this hook, rejects it. Whether the
+ * write is allowed at all is the write validator's decision. Registered only with {@code
+ * featureFlags.entitySnapshotting} on.
  */
 @Getter
 @Setter
@@ -42,20 +45,15 @@ public class VersionSnapshotMarkerMutator extends MutationHook {
       @Nonnull OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPS,
       @Nonnull RetrieverContext retrieverContext) {
-    final boolean exempt = VersionSnapshotWriters.isExempt(operationContext);
-    // Common case: an ordinary writer, or no item that could be an unmarked snapshot row.
-    if (!exempt && !operationContext.isSystemAuth()) {
-      return unchanged(changeMCPS);
-    }
     final EntityRegistry registry = retrieverContext.getAspectRetriever().getEntityRegistry();
     final Set<Urn> candidates = new HashSet<>();
     for (ChangeMCP item : changeMCPS) {
-      if (needsMarker(operationContext, exempt, registry, item)) {
+      if (needsMarker(registry, item)) {
         candidates.add(item.getUrn());
       }
     }
     if (candidates.isEmpty()) {
-      return unchanged(changeMCPS);
+      return changeMCPS.stream().map(item -> Pair.of(item, false));
     }
 
     final Map<Urn, SystemMetadata> keyRows =
@@ -64,8 +62,7 @@ public class VersionSnapshotMarkerMutator extends MutationHook {
         .map(
             item -> {
               final SystemMetadata keyRow = keyRows.get(item.getUrn());
-              final boolean mutated =
-                  keyRow != null && needsMarker(operationContext, exempt, registry, item);
+              final boolean mutated = keyRow != null && needsMarker(registry, item);
               if (mutated) {
                 VersionSnapshotMarker.copyFrom(keyRow, item.getSystemMetadata());
               }
@@ -74,17 +71,14 @@ public class VersionSnapshotMarkerMutator extends MutationHook {
   }
 
   /**
-   * True when {@code item} is written by an allowed writer, to a URN that may be a snapshot, and
-   * does not carry its own marker yet. Checks only the item; the key row decides.
+   * True when {@code item} writes (not deletes) a URN that may be a snapshot and does not carry its
+   * own marker yet. Checks only the item; the stored key row decides. Most items fail the URN
+   * pre-filter, a string check.
    */
-  private static boolean needsMarker(
-      @Nonnull OperationFingerprint operationContext,
-      final boolean exempt,
-      @Nonnull EntityRegistry registry,
-      @Nonnull ChangeMCP item) {
-    return item.getSystemMetadata() != null
+  private static boolean needsMarker(@Nonnull EntityRegistry registry, @Nonnull ChangeMCP item) {
+    return item.getChangeType() != ChangeType.DELETE
+        && item.getSystemMetadata() != null
         && VersionSnapshotMarkers.mightBeSnapshot(registry, item.getUrn())
-        && (exempt || VersionSnapshotWriters.isSystemUpdate(operationContext, item))
         && !VersionSnapshotMarker.isSnapshotWrite(item.getUrn(), item.getSystemMetadata());
   }
 
@@ -115,12 +109,6 @@ public class VersionSnapshotMarkerMutator extends MutationHook {
       }
     }
     return keyRows;
-  }
-
-  @Nonnull
-  private static Stream<Pair<ChangeMCP, Boolean>> unchanged(
-      @Nonnull Collection<ChangeMCP> changeMCPS) {
-    return changeMCPS.stream().map(item -> Pair.of(item, false));
   }
 
   /** Plugin configuration for this hook: all entities, all write operations. */

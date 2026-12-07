@@ -56,7 +56,6 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.aspect.utils.DefaultAspectsUtil;
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
-import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.dao.throttle.APIThrottle;
@@ -230,6 +229,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
   private final boolean syncIngestStampingEnabled;
 
+  /** Version snapshots are on; once on, the flag is never turned off. */
+  private final boolean entitySnapshotting;
+
   /**
    * Compiled at startup. Disabled until {@link #setSemanticNoOpComparator} installs rules, so
    * unconfigured writes stay on {@code DataTemplateUtil.areEqual}.
@@ -260,6 +262,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     this.enableBrowseV2 = entityServiceConfiguration.isEnableBrowseV2();
     this.postCommitRetentionEnabled = entityServiceConfiguration.isPostCommitRetentionEnabled();
     this.syncIngestStampingEnabled = entityServiceConfiguration.isSyncIngestStamping();
+    this.entitySnapshotting = entityServiceConfiguration.isEntitySnapshotting();
     this.metricUtils = metricUtils;
     log.info("EntityService cdcModeChangeLog is {}", this.cdcModeChangeLog);
   }
@@ -3506,7 +3509,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return opContext.withSpan(
         "alwaysProduceMCLAsync",
         () -> {
-          stampVersionSnapshotMarker(opContext, urn, metadataChangeLog);
+          if (entitySnapshotting) {
+            VersionSnapshotMarkers.stampChangeLog(opContext, urn, metadataChangeLog);
+          }
           boolean preprocessed = preprocessEvent(opContext, metadataChangeLog);
           Future<?> future =
               producer.produceMetadataChangeLog(opContext, urn, aspectSpec, metadataChangeLog);
@@ -3515,39 +3520,6 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
               .addEvent(UPDATE_ASPECT_EVENT, mapEventAttributes(metadataChangeLog, opContext));
           return Pair.of(future, preprocessed);
         });
-  }
-
-  /**
-   * Replays (restore, backfill steps) can arrive without the snapshot marker. When the URN is of a
-   * snapshottable type and neither system metadata carries the marker, look it up on the stored key
-   * row and stamp it so consumers treat the event as a snapshot event. URNs that fail the cheap
-   * pre-filter cost nothing; the others cost one key-row read unless the snapshot is cached.
-   *
-   * <p>Hard deletes rely on {@code previousSystemMetadata} carrying the marker from the deleted
-   * row, because the key row no longer exists when this runs.
-   */
-  private static void stampVersionSnapshotMarker(
-      @Nonnull OperationContext opContext,
-      @Nonnull Urn urn,
-      @Nonnull MetadataChangeLog metadataChangeLog) {
-    if (VersionSnapshotMarker.isSnapshotEvent(
-            urn,
-            metadataChangeLog.getSystemMetadata(),
-            metadataChangeLog.getPreviousSystemMetadata())
-        || !VersionSnapshotMarkers.mightBeSnapshot(opContext.getEntityRegistry(), urn)) {
-      return;
-    }
-    if (VersionSnapshotMarkers.isSnapshot(opContext, urn)) {
-      final SystemMetadata target =
-          metadataChangeLog.hasSystemMetadata()
-              ? metadataChangeLog.getSystemMetadata()
-              : new SystemMetadata();
-      VersionSnapshotMarker.mark(target, urn);
-      VersionSnapshotMarkers.headOf(opContext, urn)
-          .ifPresent(
-              head -> target.getProperties().put(VersionSnapshotMarker.HEAD_KEY, head.toString()));
-      metadataChangeLog.setSystemMetadata(target);
-    }
   }
 
   @VisibleForTesting

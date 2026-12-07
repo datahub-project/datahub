@@ -63,35 +63,49 @@ public class EntityServiceImplPreprocessEventTest {
   }
 
   @Test
-  public void testReplayForASnapshotUrnIsStampedWithItsOwnMarker() {
+  public void testReplayForASnapshotUrnIsStampedOnlyWithSnapshottingOn() {
     final Urn snapshotUrn =
         UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)");
     final Urn headUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)");
     final OperationContext opContext =
         io.datahubproject.test.metadata.context.TestOperationContexts
             .systemContextNoSearchAuthorization();
+    final AspectSpec aspectSpec =
+        opContext.getEntityRegistry().getEntitySpec("dataset").getAspectSpec("status");
     when(mockEventProducer.produceMetadataChangeLog(any(), any(), any(), any()))
         .thenReturn(CompletableFuture.completedFuture(null));
+    final EntityServiceImpl snapshottingOn =
+        new EntityServiceImpl(
+            mockAspectDao,
+            mockEventProducer,
+            mockPreProcessHooks,
+            new EntityServiceConfiguration().setEntitySnapshotting(true),
+            mock(MetricUtils.class));
     VersionSnapshotMarkers.clearCache();
     VersionSnapshotMarkers.remember(snapshotUrn, headUrn);
     try {
-      final MetadataChangeLog replay = createTestEvent(snapshotUrn.toString());
-      replay.setEntityUrn(snapshotUrn);
-      replay.setSystemMetadata(new SystemMetadata());
-      replay.setCreated(
-          new com.linkedin.common.AuditStamp()
-              .setActor(UrnUtils.getUrn("urn:li:corpuser:test"))
-              .setTime(0L));
-      final AspectSpec aspectSpec =
-          opContext.getEntityRegistry().getEntitySpec("dataset").getAspectSpec("status");
+      final MetadataChangeLog off = replayOf(snapshotUrn);
+      entityService.alwaysProduceMCLAsync(opContext, snapshotUrn, aspectSpec, off);
+      assertFalse(VersionSnapshotMarker.hasMarker(off.getSystemMetadata()));
 
-      entityService.alwaysProduceMCLAsync(opContext, snapshotUrn, aspectSpec, replay);
-
-      assertTrue(VersionSnapshotMarker.isSnapshotWrite(snapshotUrn, replay.getSystemMetadata()));
-      assertEquals(VersionSnapshotMarker.headOf(replay.getSystemMetadata()), headUrn);
+      final MetadataChangeLog on = replayOf(snapshotUrn);
+      snapshottingOn.alwaysProduceMCLAsync(opContext, snapshotUrn, aspectSpec, on);
+      assertTrue(VersionSnapshotMarker.isSnapshotWrite(snapshotUrn, on.getSystemMetadata()));
+      assertEquals(VersionSnapshotMarker.headOf(on.getSystemMetadata()), headUrn);
     } finally {
       VersionSnapshotMarkers.clearCache();
     }
+  }
+
+  private MetadataChangeLog replayOf(Urn urn) {
+    final MetadataChangeLog replay = createTestEvent(urn.toString());
+    replay.setEntityUrn(urn);
+    replay.setSystemMetadata(new SystemMetadata());
+    replay.setCreated(
+        new com.linkedin.common.AuditStamp()
+            .setActor(UrnUtils.getUrn("urn:li:corpuser:test"))
+            .setTime(0L));
+    return replay;
   }
 
   @Test

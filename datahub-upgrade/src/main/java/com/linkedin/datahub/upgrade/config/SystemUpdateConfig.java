@@ -183,7 +183,8 @@ public class SystemUpdateConfig {
                 // Moot in practice — system-update writes carry no request context, so
                 // stampSyncIngest never fires here — but wired so every production
                 // EntityServiceConfiguration construction site honors the flag uniformly.
-                .setSyncIngestStamping(syncIngestStamping),
+                .setSyncIngestStamping(syncIngestStamping)
+                .setEntitySnapshotting(featureFlags.isEntitySnapshotting()),
             null);
 
     // Usually NO_OP in upgrade (see method javadoc). Attaches if a buffer bean exists.

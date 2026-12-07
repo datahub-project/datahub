@@ -12,6 +12,8 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
 import java.util.Collection;
@@ -155,6 +157,38 @@ public final class VersionSnapshotMarkers {
   public static Optional<Urn> headOf(@Nonnull OperationContext ctx, @Nonnull Urn urn) {
     final String head = lookup(ctx, Set.of(urn)).get(urn);
     return head == null || head.isEmpty() ? Optional.empty() : Optional.of(UrnUtils.getUrn(head));
+  }
+
+  /**
+   * Stamps the snapshot marker, and the HEAD pointer, on a change log for a snapshot URN that
+   * carries no marker on either side. Replays (restore and backfill steps) can emit change logs
+   * with empty or fresh system metadata; without the marker, consumers would treat the snapshot as
+   * a live entity. URNs that fail the pre-filter cost nothing; the others cost one key-row read
+   * unless the snapshot is cached. A hard delete is not stamped here: its key row is gone, and its
+   * previous system metadata already carries the marker of the deleted row.
+   *
+   * @param ctx context whose aspect retriever reads the key row
+   * @param urn the change log's entity URN
+   * @param changeLog the change log about to be produced; mutated when stamped
+   */
+  public static void stampChangeLog(
+      @Nonnull OperationContext ctx, @Nonnull Urn urn, @Nonnull MetadataChangeLog changeLog) {
+    if (!mightBeSnapshot(ctx.getEntityRegistry(), urn)
+        || VersionSnapshotMarker.isSnapshotEvent(
+            urn, changeLog.getSystemMetadata(), changeLog.getPreviousSystemMetadata())) {
+      return;
+    }
+    final String head = lookup(ctx, Set.of(urn)).get(urn);
+    if (head == null) {
+      return;
+    }
+    final SystemMetadata target =
+        changeLog.hasSystemMetadata() ? changeLog.getSystemMetadata() : new SystemMetadata();
+    VersionSnapshotMarker.mark(target, urn);
+    if (!head.isEmpty()) {
+      target.getProperties().put(VersionSnapshotMarker.HEAD_KEY, head);
+    }
+    changeLog.setSystemMetadata(target);
   }
 
   /**
