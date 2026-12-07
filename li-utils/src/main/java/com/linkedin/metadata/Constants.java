@@ -665,6 +665,9 @@ public class Constants {
   public static final String VERSION_SET_KEY_ASPECT_NAME = "versionSetKey";
   public static final String VERSION_SET_PROPERTIES_ASPECT_NAME = "versionSetProperties";
 
+  // Written fresh on every snapshot column copy (isLatest = false, isSnapshot = true).
+  public static final String SNAPSHOT_PROPERTIES_ASPECT_NAME = "snapshotProperties";
+
   // Versioning related
   public static final String INITIAL_VERSION_SORT_ID = "AAAAAAAA";
   public static final String VERSION_SORT_ID_FIELD_NAME = "versionSortId";

@@ -78,7 +78,17 @@ public final class VersionSnapshotWriters {
       @Nonnull OperationFingerprint ctx,
       @Nonnull BatchItem item,
       @Nullable SystemMetadata keyRowSystemMetadata) {
-    if (!ctx.isSystemAuth() || !VersionSnapshotMarker.hasMarker(keyRowSystemMetadata)) {
+    return VersionSnapshotMarker.hasMarker(keyRowSystemMetadata) && isSystemUpdate(ctx, item);
+  }
+
+  /**
+   * True for a system-update rewrite (an upgrade step or restore replaying stored rows): the
+   * operation is the system actor and the item's system metadata carries {@code
+   * appSource=systemUpdate}. Such a write puts server-managed fields back as they were stored.
+   */
+  public static boolean isSystemUpdate(
+      @Nullable OperationFingerprint ctx, @Nonnull BatchItem item) {
+    if (ctx == null || !ctx.isSystemAuth()) {
       return false;
     }
     final SystemMetadata sm = item.getSystemMetadata();

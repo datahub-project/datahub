@@ -58,6 +58,18 @@ public class VersionSnapshotWritersTest {
         VersionSnapshotWriters.isSystemUpdateWriteToSnapshot(system, otherSourceItem, markedKey));
   }
 
+  @Test
+  public void testSystemUpdateNeedsSystemActorAndSystemUpdateSource() {
+    OperationFingerprint system = mock(OperationFingerprint.class);
+    when(system.isSystemAuth()).thenReturn(true);
+    OperationFingerprint user = mock(OperationFingerprint.class);
+    when(user.isSystemAuth()).thenReturn(false);
+
+    assertTrue(VersionSnapshotWriters.isSystemUpdate(system, itemWithSource(SYSTEM_UPDATE_SOURCE)));
+    assertFalse(VersionSnapshotWriters.isSystemUpdate(user, itemWithSource(SYSTEM_UPDATE_SOURCE)));
+    assertFalse(VersionSnapshotWriters.isSystemUpdate(system, itemWithSource("ui")));
+  }
+
   private static BatchItem itemWithSource(String source) {
     SystemMetadata sm = new SystemMetadata();
     sm.setProperties(new StringMap(Map.of(APP_SOURCE, source)));
