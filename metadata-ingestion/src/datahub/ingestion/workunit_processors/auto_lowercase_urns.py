@@ -1,6 +1,6 @@
 import logging
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Any, Iterable, Optional
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import (
@@ -11,6 +11,20 @@ from datahub.ingestion.api.workunit_processor import (
 from datahub.utilities.urns.urn_iter import lowercase_dataset_urns
 
 logger = logging.getLogger(__name__)
+
+
+def recipe_convert_urns_to_lowercase(pipeline_config: Any) -> Optional[bool]:
+    """The convert_urns_to_lowercase value the recipe sets explicitly.
+
+    Returns None when the recipe doesn't set it. This, not the parsed config's
+    default-applied value, decides whether dataset URNs are lowercased; see
+    AutoLowercaseUrnsProcessor.should_enable. Code that has to predict an
+    emitted URN must use the same check.
+    """
+    raw_config = getattr(getattr(pipeline_config, "source", None), "config", None)
+    if isinstance(raw_config, dict):
+        return raw_config.get("convert_urns_to_lowercase")
+    return getattr(raw_config, "convert_urns_to_lowercase", None)
 
 
 @dataclass
@@ -33,13 +47,9 @@ class AutoLowercaseUrnsProcessor(WorkunitProcessor[AutoLowercaseUrnsProcessorRep
         # default-honoring check (to restore once it can be done identity-safely)
         # would be:
         #     return bool(getattr(ctx.source_config, "convert_urns_to_lowercase", False))
-        pipeline_config = getattr(ctx.pipeline_context, "pipeline_config", None)
-        raw_config = getattr(getattr(pipeline_config, "source", None), "config", None)
         # Only what the recipe explicitly set; None means the key is absent.
-        recipe_value = (
-            raw_config.get("convert_urns_to_lowercase")
-            if isinstance(raw_config, dict)
-            else getattr(raw_config, "convert_urns_to_lowercase", None)
+        recipe_value = recipe_convert_urns_to_lowercase(
+            getattr(ctx.pipeline_context, "pipeline_config", None)
         )
 
         if recipe_value is None and getattr(

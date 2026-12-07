@@ -113,6 +113,9 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
     StatefulIngestionSourceBase,
 )
+from datahub.ingestion.workunit_processors.auto_lowercase_urns import (
+    recipe_convert_urns_to_lowercase,
+)
 from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
@@ -203,6 +206,7 @@ from datahub.utilities.server_config_util import ServiceFeature
 from datahub.utilities.str_enum import StrEnum
 from datahub.utilities.time import datetime_to_ts_millis
 from datahub.utilities.topological_sort import topological_sort
+from datahub.utilities.urns.error import InvalidUrnError
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from datahub.utilities.urns.urn import Urn
 from datahub.utilities.urns.urn_iter import lowercase_dataset_urn
@@ -2966,9 +2970,16 @@ class DBTSourceBase(StatefulIngestionSourceBase):
     def _previous_schema_fields(self) -> Dict[str, List[str]]:
         fields: Dict[str, List[str]] = {}
         for urn in self._previous_urns or ():
-            if urn.startswith("urn:li:schemaField:"):
+            if not urn.startswith("urn:li:schemaField:"):
+                continue
+            try:
                 parent = SchemaFieldUrn.from_string(urn).parent
-                fields.setdefault(parent, []).append(urn)
+            except InvalidUrnError:
+                # A malformed entry in an old checkpoint must not stop the run
+                # from recording the node failure it is handling.
+                logger.debug(f"Skipping malformed schema field urn {urn}")
+                continue
+            fields.setdefault(parent, []).append(urn)
         return fields
 
     def _keep_previous_node_urns(self, urns: Iterable[str]) -> bool:
@@ -2984,13 +2995,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
     def _keep_previous_dbt_dataset(self, urn: str) -> bool:
         # Match AutoLowercaseUrnsProcessor: only an explicit recipe setting
         # lowercases the entire dataset name, including the instance prefix.
-        recipe = self.ctx.pipeline_config
-        raw_config = recipe.source.config if recipe else None
-        if (
-            raw_config.get("convert_urns_to_lowercase")
-            if isinstance(raw_config, dict)
-            else getattr(raw_config, "convert_urns_to_lowercase", None)
-        ):
+        if recipe_convert_urns_to_lowercase(self.ctx.pipeline_config):
             urn = lowercase_dataset_urn(urn)
         if self._previous_urns is None:
             return True

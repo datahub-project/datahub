@@ -805,3 +805,93 @@ def test_create_exposure_mcps_isolates_node_emission_failure(monkeypatch):
     [failure_entry] = source.report.node_emission_failures_list
     assert bad.unique_id in failure_entry
     assert "models/bad_exposure.yml" in failure_entry
+
+
+def test_contract_emission_failure_fails_the_run_and_deletes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_datahub_graph: MagicMock,
+) -> None:
+    contracted = _valid_manifest_entity("contracted")
+    contracted["config"] = {"materialized": "table", "contract": {"enforced": True}}
+    contracted["columns"] = {
+        "id": {"name": "id", "data_type": "integer", "description": ""}
+    }
+    manifest = tmp_path / "manifest.json"
+    nodes = {
+        "model.project.healthy": _valid_manifest_entity("healthy"),
+        "model.project.contracted": contracted,
+        "model.project.removed": _valid_manifest_entity("removed"),
+    }
+    manifest.write_text(
+        json.dumps(
+            {
+                "metadata": {"adapter_type": "postgres", "project_name": "project"},
+                "nodes": nodes,
+                "sources": {},
+            }
+        )
+    )
+    config = DBTCoreConfig(
+        manifest_path=str(manifest),
+        target_platform="postgres",
+        enable_meta_mapping=False,
+        write_semantics="OVERRIDE",
+        ingest_contracts=True,
+        stateful_ingestion={"enabled": True, "fail_safe_threshold": 100.0},
+    )
+
+    def new_source(run_id: str) -> DBTCoreSource:
+        return DBTCoreSource(
+            config,
+            PipelineContext(
+                run_id=run_id, pipeline_name="dbt", graph=mock_datahub_graph
+            ),
+        )
+
+    first_source = new_source("first")
+    _, previous = run_stateful_dbt_source(first_source, None)
+    assert not first_source.report.failures
+    removed_urn = make_dataset_urn("dbt", "test_db.test_schema.removed", "PROD")
+    assert removed_urn in previous.state.urns
+
+    del nodes["model.project.removed"]
+    manifest.write_text(
+        json.dumps(
+            {
+                "metadata": {"adapter_type": "postgres", "project_name": "project"},
+                "nodes": nodes,
+                "sources": {},
+            }
+        )
+    )
+    second_source = new_source("second")
+
+    def fail_contract(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("Could not build contract assertions")
+
+    monkeypatch.setattr(
+        second_source, "_create_contract_assertions_for_node", fail_contract
+    )
+    workunits, checkpoint = run_stateful_dbt_source(second_source, previous)
+
+    # Constraint-assertion URNs can't be matched to the previous run, so the
+    # run fails and stale removal is held back for the whole run.
+    assert [failure.title for failure in second_source.report.failures] == [
+        "Failed to emit dbt contract assertions"
+    ]
+    assert not soft_deleted_urns(workunits)
+    assert removed_urn in checkpoint.state.urns
+
+
+def test_malformed_schema_field_urn_in_checkpoint_is_skipped() -> None:
+    source = _make_source()
+    dataset_urn = make_dataset_urn("dbt", "test_db.test_schema.model", "PROD")
+    field_urn = f"urn:li:schemaField:({dataset_urn},id)"
+    source.__dict__["_previous_urns"] = {
+        dataset_urn,
+        field_urn,
+        "urn:li:schemaField:(not-a-dataset-urn",
+    }
+
+    assert source._previous_schema_fields == {dataset_urn: [field_urn]}
