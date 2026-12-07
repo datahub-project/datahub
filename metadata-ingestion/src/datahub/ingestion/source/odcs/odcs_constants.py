@@ -50,6 +50,16 @@ SERVER_TYPE_ICEBERG = "iceberg"
 PLATFORM_GLUE = "glue"
 SEMANTIC_TYPE_MEASURE = "measure"  # RFC 0034: an aggregate, not a column
 SYNONYM_STATUS_DEPRECATED = "deprecated"  # RFC 0041: a former name
+
+# ODCS contract `status` values with their own handling; `proposed` and
+# `draft` map to a pending contract.
+CONTRACT_STATUS_ACTIVE = "active"
+CONTRACT_STATUS_DEPRECATED = "deprecated"
+CONTRACT_STATUS_RETIRED = "retired"
+# A deprecated contract is still in force until it is retired.
+CONTRACT_STATUSES_IN_FORCE = frozenset(
+    (CONTRACT_STATUS_ACTIVE, CONTRACT_STATUS_DEPRECATED)
+)
 # RFC 0050 variable reference: `${VAR}` / `${VAR:-default}`.
 VARIABLE_MARKER = "${"
 

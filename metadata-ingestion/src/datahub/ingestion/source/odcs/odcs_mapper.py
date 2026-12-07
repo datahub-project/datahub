@@ -44,6 +44,10 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     ASSERTION_SLA_LATENCY,
     AUTHDEF_TYPE_BUSINESS_DEFINITION,
     CLASSIFICATION_TERM_PREFIX,
+    CONTRACT_STATUS_ACTIVE,
+    CONTRACT_STATUS_DEPRECATED,
+    CONTRACT_STATUS_RETIRED,
+    CONTRACT_STATUSES_IN_FORCE,
     LOGICAL_TYPE_MAP,
     METRIC_DUPLICATE_COUNT,
     METRIC_DUPLICATE_VALUES,
@@ -1190,12 +1194,83 @@ def _institutional_memory_mcp(
     )
 
 
+def _entry_deprecation_note(contract: ODCSContract) -> str:
+    return f"Marked deprecated in ODCS contract {contract.id}"
+
+
+def _status_deprecation_note(contract: ODCSContract, status: str) -> str:
+    return f"ODCS contract {contract.id} is {status}"
+
+
 def _deprecation(contract: ODCSContract, deprecated: bool) -> DeprecationClass:
     return DeprecationClass(
         deprecated=deprecated,
-        note=f"Marked deprecated in ODCS contract {contract.id}" if deprecated else "",
+        note=_entry_deprecation_note(contract) if deprecated else "",
         actor=ODCS_ACTOR,
     )
+
+
+def _contract_status(contract: ODCSContract) -> str:
+    return (contract.status or "").strip().lower()
+
+
+def is_contract_active(contract: ODCSContract) -> bool:
+    return _contract_status(contract) == CONTRACT_STATUS_ACTIVE
+
+
+def is_contract_retired(contract: ODCSContract) -> bool:
+    return _contract_status(contract) == CONTRACT_STATUS_RETIRED
+
+
+def is_contract_deprecated_or_retired(contract: ODCSContract) -> bool:
+    return _contract_status(contract) in (
+        CONTRACT_STATUS_DEPRECATED,
+        CONTRACT_STATUS_RETIRED,
+    )
+
+
+# The notes _entry_deprecation_note and _status_deprecation_note write for a
+# contract id without whitespace, so a note with a reason added doesn't match.
+_ODCS_DEPRECATION_NOTE = re.compile(
+    rf"Marked deprecated in ODCS contract \S+|ODCS contract \S+ is "
+    rf"(?:{CONTRACT_STATUS_DEPRECATED}|{CONTRACT_STATUS_RETIRED})"
+)
+
+
+def is_odcs_deprecation(
+    contracts: Iterable[ODCSContract], deprecation: DeprecationClass
+) -> bool:
+    """Whether an ODCS contract's mapping set the deprecation, not someone in
+    DataHub: the exact note one of `contracts` writes, or any contract's. A
+    contract that shared the logical dataset may be gone, and its deprecation
+    must not stay for good."""
+    if not deprecation.deprecated:
+        return False
+    note = deprecation.note or ""
+    return bool(_ODCS_DEPRECATION_NOTE.fullmatch(note)) or any(
+        note
+        in (
+            _entry_deprecation_note(contract),
+            _status_deprecation_note(contract, CONTRACT_STATUS_DEPRECATED),
+            _status_deprecation_note(contract, CONTRACT_STATUS_RETIRED),
+        )
+        for contract in contracts
+    )
+
+
+def dataset_deprecation(
+    contract: ODCSContract, schema_entry: ODCSSchemaObject
+) -> Optional[DeprecationClass]:
+    """The logical dataset's deprecation, or None when the contract says nothing."""
+    if is_contract_deprecated_or_retired(contract):
+        return DeprecationClass(
+            deprecated=True,
+            note=_status_deprecation_note(contract, _contract_status(contract)),
+            actor=ODCS_ACTOR,
+        )
+    if schema_entry.deprecated is not None:
+        return _deprecation(contract, schema_entry.deprecated)
+    return None
 
 
 def _field_aspect_mcps(
@@ -1511,12 +1586,10 @@ def odcs_to_logical_dataset_mcps(
     if inst_mem is not None:
         mcps.append(inst_mem)
 
-    if schema_entry.deprecated is not None:
+    deprecation = dataset_deprecation(contract, schema_entry)
+    if deprecation is not None:
         mcps.append(
-            MetadataChangeProposalWrapper(
-                entityUrn=logical_urn,
-                aspect=_deprecation(contract, schema_entry.deprecated),
-            )
+            MetadataChangeProposalWrapper(entityUrn=logical_urn, aspect=deprecation)
         )
     mcps.extend(_field_aspect_mcps(contract, schema_entry, logical_urn))
 
@@ -2493,7 +2566,8 @@ def odcs_to_data_contract_mcps(
     self-consistent home) and the bound physical dataset (where consumers browse)
     use this: the contract just references the schema, data-quality and
     freshness assertion urns, never duplicating assertion entities. State
-    mirrors ODCS `status` (`active` -> ACTIVE, otherwise PENDING). Returns
+    mirrors ODCS `status` (`active` and `deprecated` -> ACTIVE, otherwise
+    PENDING); the caller emits no contract for a `retired` one. Returns
     (None, []) when the entry produced no assertions worth pinning a contract to.
     `contract_urn` defaults to the urn keyed on `entity_urn`.
     """
@@ -2512,9 +2586,11 @@ def odcs_to_data_contract_mcps(
         return None, []
 
     contract_urn = contract_urn or odcs_data_contract_urn(entity_urn)
+    # A deprecated contract is still in force until it is retired, so it is
+    # active; DataHub has no deprecated contract state.
     state = (
         DataContractStateClass.ACTIVE
-        if (contract.status or "").strip().lower() == "active"
+        if _contract_status(contract) in CONTRACT_STATUSES_IN_FORCE
         else DataContractStateClass.PENDING
     )
     mcps = list(
