@@ -25,6 +25,7 @@ from .graphql_helpers import (
     MAX_CONTRACT_DATA_QUALITY_ASSERTIONS,
     QUERY_LENGTH_HARD_LIMIT,
     SCHEMA_FIELD_TEXT_LENGTH_LIMIT,
+    cap_okf_frontmatter,
     clean_gql_response,
     truncate_with_ellipsis,
 )
@@ -746,7 +747,7 @@ def clean_get_entities_response(
     record the table's width and the matches. ``column_matcher`` scores them
     (lexical matching by default).
     """
-    response = clean_gql_response(raw_response)
+    response = cap_okf_frontmatter(clean_gql_response(raw_response))
     if not response:
         return response
 

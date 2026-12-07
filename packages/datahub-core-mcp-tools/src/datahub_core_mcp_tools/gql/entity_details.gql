@@ -1980,6 +1980,22 @@ fragment entityDetails on Entity {
         }
         ...entitySchemaFieldEntityFields
     }
+    ... on Document { #[since oss=1.10.0 cloud=2.5.0]
+        okfProperties {
+            type
+            status
+            conceptId
+            declaredId
+            description
+            staleAfter
+            bundle {
+                location
+                rootPath
+                okfVersion
+            }
+            frontmatter
+        }
+    }
 }
 
 # The logical model or ODCS contract a table implements.

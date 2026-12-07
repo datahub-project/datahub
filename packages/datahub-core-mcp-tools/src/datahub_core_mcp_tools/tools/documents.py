@@ -60,6 +60,15 @@ SUPPORTED FILTER FIELDS:
   CASE-SENSITIVE; enumerate them with the facet call below, don't guess
 - platform: notion, confluence, datahub, etc.
 - domain, container, tag, glossary_term, owner, parent_document: full URN required
+- okf_type, okf_status, okf_bundle, okf_bundle_root, okf_id: OKF fields, matched
+  case-insensitively. okf_id is the concept id (guides/mau) or the frontmatter id
+  (guide:mau). Ids are per bundle and a repository can hold several, so pin one
+  with okf_bundle (repository URL) AND okf_bundle_root (root path, `.` for the
+  repository root). okf_status = stable also matches OKF docs with no status.
+- okf_stale_after: epoch ms, with >, <, or IS NULL (which also matches an
+  unreadable stale_after, not only "never stale")
+- type is the ENTITY type, always document here: filter a document's own type
+  with subtype or okf_type
 
 IMPORTANT: domain, container, tag, glossary_term, owner, and parent_document
 require full URN format (urn:li:...). Use the facet discovery call below to find
@@ -298,6 +307,7 @@ def _hybrid_search_documents(
         num_results=fetch_count,
         offset=0,
         max_num_results=MAX_HYBRID_FETCH_RESULTS,
+        shape_okf=False,
     )
     semantic_results: Optional[SearchResponse]
     try:
@@ -308,6 +318,7 @@ def _hybrid_search_documents(
             num_results=fetch_count,
             offset=0,
             max_num_results=MAX_HYBRID_FETCH_RESULTS,
+            shape_okf=False,
         )
     except Exception as e:
         logger.warning(
@@ -336,7 +347,11 @@ def _hybrid_search_documents(
     if hit_fetch_limit:
         merged["_hybridSearchLimitReached"] = True
         merged["_hybridSearchMaxResults"] = MAX_HYBRID_FETCH_RESULTS
-    return with_last_modified_dates(graphql_helpers.clean_gql_response(merged))
+    # Frontmatter is shaped only after this last cleanup, which would strip the
+    # nulls and empty values inside it.
+    return with_last_modified_dates(
+        graphql_helpers.cap_okf_frontmatter(graphql_helpers.clean_gql_response(merged))
+    )
 
 
 def _validate_search_query(semantic_query: Optional[str]) -> None:
@@ -611,11 +626,14 @@ def _search_documents_impl(
     num_results: int,
     offset: int,
     max_num_results: int = MAX_NUM_RESULTS,
+    shape_okf: bool = True,
 ) -> SearchResponse:
     """One leg of a document search, through the request's ReadBackend.
 
     ``max_num_results`` caps ``num_results``: the tool's advertised page size, which
-    the hybrid search raises to fetch its merge pools.
+    the hybrid search raises to fetch its merge pools. ``shape_okf=False`` leaves OKF
+    frontmatter as its JSON string, for a caller that cleans the response again (see
+    ``cap_okf_frontmatter``).
     """
     try:
         _, compiled_filters = compile_filters(
@@ -647,10 +665,10 @@ def _search_documents_impl(
     if num_results == 0:
         response.pop("searchResults", None)
         response.pop("count", None)
-    return cast(
-        SearchResponse,
-        with_last_modified_dates(graphql_helpers.clean_gql_response(response)),
-    )
+    cleaned = graphql_helpers.clean_gql_response(response)
+    if shape_okf:
+        graphql_helpers.cap_okf_frontmatter(cleaned)
+    return cast(SearchResponse, with_last_modified_dates(cleaned))
 
 
 def _search_documents_core(
@@ -760,6 +778,12 @@ def search_documents(
     finds them. To read a matched document's full body, pass its URN to
     grep_documents().
 
+    OKF DOCUMENTS: a document ingested with OKF (Open Knowledge Format) frontmatter
+    carries okfProperties: type, status (none declared means stable), conceptId,
+    declaredId, description, staleAfter (epoch ms), bundle {location, rootPath,
+    okfVersion} and the parsed frontmatter (left out, with frontmatterOmitted, when
+    large). The query also finds a document by its OKF id: query="guide:mau".
+
     HYBRID SEARCH (recommended for natural language queries):
     When both query and semantic_query are provided, runs keyword and semantic
     searches and merges their results:
@@ -831,6 +855,9 @@ def search_documents(
 
     7. Docs nested under a parent document, any depth:
        search_documents(query="*", filter="parent_document WITHIN urn:li:document:runbooks")
+
+    8. Stable OKF guides:
+       search_documents(query="*", filter="okf_type = guide AND okf_status = stable")
     """
     return label_search_response(
         cast(

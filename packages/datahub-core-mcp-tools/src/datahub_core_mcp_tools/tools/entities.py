@@ -154,6 +154,8 @@ _CORE_FIELDS = frozenset(
         "siblings",
         # A Semantic Model Dataset's only link back to its model.
         "semanticModelProperties",
+        # An OKF document's type, status, ids and bundle: what it is and where from.
+        "okfProperties",
         # Logical model links. Not lineage, so no other tool shows them.
         LOGICAL_PARENT_KEY,
         PHYSICAL_CHILDREN_KEY,
@@ -780,7 +782,10 @@ class SchemaFieldsTool:
         and is returned under `description`. A Semantic Model Dataset includes
         `semanticModelProperties` (its alias and the owning model) with its identity.
         Each column's role and expression are `semanticFieldAnnotation`, returned with
-        `schemaMetadata` or `schema_columns`.
+        `schemaMetadata` or `schema_columns`. A document ingested with OKF frontmatter
+        includes `okfProperties`: type, status (none means stable), conceptId,
+        declaredId, description, staleAfter (epoch ms), bundle and the parsed
+        frontmatter (left out, with `frontmatterOmitted`, when large).
 
         Descriptions written by propagation, by AI, or extracted from a linked document
         live in `documentation`, not `description`. Asking for `description` returns

@@ -1,5 +1,6 @@
 """search_documents: what it sends to DataHub and what it returns."""
 
+import json
 from typing import Any, Optional, Sequence, cast
 from unittest.mock import MagicMock, patch
 
@@ -336,6 +337,41 @@ def test_hybrid_search_merges_and_dedupes() -> None:
     assert backend.variables(semantic=True)["query"] == "how to deploy"
     assert backend.variables(semantic=True)["start"] == 0
     assert result["total"] == 3
+
+
+# Nulls, empty lists and empty objects are real frontmatter values: the response
+# cleanup must not strip them from the parsed frontmatter.
+OKF_FRONTMATTER: dict[str, Any] = {
+    "id": "guide:mau",
+    "owner": None,
+    "tags": [],
+    "extra": {},
+}
+
+
+def _okf_doc(urn: str) -> dict:
+    hit = _doc(urn)
+    hit["entity"]["okfProperties"] = {
+        "type": "Guide",
+        "frontmatter": json.dumps(OKF_FRONTMATTER),
+    }
+    return hit
+
+
+@pytest.mark.usefixtures("semantic_on")
+def test_keyword_and_hybrid_search_return_the_same_okf_frontmatter() -> None:
+    urn = "urn:li:document:mau"
+
+    keyword = _run(FakeBackend(keyword=[_okf_doc(urn)]), query="mau")
+    hybrid = _run(
+        FakeBackend(keyword=[_okf_doc(urn)], semantic=[_okf_doc(urn)]),
+        query="mau",
+        semantic_query="monthly active users",
+    )
+
+    for result in (keyword, hybrid):
+        okf = result["searchResults"][0]["entity"]["okfProperties"]
+        assert okf["frontmatter"] == OKF_FRONTMATTER
 
 
 @pytest.mark.usefixtures("semantic_on")
