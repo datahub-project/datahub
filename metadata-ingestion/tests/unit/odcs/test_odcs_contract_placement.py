@@ -170,6 +170,8 @@ class Outcome:
     soft_deleted: List[str] = field(default_factory=list)
     failed: bool = False
     warnings: List[str] = field(default_factory=list, compare=False)
+    # A warning title this run must report; checked apart from equality.
+    warns: Optional[str] = field(default=None, compare=False)
 
 
 def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> Outcome:
@@ -459,7 +461,35 @@ SCENARIOS = {
         ],
         [
             Outcome(live=["urn:li:dataContract:c0/x"]),
-            Outcome(live=["urn:li:dataContract:c0/x"], skipped=1),
+            Outcome(
+                live=["urn:li:dataContract:c0/x"],
+                skipped=1,
+                warns="Physical table already has a data contract",
+            ),
+        ],
+    ),
+    "held-entry-with-an-old-key-superseded-by-a-later-entry-with-its-urn": (
+        [
+            Run(
+                {
+                    "a.yaml": _contract("c0", ["x"]),
+                    "b.yaml": _contract("c1", ["y@other"]),
+                }
+            ),
+            # y gains id "yid", so c1/y (which now also links TABLE) is its old
+            # key; the entry is held on TABLE by c0/x, then a second y entry
+            # with that id is written to the other table.
+            Run(
+                {"b.yaml": _contract("c1", ["y#yid", "y#yid@other"])},
+                before=lambda d: d.put("urn:li:dataContract:c1/y"),
+            ),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c0/x"]),
+            Outcome(
+                live=["urn:li:dataContract:c0/x", "urn:li:dataContract:c1/y"],
+                skipped=1,
+            ),
         ],
     ),
     "held-entry-gains-an-id": (
@@ -511,6 +541,9 @@ def test_contract_placement_over_runs(tmp_path: pathlib.Path, name: str) -> None
     ):
         outcomes = [_run(tmp_path, datahub, i, run) for i, run in enumerate(runs)]
     assert outcomes == expected
+    for outcome, want in zip(outcomes, expected, strict=True):
+        if want.warns:
+            assert want.warns in outcome.warnings
 
 
 OTHER_TABLE = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.other,PROD)"

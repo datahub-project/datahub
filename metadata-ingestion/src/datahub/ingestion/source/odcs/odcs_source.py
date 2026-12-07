@@ -2364,7 +2364,12 @@ class ODCSSource(StatefulIngestionSourceBase):
             if contract_urn not in writing and contract_urn not in failed:
                 self._report_still_held(contract_urn, held, unread, removed)
         for contract_urn, held in self._superseded_holds:
-            kept = self._unwritten_blockers(held) - removed
+            # Its old-key contracts too: the entry written elsewhere replaced
+            # only those linked to its own table.
+            kept = (
+                self._unwritten_blockers(held)
+                | (held.replacing - set(self._contract_entities))
+            ) - removed
             for urn in kept:
                 self._keep_contract(urn)
             self._warn_table_has_contract(
