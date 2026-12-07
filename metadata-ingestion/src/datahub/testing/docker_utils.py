@@ -2,6 +2,7 @@ import contextlib
 import logging
 import os
 import subprocess
+import time
 from typing import Callable, Iterator, List, Optional, Set, Union
 
 import pytest
@@ -181,6 +182,28 @@ def _prune_images(image_ids: Set[str]) -> None:
 
 DOCKER_DEFAULT_UNLIMITED_PARALLELISM = -1
 
+# Seconds to wait before each retry of a failed image pull.
+_PULL_RETRY_BACKOFF_SECONDS = (10, 30)
+
+
+def _pull_images(compose: pytest_docker.plugin.DockerComposeExecutor) -> None:
+    """Pull the stack's images, retrying when a registry fails.
+
+    Docker Hub, cgr.dev and container-registry.oracle.com intermittently answer a
+    pull with a 5xx or "too many connections". Without a separate pull, `up` hits
+    that mid-start and the whole suite errors at setup. A pull that still fails
+    after the retries is logged and left to `up`, which reports it as before.
+    """
+    attempts = len(_PULL_RETRY_BACKOFF_SECONDS) + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            compose.execute("pull --ignore-buildable --quiet")
+            return
+        except Exception as e:
+            logger.warning(f"Image pull attempt {attempt}/{attempts} failed: {e}")
+            if attempt < attempts:
+                time.sleep(_PULL_RETRY_BACKOFF_SECONDS[attempt - 1])
+
 
 @pytest.fixture(scope="module")
 def docker_compose_runner(
@@ -251,7 +274,10 @@ def docker_compose_runner(
         setup = setup_command if setup_command is not None else docker_setup
         cleanup_commands = _as_commands(docker_cleanup) if cleanup else []
         try:
-            for command in _as_commands(setup):
+            setup_commands = _as_commands(setup)
+            if any(command.split()[:1] == ["up"] for command in setup_commands):
+                _pull_images(compose)
+            for command in setup_commands:
                 compose.execute(command)
             yield pytest_docker.plugin.Services(compose)
         finally:

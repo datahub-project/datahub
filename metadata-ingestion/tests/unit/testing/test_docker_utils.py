@@ -2,7 +2,12 @@ import subprocess
 from typing import Any, List, Optional, Tuple
 from unittest.mock import patch
 
-from datahub.testing.docker_utils import _project_image_ids, _prune_images
+from datahub.testing.docker_utils import (
+    _project_image_ids,
+    _prune_images,
+    _pull_images,
+    docker_compose_runner,
+)
 
 
 class _FakeCompose:
@@ -188,3 +193,77 @@ def test_prune_images_silent_when_all_lines_are_benign() -> None:
         returncode=1, stderr="Error response from daemon: No such image: sha256:aaa111"
     )
     assert logged == []
+
+
+class _FlakyPullCompose(_FakeCompose):
+    """Fails the first ``pull_failures`` pulls the way pytest_docker reports a
+    failed command, and records every subcommand in order."""
+
+    def __init__(self, pull_failures: int) -> None:
+        super().__init__()
+        self.pull_failures = pull_failures
+
+    def execute(self, subcommand: str, **kwargs: Any) -> bytes:
+        self.calls.append(subcommand)
+        if subcommand.startswith("pull") and self.pull_failures > 0:
+            self.pull_failures -= 1
+            raise Exception(
+                f"Command {subcommand} returned 1:\n"
+                "Error response from daemon: received unexpected HTTP status: "
+                "500 Internal Server Error"
+            )
+        return b""
+
+
+def _pull(compose: _FakeCompose) -> List[float]:
+    sleeps: List[float] = []
+    with patch("datahub.testing.docker_utils.time.sleep", side_effect=sleeps.append):
+        _pull_images(compose)  # type: ignore[arg-type]
+    return sleeps
+
+
+def test_pull_images_pulls_once_when_the_registry_answers() -> None:
+    compose = _FlakyPullCompose(pull_failures=0)
+    assert _pull(compose) == []
+    assert compose.calls == ["pull --ignore-buildable --quiet"]
+
+
+def test_pull_images_retries_a_registry_error() -> None:
+    compose = _FlakyPullCompose(pull_failures=1)
+    assert len(_pull(compose)) == 1
+    assert len(compose.calls) == 2
+
+
+def test_pull_images_gives_up_without_raising() -> None:
+    # `up` then reports the registry error itself, so a pull that keeps failing
+    # must not raise and hide that.
+    compose = _FlakyPullCompose(pull_failures=10)
+    assert len(_pull(compose)) == 2
+    assert len(compose.calls) == 3
+
+
+def test_runner_pulls_with_retry_before_up() -> None:
+    compose = _FlakyPullCompose(pull_failures=1)
+    runner_fixture = docker_compose_runner.__wrapped__(  # type: ignore[attr-defined]
+        "docker compose", "proj", ["up --build --wait"], ["down -v"]
+    )
+    run = next(runner_fixture)
+    with (
+        patch(
+            "datahub.testing.docker_utils.pytest_docker.plugin.DockerComposeExecutor",
+            return_value=compose,
+        ),
+        patch("datahub.testing.docker_utils.time.sleep"),
+        patch("datahub.testing.docker_utils.subprocess.run"),
+        patch("datahub.testing.docker_utils._project_image_ids", return_value=set()),
+        patch("datahub.testing.docker_utils._fixed_container_names", return_value=[]),
+        run("docker-compose.yml", "key"),
+    ):
+        pass
+
+    assert compose.calls == [
+        "pull --ignore-buildable --quiet",
+        "pull --ignore-buildable --quiet",
+        "up --build --wait",
+        "down -v",
+    ]
