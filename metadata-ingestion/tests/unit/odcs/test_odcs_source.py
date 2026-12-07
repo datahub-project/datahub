@@ -838,6 +838,21 @@ def test_active_contract_deprecation_flag_decides_a_shared_dataset(
     assert [d.deprecated for d in deprecations] == expected
 
 
+def test_active_contract_wins_a_shared_dataset_without_a_connection(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The same-run clear needs no DataHub read, so a file-sink run gets it."""
+    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated"),
+    )
+    src = _make_source(tmp_path)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert [d.deprecated for d in deprecations] == [True, False]
+
+
 def test_active_contracts_own_deprecation_is_not_cleared_by_another(
     tmp_path: pathlib.Path,
 ) -> None:

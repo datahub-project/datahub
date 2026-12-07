@@ -22,11 +22,11 @@ the one you are on and the one you are moving to, not just the target.
 **Now:**
 
 - A `deprecated` contract shows as active, because it stays in force until it is retired.
-- A `retired` contract no longer gets a data contract or assertions, and doesn't add its table to its data product. With a DataHub connection, the data contract an earlier run created is removed at the end of the run, unless another contract in the same run emits that data contract urn or part of the run couldn't be read; stale removal cleans up its assertions. Restoring it in DataHub lasts until the next run. A contract on a physical table that may be hand-written is reported instead of removed.
+- A `retired` contract no longer gets a data contract or assertions, and doesn't add its table to its data product. With `emit_data_contract` on (the default) and a DataHub connection, the data contract an earlier run created is removed at the end of the run, unless another contract in the same run emits that data contract urn or part of the run couldn't be read; stale removal cleans up its assertions. Restoring it in DataHub lasts until the next run. A contract on a physical table that may be hand-written is reported instead of removed.
 - Both mark the contract's logical `odcs` dataset deprecated, when it has one. A one-server contract bound to its physical table has none, so its status is only reported.
 - Deleting `deprecated` from an `active` contract's schema entry now clears the deprecation an earlier run set on its logical dataset, with a DataHub connection. Before, the dataset stayed deprecated until the entry said `deprecated: false`.
 
-**Action:** none. When a contract is `active` again, ODCS clears the deprecation it set, with a DataHub connection; a deprecation set by hand in DataHub is left alone. To keep a logical dataset deprecated, keep `deprecated: true` on its schema entry.
+**Action:** none. When a contract is `active` again, ODCS clears the deprecation an earlier run set, with a DataHub connection; an active contract sharing the dataset with a deprecated or retired one in the same run wins without one. A deprecation set by hand in DataHub is left alone. To keep a logical dataset deprecated, keep `deprecated: true` on its schema entry.
 
 ### Dremio: glossary terms from Dremio tags no longer replace other terms on a dataset ([#21760](https://github.com/datahub-project/datahub/pull/21760))
 
