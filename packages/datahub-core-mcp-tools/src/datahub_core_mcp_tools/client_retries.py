@@ -44,8 +44,7 @@ NO_REPLAY_RETRIES = _ThrottleOnlyRetry(
 def use_no_replay_retries(client: DataHubClient) -> None:
     """Make ``client`` retry only requests GMS never ran (see NO_REPLAY_RETRIES)."""
     # The SDK exposes no setting for which failures to retry, so swap the retry
-    # policy on the adapters it mounted, keeping their pool sizes, TCP keepalive
-    # and reconnect handling.
+    # policy on the adapters it mounted, keeping their pool sizes and TCP keepalive.
     session = client._graph.session
     for prefix in ("http://", "https://"):
         adapter = session.adapters.get(prefix)

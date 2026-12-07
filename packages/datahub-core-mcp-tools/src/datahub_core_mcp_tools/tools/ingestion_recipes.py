@@ -66,7 +66,7 @@ _URI_PASSWORD_RE = re.compile(
 # A key=value connection string (Server=...;Password=...), or a URI's query
 # parameter (...?user=reader&password=...).
 _CONNECTION_STRING_PASSWORD_RE = re.compile(
-    r"(?:^|[;?&])\s*(?:password|pwd)\s*=\s*([^;&]+)", re.IGNORECASE
+    r"(?:^|[;?&])\s*(?:password|pwd)\s*=\s*([^;&#]+)", re.IGNORECASE
 )
 # Validation resolves ${...} references to this, never to this server's own
 # environment, which holds its credentials. Pydantic's lax mode reads "1" as
@@ -122,10 +122,12 @@ def is_secret_reference(value: str) -> bool:
 def uri_has_literal_password(value: str) -> bool:
     """A connection URI or connection string with a literal password in it."""
     stripped = value.strip()
-    match = _URI_PASSWORD_RE.match(stripped) or _CONNECTION_STRING_PASSWORD_RE.search(
-        stripped
-    )
-    return match is not None and not _SECRET_REFERENCE_RE.match(match.group(1).strip())
+    # Every password in it, so a ${...} reference in one place can't hide a literal
+    # in another (mysql://u:${PW}@host/db?password=...).
+    userinfo = _URI_PASSWORD_RE.match(stripped)
+    passwords = [userinfo.group(1)] if userinfo else []
+    passwords += [m.group(1) for m in _CONNECTION_STRING_PASSWORD_RE.finditer(stripped)]
+    return any(not _SECRET_REFERENCE_RE.match(p.strip()) for p in passwords)
 
 
 def require_secret_references(value: object, what: str) -> None:

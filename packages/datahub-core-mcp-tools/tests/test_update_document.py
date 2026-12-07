@@ -400,6 +400,7 @@ def test_a_failed_pre_approval_fetch_logs_the_urn_on_one_line(
 
     assert refusal is None
     [message] = messages
+    assert DOC in message
     assert "\n" not in message
 
 

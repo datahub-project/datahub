@@ -4,12 +4,12 @@ import { useHistory, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-    copyTextToClipboard,
     useAssertionURNCopyLink,
     useDeleteAssertionMutationWithCache,
     useOpenAssertionDetailModal,
 } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/hooks';
 import { getQueryParams } from '@app/entityV2/shared/tabs/Dataset/Validations/assertionUtils';
+import { copyTextToClipboard } from '@app/utils/copyTextToClipboard';
 import { renderHook } from '@utils/test-utils/renderHook';
 
 import { useDeleteAssertionMutation } from '@graphql/assertion.generated';

@@ -108,7 +108,8 @@ export function McpSingleServerCard({
                     </Text>
                     <Text color="gray">{t('platform.ai.mcpServer.switchHelp')}</Text>
                 </HeaderText>
-                {/* The heading beside it names the switch; its own label is empty. */}
+                {/* aria-label names the switch; clearing aria-labelledby drops the Switch's default
+                    reference to its empty label. */}
                 <Switch
                     label=""
                     aria-labelledby={undefined}

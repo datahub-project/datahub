@@ -1,3 +1,5 @@
+import { copyTextToClipboard } from '@app/utils/copyTextToClipboard';
+
 export enum McpClient {
     ClaudeCode = 'claude-code',
     ClaudeConnector = 'claude-connector',
@@ -100,8 +102,8 @@ export function isPublicHttpsUrl(url: string): boolean {
         return false;
     }
     if (parsed.protocol !== 'https:') return false;
-    // A trailing dot makes a name absolute (`localhost.`) without changing what it resolves to.
-    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    // Trailing dots make a name absolute (`localhost.`) without changing what it resolves to.
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
     // IPv6 literals come bracketed. Loopback, link-local and unique-local ranges are private, and
     // so is the IPv4-mapped range (`::ffff:10.0.0.1` parses as `::ffff:a00:1`), which is not
     // decoded here.
@@ -115,13 +117,12 @@ export function isPublicHttpsUrl(url: string): boolean {
 }
 
 /**
- * Copies `value` to the clipboard. False when the browser has no Clipboard API (outside a secure
- * context, such as DataHub served over plain HTTP) or refuses the write.
+ * Copies `value` to the clipboard, with the `execCommand` fallback for plain-HTTP deployments.
+ * False when the browser refuses the copy.
  */
 export async function writeToClipboard(value: string): Promise<boolean> {
-    if (!navigator.clipboard) return false;
     try {
-        await navigator.clipboard.writeText(value);
+        await copyTextToClipboard(value);
         return true;
     } catch {
         return false;

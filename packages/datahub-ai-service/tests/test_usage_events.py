@@ -298,6 +298,8 @@ def test_failed_sends_are_counted_and_warned_about_once(
     monkeypatch.setattr(
         "datahub_ai_service.usage_events.current_caller", lambda: caller
     )
+    # Seconds after boot: the first failure still warns while the clock is young.
+    monkeypatch.setattr("datahub_ai_service.usage_events.time.monotonic", lambda: 5.0)
 
     def refuse(event: dict[str, Any], token: Optional[str]) -> None:
         raise RuntimeError("GMS answered HTTP 500")
