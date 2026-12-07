@@ -1102,3 +1102,40 @@ def test_retired_contract_keeps_a_urn_a_held_back_contract_keeps(
     assert second.live == ["urn:li:dataContract:c1/a"]
     assert "Retired ODCS contract shares its urn with one in force" not in second.infos
     assert "Retired ODCS contract's urn kept by a contract not written" in second.infos
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_retired_contract_keeps_a_urn_an_unwritten_contract_holds(
+    tmp_path: pathlib.Path,
+) -> None:
+    """c1/b's active entry can't be written (its table's contracts can't be
+    read), so a retired contract with that urn must not soft-delete it."""
+    datahub = FakeDataHub()
+
+    def before(fake: FakeDataHub) -> None:
+        fake.put("urn:li:dataContract:c1/b", entity=OTHER_TABLE)
+        _fail_reads(fake)
+
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        outcome = _run(
+            tmp_path,
+            datahub,
+            0,
+            Run(
+                {
+                    "c.yaml": _contract(entries=["b"]),
+                    "r.yaml": _contract(entries=["b@zzz"], status="retired"),
+                },
+                before=before,
+            ),
+        )
+    assert "urn:li:dataContract:c1/b" not in outcome.soft_deleted
