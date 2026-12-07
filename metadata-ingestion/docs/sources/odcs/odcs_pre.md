@@ -111,14 +111,17 @@ how to disable replication.
   assertions. With `emit_data_contract` on (the default), the contract an earlier run emitted
   is soft-deleted at the end of the run, with a DataHub connection or by stale removal, unless
   another contract in this run emits the same data contract urn or part of the run couldn't
-  be read. A dataset-keyed contract on a
-  physical table may be hand-written, so it is only reported.
+  be read. A contract already soft-deleted isn't sent again. Restoring it in DataHub lasts
+  until the next run; set the status back to `active` to bring it back. A dataset-keyed
+  contract on a physical table may be hand-written, so it is only reported. A retired
+  contract adds nothing to its data product.
 - **An active contract lifts the deprecation ODCS set.** When an active contract shares a
   logical dataset with a deprecated or retired one in the same run, it wins without reading
   DataHub, unless its own schema entry sets `deprecated: true`. It never lifts a
   `deprecated: true` that any schema entry sets in the same run, whatever that contract's
   status. Lifting a deprecation an
-  earlier run wrote needs a DataHub connection. A deprecation set by hand in DataHub is left
+  earlier run wrote needs a DataHub connection, and covers one any ODCS contract set, such as
+  a contract that shared the dataset and is gone. A deprecation set by hand in DataHub is left
   alone. The ODCS status itself stays in the `odcs.status` property. A one-server contract
   bound to its physical table has no logical dataset to deprecate, so its status is only
   reported.

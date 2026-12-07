@@ -166,7 +166,8 @@ The asset added is the **physical dataset** when the contract binds to one — t
 table consumers actually query, and it renders without the Logical Models beta flag. An
 unbound contract contributes its logical `odcs` dataset instead. The DataContract entity
 itself is never the asset: DataHub's `DataProductContains` relationship accepts datasets,
-jobs, dashboards and the like, not contracts.
+jobs, dashboards and the like, not contracts. A `retired` contract adds nothing; a
+membership an earlier run added is kept, reported as an info.
 
 The product is expected to exist already, so the `dataProduct` value is resolved against
 DataHub in order:

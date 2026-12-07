@@ -322,7 +322,8 @@ _CREATED_DOMAIN_DESCRIPTION = (
 )
 
 
-DEPRECATION_CHECK_BATCH_SIZE = 100
+# Urns per GMS read in the end-of-run deprecation and retired-contract checks.
+GMS_READ_BATCH_SIZE = 100
 
 # GMS rejects urns longer than this (UrnValidationUtil.URN_NUM_BYTES_LIMIT).
 MAX_URN_BYTES = 512
@@ -518,9 +519,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         # two contracts resolve to the same {contract_id}.{schema_name}.
         self._seen_logical_urns: Set[str] = set()
         self._ai_context_unmerged_reported = False
-        # Logical dataset -> the active contract that may lift an ODCS-set
-        # deprecation on it, checked in batches at the end of the run.
-        self._deprecations_to_check: Dict[str, List[ODCSContract]] = {}
+        # Logical datasets an active contract may lift an ODCS-set deprecation
+        # on, checked in batches at the end of the run.
+        self._deprecations_to_check: Set[str] = set()
         # Logical datasets a schema entry marks `deprecated: true` this run,
         # whatever its contract's status: no other contract's clear undoes that.
         self._deprecated_by_flag: Set[str] = set()
@@ -1510,7 +1511,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         elif deprecation is not None and deprecation.deprecated:
             self._deprecated_by_flag.add(logical_urn)
         elif is_contract_active(contract):
-            self._deprecations_to_check.setdefault(logical_urn, []).append(contract)
+            self._deprecations_to_check.add(logical_urn)
         for mcp in logical_mcps:
             is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"
             if is_field and isinstance(mcp.aspect, AiContextClass):
@@ -1764,7 +1765,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract that is active again, reading their deprecation in batches. A
         deprecation someone set in DataHub is left alone."""
         for urn in self._deprecated_by_flag:
-            self._deprecations_to_check.pop(urn, None)
+            self._deprecations_to_check.discard(urn)
         if not self._deprecations_to_check:
             return
         # An active contract sharing a logical dataset with a deprecated or
@@ -1773,7 +1774,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         for urn in [
             u for u in self._deprecations_to_check if u in self._deprecated_this_run
         ]:
-            del self._deprecations_to_check[urn]
+            self._deprecations_to_check.discard(urn)
             yield MetadataChangeProposalWrapper(
                 entityUrn=urn,
                 aspect=DeprecationClass(deprecated=False, note="", actor=ODCS_ACTOR),
@@ -1789,8 +1790,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             )
             return
         urns = list(self._deprecations_to_check)
-        for start in range(0, len(urns), DEPRECATION_CHECK_BATCH_SIZE):
-            batch = urns[start : start + DEPRECATION_CHECK_BATCH_SIZE]
+        for start in range(0, len(urns), GMS_READ_BATCH_SIZE):
+            batch = urns[start : start + GMS_READ_BATCH_SIZE]
             try:
                 entities = graph.get_entities(
                     "dataset", batch, aspects=[DeprecationClass.ASPECT_NAME]
@@ -1807,9 +1808,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             for urn in batch:
                 found = entities.get(urn, {}).get(DeprecationClass.ASPECT_NAME)
                 existing = found[0] if found else None
-                if isinstance(existing, DeprecationClass) and any(
-                    is_odcs_deprecation(contract, existing)
-                    for contract in self._deprecations_to_check[urn]
+                if isinstance(existing, DeprecationClass) and is_odcs_deprecation(
+                    existing
                 ):
                     yield MetadataChangeProposalWrapper(
                         entityUrn=urn,
@@ -2183,12 +2183,6 @@ class ODCSSource(StatefulIngestionSourceBase):
                 contract, physical_urn, assertions, is_primary_source=False
             )
 
-    def _urn_confirmed(self, urn: str) -> bool:
-        """Whether DataHub confirmed the urn exists; a failed lookup is not."""
-        return (
-            bool(self._urn_exists_in_graph(urn)) and urn not in self._urn_verify_failed
-        )
-
     def _collect_retired_contracts(
         self,
         contract: ODCSContract,
@@ -2207,6 +2201,19 @@ class ODCSSource(StatefulIngestionSourceBase):
                 binding.schema_entry,
                 self.config.data_contract_urn_prefix,
             )
+            if (
+                not contract_urn_part(contract.id)
+                or not contract_urn_part(schema_entry_key(binding.schema_entry))
+                or urn_encoded_length(owned_urn) > MAX_URN_BYTES
+            ):
+                self.report.info(
+                    title="Retired ODCS contract has no data contract to remove",
+                    message="Its data contract urn has an empty part or is over 512 "
+                    "bytes, so no run could have written it.",
+                    context=f"{context} urn={owned_urn}",
+                    log=False,
+                )
+                return
         else:
             owned_urn = odcs_data_contract_urn(binding.logical_urn)
             if physical_urn is not None and self._physical_contract_enabled:
@@ -2217,6 +2224,7 @@ class ODCSSource(StatefulIngestionSourceBase):
 
     def _finish_retired_contracts(self) -> Iterable[MetadataWorkUnit]:
         unread = self._unread_input_names()
+        to_delete: Dict[str, str] = {}
         for urn, context in self._retired_contracts.items():
             if urn in self._emitted_contract_urns:
                 self.report.info(
@@ -2251,22 +2259,35 @@ class ODCSSource(StatefulIngestionSourceBase):
                     context=f"{context} urn={urn} unread={', '.join(unread[:5])}",
                     log=False,
                 )
-            # Only a contract that exists is deleted, so none is created just
-            # to be removed; a failed lookup deletes nothing.
-            elif self._urn_confirmed(urn):
-                self.report.info(
-                    title="Retired ODCS contract's data contract soft-deleted",
-                    message="The ODCS contract's status is retired, so the data "
-                    "contract an earlier run wrote was soft-deleted. A soft-deleted "
-                    "contract can be restored.",
-                    context=f"{context} urn={urn}",
-                    log=False,
-                )
-                yield MetadataChangeProposalWrapper(
-                    entityUrn=urn, aspect=StatusClass(removed=True)
-                ).as_workunit()
-        for urn, context in self._shared_retired_contracts.items():
-            if urn not in self._emitted_contract_urns and self._urn_confirmed(urn):
+            else:
+                to_delete[urn] = context
+        shared = {
+            urn: context
+            for urn, context in self._shared_retired_contracts.items()
+            if urn not in self._emitted_contract_urns
+        }
+        live = self._live_data_contracts([*to_delete, *shared])
+        for urn, context in to_delete.items():
+            # Only a live contract is deleted: none is created just to be
+            # removed, one already deleted isn't sent again, and a failed read
+            # deletes nothing.
+            if urn not in live:
+                continue
+            self.report.info(
+                title="Retired ODCS contract's data contract soft-deleted",
+                message="The ODCS contract's status is retired, so the data "
+                "contract an earlier run wrote was soft-deleted. Restoring it in "
+                "DataHub lasts until the next run; set the status to active to "
+                "bring it back.",
+                context=f"{context} urn={urn}",
+                log=False,
+            )
+            # Not primary, so the deleted urn leaves the run's stale-removal state.
+            yield MetadataChangeProposalWrapper(
+                entityUrn=urn, aspect=StatusClass(removed=True)
+            ).as_workunit(is_primary_source=False)
+        for urn, context in shared.items():
+            if urn in live:
                 self.report.warning(
                     title="Retired ODCS contract still has a data contract on its table",
                     message="The contract on the physical table uses the urn a "
@@ -2274,6 +2295,51 @@ class ODCSSource(StatefulIngestionSourceBase):
                     "Delete it in DataHub if no one else maintains it.",
                     context=f"{context} urn={urn}",
                 )
+
+    def _live_data_contracts(self, urns: List[str]) -> Set[str]:
+        """The data contracts among `urns` that exist and aren't soft-deleted,
+        read in batches. A batch that can't be read counts as none live."""
+        if not urns:
+            return set()
+        graph = self.ctx.graph
+        if graph is None:
+            self.report.info(
+                title="Retired ODCS contracts not checked without a DataHub connection",
+                message="The data contracts an earlier run wrote for retired ODCS "
+                "contracts are left to stale removal.",
+                context=f"{len(urns)} urns starting with {urns[0]}",
+                log=False,
+            )
+            return set()
+        live: Set[str] = set()
+        for start in range(0, len(urns), GMS_READ_BATCH_SIZE):
+            batch = urns[start : start + GMS_READ_BATCH_SIZE]
+            try:
+                entities = graph.get_entities(
+                    "dataContract",
+                    batch,
+                    aspects=[
+                        DataContractPropertiesClass.ASPECT_NAME,
+                        StatusClass.ASPECT_NAME,
+                    ],
+                )
+            except Exception as e:
+                self.report.warning(
+                    title="Could not read the data contracts of retired ODCS contracts",
+                    message="None of these was soft-deleted; a later run retries.",
+                    context=f"{len(batch)} urns starting with {batch[0]}",
+                    exc=e,
+                )
+                continue
+            for urn in batch:
+                aspects = entities.get(urn, {})
+                if DataContractPropertiesClass.ASPECT_NAME not in aspects:
+                    continue
+                found = aspects.get(StatusClass.ASPECT_NAME)
+                status = found[0] if found else None
+                if not (isinstance(status, StatusClass) and status.removed):
+                    live.add(urn)
+        return live
 
     def _emit_id_keyed_contract(
         self,
@@ -3141,6 +3207,15 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
         raw = (contract.dataProduct or "").strip()
         if not raw:
+            return
+        if is_contract_retired(contract):
+            self.report.info(
+                title="Retired ODCS contract not added to its data product",
+                message="A retired contract adds nothing to its data product; a "
+                "membership an earlier run added is kept.",
+                context=f"file={source_uri} contract={contract.id} product={raw}",
+                log=False,
+            )
             return
         # Use the intended physical target (binding.physical_urn), not the
         # verification-gated physical_urn: membership is additive and never
