@@ -3762,9 +3762,8 @@ public class ESIndexBuilder {
   }
 
   /**
-   * For an index of at most 100 documents, logs the documents of {@code indexA} missing from
-   * {@code indexB}. A failure here is logged as a warning so the reindex error is still the one
-   * reported.
+   * For an index of at most 100 documents, logs the documents of {@code indexA} missing from {@code
+   * indexB}. A failure here is logged as a warning so the reindex error is still the one reported.
    */
   @VisibleForTesting
   void diff(@Nonnull OperationContext opContext, String indexA, String indexB, long maxDocs) {
