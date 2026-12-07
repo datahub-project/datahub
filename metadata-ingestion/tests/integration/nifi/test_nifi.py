@@ -1,6 +1,6 @@
 import logging
 import time
-from typing import Dict, Iterator, List
+from typing import Dict, Iterator, List, Set
 
 import pytest
 import requests
@@ -67,18 +67,25 @@ def _wait_for_lineage_provenance(api_url: str, timeout: float) -> None:
     emits jobs with no lineage."""
     known = NifiProcessorProvenanceEventAnalyzer.KNOWN_INGRESS_EGRESS_PROCESORS
     deadline = time.monotonic() + timeout
+    # Provenance events are not removed, so a processor found once is not queried again.
+    ready: Set[str] = set()
     while True:
-        pending: List[Dict]
+        pending: List[Dict] = []
         try:
-            pending = [
-                processor
-                for processor in _processors(api_url)
-                if processor["type"] in known
-                and processor["state"] == "RUNNING"
-                and not _has_provenance_event(
+            for processor in _processors(api_url):
+                if (
+                    processor["type"] not in known
+                    or processor["state"] != "RUNNING"
+                    or processor["id"] in ready
+                ):
+                    continue
+                # Checked per processor so one slow pass cannot run far past the timeout.
+                if time.monotonic() < deadline and _has_provenance_event(
                     api_url, processor["id"], known[processor["type"]]
-                )
-            ]
+                ):
+                    ready.add(processor["id"])
+                else:
+                    pending.append(processor)
         except requests.RequestException as e:
             logging.info(f"NiFi API not ready: {e}")
             pending = [{"name": "<NiFi API unreachable>", "type": ""}]
