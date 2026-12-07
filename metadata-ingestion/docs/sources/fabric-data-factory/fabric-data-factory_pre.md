@@ -12,9 +12,9 @@ The `fabric-data-factory` module ingests metadata from Microsoft Fabric Data Fac
 
 :::
 
-:::caution Copy lineage URNs changed
+:::caution SQL Server table names in Copy lineage
 
-Copy activity lineage now names Snowflake, SQL Server, PostgreSQL and Redshift tables `database.schema.table` when the dataset sets a database and schema, and lowercases Snowflake names by default to match the Snowflake source plugin. Edges from earlier runs are replaced on the next run. See [Breaking Changes](https://docs.datahub.com/docs/how/breaking-changes) and `convert_urns_to_lowercase`.
+Copy activity lineage names SQL Server tables `database.schema.table`. If your SQL Server recipe uses `sqlalchemy_uri` without `database`, it names tables `schema.table`; set `database` in that recipe so lineage connects. See [Breaking Changes](https://docs.datahub.com/docs/how/breaking-changes).
 
 :::
 

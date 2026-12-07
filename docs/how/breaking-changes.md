@@ -15,20 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Fabric Data Factory Copy lineage names tables with their database ([#21966](https://github.com/datahub-project/datahub/pull/21966))
+### Fabric Data Factory Copy lineage to SQL Server names tables with their database ([#21966](https://github.com/datahub-project/datahub/pull/21966))
 
-**(Ingestion / Fabric Data Factory)** Copy activity lineage to Snowflake, SQL Server or Azure SQL,
-PostgreSQL and Redshift now includes the dataset's database, as `database.schema.table`, when the
-Copy dataset sets both a database and a schema. This is the name those platforms' own connectors use.
-Before, the database was dropped, so the lineage pointed at datasets those connectors do not create.
-One exception: an SQL Server recipe that sets `sqlalchemy_uri` and leaves `database` unset names its
-tables `schema.table`, so Copy lineage to it matched before and no longer does. Copy activities that read Microsoft Dataverse (Dynamics 365) now
-show the source table on the new `dataverse` platform.
-Snowflake names are now lowercased by default, as the Snowflake connector does.
-**Action**: none for most recipes; the old edges are replaced on the next ingestion run. If your
-Snowflake recipe sets `convert_urns_to_lowercase: false`, set the same in the Fabric Data Factory
-recipe. If another warehouse connector lowercases its URNs, set `convert_urns_to_lowercase: true`.
-For the SQL Server exception, set `database` in the SQL Server recipe.
+**(Ingestion / Fabric Data Factory)** Copy activity lineage to SQL Server or Azure SQL now names a
+table `database.schema.table` when the Copy dataset sets a database and a schema. An SQL Server
+recipe that sets `sqlalchemy_uri` and leaves `database` unset names its tables `schema.table`, so
+Copy lineage to those tables matched before and no longer does. Other SQL Server recipes are not
+affected: they already name tables `database.schema.table`.
+**Action**: if your SQL Server recipe uses `sqlalchemy_uri` without `database`, set `database` in it.
 
 ### dbt Ingestion column lineage keeps the model's column casing ([#20242](https://github.com/datahub-project/datahub/pull/20242))
 
