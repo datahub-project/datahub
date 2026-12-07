@@ -113,10 +113,17 @@ describe('copyTextToClipboard', () => {
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
         Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand });
 
+        const copyControl = document.createElement('button');
+        document.body.appendChild(copyControl);
+        copyControl.focus();
+
         await copyTextToClipboard('urn:li:assertion:test');
 
         expect(execCommand).toHaveBeenCalledWith('copy');
         expect(document.querySelector('textarea')).toBeNull();
+        // Focus goes back to the control the user copied from.
+        expect(document.activeElement).toBe(copyControl);
+        copyControl.remove();
     });
 });
 

@@ -63,11 +63,14 @@ _SECRET_REFERENCE_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
 _URI_PASSWORD_RE = re.compile(
     r"^(?:jdbc:)?[A-Za-z][A-Za-z0-9+.-]*://[^/@:\s]*:([^@/\s]+)@"
 )
-# A key=value connection string (Server=...;Password=...), or a URI's query
-# parameter (...?user=reader&password=...).
+# A key=value connection string (Server=...;Password=...), where '#' can be
+# part of the value.
 _CONNECTION_STRING_PASSWORD_RE = re.compile(
-    r"(?:^|[;?&])\s*(?:password|pwd)\s*=\s*([^;&#]+)", re.IGNORECASE
+    r"(?:^|;)\s*(?:password|pwd)\s*=\s*([^;]+)", re.IGNORECASE
 )
+# A URI's query parameter (...?user=reader&password=...), which ends at '&' or at
+# the '#' that starts a fragment.
+_QUERY_PASSWORD_RE = re.compile(r"[?&](?:password|pwd)=([^&#]+)", re.IGNORECASE)
 # Validation resolves ${...} references to this, never to this server's own
 # environment, which holds its credentials. Pydantic's lax mode reads "1" as
 # text, a number or a boolean, so a reference in a port or a switch validates
@@ -126,7 +129,11 @@ def uri_has_literal_password(value: str) -> bool:
     # in another (mysql://u:${PW}@host/db?password=...).
     userinfo = _URI_PASSWORD_RE.match(stripped)
     passwords = [userinfo.group(1)] if userinfo else []
-    passwords += [m.group(1) for m in _CONNECTION_STRING_PASSWORD_RE.finditer(stripped)]
+    passwords += [
+        m.group(1)
+        for pattern in (_CONNECTION_STRING_PASSWORD_RE, _QUERY_PASSWORD_RE)
+        for m in pattern.finditer(stripped)
+    ]
     return any(not _SECRET_REFERENCE_RE.match(p.strip()) for p in passwords)
 
 

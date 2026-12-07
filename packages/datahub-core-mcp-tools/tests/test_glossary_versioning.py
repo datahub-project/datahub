@@ -124,32 +124,6 @@ def test_versions_by_version_set_urn(graph: MagicMock) -> None:
     )
 
 
-def test_a_long_history_is_read_page_by_page(graph: MagicMock) -> None:
-    def page(**kwargs: object) -> dict:
-        variables = cast(dict, kwargs["variables"])
-        start, count = variables["start"], variables["count"]
-        results = [
-            {"entity": {"urn": f"{TERM_A_URN}_{i}"}}
-            for i in range(start, min(start + count, 120))
-        ]
-        return {
-            "versionSet": {
-                "urn": VERSION_SET_URN,
-                "versionsSearch": {"total": 120, "searchResults": results},
-            }
-        }
-
-    graph.execute_graphql.side_effect = page
-
-    result = get_glossary_term_versions(VERSION_SET_URN)
-
-    assert result["total"] == 120
-    assert [v["urn"] for v in result["versions"]] == [
-        f"{TERM_A_URN}_{i}" for i in range(120)
-    ]
-    assert "note" not in result
-
-
 def _history(total: int, available: int) -> Callable[..., dict]:
     """Pages of a version set with ``total`` versions, of which GMS returns ``available``."""
 
@@ -168,6 +142,18 @@ def _history(total: int, available: int) -> Callable[..., dict]:
         }
 
     return page
+
+
+def test_a_long_history_is_read_page_by_page(graph: MagicMock) -> None:
+    graph.execute_graphql.side_effect = _history(total=120, available=120)
+
+    result = get_glossary_term_versions(VERSION_SET_URN)
+
+    assert result["total"] == 120
+    assert [v["urn"] for v in result["versions"]] == [
+        f"{TERM_A_URN}_{i}" for i in range(120)
+    ]
+    assert "note" not in result
 
 
 def test_a_history_past_the_cap_stops_there_with_a_note(graph: MagicMock) -> None:

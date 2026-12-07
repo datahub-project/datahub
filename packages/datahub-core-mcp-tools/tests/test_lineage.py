@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.tools import Tool
 
 from datahub_core_mcp_tools.graphql_helpers import with_datahub_client
@@ -599,3 +599,14 @@ def test_graphql_backend_sends_get_entity_lineage() -> None:
     assert sent["direction"] == "DOWNSTREAM"
     assert sent["searchFlags"] == DEFAULT_FLAGS
     assert result["downstreams"]["returned"] == 2
+
+
+@pytest.mark.parametrize("invalid", [{"offset": -1}, {"max_results": -1}])
+async def test_negative_paging_is_rejected(invalid: dict) -> None:
+    with pytest.raises(ValidationError):
+        await Tool.from_function(get_lineage).run(
+            {
+                "urn": "urn:li:dataset:(urn:li:dataPlatform:hive,db.events,PROD)",
+                **invalid,
+            }
+        )

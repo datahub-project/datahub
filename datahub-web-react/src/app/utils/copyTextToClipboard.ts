@@ -9,6 +9,8 @@ export const copyTextToClipboard = async (text: string): Promise<void> => {
         return;
     }
 
+    // Put focus back on the copy control once the hidden textarea is gone.
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const textarea = document.createElement('textarea');
     textarea.value = text;
     textarea.setAttribute('readonly', '');
@@ -24,5 +26,6 @@ export const copyTextToClipboard = async (text: string): Promise<void> => {
         }
     } finally {
         document.body.removeChild(textarea);
+        previousFocus?.focus();
     }
 };
