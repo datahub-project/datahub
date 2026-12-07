@@ -2108,20 +2108,26 @@ class ODCSSource(StatefulIngestionSourceBase):
                     log=False,
                 )
             return
-        # Claimed only by a file that writes contracts, so one without
-        # assertions can't keep another file's off the table.
+        # Claimed by the first file with assertions, before its tables are
+        # checked: a file without assertions can't keep another's off a table.
         id_file = self._seen_contract_ids.setdefault(
             contract_urn_part(contract.id), source_uri
         )
-        if id_file != source_uri:
+        shared_id = id_file != source_uri
+        if shared_id and self.config.bind_to_physical_dataset:
+            # Physical binding treats a contract id's urns as one contract's (an
+            # entry's old keys), so a second file with the id can't share them.
             self.report.data_contracts_skipped_shared_id += 1
             self.report.warning(
                 title="ODCS contract id used by more than one file",
-                message="With data_contract_urn: id a contract's id keys its data "
-                "contracts, so only the first file read with it gets them. Its "
+                message="With bind_to_physical_dataset a contract's id keys its data "
+                "contracts, so only the first file read with it gets them; the "
+                "contracts an earlier run wrote for the others are kept. Their "
                 "datasets and assertions were emitted. Give each contract a unique id.",
-                context=f"id={contract.id} files={id_file}, {source_uri}",
+                context=f"id={contract.id} files={id_file}, {source_uri} "
+                f"urn={contract_urn}",
             )
+            self._keep_unwritten(contract_urn, set())
             return
         entry = f"{source_uri}#{binding.index}:{binding.schema_entry.name}"
         prior = self._seen_contract_urns.setdefault(contract_urn, entry)
@@ -2133,6 +2139,14 @@ class ODCSSource(StatefulIngestionSourceBase):
                 "other is bound to may be left without one. Give each contract a "
                 "unique id and each schema entry a unique id or name.",
                 context=f"urn={contract_urn} entries={prior}, {entry}",
+            )
+        elif shared_id:
+            self.report.info(
+                title="ODCS contract id used by more than one file",
+                message="Their schema entries keep separate data contracts while "
+                "their ids or names differ.",
+                context=f"id={contract.id} files={id_file}, {source_uri}",
+                log=False,
             )
         if urn_encoded_length(contract_urn) > MAX_URN_BYTES:
             self.report.warning(
@@ -2464,21 +2478,21 @@ class ODCSSource(StatefulIngestionSourceBase):
             ) - removed
             for urn in kept:
                 self._keep_contract(urn)
-            taken = (
-                "took it"
-                if contract_urn in self._contract_entities
-                else "was read first and holds it, but wasn't written in this run "
-                "either (see its warning)"
-            )
             self._warn_table_has_contract(
-                f"Another schema entry with the same data contract urn {taken}, so "
-                "this table keeps the contracts an earlier run wrote. Its assertions "
-                "were written. Give each schema entry a unique id or name.",
+                "Another schema entry with the same data contract urn took it, or "
+                "holds it if it wasn't written either (see its warning), so this "
+                "table keeps the contracts an earlier run wrote. Its assertions were "
+                "written. Give each schema entry a unique id or name.",
                 held.source_uri,
                 held.table_urn,
                 contract_urn,
                 held.blockers,
-                f" kept={', '.join(sorted(kept)) or 'none'}",
+                f" kept={', '.join(sorted(kept)) or 'none'} holder="
+                + (
+                    "written"
+                    if contract_urn in self._contract_entities
+                    else "unwritten"
+                ),
             )
         self._keep_contracts_for_new_keys(removed)
         if unread:
@@ -2594,10 +2608,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         self, unread: bool, failed: Optional[Set[str]] = None
     ) -> Set[str]:
         """The held contracts to write. Starts from all of them and drops those
-        whose table isn't free, then all but the first for each table, until
-        none changes: a blocker leaves the table if this run wrote it
-        elsewhere, will write it elsewhere (a held contract still in the set),
-        or no longer writes it. A contract that failed to write stays put."""
+        whose table isn't free, then all but one for each table, until none
+        changes: a blocker leaves the table if this run wrote it elsewhere, will
+        write it elsewhere (a held contract still in the set), or no longer
+        writes it. Of several on one table, one replacing its own old-key
+        contract there goes first, then the first read. A contract that failed
+        to write stays put."""
         stay = self._held_back_by(failed or set())
         writing = [u for u in self._held_contracts if u not in stay]
         while True:
@@ -2608,7 +2624,10 @@ class ODCSSource(StatefulIngestionSourceBase):
                 if self._held_reason(urn, candidates, unread) is None
             ]
             first_for_table: Dict[str, str] = {}
-            for urn in freed:
+            # Its old-key contract there blocks the others, so it goes first.
+            for urn in sorted(
+                freed, key=lambda u: not self._held_contracts[u].replacing
+            ):
                 first_for_table.setdefault(self._held_contracts[urn].table_urn, urn)
             kept = [
                 urn
@@ -2653,6 +2672,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 return "kept"
             elif unread:
                 return "unread"
+        for urn in sorted(held.replacing):
+            # Kept for another reason (a second file with the contract id, a
+            # failed lookup), so it isn't replaced as an old key either.
+            if urn in self._kept_contract_urns:
+                return "kept"
         for urn in sorted(held.replacing - {held.name_urn}):
             # An old key not surely its own (an id changed or was dropped) may be
             # another entry's whose new key isn't written: it stays for that one.

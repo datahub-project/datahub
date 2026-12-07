@@ -184,7 +184,7 @@ class Outcome:
     failed: bool = False
     build_failed: int = 0
     warnings: List[str] = field(default_factory=list, compare=False)
-    warning_messages: List[str] = field(default_factory=list, compare=False)
+    warning_contexts: List[str] = field(default_factory=list, compare=False)
     # A warning title this run must report; checked apart from equality.
     warns: Optional[str] = field(default=None, compare=False)
 
@@ -231,7 +231,7 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
         failed=bool(report.failures),
         build_failed=report.data_contracts_skipped_build_failed,
         warnings=[str(w.title) for w in report.warnings],
-        warning_messages=[str(w.message) for w in report.warnings],
+        warning_contexts=[" ".join(map(str, w.context)) for w in report.warnings],
     )
 
 
@@ -565,6 +565,22 @@ SCENARIOS = {
             Outcome(live=[], skipped=1, soft_deleted=["urn:li:dataContract:c1/a"]),
         ],
     ),
+    "entry-gains-an-id-while-a-new-entry-read-first-binds-its-table": (
+        [
+            Run({"a.yaml": _contract("c1", ["a"])}),
+            # b is read first and held on TABLE, but waits for c1/a, a's old key:
+            # a (now c1/i1) takes TABLE, replacing c1/a, and b is reported.
+            Run({"a.yaml": _contract("c1", ["b", "a#i1"])}),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c1/a"]),
+            Outcome(
+                live=["urn:li:dataContract:c1/i1"],
+                skipped=1,
+                soft_deleted=["urn:li:dataContract:c1/a"],
+            ),
+        ],
+    ),
     "new-key-too-long-keeps-the-old-contract": (
         [
             Run({"a.yaml": _contract("c1", ["a"])}),
@@ -855,6 +871,36 @@ LEFT_AS_BEFORE = {
         None,
         {TABLE: [_c("c2/b")], OTHER_TABLE: [_c("c9/z")]},
     ),
+    "a-second-file-with-the-contract-id-keeps-its-earlier-contract": (
+        [
+            Run({"b.yaml": _contract("c1", ["b@other"])}),
+            # a.yaml is read first and takes contract id c1; b.yaml's entries
+            # get no contract, and the one an earlier run wrote is kept.
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a"]),
+                    "b.yaml": _contract("c1", ["b@other"]),
+                }
+            ),
+        ],
+        None,
+        {TABLE: [_c("c1/a")], OTHER_TABLE: [_c("c1/b")]},
+    ),
+    "a-second-file-with-the-contract-id-keeps-its-contract-on-a-shared-table": (
+        [
+            Run({"b.yaml": _contract("c1", ["b"])}),
+            # a.yaml takes contract id c1 and binds the same table: b.yaml's
+            # earlier contract is kept there, not replaced as an old key of c1.
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a"]),
+                    "b.yaml": _contract("c1", ["b"]),
+                }
+            ),
+        ],
+        None,
+        {TABLE: [_c("c1/b")]},
+    ),
     "held-entry-after-a-written-one-with-its-urn": (
         [
             Run({"a.yaml": _contract("c0", ["x"])}),
@@ -966,6 +1012,6 @@ def test_shared_urn_held_first_and_not_written_says_so(tmp_path: pathlib.Path) -
         )
     assert _live_by_table(datahub) == {TABLE: [_c("c0/x")]}
     assert any(
-        "was read first and holds it, but wasn't written in this run either" in m
-        for m in second.warning_messages
-    ), second.warning_messages
+        f"urn={_c('c1/y')}" in c and "holder=unwritten" in c
+        for c in second.warning_contexts
+    ), second.warning_contexts

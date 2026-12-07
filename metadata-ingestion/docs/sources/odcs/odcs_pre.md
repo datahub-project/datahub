@@ -109,9 +109,12 @@ how to disable replication.
   or an ODCS contract and a hand-written one, become one entity. Set
   `data_contract_urn: id` to key each `schema[]` entry's contract as
   `urn:li:dataContract:<id>/<schema entry>`, with `data_contract_urn_prefix: <org>/<repo>` in
-  front if ids are only unique within a repository. Ids must be unique among the files a
-  source reads: only the first file read that writes data contracts with an id gets them, and the
-  others are reported. The schema entry part is the entry's
+  front if ids are only unique within a repository. Keep ids unique among the files a source
+  reads. Files that share an id keep separate data contracts while their entries' keys
+  differ, reported as an info; with `bind_to_physical_dataset` only the first file read with
+  an id whose entries have assertions gets its data contracts (even when a table one of its
+  entries binds already has another contract, so that entry gets none), the contracts an earlier run wrote for
+  the others are kept, and a warning names the files. The schema entry part is the entry's
   `id` (ODCS v3.1+), which the spec keeps stable across versions, else its `name`; give
   entries an `id` so renaming one keeps its contract. Characters DataHub reserves in URNs are
   percent-encoded, and so is a `/` inside the id or schema entry part. Each entry with at least one
