@@ -958,7 +958,7 @@ public class UpdateGraphIndicesServiceTest {
   }
 
   @Test
-  public void testSnapshotEventUpdateRemovesDroppedAndDisallowedEdges() throws URISyntaxException {
+  public void testSnapshotEventTakesTheFullRewriteInDiffMode() throws URISyntaxException {
     test.setGraphDiffMode(true);
     Urn upstream1 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream1,PROD)");
     Urn upstream2 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream2,PROD)");
@@ -976,8 +976,11 @@ public class UpdateGraphIndicesServiceTest {
             .setAspect(
                 GenericRecordUtils.serializeAspect(new UpstreamLineage().setUpstreams(after))));
 
-    // upstream2 left the aspect; upstream1 is live, so a snapshot may not keep an edge to it.
-    verify(mockWriteDAO, times(2)).deleteDocument(any(OperationContext.class), any(String.class));
+    // The aspect's edges are cleared, removed and disallowed alike, and upstream1 is live, so a
+    // snapshot may not draw an edge to it.
+    verify(mockWriteDAO, atLeastOnce())
+        .deleteByQuery(any(OperationContext.class), any(GraphFilters.class));
+    verify(mockWriteDAO, never()).deleteDocument(any(OperationContext.class), any(String.class));
     verify(mockWriteDAO, never())
         .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
   }
