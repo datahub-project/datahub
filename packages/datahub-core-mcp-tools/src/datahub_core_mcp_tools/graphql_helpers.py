@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import functools
-import json
 import os
 import pathlib
 import re
@@ -63,9 +62,6 @@ CUSTOM_PROPERTY_VALUE_HARD_LIMIT = _env_limit("CUSTOM_PROPERTY_VALUE_LIMIT", 500
 QUERY_LENGTH_HARD_LIMIT = _env_limit("QUERY_LENGTH_LIMIT", 5000)
 # Document content.
 DOCUMENT_CONTENT_CHAR_LIMIT = _env_limit("DOCUMENT_CONTENT_CHAR_LIMIT", 8000)
-# An OKF document's frontmatter, as JSON. Above it the frontmatter is left out and the
-# typed okfProperties fields remain: JSON cut short would not parse.
-OKF_FRONTMATTER_CHAR_LIMIT = _env_limit("OKF_FRONTMATTER_CHAR_LIMIT", 4000)
 # Every piece of per-column text (description, edited description, deprecation
 # note), so a column reads the same length whichever aspect its text came from.
 SCHEMA_FIELD_TEXT_LENGTH_LIMIT = _env_limit("FIELD_DESCRIPTION_LENGTH_LIMIT", 120)
@@ -222,38 +218,6 @@ def clean_gql_response(response: Any) -> Any:
         return cleaned_response
     elif isinstance(response, list):
         return [clean_gql_response(item) for item in response]
-    return response
-
-
-def cap_okf_frontmatter(response: Any) -> Any:
-    """Shape every ``okfProperties.frontmatter`` for agents, in place, and return it.
-
-    GraphQL returns the frontmatter as a JSON string. Up to OKF_FRONTMATTER_CHAR_LIMIT
-    it becomes an object; above it, it is dropped and ``frontmatterOmitted`` says why.
-    Run it after the last ``clean_gql_response``, which would otherwise strip the
-    nulls and empty values the frontmatter really holds. A second pass is a no-op.
-    """
-    if isinstance(response, list):
-        for item in response:
-            cap_okf_frontmatter(item)
-    elif isinstance(response, dict):
-        for key, value in response.items():
-            if key != "okfProperties" or not isinstance(value, dict):
-                cap_okf_frontmatter(value)
-                continue
-            frontmatter = value.get("frontmatter")
-            if not isinstance(frontmatter, str):
-                continue
-            if len(frontmatter) > OKF_FRONTMATTER_CHAR_LIMIT:
-                del value["frontmatter"]
-                value["frontmatterOmitted"] = (
-                    f"Frontmatter is {len(frontmatter)} characters, over the "
-                    f"{OKF_FRONTMATTER_CHAR_LIMIT}-character limit. The fields above "
-                    "hold its main OKF keys."
-                )
-            else:
-                with contextlib.suppress(ValueError):
-                    value["frontmatter"] = json.loads(frontmatter)
     return response
 
 

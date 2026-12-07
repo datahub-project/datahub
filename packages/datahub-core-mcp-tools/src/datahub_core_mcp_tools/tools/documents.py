@@ -1,6 +1,7 @@
 """Document tools: search the organization's own documents and read their bodies."""
 
 import inspect
+import json
 import re
 import string
 from typing import (
@@ -25,6 +26,7 @@ from loguru import logger
 from pydantic import BeforeValidator, Field
 
 from .. import arg_validation, graphql_helpers
+from ..document_card import UNLIMITED, card_text, document_card, with_document_cards
 from ..freshness import with_last_modified_dates
 from ..read_backend import JsonObject, get_read_backend
 from ..result_policy import (
@@ -67,8 +69,8 @@ SUPPORTED FILTER FIELDS:
   repository root). okf_status = stable also matches OKF docs with no status.
   != and NOT also match docs without OKF; add okf_type IS NOT NULL to keep only
   OKF docs.
-- okf_stale_after: epoch ms, with >, <, or IS NULL (which also matches an
-  unreadable stale_after, not only "never stale")
+- okf_stale_after: a date (2026-01-31, UTC) or epoch ms, with >, <, or IS NULL
+  (which also matches an unreadable stale_after, not only "never stale")
 - type is the ENTITY type, always document here: filter a document's own type
   with subtype or okf_type
 
@@ -309,7 +311,6 @@ def _hybrid_search_documents(
         num_results=fetch_count,
         offset=0,
         max_num_results=MAX_HYBRID_FETCH_RESULTS,
-        shape_okf=False,
     )
     semantic_results: Optional[SearchResponse]
     try:
@@ -320,7 +321,6 @@ def _hybrid_search_documents(
             num_results=fetch_count,
             offset=0,
             max_num_results=MAX_HYBRID_FETCH_RESULTS,
-            shape_okf=False,
         )
     except Exception as e:
         logger.warning(
@@ -349,11 +349,7 @@ def _hybrid_search_documents(
     if hit_fetch_limit:
         merged["_hybridSearchLimitReached"] = True
         merged["_hybridSearchMaxResults"] = MAX_HYBRID_FETCH_RESULTS
-    # Frontmatter is shaped only after this last cleanup, which would strip the
-    # nulls and empty values inside it.
-    return with_last_modified_dates(
-        graphql_helpers.cap_okf_frontmatter(graphql_helpers.clean_gql_response(merged))
-    )
+    return with_last_modified_dates(graphql_helpers.clean_gql_response(merged))
 
 
 def _validate_search_query(semantic_query: Optional[str]) -> None:
@@ -628,14 +624,11 @@ def _search_documents_impl(
     num_results: int,
     offset: int,
     max_num_results: int = MAX_NUM_RESULTS,
-    shape_okf: bool = True,
 ) -> SearchResponse:
     """One leg of a document search, through the request's ReadBackend.
 
     ``max_num_results`` caps ``num_results``: the tool's advertised page size, which
-    the hybrid search raises to fetch its merge pools. ``shape_okf=False`` leaves OKF
-    frontmatter as its JSON string, for a caller that cleans the response again (see
-    ``cap_okf_frontmatter``).
+    the hybrid search raises to fetch its merge pools.
     """
     try:
         _, compiled_filters = compile_filters(
@@ -667,10 +660,13 @@ def _search_documents_impl(
     if num_results == 0:
         response.pop("searchResults", None)
         response.pop("count", None)
-    cleaned = graphql_helpers.clean_gql_response(response)
-    if shape_okf:
-        graphql_helpers.cap_okf_frontmatter(cleaned)
-    return cast(SearchResponse, with_last_modified_dates(cleaned))
+    return cast(
+        SearchResponse,
+        with_document_cards(
+            with_last_modified_dates(graphql_helpers.clean_gql_response(response)),
+            compact=True,
+        ),
+    )
 
 
 def _search_documents_core(
@@ -780,11 +776,13 @@ def search_documents(
     finds them. To read a matched document's full body, pass its URN to
     grep_documents().
 
-    OKF DOCUMENTS: on DataHub 1.10.0+ (Cloud 2.5.0+), a document ingested with OKF
-    (Open Knowledge Format) frontmatter carries okfProperties: type, status (none declared means stable), conceptId,
-    declaredId, description, staleAfter (epoch ms), bundle {location, rootPath,
-    okfVersion} and the parsed frontmatter (left out, with frontmatterOmitted, when
-    large). The query also finds a document by its OKF id: query="guide:mau".
+    OKF DOCUMENTS: on DataHub 1.10.0+ (Cloud 2.4.4+), each document published from a
+    context repo (OKF frontmatter) has a `card`: its type, description, status (none
+    means stable), stale_after and whether it has passed (`stale`), who verified it,
+    and the facts its frontmatter states under `facts` (a table's grain, a metric's
+    timezone), plus concept_id, declared_id, bundle and bundle_root. The body often
+    leaves these out: read the card first. The query also finds a document by its OKF
+    id: query="guide:mau".
 
     HYBRID SEARCH (recommended for natural language queries):
     When both query and semantic_query are provided, runs keyword and semantic
@@ -908,6 +906,30 @@ def clamp_repetitions(pattern: str) -> str:
     return _REPETITION_RE.sub(_repl, pattern)
 
 
+def _card_matches(
+    card: Optional[Dict[str, Any]], regex: "re2._Regexp", context_chars: int
+) -> List[str]:
+    """The card lines the pattern matches; a long line is cut to the match and
+    context_chars around it."""
+    out = []
+    for line in card_text(card).splitlines():
+        match = regex.search(line)
+        if match is None:
+            continue
+        if len(line) > match.end() - match.start() + 2 * context_chars:
+            key = line.split(": ", 1)[0]
+            start = max(len(key) + 2, match.start() - context_chars)
+            end = min(len(line), match.end() + context_chars)
+            line = (
+                f"{key}: "
+                + ("..." if start > len(key) + 2 else "")
+                + line[start:end]
+                + ("..." if end < len(line) else "")
+            )
+        out.append(line)
+    return out
+
+
 def re2_error_text(error: "re2.error") -> str:
     """The reason in an ``re2.error`` as plain text. RE2 passes it as bytes, so
     ``str(error)`` reads ``b'missing ): (unclosed'``."""
@@ -1025,8 +1047,8 @@ def grep_documents(
        grep_documents(urns=[doc_urn], pattern=".*", context_chars=8000, start_offset=next_offset)
        # content_length reports the total
 
-    OUTPUT LIMIT: One call returns at most about 60,000 characters of excerpt text,
-    across all documents. Output stops at the limit, even mid-excerpt: the response
+    OUTPUT LIMIT: One call returns at most about 60,000 characters of excerpts and
+    cards, across all documents. Output stops at the limit, even mid-excerpt: the response
     then has truncated: true, and every document with more to show has a
     next_offset (documents not reached yet have matches: []).
 
@@ -1034,6 +1056,13 @@ def grep_documents(
     - results: List of documents with matches, each containing:
       - urn: Document URN
       - title: Document title
+      - card: The document's OKF metadata (type, description, status, stale_after,
+        stale, verified, its own keys under facts, ids and bundle), when it has any.
+        Shown when start_offset is 0. The pattern is matched against all of the
+        document's metadata, including keys and text the card leaves out
+      - card_matches: The metadata lines ("status: draft") the pattern matched, a long
+        line cut to context_chars around the match. Absent for a pattern that matches
+        empty text, such as ".*"
       - matches: List of excerpts with position info (positions are absolute). An
         excerpt cut by the output limit has truncated: true
       - total_matches: Total matches found (may exceed max_matches_per_doc)
@@ -1122,12 +1151,35 @@ def grep_documents(
         info = cast(Dict[str, Any], entity.get("info") or {})
         title = info.get("title", "Untitled")
         text = (info.get("contents") or {}).get("text", "")
-        if not text:
+        # The page's OKF metadata, shown on the first page of a document. The pattern
+        # is matched against all of it, at full length ("status: draft" lives here, not
+        # in the body); the shown card is bounded, so a match it cuts off still shows
+        # in card_matches. A pattern that matches empty text (".*") matches every
+        # line, which repeats the card, so it gets no card_matches.
+        okf = entity.get("okfProperties")
+        card = document_card(okf) if start_offset == 0 else None
+        card_matches = (
+            _card_matches(document_card(okf, limits=UNLIMITED), regex, context_chars)
+            if card and regex.search("") is None
+            else []
+        )
+        if not text and not card_matches:
             continue
+
+        # The card and its matches come out of the same budget as excerpts. One that
+        # does not fit is left off; next_offset 0 shows it on the next call.
+        card_cut = False
+        card_match_count = len(card_matches)
+        if card:
+            card_size = len(json.dumps(card)) + sum(len(m) for m in card_matches)
+            if card_size > budget_left:
+                card, card_matches, card_cut = None, [], True
+            else:
+                budget_left -= card_size
 
         full_content_length = len(text)
         if start_offset > 0:
-            if start_offset >= len(text):
+            if start_offset >= len(text) and not card_matches:
                 continue
             text = text[start_offset:]
 
@@ -1143,9 +1195,9 @@ def grep_documents(
         unshown_matches = False
         # Set when the budget stopped this document's output. next_offset then points
         # at the first character not shown, so the next call continues with no gap.
-        cut_by_budget = False
+        cut_by_budget = card_cut
 
-        for match in regex.finditer(text):
+        for match in regex.finditer(text) if text else ():
             doc_total_matches += 1
             if excerpts and match.end() <= shown_until:
                 continue
@@ -1184,17 +1236,18 @@ def grep_documents(
                 entry["truncated"] = True
             excerpts.append(entry)
 
-        if doc_total_matches == 0:
+        if doc_total_matches == 0 and not card_match_count:
             continue
 
-        total_matches += doc_total_matches
+        total_matches += doc_total_matches + card_match_count
         budget_reached = budget_reached or cut_by_budget
-        result_entry: Dict[str, Any] = {
-            "urn": urn,
-            "title": title,
-            "matches": excerpts,
-            "total_matches": doc_total_matches,
-        }
+        result_entry: Dict[str, Any] = {"urn": urn, "title": title}
+        if card:
+            result_entry["card"] = card
+        if card_matches:
+            result_entry["card_matches"] = card_matches
+        result_entry["matches"] = excerpts
+        result_entry["total_matches"] = doc_total_matches + card_match_count
         if start_offset > 0 or cut_by_budget:
             result_entry["content_length"] = full_content_length
         if unshown_matches or cut_by_budget:

@@ -1,11 +1,12 @@
 """OKF document fields and filters in the agent tools.
 
 Documents ingested with OKF frontmatter carry an okfProperties aspect. Agents see it
-on search results and get_entities, and filter on it with the okf_* aliases, which
-match case-insensitively.
+as a card (test_document_card.py) on search, search_documents, grep_documents and
+get_entities, and filter on it with the okf_* aliases, which match
+case-insensitively.
 """
 
-import json
+from datetime import datetime, timezone
 
 import pytest
 from datahub.sdk.search_client import compile_filters
@@ -192,6 +193,19 @@ def test_okf_stale_after_takes_comparisons_and_null_checks() -> None:
     ]
 
 
+def test_okf_stale_after_takes_a_date_as_utc_epoch_ms() -> None:
+    midnight = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
+    assert midnight == 1767225600000
+    assert _rules("okf_stale_after < 2026-01-01") == _rules(
+        f"okf_stale_after < {midnight}"
+    )
+    assert _rules("okf_stale_after >= '2026-01-01T01:00:00+01:00'") == _rules(
+        f"okf_stale_after >= {midnight}"
+    )
+    with pytest.raises(ValueError):
+        parse_filter_string("okf_stale_after < soon")
+
+
 def test_okf_alias_combines_with_other_filters() -> None:
     assert _rules("okf_type = guide AND platform = github") == [
         [
@@ -224,7 +238,13 @@ def test_filter_docs_describe_the_okf_aliases(docs: str) -> None:
 
 @pytest.mark.parametrize(
     "gql_file",
-    ["document_search.gql", "document_semantic_search.gql", "entity_details.gql"],
+    [
+        "document_search.gql",
+        "document_semantic_search.gql",
+        "entity_details.gql",
+        "search.gql",
+        "document_content.gql",
+    ],
 )
 def test_okf_properties_are_read_only_from_servers_that_have_them(
     gql_file: str,
@@ -235,8 +255,11 @@ def test_okf_properties_are_read_only_from_servers_that_have_them(
         server = GmsServerInfo(version=version, server_env=server_env)
         return compile_gql(document, server).query
 
-    assert "okfProperties" not in compiled("v1.9.0")
-    assert "okfProperties" not in compiled("v0.3.16", server_env="cloud")
+    older = compiled("v1.9.0")
+    parse(older)
+    assert "okfProperties" not in older
+    # Cloud has every selected field from 2.4.4; 2.4.3 has none.
+    assert "okfProperties" not in compiled("v2.4.3", server_env="cloud")
     newer = compiled("v1.10.0")
     parse(newer)
     for selection in (
@@ -245,9 +268,11 @@ def test_okf_properties_are_read_only_from_servers_that_have_them(
         "staleAfter",
         "rootPath",
         "frontmatter",
+        "verified",
+        "generated",
     ):
         assert selection in newer
-    assert "okfProperties" in compiled("v2.5.0", server_env="cloud")
+    assert "okfProperties" in compiled("v2.4.4", server_env="cloud")
 
 
 def test_lineage_nodes_do_not_read_okf_properties() -> None:
@@ -256,46 +281,3 @@ def test_lineage_nodes_do_not_read_okf_properties() -> None:
     preview = document[document.index("fragment entityPreview") :]
     preview = preview[: preview.index("\nfragment ")]
     assert "okfProperties" not in preview
-
-
-# ---------------------------------------------------------------------------
-# Frontmatter shaping
-# ---------------------------------------------------------------------------
-
-
-def test_small_frontmatter_becomes_an_object_once() -> None:
-    response = {
-        "entity": {
-            "okfProperties": {
-                "type": "Guide",
-                "frontmatter": json.dumps({"id": "guide:mau", "owner": None}),
-            }
-        }
-    }
-
-    graphql_helpers.cap_okf_frontmatter(response)
-    graphql_helpers.cap_okf_frontmatter(response)
-
-    assert response["entity"]["okfProperties"]["frontmatter"] == {
-        "id": "guide:mau",
-        "owner": None,
-    }
-
-
-def test_large_frontmatter_is_omitted_with_a_note() -> None:
-    big = json.dumps({"notes": "x" * graphql_helpers.OKF_FRONTMATTER_CHAR_LIMIT})
-    okf = {"type": "Guide", "frontmatter": big}
-
-    graphql_helpers.cap_okf_frontmatter(
-        {"searchResults": [{"entity": {"okfProperties": okf}}]}
-    )
-
-    assert "frontmatter" not in okf
-    assert okf["type"] == "Guide"
-    assert str(len(big)) in okf["frontmatterOmitted"]
-
-
-def test_unparseable_frontmatter_is_left_as_text() -> None:
-    okf = {"frontmatter": "{not json"}
-    graphql_helpers.cap_okf_frontmatter({"okfProperties": okf})
-    assert okf["frontmatter"] == "{not json"

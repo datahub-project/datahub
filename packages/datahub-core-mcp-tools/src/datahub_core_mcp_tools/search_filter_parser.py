@@ -64,6 +64,7 @@ Known limitations:
       comparisons in Elasticsearch, which is rarely useful.
 """
 
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Callable, List, Sequence, Tuple, Union
 
@@ -496,7 +497,7 @@ class _Parser:
             return F.custom_filter(
                 _resolve_range_field(field),
                 self._COMPARISON_OPS[op_token.type],
-                [value],
+                _range_values(field, [value]),
             )
         elif self._peek().type == _TokenType.IN:
             self._advance()  # consume IN
@@ -656,6 +657,30 @@ def _resolve_range_field(field: str) -> str:
     return _OKF_RANGE_FIELD_MAP.get(field.lower(), field)
 
 
+def _range_values(field: str, values: Sequence[str]) -> List[str]:
+    """Values for a numeric alias as epoch ms: an ISO date or time (UTC unless it has
+    an offset) is converted, since agents compare dates more reliably than epoch ms.
+    Other fields' values pass through."""
+    if field.lower() not in _OKF_RANGE_FIELD_MAP:
+        return list(values)
+    out = []
+    for value in values:
+        if value.lstrip("-").isdigit():
+            out.append(value)
+            continue
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            raise ValueError(
+                f"{field} takes a date (2026-01-31) or epoch milliseconds, "
+                f"not {value!r}"
+            ) from None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        out.append(str(int(moment.timestamp() * 1000)))
+    return out
+
+
 # OKF treats a document without a status as stable.
 _OKF_DEFAULT_STATUS = "stable"
 
@@ -791,7 +816,9 @@ def _make_filter(field: str, values: Union[List[str], Sequence[str]]) -> Filter:
     elif field.lower() in _OKF_FIELD_MAP:
         return _make_okf_filter(field.lower(), _OKF_FIELD_MAP[field.lower()], values)
     else:
-        return F.custom_filter(_resolve_range_field(field), "EQUAL", list(values))
+        return F.custom_filter(
+            _resolve_range_field(field), "EQUAL", _range_values(field, values)
+        )
 
 
 def _validated_urns(

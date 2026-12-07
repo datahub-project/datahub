@@ -1980,20 +1980,28 @@ fragment entityDetails on Entity {
         }
         ...entitySchemaFieldEntityFields
     }
-    ... on Document { #[since oss=1.10.0 cloud=2.5.0]
+    # Shown to the agent as a card (document_card.py).
+    ... on Document { #[since oss=1.10.0 cloud=2.4.4]
         okfProperties {
             type
+            description
             status
+            staleAfter
             conceptId
             declaredId
-            description
-            staleAfter
             bundle {
-                location
-                rootPath
-                okfVersion
+              location
+              rootPath
             }
             frontmatter
+            verified {
+              by
+              at
+            }
+            generated {
+              by
+              at
+            }
         }
     }
 }

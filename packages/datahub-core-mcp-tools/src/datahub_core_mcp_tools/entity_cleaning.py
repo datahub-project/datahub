@@ -12,6 +12,7 @@ from typing import Callable, Iterator, List, Optional, Sequence
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from loguru import logger
 
+from .document_card import with_document_cards
 from .freshness import with_last_modified_dates
 from .graphql_helpers import (
     CUSTOM_PROPERTY_VALUE_HARD_LIMIT,
@@ -25,7 +26,6 @@ from .graphql_helpers import (
     MAX_CONTRACT_DATA_QUALITY_ASSERTIONS,
     QUERY_LENGTH_HARD_LIMIT,
     SCHEMA_FIELD_TEXT_LENGTH_LIMIT,
-    cap_okf_frontmatter,
     clean_gql_response,
     truncate_with_ellipsis,
 )
@@ -739,8 +739,8 @@ def clean_get_entities_response(
     and the schema token budget (``schemaFieldsTruncated`` says when that cut);
     caps view SQL, semantic-model and metric expressions, document contents,
     assertion key/value lists and data contract members; turns lastModified
-    stamps into dates; and parses OKF frontmatter (``cap_okf_frontmatter``),
-    after ``clean_gql_response`` so the nulls and empty values inside it survive.
+    stamps into dates; and turns ``okfProperties`` into a card
+    (``with_document_cards``).
 
     ``selected_columns`` (``get_entities(schema_columns=...)``) keeps only the
     columns those names match, chosen from the whole schema before the budget,
@@ -748,7 +748,7 @@ def clean_get_entities_response(
     record the table's width and the matches. ``column_matcher`` scores them
     (lexical matching by default).
     """
-    response = cap_okf_frontmatter(clean_gql_response(raw_response))
+    response = with_document_cards(clean_gql_response(raw_response))
     if not response:
         return response
 

@@ -4,19 +4,27 @@
 fragment DocumentSearchInfo on Document {
   urn
   subType
-  okfProperties { #[since oss=1.10.0 cloud=2.5.0]
+  # Shown to the agent as a card (document_card.py).
+  okfProperties { #[since oss=1.10.0 cloud=2.4.4]
     type
+    description
     status
+    staleAfter
     conceptId
     declaredId
-    description
-    staleAfter
     bundle {
       location
       rootPath
-      okfVersion
     }
     frontmatter
+    verified {
+      by
+      at
+    }
+    generated {
+      by
+      at
+    }
   }
   platform {
     urn

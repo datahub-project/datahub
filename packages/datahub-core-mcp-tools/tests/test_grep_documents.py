@@ -39,9 +39,16 @@ TROUBLESHOOTING = (
 class FakeBackend:
     """A ReadBackend serving fixed document bodies; records what was read."""
 
-    def __init__(self, texts: dict[str, str], *, stubs: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        texts: dict[str, str],
+        *,
+        stubs: Sequence[str] = (),
+        okf: Optional[dict[str, JsonObject]] = None,
+    ) -> None:
         self.texts = texts
         self.stubs = stubs
+        self.okf = okf or {}
         self.reads: list[list[str]] = []
 
     def exists(self, urn: str) -> bool:
@@ -68,6 +75,7 @@ class FakeBackend:
             {
                 "urn": urn,
                 "info": {"title": "Doc", "contents": {"text": self.texts[urn]}},
+                "okfProperties": self.okf.get(urn),
             }
             for urn in urns
             if urn in self.texts
@@ -438,6 +446,40 @@ class _Decisions:
 class _Policy:
     def decide(self, urns: Sequence[str]) -> _Decisions:
         return _Decisions()
+
+
+TABLE_PAGE: JsonObject = {
+    "type": "Table",
+    "status": "draft",
+    "conceptId": "tables/orders",
+    "frontmatter": '{"grain": "one row per order line", "owners": ["a@example.com"]}',
+}
+
+
+def test_the_card_shows_first_and_the_pattern_matches_its_metadata() -> None:
+    backend = FakeBackend({DOC1: DEPLOY_GUIDE}, okf={DOC1: TABLE_PAGE})
+
+    # The body never says "draft" or "grain": only the card does.
+    result = _grep(backend, urns=[DOC1], pattern="draft|grain")
+
+    (doc,) = result["results"]
+    assert doc["card"]["status"] == "draft"
+    assert doc["card"]["facts"] == {"grain": "one row per order line"}
+    assert doc["card_matches"] == ["status: draft", "grain: one row per order line"]
+    assert doc["matches"] == []
+    assert doc["total_matches"] == result["total_matches"] == 2
+
+
+def test_reading_a_body_shows_the_card_without_repeating_it() -> None:
+    backend = FakeBackend({DOC1: DEPLOY_GUIDE}, okf={DOC1: TABLE_PAGE})
+
+    first = _grep(backend, urns=[DOC1], pattern=".*", context_chars=8000)
+    later = _grep(backend, urns=[DOC1], pattern=".*", start_offset=10)
+
+    (doc,) = first["results"]
+    assert doc["card"]["concept_id"] == "tables/orders"
+    assert "card_matches" not in doc
+    assert "card" not in later["results"][0]
 
 
 def test_configuration_documents_are_never_read_and_results_are_labeled() -> None:

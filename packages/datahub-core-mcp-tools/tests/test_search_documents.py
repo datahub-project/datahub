@@ -339,27 +339,18 @@ def test_hybrid_search_merges_and_dedupes() -> None:
     assert result["total"] == 3
 
 
-# Nulls, empty lists and empty objects are real frontmatter values: the response
-# cleanup must not strip them from the parsed frontmatter.
-OKF_FRONTMATTER: dict[str, Any] = {
-    "id": "guide:mau",
-    "owner": None,
-    "tags": [],
-    "extra": {},
-}
-
-
 def _okf_doc(urn: str) -> dict:
     hit = _doc(urn)
     hit["entity"]["okfProperties"] = {
         "type": "Guide",
-        "frontmatter": json.dumps(OKF_FRONTMATTER),
+        "status": "draft",
+        "frontmatter": json.dumps({"id": "guide:mau", "timezone": "UTC"}),
     }
     return hit
 
 
 @pytest.mark.usefixtures("semantic_on")
-def test_keyword_and_hybrid_search_return_the_same_okf_frontmatter() -> None:
+def test_keyword_and_hybrid_search_return_the_same_card() -> None:
     urn = "urn:li:document:mau"
 
     keyword = _run(FakeBackend(keyword=[_okf_doc(urn)]), query="mau")
@@ -370,8 +361,13 @@ def test_keyword_and_hybrid_search_return_the_same_okf_frontmatter() -> None:
     )
 
     for result in (keyword, hybrid):
-        okf = result["searchResults"][0]["entity"]["okfProperties"]
-        assert okf["frontmatter"] == OKF_FRONTMATTER
+        entity = result["searchResults"][0]["entity"]
+        assert "okfProperties" not in entity
+        assert entity["card"] == {
+            "type": "Guide",
+            "status": "draft",
+            "facts": {"timezone": "UTC"},
+        }
 
 
 @pytest.mark.usefixtures("semantic_on")

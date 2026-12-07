@@ -102,7 +102,7 @@ _ALWAYS_PRESENT_FIELDS = frozenset(
         "deprecation",
         "relatedAssets",
         "parentDocument",
-        "okfProperties",
+        "card",
         "subTypes",
         "definition",
         "siblings",
@@ -155,8 +155,9 @@ _CORE_FIELDS = frozenset(
         "siblings",
         # A Semantic Model Dataset's only link back to its model.
         "semanticModelProperties",
-        # An OKF document's type, status, ids and bundle: what it is and where from.
-        "okfProperties",
+        # An OKF document's card (document_card.py): what it is, how far to trust it,
+        # and the facts its frontmatter states that its body does not.
+        "card",
         # Logical model links. Not lineage, so no other tool shows them.
         LOGICAL_PARENT_KEY,
         PHYSICAL_CHILDREN_KEY,
@@ -783,10 +784,15 @@ class SchemaFieldsTool:
         and is returned under `description`. A Semantic Model Dataset includes
         `semanticModelProperties` (its alias and the owning model) with its identity.
         Each column's role and expression are `semanticFieldAnnotation`, returned with
-        `schemaMetadata` or `schema_columns`. A document ingested with OKF frontmatter
-        includes `okfProperties` (DataHub 1.10.0+, Cloud 2.5.0+): type, status (none means stable), conceptId,
-        declaredId, description, staleAfter (epoch ms), bundle and the parsed
-        frontmatter (left out, with `frontmatterOmitted`, when large).
+        `schemaMetadata` or `schema_columns`.
+
+        A document published from a context repo (OKF frontmatter, DataHub 1.10.0+,
+        Cloud 2.4.4+) has a `card`, always returned: its type, description, status (none
+        means stable), stale_after and whether it has passed (`stale`), who verified or
+        generated it, and the facts its frontmatter states under `facts` (a table's
+        grain, a metric's timezone), which the body often leaves out. `facts_omitted`
+        counts keys left off. It also has concept_id, declared_id, bundle and
+        bundle_root, which the okf_* search filters match.
 
         Descriptions written by propagation, by AI, or extracted from a linked document
         live in `documentation`, not `description`. Asking for `description` returns
