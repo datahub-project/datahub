@@ -7,6 +7,7 @@
 
 import json
 import pathlib
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, cast
 from unittest.mock import MagicMock, patch
@@ -26,6 +27,7 @@ GMS_SERVER = "http://localhost:8080"
 TABLE = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.orders,PROD)"
 OURS = "urn:li:dataContract:c1/orders"
 HAND_WRITTEN = "urn:li:dataContract:hand-written"
+_CONTRACT_URN = re.compile(r"urn:li:dataContract:[^\s,]+")
 
 
 def _contract(contract_id: str = "c1", entries: Optional[List[str]] = None) -> str:
@@ -127,8 +129,9 @@ class FakeDataHub:
                 aspects["dataContractProperties"] = (
                     DataContractPropertiesClass.from_obj(payload)
                 )
-            elif record.get("aspectName") == "status" and urn in self.contracts:
-                self.contracts[urn]["status"] = StatusClass.from_obj(payload)
+            elif record.get("aspectName") == "status":
+                if urn in self.contracts:
+                    self.contracts[urn]["status"] = StatusClass.from_obj(payload)
                 if payload.get("removed"):
                     soft_deleted.append(urn)
         return soft_deleted
@@ -239,10 +242,12 @@ def _assert_every_removal_is_reported(
     report: ODCSSourceReport, soft_deleted: List[str]
 ) -> None:
     """No silent deletion: each soft-deleted contract is named in the report."""
-    named = " ".join(
-        [*report.soft_deleted_stale_entities]
-        + [c for entry in [*report.infos, *report.warnings] for c in entry.context]
-    )
+    named = set(report.soft_deleted_stale_entities) | {
+        urn
+        for entry in [*report.infos, *report.warnings]
+        for c in entry.context
+        for urn in _CONTRACT_URN.findall(c)
+    }
     unreported = [urn for urn in soft_deleted if urn not in named]
     assert not unreported, f"soft-deleted without a report entry: {unreported}"
 

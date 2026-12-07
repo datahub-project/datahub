@@ -630,9 +630,10 @@ def odcs_to_physical_bindings(
                     logical_urn=logical_urn,
                     override=overrides[schema_entry.name],
                     resolved=resolved,
-                    server_overrides=_overrides_for_contract(
-                        contract, config.server_overrides
-                    ),
+                    # Every configured instance, not only this contract's: one
+                    # scoped to another contract can still prefix this table's
+                    # name, so it isn't guessed at either.
+                    server_overrides=config.server_overrides,
                 )
             )
             continue

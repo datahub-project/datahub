@@ -118,8 +118,8 @@ how to disable replication.
   `id` (ODCS v3.1+), which the spec keeps stable across versions, else its `name`; give
   entries an `id` so renaming one keeps its contract. Characters DataHub reserves in URNs are
   percent-encoded, and so is a `/` inside the id or schema entry part. Each entry with at least one
-  assertion, a non-empty id and schema entry part (an entry with either blank is skipped
-  and reported), and a URN within DataHub's 512-byte limit once URL-encoded, then has a single
+  assertion, a non-empty id and schema entry part (an entry with either blank gets no data
+  contract, reported as a warning; its dataset and assertions are still emitted), and a URN within DataHub's 512-byte limit once URL-encoded, then has a single
   contract that ODCS owns and stale removal manages, holding the
   full ODCS YAML in `rawContract`, with any `user:password@` in URLs redacted. It goes on the
   physical table with `bind_to_physical_dataset` when the entry is bound, otherwise on the
@@ -133,8 +133,9 @@ how to disable replication.
 - **`rawContract` holds the whole contract file.** With `data_contract_urn: id`, each
   `schema[]` entry's contract stores all of the file, not only its own entry, so anyone who
   can view one of those contracts in DataHub can read the full file. Keep secrets out of
-  contract files: only `user:password@` in URLs is redacted. A file too large for one aspect
-  is left out, with a warning.
+  contract files: only `user:password@` in URLs is redacted. If the file would make the
+  aspect too large, only `rawContract` is left out, with a warning; the data contract is
+  still written.
 - **Physical binding is derived from the contract itself.** The spec requires
   `servers[].type`; the source maps supported types (postgres, mysql, snowflake, bigquery,
   redshift, databricks, sqlserver, trino, glue, iceberg) to DataHub platforms and composes fully-qualified

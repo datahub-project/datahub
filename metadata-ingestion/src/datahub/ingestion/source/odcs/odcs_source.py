@@ -344,6 +344,12 @@ class _PhysicalColumns:
         return candidates[0] if len(candidates) == 1 else None
 
 
+def _contract_urn_owner_prefix(contract_urn: str) -> str:
+    """The part of an id-keyed contract urn every schema entry of one ODCS
+    contract shares: `[prefix/]<id>/`."""
+    return contract_urn.rsplit("/", 1)[0] + "/"
+
+
 @dataclass
 class _HeldContract:
     """A data contract kept off its table only by contracts this source wrote
@@ -2692,7 +2698,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         written."""
         if urn in self._entry_contract_urns:
             return False
-        prefix = urn.rsplit("/", 1)[0] + "/"
+        prefix = _contract_urn_owner_prefix(urn)
         previous = self._previous_run_contract_urns()
         unwritten = self._unwritten_contract_urns | {
             u for u in self._held_contracts if u not in writing
@@ -2704,7 +2710,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         previous = self._previous_run_contract_urns()
         new_keys: Dict[str, List[str]] = {}
         for urn in sorted(self._unwritten_contract_urns - previous):
-            new_keys.setdefault(urn.rsplit("/", 1)[0] + "/", []).append(urn)
+            new_keys.setdefault(_contract_urn_owner_prefix(urn), []).append(urn)
         for prefix, urns in sorted(new_keys.items()):
             kept = {
                 urn
@@ -2781,7 +2787,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         """Linked contracts of this ODCS contract under a schema entry key it no
         longer has (an entry that gained or changed its id), which this run
         replaces: written by the previous run, with remove_stale_metadata on."""
-        own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
+        own_prefix = _contract_urn_owner_prefix(contract_urn)
         retired = {
             urn
             for urn in linked
@@ -2797,7 +2803,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         """After a failed lookup, keeps every contract this ODCS contract's
         previous run wrote, including an entry's old-key one, so stale removal
         can't leave the table without its contract."""
-        own_prefix = contract_urn.rsplit("/", 1)[0] + "/"
+        own_prefix = _contract_urn_owner_prefix(contract_urn)
         earlier = {
             urn
             for urn in self._previous_run_contract_urns()
