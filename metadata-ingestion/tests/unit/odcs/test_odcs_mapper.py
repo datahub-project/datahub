@@ -2424,6 +2424,17 @@ def test_override_table_name_not_guessed_for_another_contracts_instance() -> Non
     assert bindings[0].table_name is None
 
 
+def test_physical_urn_overrides_prefer_the_exact_contract_id() -> None:
+    contract = _make_contract(schema=[{"name": "a"}])
+    exact = "urn:li:dataset:(urn:li:dataPlatform:postgres,db.sch.exact,PROD)"
+    padded = "urn:li:dataset:(urn:li:dataPlatform:postgres,db.sch.padded,PROD)"
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(physical_urn_overrides={" c1 ": {"a": padded}, "c1": {"a": exact}}),
+    )
+    assert bindings[0].physical_urn == exact
+
+
 def test_override_table_name_unknown_without_a_resolved_server() -> None:
     contract = _make_contract(schema=[{"name": "a"}, {"name": "b"}])
     bindings = odcs_to_physical_bindings(
