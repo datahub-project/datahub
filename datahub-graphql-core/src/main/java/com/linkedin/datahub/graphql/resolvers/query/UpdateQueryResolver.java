@@ -24,7 +24,6 @@ import com.linkedin.query.QuerySubjects;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -33,9 +32,6 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @RequiredArgsConstructor
 public class UpdateQueryResolver implements DataFetcher<CompletableFuture<QueryEntity>> {
-
-  private static final Set<String> REQUIRED_ASPECTS =
-      Set.of(com.linkedin.metadata.Constants.QUERY_PROPERTIES_ASPECT_NAME);
 
   private final QueryService _queryService;
 
@@ -78,33 +74,35 @@ public class UpdateQueryResolver implements DataFetcher<CompletableFuture<QueryE
           }
 
           try {
-            _queryService.updateQuery(
-                context.getOperationContext(),
-                queryUrn,
-                input.getProperties() != null ? input.getProperties().getName() : null,
-                input.getProperties() != null ? input.getProperties().getDescription() : null,
-                input.getProperties() != null && input.getProperties().getStatement() != null
-                    ? new QueryStatement()
-                        .setValue(input.getProperties().getStatement().getValue())
-                        .setLanguage(
-                            QueryLanguage.valueOf(
-                                input.getProperties().getStatement().getLanguage().toString()))
-                    : null,
-                input.getSubjects() != null
-                    ? input.getSubjects().stream()
-                        .map(
-                            sub ->
-                                new QuerySubject().setEntity(UrnUtils.getUrn(sub.getDatasetUrn())))
-                        .collect(Collectors.toList())
-                    : null,
-                System.currentTimeMillis());
+            final WrittenEntity written =
+                _queryService.updateQuery(
+                    context.getOperationContext(),
+                    queryUrn,
+                    input.getProperties() != null ? input.getProperties().getName() : null,
+                    input.getProperties() != null ? input.getProperties().getDescription() : null,
+                    input.getProperties() != null && input.getProperties().getStatement() != null
+                        ? new QueryStatement()
+                            .setValue(input.getProperties().getStatement().getValue())
+                            .setLanguage(
+                                QueryLanguage.valueOf(
+                                    input.getProperties().getStatement().getLanguage().toString()))
+                        : null,
+                    input.getSubjects() != null
+                        ? input.getSubjects().stream()
+                            .map(
+                                sub ->
+                                    new QuerySubject()
+                                        .setEntity(UrnUtils.getUrn(sub.getDatasetUrn())))
+                            .collect(Collectors.toList())
+                        : null,
+                    System.currentTimeMillis());
             return QueryMapper.map(
                 context,
                 ReadAfterWriteUtils.resolveAfterWrite(
                     context,
-                    WrittenEntity.withoutAspects(queryUrn),
-                    REQUIRED_ASPECTS,
-                    REQUIRED_ASPECTS,
+                    written,
+                    QueryMapper.REQUIRED_ASPECTS,
+                    QueryMapper.REQUIRED_ASPECTS,
                     _queryService::getQueryEntityResponse));
           } catch (DataHubGraphQLException e) {
             throw e;

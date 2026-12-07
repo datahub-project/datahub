@@ -28,6 +28,7 @@ import com.linkedin.structured.StructuredPropertySettings;
 import graphql.schema.DataFetchingEnvironment;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletionException;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -356,6 +357,32 @@ public class UpdateStructuredPropertyResolverTest {
             StructuredPropertySettings.class);
     assertFalse(settings.isShowInAssetSummary());
     assertFalse(settings.isHideInAssetSummaryWhenEmpty());
+  }
+
+  @Test
+  public void testWrittenDefinitionWinsOverAStaleReadBack() throws Exception {
+    EntityClient mockEntityClient = initMockEntityClient(true);
+    StructuredPropertyDefinition writtenDefinition = createDefinition();
+    writtenDefinition.setDisplayName("written display name");
+    Mockito.when(
+            mockEntityClient.batchIngestProposalsReturningWritten(any(), Mockito.anyCollection()))
+        .thenReturn(
+            Map.of(
+                UrnUtils.getUrn(TEST_STRUCTURED_PROPERTY_URN),
+                ReadAfterWriteTestUtils.response(
+                    UrnUtils.getUrn(TEST_STRUCTURED_PROPERTY_URN),
+                    Map.of(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, writtenDefinition))));
+    UpdateStructuredPropertyResolver resolver =
+        new UpdateStructuredPropertyResolver(mockEntityClient);
+    QueryContext mockContext = getMockAllowContext();
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    StructuredPropertyEntity prop = resolver.get(mockEnv).get();
+
+    // The read-back still serves the old display name "test".
+    assertEquals(prop.getDefinition().getDisplayName(), "written display name");
   }
 
   @Test

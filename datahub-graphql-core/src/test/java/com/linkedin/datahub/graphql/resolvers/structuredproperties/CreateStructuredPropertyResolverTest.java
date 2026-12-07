@@ -379,6 +379,7 @@ public class CreateStructuredPropertyResolverTest {
     StructuredPropertyEntity prop = resolver.get(mockEnv).get();
 
     assertEquals(prop.getUrn(), TEST_STRUCTURED_PROPERTY_URN);
+    assertEquals(prop.getDefinition().getQualifiedName(), createdDefinition().getQualifiedName());
   }
 
   @Test

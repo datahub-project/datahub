@@ -45,10 +45,7 @@ public class StructuredPropertyMapper
 
   /** Every aspect a structured property response is built from. */
   public static final Set<String> MAPPED_ASPECTS =
-      Set.of(
-          STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
-          STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
-          ORIGIN_ASPECT_NAME);
+      Set.of(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME);
 
   /** The aspect a response cannot be built without. */
   public static final Set<String> REQUIRED_ASPECTS =

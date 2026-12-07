@@ -15,6 +15,24 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### GraphQL: create and update mutations report a saved change whose state cannot be read ([#21988](https://github.com/datahub-project/datahub/pull/21988))
+
+**Affected:** API clients that call these GraphQL mutations and handle their errors: `createApplication`,
+`createBusinessAttribute`, `updateBusinessAttribute`, `upsertDataContract`, `createDataProduct`,
+`updateDataProduct`, `createDataHubFile`, `createForm`, `updateForm`, `upsertPageModule`,
+`upsertPageTemplate`, `updateOwnershipType`, `createQuery`, `updateQuery`, `createStructuredProperty`,
+`updateStructuredProperty`, `removeStructuredProperties` and `updateView`.
+
+**Before:** if the change was saved but the response could not be built from what was stored, the
+mutation returned `null` or failed with a generic error.
+
+**Now:** the mutation fails with a `SERVER_ERROR` that says the change was saved but its current state
+could not be read. The response is built from what the write returned, and read from the primary
+store only for what the write did not return, so this is rare.
+
+**What to do:** treat this error as "saved", not "failed". Check the entity before you submit the
+change again, because repeating a create can make a duplicate.
+
 ### Dremio: glossary terms from Dremio tags no longer replace other terms on a dataset ([#21760](https://github.com/datahub-project/datahub/pull/21760))
 
 **Affected:** Dremio recipes where datasets have tags in Dremio. Each tag becomes a glossary term on the

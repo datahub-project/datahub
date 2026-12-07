@@ -5,6 +5,7 @@ import static com.linkedin.datahub.graphql.TestUtils.getMockDenyContext;
 import static com.linkedin.metadata.Constants.BUSINESS_ATTRIBUTE_INFO_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -15,6 +16,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.SetMode;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.generated.BusinessAttribute;
 import com.linkedin.datahub.graphql.generated.SchemaFieldDataType;
 import com.linkedin.datahub.graphql.generated.UpdateBusinessAttributeInput;
 import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
@@ -106,6 +108,59 @@ public class UpdateBusinessAttributeResolverTest {
             Mockito.argThat(
                 proposals ->
                     proposals.size() == 1 && proposalMatcher.matches(proposals.iterator().next())));
+  }
+
+  @Test
+  public void testResponseUsesTheWrittenAspectsOverStaleReadBack() throws Exception {
+    init();
+    setupAllowContext();
+    final UpdateBusinessAttributeInput testInput =
+        new UpdateBusinessAttributeInput(
+            TEST_BUSINESS_ATTRIBUTE_NAME_UPDATED,
+            TEST_BUSINESS_ATTRIBUTE_DESCRIPTION_UPDATED,
+            SchemaFieldDataType.NUMBER);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(testInput);
+    Mockito.when(mockEnv.getArgument("urn")).thenReturn(TEST_BUSINESS_ATTRIBUTE_URN);
+    Mockito.when(
+            mockClient.exists(any(OperationContext.class), eq(TEST_BUSINESS_ATTRIBUTE_URN_OBJ)))
+        .thenReturn(true);
+    // The read serves the stored (stale) attribute, which the update starts from.
+    Mockito.when(
+            businessAttributeService.getBusinessAttributeEntityResponse(
+                any(OperationContext.class), eq(TEST_BUSINESS_ATTRIBUTE_URN_OBJ)))
+        .thenReturn(getBusinessAttributeEntityResponse());
+    Mockito.when(
+            mockClient.filter(
+                Mockito.any(OperationContext.class),
+                Mockito.any(String.class),
+                Mockito.any(Filter.class),
+                Mockito.isNull(),
+                Mockito.eq(0),
+                Mockito.eq(1000)))
+        .thenReturn(searchResult);
+    Mockito.when(searchResult.getNumEntities()).thenReturn(0);
+    final BusinessAttributeInfo writtenInfo = businessAttributeInfo();
+    // The response takes its name from the field path.
+    writtenInfo.setFieldPath(TEST_BUSINESS_ATTRIBUTE_NAME_UPDATED);
+    Mockito.when(
+            mockClient.batchIngestProposalsReturningWritten(
+                any(OperationContext.class), Mockito.anyCollection()))
+        .thenReturn(
+            Map.of(
+                TEST_BUSINESS_ATTRIBUTE_URN_OBJ,
+                ReadAfterWriteTestUtils.response(
+                    TEST_BUSINESS_ATTRIBUTE_URN_OBJ,
+                    Map.of(BUSINESS_ATTRIBUTE_INFO_ASPECT_NAME, writtenInfo))));
+    UpdateBusinessAttributeResolver resolver =
+        new UpdateBusinessAttributeResolver(mockClient, businessAttributeService);
+
+    BusinessAttribute result = resolver.get(mockEnv).get();
+
+    assertEquals(result.getProperties().getName(), TEST_BUSINESS_ATTRIBUTE_NAME_UPDATED);
+    // Only the read the update starts from; the write covered the response.
+    Mockito.verify(businessAttributeService, Mockito.times(1))
+        .getBusinessAttributeEntityResponse(
+            any(OperationContext.class), eq(TEST_BUSINESS_ATTRIBUTE_URN_OBJ));
   }
 
   @Test

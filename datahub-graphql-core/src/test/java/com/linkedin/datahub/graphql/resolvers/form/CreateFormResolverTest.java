@@ -46,6 +46,7 @@ public class CreateFormResolverTest {
     Form form = resolver.get(mockEnv).get();
 
     assertEquals(form.getUrn(), TEST_FORM_URN);
+    assertEquals(form.getInfo().getName(), "test name");
 
     // Validate that we called create on the service
     Mockito.verify(mockFormService, Mockito.times(1))

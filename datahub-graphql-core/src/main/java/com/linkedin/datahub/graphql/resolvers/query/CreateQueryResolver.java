@@ -3,7 +3,6 @@ package com.linkedin.datahub.graphql.resolvers.query;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.*;
 
 import com.datahub.authentication.Authentication;
-import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
@@ -23,7 +22,6 @@ import com.linkedin.query.QueryStatement;
 import com.linkedin.query.QuerySubject;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -32,9 +30,6 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @RequiredArgsConstructor
 public class CreateQueryResolver implements DataFetcher<CompletableFuture<QueryEntity>> {
-
-  private static final Set<String> REQUIRED_ASPECTS =
-      Set.of(com.linkedin.metadata.Constants.QUERY_PROPERTIES_ASPECT_NAME);
 
   private final QueryService _queryService;
 
@@ -60,7 +55,7 @@ public class CreateQueryResolver implements DataFetcher<CompletableFuture<QueryE
           }
 
           try {
-            final Urn queryUrn =
+            final WrittenEntity written =
                 _queryService.createQuery(
                     context.getOperationContext(),
                     input.getProperties().getName(),
@@ -81,9 +76,9 @@ public class CreateQueryResolver implements DataFetcher<CompletableFuture<QueryE
                 context,
                 ReadAfterWriteUtils.resolveAfterWrite(
                     context,
-                    WrittenEntity.withoutAspects(queryUrn),
-                    REQUIRED_ASPECTS,
-                    REQUIRED_ASPECTS,
+                    written,
+                    QueryMapper.REQUIRED_ASPECTS,
+                    QueryMapper.REQUIRED_ASPECTS,
                     _queryService::getQueryEntityResponse));
           } catch (DataHubGraphQLException e) {
             throw e;

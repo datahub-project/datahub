@@ -319,7 +319,7 @@ public class UpsertDataContractResolverTest {
 
     assertThrows(CompletionException.class, () -> resolver.get(mockEnv).join());
     Mockito.verify(mockClient, Mockito.times(0))
-        .ingestProposal(any(OperationContext.class), Mockito.any());
+        .batchIngestProposalsReturningWritten(any(OperationContext.class), Mockito.any());
   }
 
   @Test

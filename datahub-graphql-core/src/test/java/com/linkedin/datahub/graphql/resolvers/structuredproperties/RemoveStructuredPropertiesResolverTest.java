@@ -6,7 +6,6 @@ import static com.linkedin.datahub.graphql.TestUtils.getMockDenyContext;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.expectThrows;
 
@@ -15,6 +14,7 @@ import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.RemoveStructuredPropertiesInput;
+import com.linkedin.datahub.graphql.generated.StringValue;
 import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EntityResponse;
@@ -22,7 +22,10 @@ import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
+import com.linkedin.structured.PrimitivePropertyValue;
+import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
+import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.Map;
@@ -36,6 +39,7 @@ public class RemoveStructuredPropertiesResolverTest {
       "urn:li:dataset:(urn:li:dataPlatform:hive,name,PROD)";
   private static final String PROPERTY_URN_1 = "urn:li:structuredProperty:test1";
   private static final String PROPERTY_URN_2 = "urn:li:structuredProperty:test2";
+  private static final String PROPERTY_URN_3 = "urn:li:structuredProperty:test3";
 
   private static final RemoveStructuredPropertiesInput TEST_INPUT =
       new RemoveStructuredPropertiesInput(
@@ -176,8 +180,16 @@ public class RemoveStructuredPropertiesResolverTest {
     EntityClient mockEntityClient = Mockito.mock(EntityClient.class);
     Mockito.when(mockEntityClient.exists(any(), Mockito.eq(UrnUtils.getUrn(TEST_DATASET_URN))))
         .thenReturn(true);
-    StructuredProperties properties = new StructuredProperties();
-    properties.setProperties(new StructuredPropertyValueAssignmentArray());
+    // What remains on the asset after PROPERTY_URN_1 and PROPERTY_URN_2 are removed.
+    StructuredProperties properties =
+        new StructuredProperties()
+            .setProperties(
+                new StructuredPropertyValueAssignmentArray(
+                    new StructuredPropertyValueAssignment()
+                        .setPropertyUrn(UrnUtils.getUrn(PROPERTY_URN_3))
+                        .setValues(
+                            new PrimitivePropertyValueArray(
+                                PrimitivePropertyValue.create("kept value")))));
     Mockito.when(
             mockEntityClient.batchIngestProposalsReturningWritten(any(), Mockito.anyCollection()))
         .thenReturn(
@@ -193,7 +205,14 @@ public class RemoveStructuredPropertiesResolverTest {
     Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
     Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
 
-    assertNotNull(resolver.get(mockEnv).get());
+    com.linkedin.datahub.graphql.generated.StructuredProperties result =
+        resolver.get(mockEnv).get();
+
+    assertEquals(result.getProperties().size(), 1);
+    assertEquals(result.getProperties().get(0).getStructuredProperty().getUrn(), PROPERTY_URN_3);
+    assertEquals(
+        ((StringValue) result.getProperties().get(0).getValues().get(0)).getStringValue(),
+        "kept value");
   }
 
   @Test
