@@ -1,10 +1,25 @@
-from typing import Dict
+from typing import Callable, Dict, Iterator, Optional, Sequence, Union
 from unittest import mock
+from unittest.mock import MagicMock, patch
 
+import pytest
+from confluent_kafka.admin import BrokerMetadata, ClusterMetadata
 from sqlalchemy import create_engine
 from sqlalchemy.engine.url import make_url
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    ConnectionClaimReport,
+    claim_platform_instance_connections,
+)
+from datahub.ingestion.source.aws.glue import GlueSource, GlueSourceConfig
+from datahub.ingestion.source.kafka.kafka_config import KafkaSourceConfig
+from datahub.ingestion.source.kafka.kafka_connection_claims import (
+    build_kafka_connection_claims,
+)
+from datahub.ingestion.source.redshift.config import RedshiftConfig
+from datahub.ingestion.source.redshift.redshift import RedshiftSource
 from datahub.ingestion.source.sql.cockroachdb import (
     CockroachDBConfig,
     CockroachDBSource,
@@ -15,6 +30,8 @@ from datahub.ingestion.source.sql.sql_connection_claims import (
     FingerprintQuery,
     read_fingerprint,
 )
+from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
+from datahub.ingestion.source.unity.source import UnityCatalogSource
 from datahub.metadata.schema_classes import DataPlatformConnectionInfoClass
 from tests.unit.connection_registry.test_claims import _FakeGraph
 
@@ -57,3 +74,238 @@ def test_protocol_compatible_servers_have_no_fingerprint_query() -> None:
 
     assert mariadb.get_connection_fingerprint_query() is None
     assert cockroach.get_connection_fingerprint_query() is None
+
+
+def _broker(host: str, port: int) -> BrokerMetadata:
+    # The confluent-kafka stubs type these attributes as None, so a spec'd mock.
+    return MagicMock(spec=BrokerMetadata, host=host, port=port)
+
+
+def _cluster(cluster_id: Optional[str], *brokers: BrokerMetadata) -> ClusterMetadata:
+    metadata = MagicMock(spec=ClusterMetadata, cluster_id=cluster_id)
+    metadata.brokers = dict(enumerate(brokers))
+    return metadata
+
+
+def _kafka_config(bootstrap: str) -> KafkaSourceConfig:
+    return KafkaSourceConfig.model_validate(
+        {"connection": {"bootstrap": bootstrap}, "platform_instance": "events"}
+    )
+
+
+def test_kafka_claims_every_broker_once_with_the_cluster_id() -> None:
+    report = ConnectionClaimReport()
+    metadata = _cluster(
+        "Xk2qLmN0", _broker("B1.internal", 9092), _broker("b3.internal", 9093)
+    )
+
+    claims = build_kafka_connection_claims(
+        _kafka_config("b1.internal:9092,b2.internal:9092"), metadata, report
+    )
+
+    assert sorted(c.key.namespace for c in claims) == [
+        "kafka://b1.internal:9092",
+        "kafka://b2.internal:9092",
+        "kafka://b3.internal:9093",
+    ]
+    assert {c.fingerprints for c in claims} == {("kafka:cluster.id:Xk2qLmN0",)}
+    assert {c.instance for c in claims} == {"events"}
+    assert report.fingerprint_unavailable is None
+
+
+def test_kafka_skips_addresses_every_local_cluster_shares() -> None:
+    report = ConnectionClaimReport()
+    metadata = _cluster(
+        "Xk2qLmN0",
+        _broker("kafka", 9092),
+        _broker("127.0.0.1", 9092),
+        _broker("10.0.0.7", 9092),
+    )
+
+    claims = build_kafka_connection_claims(
+        _kafka_config("localhost:9092,b1.internal:9092"), metadata, report
+    )
+
+    assert sorted(c.key.namespace for c in claims) == [
+        "kafka://10.0.0.7:9092",
+        "kafka://b1.internal:9092",
+    ]
+    assert report.claims_skipped is not None
+
+
+def test_kafka_without_a_cluster_id_claims_without_a_fingerprint() -> None:
+    report = ConnectionClaimReport()
+
+    [claim] = build_kafka_connection_claims(
+        _kafka_config("b1.internal:9092"), _cluster(None), report
+    )
+
+    assert claim.fingerprints == ()
+    assert report.fingerprint_unavailable is not None
+
+
+def _glue_source(catalog_id: Optional[str]) -> GlueSource:
+    config = GlueSourceConfig(
+        aws_region="eu-west-1",
+        catalog_id=catalog_id,
+        platform_instance="lake",
+        extract_transforms=False,
+    )
+    source = GlueSource(config=config, ctx=PipelineContext(run_id="t"))
+    source.ctx.graph = _FakeGraph()  # type: ignore[assignment]
+    return source
+
+
+def test_glue_claims_its_catalog_with_the_arn_as_fingerprint() -> None:
+    source = _glue_source(catalog_id="123456789012")
+
+    [claim] = source._build_catalog_claims()
+
+    assert claim.key.namespace == "glue://eu-west-1:123456789012"
+    assert claim.fingerprints == (
+        "glue:catalog:arn:aws:glue:eu-west-1:123456789012:catalog",
+    )
+    assert claim.instance == "lake"
+
+
+def test_glue_without_a_known_account_claims_nothing() -> None:
+    source = _glue_source(catalog_id=None)
+    with patch.object(
+        GlueSourceConfig, "get_sts_client", side_effect=Exception("no credentials")
+    ):
+        assert source._build_catalog_claims() == []
+    assert source.report.platform_instance_claims.claims_skipped is not None
+
+
+@pytest.mark.parametrize("failure", ["build", "graph"])
+def test_a_failed_claim_does_not_stop_ingestion(failure: str) -> None:
+    source = _glue_source(catalog_id="123456789012")
+    if failure == "build":
+        source._build_catalog_claims = MagicMock(  # type: ignore[method-assign]
+            side_effect=RuntimeError("boom")
+        )
+    else:
+        source.ctx.graph = MagicMock(  # type: ignore[assignment]
+            **{
+                "get_platform_instance_snapshot.side_effect": RuntimeError("boom"),
+                "get_aspect_with_version.side_effect": RuntimeError("boom"),
+            }
+        )
+    database = {"Name": "sales", "CatalogId": "123456789012"}
+    with patch.object(
+        GlueSource, "get_all_databases_and_tables", return_value=([database], [])
+    ):
+        workunits = list(source.get_workunits_internal())
+
+    assert workunits
+    claims = source.report.platform_instance_claims
+    assert claims.claims_failed or claims.claims_skipped
+
+
+@pytest.fixture
+def unity_source() -> Iterator[UnityCatalogSource]:
+    with patch("datahub.ingestion.source.unity.source.create_workspace_client"):
+        source = UnityCatalogSource(
+            ctx=PipelineContext(run_id="t", pipeline_name="uc-prod"),
+            config=UnityCatalogSourceConfig.model_validate(
+                {
+                    "workspace_url": "https://Adb-1234.azuredatabricks.net",
+                    "token": "test-token",
+                    "platform_instance": "uc",
+                }
+            ),
+        )
+    source.ctx.graph = _FakeGraph()  # type: ignore[assignment]
+    yield source
+
+
+def _claim(
+    source: Union[UnityCatalogSource, RedshiftSource],
+    build: Callable[[], Sequence[ConnectionClaim]],
+    name: str,
+) -> None:
+    claim_platform_instance_connections(
+        source.ctx, source.report, build, name, enabled=True
+    )
+
+
+def test_unity_claims_the_workspace_with_the_metastore_id(
+    unity_source: UnityCatalogSource,
+) -> None:
+    proxy = MagicMock()
+    proxy.assigned_metastore.return_value = MagicMock(metastore_id="MS-1")
+    unity_source.unity_catalog_api_proxy = proxy
+
+    _claim(unity_source, unity_source._build_workspace_claims, "Databricks workspace")
+
+    graph = unity_source.ctx.graph
+    assert isinstance(graph, _FakeGraph)
+    info = _stored(graph)["databricks://adb-1234.azuredatabricks.net"]
+    assert info.fingerprints == ["databricks:metastore:ms-1"]
+    assert info.claimedBy == ["uc-prod"]
+
+
+def test_unity_claims_the_workspace_when_the_metastore_cannot_be_read(
+    unity_source: UnityCatalogSource,
+) -> None:
+    proxy = MagicMock()
+    proxy.assigned_metastore.side_effect = RuntimeError("PERMISSION_DENIED")
+    unity_source.unity_catalog_api_proxy = proxy
+
+    _claim(unity_source, unity_source._build_workspace_claims, "Databricks workspace")
+
+    graph = unity_source.ctx.graph
+    assert isinstance(graph, _FakeGraph)
+    assert (
+        _stored(graph)["databricks://adb-1234.azuredatabricks.net"].fingerprints == []
+    )
+    claims = unity_source.report.platform_instance_claims
+    assert claims.fingerprint_unavailable is not None
+
+
+def _redshift_source() -> RedshiftSource:
+    config = RedshiftConfig.model_validate(
+        {
+            "host_port": "main.abc123xyz.us-east-1.redshift.amazonaws.com:5439",
+            "database": "dev",
+        }
+    )
+    source = RedshiftSource(
+        config, ctx=PipelineContext(run_id="t", pipeline_name="redshift-main")
+    )
+    source.ctx.graph = _FakeGraph()  # type: ignore[assignment]
+    return source
+
+
+def test_redshift_reads_its_namespace_id_on_a_connection_of_its_own() -> None:
+    source = _redshift_source()
+    connection = MagicMock()
+    connection.cursor.return_value.fetchone.return_value = ("NS-1",)
+
+    with patch.object(
+        RedshiftSource, "get_redshift_connection", return_value=connection
+    ):
+        _claim(source, source._build_connection_claims, "Redshift")
+
+    connection.close.assert_called_once()
+    graph = source.ctx.graph
+    assert isinstance(graph, _FakeGraph)
+    info = _stored(graph)["redshift://main.us-east-1:5439"]
+    assert info.fingerprints == ["redshift:namespace:ns-1"]
+
+
+def test_redshift_claims_without_a_namespace_id_when_the_query_fails() -> None:
+    source = _redshift_source()
+    connection = MagicMock()
+    connection.cursor.return_value.execute.side_effect = RuntimeError("denied")
+
+    with patch.object(
+        RedshiftSource, "get_redshift_connection", return_value=connection
+    ):
+        _claim(source, source._build_connection_claims, "Redshift")
+
+    connection.close.assert_called_once()
+    graph = source.ctx.graph
+    assert isinstance(graph, _FakeGraph)
+    assert _stored(graph)["redshift://main.us-east-1:5439"].fingerprints == []
+    assert source.report.platform_instance_claims.fingerprint_unavailable is not None

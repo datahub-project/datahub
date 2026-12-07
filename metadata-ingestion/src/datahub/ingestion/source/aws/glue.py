@@ -72,11 +72,22 @@ from datahub.ingestion.api.incremental_properties_helper import (
 )
 from datahub.ingestion.api.report import EntityFilterReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    ConnectionClaimsReportMixin,
+    claim_platform_instance_connections,
+)
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.aws import s3_util
 from datahub.ingestion.source.aws.aws_common import (
     ROLE_ARN_PATTERN,
     AwsSourceConfig,
     make_dynamodb_dataset_name,
+)
+from datahub.ingestion.source.aws.glue_connection_claims import (
+    build_glue_catalog_claims,
 )
 from datahub.ingestion.source.aws.glue_selection import (
     CATALOG_ID_FACT,
@@ -332,6 +343,7 @@ class GlueSourceConfig(
     DatasetSourceConfigMixin,
     AwsSourceConfig,
     IncrementalPropertiesConfigMixin,
+    PlatformInstanceRegistryProducerConfigMixin,
 ):
     platform: str = Field(
         default=DEFAULT_PLATFORM,
@@ -711,7 +723,7 @@ def simplify_glue_field_path(field_path: str) -> str:
 
 
 @dataclass
-class GlueSourceReport(StaleEntityRemovalSourceReport):
+class GlueSourceReport(StaleEntityRemovalSourceReport, ConnectionClaimsReportMixin):
     catalog_id: Optional[str] = None
     tables_scanned = 0
     views_scanned = 0
@@ -2589,7 +2601,27 @@ class GlueSource(StatefulIngestionSourceBase):
                 domain_urn=domain_urn,
             )
 
+    def _build_catalog_claims(self) -> List[ConnectionClaim]:
+        return build_glue_catalog_claims(
+            region=self.glue_client.meta.region_name,
+            catalog_id=self.source_config.catalog_id,
+            read_account_id=lambda: (
+                self.source_config.get_sts_client().get_caller_identity().get("Account")
+            ),
+            arn_partition=_aws_partition_for_region,
+            platform_instance=self.source_config.platform_instance,
+            env=self.source_config.env,
+            report=self.report.platform_instance_claims,
+        )
+
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+        claim_platform_instance_connections(
+            self.ctx,
+            self.report,
+            self._build_catalog_claims,
+            "Glue catalog",
+            enabled=self.source_config.claim_platform_instance_connections,
+        )
         databases, tables = self.get_all_databases_and_tables()
 
         for database in databases:
