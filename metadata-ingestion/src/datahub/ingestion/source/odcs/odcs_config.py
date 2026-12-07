@@ -67,6 +67,12 @@ class ServerMapping(ConfigModel):
         description="The value of `servers[].server` in the ODCS contract. "
         "If `match_any` is True, this is treated as a wildcard match for any server."
     )
+    contract: Optional[str] = Field(
+        default=None,
+        description="Optional ODCS contract `id` this mapping applies to. A mapping for the "
+        "contract wins over one without `contract`, so one server name can map to a "
+        "different env or platform instance in different contracts.",
+    )
     platform: Optional[str] = Field(
         default=None,
         description="Optional DataHub data platform identifier (e.g. `postgres`, `snowflake`). "
@@ -84,7 +90,8 @@ class ServerMapping(ConfigModel):
     match_any: bool = Field(
         default=False,
         description="If True, this mapping matches any `servers[].server` not matched by a more specific mapping. "
-        "Use a single catch-all mapping to apply one override to all contracts.",
+        "Use a single catch-all mapping to apply one override to all contracts, or set "
+        "`contract` to apply it to every server of one contract.",
     )
 
     @field_validator("env")
@@ -163,8 +170,9 @@ class ODCSSourceConfig(
         default_factory=list,
         description="Optional per-server overrides for physical binding. The physical platform "
         "is derived from the contract's spec-required `servers[].type`; an override refines "
-        "env / platform_instance / platform for a named `servers[].server` value. Binding only "
-        "affects the `logicalParent` link, and which table `bind_to_physical_dataset` targets.",
+        "env / platform_instance / platform for a named `servers[].server` value, optionally "
+        "only for one contract (`contract`). Binding only affects the `logicalParent` link, "
+        "and which table `bind_to_physical_dataset` targets.",
     )
     # Deliberately NOT named `convert_urns_to_lowercase`: the pipeline-level
     # AutoLowercaseUrnsProcessor duck-types on that attribute name and would
@@ -297,6 +305,22 @@ class ODCSSourceConfig(
         return self
 
     @model_validator(mode="after")
+    def physical_data_contract_needs_entity_mode(self) -> "ODCSSourceConfig":
+        # It moves only the contract, leaving its assertions on the logical
+        # dataset; an id-keyed contract stays with its assertions.
+        if (
+            self.emit_data_contract
+            and self.emit_physical_data_contract
+            and self.data_contract_urn is DataContractUrnMode.ID
+        ):
+            raise ValueError(
+                "emit_physical_data_contract is not supported with data_contract_urn "
+                "ID: it would move the data contract onto the physical table without "
+                "its assertions. Use bind_to_physical_dataset, which moves both."
+            )
+        return self
+
+    @model_validator(mode="after")
     def data_contract_urn_prefix_needs_id_mode(self) -> "ODCSSourceConfig":
         if (
             self.data_contract_urn_prefix
@@ -361,8 +385,8 @@ class ODCSSourceConfig(
         "requires `emit_logical_parent` (the master switch for writing onto physical datasets). "
         "Note: the referenced assertions target the logical dataset, so the contract may render "
         "with limited detail on the physical table until assertions can target it directly. "
-        "With `data_contract_urn: ID`, the one contract per bound schema entry goes on the "
-        "physical table instead of the logical one.",
+        "Not supported with `data_contract_urn: ID`; use `bind_to_physical_dataset`, which "
+        "puts the contract and its assertions on the physical table.",
     )
     bind_to_physical_dataset: bool = Field(
         default=False,
@@ -374,8 +398,9 @@ class ODCSSourceConfig(
         default=DataContractUrnMode.ENTITY,
         description="How data contract urns are keyed. `ENTITY` (default) keys each contract "
         "on the dataset it governs, as the DataHub SDK does. `ID` gives each schema entry "
-        "`urn:li:dataContract:[<prefix>/]<odcs id>/<schema name>`: one contract that ODCS "
-        "owns, holding the full ODCS document.",
+        "`urn:li:dataContract:[<prefix>/]<odcs id>/<schema entry id or name>`: one contract "
+        "that ODCS owns, holding the full ODCS document. The schema entry's `id` (ODCS "
+        "v3.1+) is used when it has one, since the spec keeps it stable across versions.",
     )
     data_contract_urn_prefix: Optional[str] = Field(
         default=None,

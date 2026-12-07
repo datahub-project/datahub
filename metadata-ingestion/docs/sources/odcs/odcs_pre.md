@@ -53,7 +53,19 @@ how to disable replication.
   an assertion's history when rules are renamed or reordered. This requires
   `data_contract_urn: id`, so the contract cannot replace a
   hand-written one on the same table, and `emit_logical_parent`, the switch for writing onto
-  physical tables. When a one-server entry stops having a logical dataset, the
+  physical tables. DataHub shows one data contract per dataset, so when the table already
+  has another live contract (hand-written, made in the UI, another source's, or another
+  `schema[]` entry's, including one in the same contract or the same run), the data contract is not written and a warning
+  names both; the assertions still are, and a contract an earlier run wrote there is kept,
+  not stale-removed. When an entry gains or changes its `id`, the new contract replaces its
+  contract under the old key, soft-deleted and reported in the same run, if `remove_stale_metadata` is
+  on, the previous run wrote it and no other live contract blocks the table; otherwise the
+  old one blocks it until you delete it.
+  When a contract's `id` or `data_contract_urn_prefix` changes, its old contracts are left
+  to stale removal, and block the new ones until they are removed. This is
+  checked with a DataHub connection; a failed check is a warning, the table gets no new
+  contract in that run and keeps those an earlier run wrote, and without a connection the
+  contract is written unchecked. When a one-server entry stops having a logical dataset, the
   `logicalParent` link an earlier run wrote from the table to it is cleared.
   Column assertions on the table use each property's `physicalName`, matched against the
   table's columns in DataHub (exactly, or ignoring case when only one column fits). Without a
@@ -77,22 +89,38 @@ how to disable replication.
   dataset it governs, so with `emit_physical_data_contract` two contracts bound to one table,
   or an ODCS contract and a hand-written one, become one entity. Set
   `data_contract_urn: id` to key each `schema[]` entry's contract as
-  `urn:li:dataContract:<id>/<schema name>`, with `data_contract_urn_prefix: <org>/<repo>` in
-  front if ids are only unique within a repository. Characters DataHub reserves in URNs are
-  percent-encoded, and so is a `/` inside the id or schema name. Each entry with at least one
-  assertion, and a URN within DataHub's 512-byte limit once URL-encoded, then has a single
+  `urn:li:dataContract:<id>/<schema entry>`, with `data_contract_urn_prefix: <org>/<repo>` in
+  front if ids are only unique within a repository. Ids must be unique among the files a
+  source reads: only the first file read that writes data contracts with an id gets them, and the
+  others are reported. The schema entry part is the entry's
+  `id` (ODCS v3.1+), which the spec keeps stable across versions, else its `name`; give
+  entries an `id` so renaming one keeps its contract. Characters DataHub reserves in URNs are
+  percent-encoded, and so is a `/` inside the id or schema entry part. Each entry with at least one
+  assertion, a non-empty id and schema entry part (an entry with either blank is skipped
+  and reported), and a URN within DataHub's 512-byte limit once URL-encoded, then has a single
   contract that ODCS owns and stale removal manages, holding the
   full ODCS YAML in `rawContract`, with any `user:password@` in URLs redacted. It goes on the
-  physical table with `bind_to_physical_dataset`, or when
-  `emit_physical_data_contract` is on and the entry is bound, otherwise on the logical
-  dataset. Switching an existing source to `id` replaces the dataset-keyed contracts on its
+  physical table with `bind_to_physical_dataset` when the entry is bound, otherwise on the
+  logical dataset: with its assertions either way. With `emit_data_contract` on,
+  `emit_physical_data_contract` is refused in this mode, since it would move the contract onto the physical table without them.
+  Switching an existing source to `id` replaces the dataset-keyed contracts on its
   logical datasets, which stale removal soft-deletes on the next run. A dataset-keyed
-  contract an earlier run wrote on a physical table is left in place.
+  contract an earlier run wrote on a physical table with `emit_physical_data_contract` is
+  not removed, and as another live contract it keeps the new one off that table, with a
+  warning, until you delete it.
+- **`rawContract` holds the whole contract file.** With `data_contract_urn: id`, each
+  `schema[]` entry's contract stores all of the file, not only its own entry, so anyone who
+  can view one of those contracts in DataHub can read the full file. Keep secrets out of
+  contract files: only `user:password@` in URLs is redacted. A file too large for one aspect
+  is left out, with a warning.
 - **Physical binding is derived from the contract itself.** The spec requires
   `servers[].type`; the source maps supported types (postgres, mysql, snowflake, bigquery,
   redshift, databricks, sqlserver, trino, glue, iceberg) to DataHub platforms and composes fully-qualified
   dataset names from the server's own fields (e.g. `database.schema.table`). Use
-  `server_overrides` to refine `env` / `platform_instance`, or `physical_urn_overrides`
+  `server_overrides` to refine `env` / `platform_instance` (for every contract, or for one
+  with `contract: <id>`, so one server name can be DEV in one contract and PROD in another;
+  overrides whose `contract` matches no contract read in the run are reported),
+  or `physical_urn_overrides`
   (keyed by contract id, then `schema[]` entry name) for explicit URNs. Binding sets the `logicalParent` link and, with `bind_to_physical_dataset`, where the
   assertions and contract go.
 - **Derived physical URNs are verified by default.** With a DataHub graph available
