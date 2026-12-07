@@ -1,8 +1,0 @@
-source:
-  type: datahub-lineage-ghosts
-  config:
-    platform_pattern:
-      allow:
-        - snowflake
-        - postgres
-    max_suggestions: 500

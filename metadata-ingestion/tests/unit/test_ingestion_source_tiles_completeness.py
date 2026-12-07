@@ -54,7 +54,6 @@ _NOT_UI_SOURCES: Set[str] = {
     "datahub-debug",
     "datahub-documents",
     "datahub-gc",
-    "datahub-lineage-ghosts",
     "datahub-lineage-file",
     "demo-data",
     "file",
