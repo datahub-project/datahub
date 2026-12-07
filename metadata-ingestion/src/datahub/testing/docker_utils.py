@@ -1,6 +1,7 @@
 import contextlib
 import logging
 import os
+import re
 import subprocess
 import time
 from typing import Callable, Iterator, List, Optional, Set, Union
@@ -185,14 +186,26 @@ DOCKER_DEFAULT_UNLIMITED_PARALLELISM = -1
 # Seconds to wait before each retry of a failed image pull.
 _PULL_RETRY_BACKOFF_SECONDS = (10, 30)
 
+# Registry-side or network-path failures that clear on their own. Anything else (an
+# unknown tag, denied access, no DNS, an unsupported flag) fails the same way on every
+# attempt, so it is left to `up` at once instead of costing the backoff first.
+_TRANSIENT_PULL_ERROR = re.compile(
+    r"\b5\d\d (Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)|"
+    r"status:? 5\d\d\b|too many (connections|requests)|toomanyrequests|"
+    r"TLS handshake timeout|i/o timeout|connection reset|\bEOF\b|"
+    r"transport connection broken|"
+    r"context deadline exceeded",
+    re.IGNORECASE,
+)
+
 
 def _pull_images(compose: pytest_docker.plugin.DockerComposeExecutor) -> None:
     """Pull the stack's images, retrying when a registry fails.
 
     Docker Hub, cgr.dev and container-registry.oracle.com intermittently answer a
     pull with a 5xx or "too many connections". Without a separate pull, `up` hits
-    that mid-start and the whole suite errors at setup. A pull that still fails
-    after the retries is logged and left to `up`, which reports it as before.
+    that mid-start and the whole suite errors at setup. Only such transient errors
+    are retried; any failure is logged and left to `up`, which reports it as before.
     """
     attempts = len(_PULL_RETRY_BACKOFF_SECONDS) + 1
     for attempt in range(1, attempts + 1):
@@ -201,6 +214,8 @@ def _pull_images(compose: pytest_docker.plugin.DockerComposeExecutor) -> None:
             return
         except Exception as e:
             logger.warning(f"Image pull attempt {attempt}/{attempts} failed: {e}")
+            if not _TRANSIENT_PULL_ERROR.search(str(e)):
+                return
             if attempt < attempts:
                 time.sleep(_PULL_RETRY_BACKOFF_SECONDS[attempt - 1])
 

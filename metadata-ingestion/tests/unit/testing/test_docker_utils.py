@@ -2,6 +2,8 @@ import subprocess
 from typing import Any, List, Optional, Tuple
 from unittest.mock import patch
 
+import pytest
+
 from datahub.testing.docker_utils import (
     _project_image_ids,
     _prune_images,
@@ -199,19 +201,21 @@ class _FlakyPullCompose(_FakeCompose):
     """Fails the first ``pull_failures`` pulls the way pytest_docker reports a
     failed command, and records every subcommand in order."""
 
-    def __init__(self, pull_failures: int) -> None:
+    def __init__(
+        self,
+        pull_failures: int,
+        error: str = "Error response from daemon: received unexpected HTTP status: "
+        "500 Internal Server Error",
+    ) -> None:
         super().__init__()
         self.pull_failures = pull_failures
+        self.error = error
 
     def execute(self, subcommand: str, **kwargs: Any) -> bytes:
         self.calls.append(subcommand)
         if subcommand.startswith("pull") and self.pull_failures > 0:
             self.pull_failures -= 1
-            raise Exception(
-                f"Command {subcommand} returned 1:\n"
-                "Error response from daemon: received unexpected HTTP status: "
-                "500 Internal Server Error"
-            )
+            raise Exception(f'Command {subcommand} returned 1: """{self.error}""".')
         return b""
 
 
@@ -230,7 +234,7 @@ def test_pull_images_pulls_once_when_the_registry_answers() -> None:
 
 def test_pull_images_retries_a_registry_error() -> None:
     compose = _FlakyPullCompose(pull_failures=1)
-    assert len(_pull(compose)) == 1
+    assert _pull(compose) == [10]
     assert len(compose.calls) == 2
 
 
@@ -238,8 +242,47 @@ def test_pull_images_gives_up_without_raising() -> None:
     # `up` then reports the registry error itself, so a pull that keeps failing
     # must not raise and hide that.
     compose = _FlakyPullCompose(pull_failures=10)
-    assert len(_pull(compose)) == 2
+    assert _pull(compose) == [10, 30]
     assert len(compose.calls) == 3
+
+
+# Registry-side failures seen on CI runners, as `docker compose pull` prints them.
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Error response from daemon: received unexpected HTTP status: 503 Service Unavailable",
+        "failed to resolve reference: unexpected status from HEAD request: 502 Bad Gateway",
+        "toomanyrequests: You have reached your pull rate limit",
+        "Error response from daemon: too many connections",
+        "Get \"https://registry-1.docker.io/v2/\": net/http: TLS handshake timeout",
+        "dial tcp 1.2.3.4:443: i/o timeout",
+        "read tcp: connection reset by peer",
+        "error pulling image configuration: unexpected EOF",
+        'failed to do request: Head "https://mcr.microsoft.com/v2/x/manifests/latest": EOF',
+        "net/http: HTTP/1.x transport connection broken: malformed HTTP status code",
+    ],
+)
+def test_pull_images_retries_registry_side_errors(error: str) -> None:
+    compose = _FlakyPullCompose(pull_failures=1, error=error)
+    assert _pull(compose) == [10]
+    assert len(compose.calls) == 2
+
+
+# Failures a retry cannot fix: waiting would only delay `up` reporting them.
+@pytest.mark.parametrize(
+    "error",
+    [
+        "manifest for acryldata/nope:v0 not found: manifest unknown",
+        "pull access denied for acryldata/private, repository does not exist",
+        "unauthorized: authentication required",
+        "dial tcp: lookup registry-1.docker.io: no such host",
+        "unknown flag: --ignore-buildable",
+    ],
+)
+def test_pull_images_does_not_retry_permanent_errors(error: str) -> None:
+    compose = _FlakyPullCompose(pull_failures=10, error=error)
+    assert _pull(compose) == []
+    assert len(compose.calls) == 1
 
 
 def test_runner_pulls_with_retry_before_up() -> None:
