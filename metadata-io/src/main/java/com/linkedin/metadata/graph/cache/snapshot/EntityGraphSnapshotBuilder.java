@@ -541,8 +541,7 @@ public class EntityGraphSnapshotBuilder {
               edgesBySourceType.getOrDefault(
                   UrnUtils.getUrn(sourceUrn).getEntityType().toLowerCase(Locale.ROOT), List.of());
           for (ResolvedGraphEdge resolved : applicable) {
-            String destUrn = extractRelatedUrn(entity, resolved.getSearchField());
-            if (destUrn != null && !destUrn.isBlank()) {
+            for (String destUrn : extractRelatedUrns(entity, resolved.getSearchField())) {
               accumulator.addEdge(
                   sourceUrn,
                   destUrn,
@@ -653,8 +652,7 @@ public class EntityGraphSnapshotBuilder {
               edgesBySourceType.getOrDefault(
                   UrnUtils.getUrn(sourceUrn).getEntityType().toLowerCase(Locale.ROOT), List.of());
           for (ResolvedGraphEdge resolved : applicable) {
-            String destUrn = extractRelatedUrn(entity, resolved.getSearchField());
-            if (destUrn != null && !destUrn.isBlank()) {
+            for (String destUrn : extractRelatedUrns(entity, resolved.getSearchField())) {
               accumulator.addEdge(
                   sourceUrn,
                   destUrn,
@@ -791,28 +789,31 @@ public class EntityGraphSnapshotBuilder {
     return flags;
   }
 
-  @Nullable
-  static String extractRelatedUrn(@Nonnull SearchEntity entity, @Nullable String searchField) {
+  /**
+   * URNs a search hit holds in {@code searchField}, read from its extra fields under the full field
+   * name, then the leaf name, then the leaf keyword name. Array-typed fields yield one URN per
+   * element.
+   */
+  @Nonnull
+  static List<String> extractRelatedUrns(
+      @Nonnull SearchEntity entity, @Nullable String searchField) {
     if (searchField == null || entity.getExtraFields() == null) {
-      return null;
+      return List.of();
     }
     StringMap extra = entity.getExtraFields();
-    String parsed = EntityGraphEndpoints.parse(extra.get(searchField));
-    if (parsed != null) {
+    List<String> parsed = EntityGraphEndpoints.parseAll(extra.get(searchField));
+    if (!parsed.isEmpty()) {
       return parsed;
     }
     String leaf = leafFieldName(searchField);
     if (leaf != null) {
-      parsed = EntityGraphEndpoints.parse(extra.get(leaf));
-      if (parsed != null) {
+      parsed = EntityGraphEndpoints.parseAll(extra.get(leaf));
+      if (!parsed.isEmpty()) {
         return parsed;
       }
-      parsed = EntityGraphEndpoints.parse(extra.get(leaf + ".keyword"));
-      if (parsed != null) {
-        return parsed;
-      }
+      return EntityGraphEndpoints.parseAll(extra.get(leaf + ".keyword"));
     }
-    return null;
+    return List.of();
   }
 
   private static String leafFieldName(@Nonnull String searchField) {
