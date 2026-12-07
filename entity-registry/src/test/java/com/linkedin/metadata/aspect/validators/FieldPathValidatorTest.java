@@ -302,6 +302,20 @@ public class FieldPathValidatorTest {
         0);
   }
 
+  /** Another copy of an already duplicated or empty path is a new violation. */
+  @Test
+  public void testAppliedPatchRepeatingExistingViolationRejected() {
+    assertEquals(
+        preCommitCount(
+            appliedPatch(
+                schemaWithPaths("col_a", "col_a"), schemaWithPaths("col_a", "col_a", "col_a"))),
+        1);
+    assertEquals(
+        preCommitCount(
+            appliedPatch(schemaWithPaths("col_a", ""), schemaWithPaths("col_a", "", ""))),
+        1);
+  }
+
   /** Non-patch writes are checked once, as proposals. */
   @Test
   public void testPreCommitIgnoresNonPatchWrites() {

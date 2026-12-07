@@ -9,6 +9,7 @@ import static com.linkedin.metadata.Constants.MAX_JACKSON_STRING_SIZE;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.linkedin.data.schema.ArrayDataSchema;
 import com.linkedin.data.schema.DataSchema;
@@ -127,12 +128,23 @@ public class TemplateUtil {
               : keys.length - 1;
       // Skip first as it will always be blank due to path starting with /
       for (int i = 1; i < endIdx; i++) {
-        // Array elements are addressed by index (e.g. /tags/0); there is no key to populate.
+        String decodedKey = decodeValue(keys[i]);
+        DataSchema childSchema = childSchema(parentSchema, decodedKey);
+        if (parent instanceof ArrayNode) {
+          // Enter an existing element (e.g. /items/0/tags/-) so its missing children are created;
+          // "-" or an out-of-range index has no element, and the patch then reports the path.
+          JsonNode element =
+              decodedKey.matches("\\d{1,9}") ? parent.get(Integer.parseInt(decodedKey)) : null;
+          if (element == null) {
+            break;
+          }
+          parent = element;
+          parentSchema = childSchema;
+          continue;
+        }
         if (!(parent instanceof ObjectNode)) {
           break;
         }
-        String decodedKey = decodeValue(keys[i]);
-        DataSchema childSchema = childSchema(parentSchema, decodedKey);
         if (parent.get(decodedKey) == null) {
           boolean array =
               childSchema != null
@@ -165,6 +177,9 @@ public class TemplateUtil {
     }
     if (deref instanceof UnionDataSchema) {
       return ((UnionDataSchema) deref).getTypeByMemberKey(key);
+    }
+    if (deref instanceof ArrayDataSchema) {
+      return ((ArrayDataSchema) deref).getItems();
     }
     return null;
   }

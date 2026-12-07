@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.dataset.DatasetProperties;
+import com.linkedin.schema.SchemaMetadata;
 import jakarta.json.Json;
 import jakarta.json.JsonPatch;
 import java.util.List;
@@ -129,6 +130,25 @@ public class TemplateUtilTest {
             .isObject());
     // Without a schema every missing parent is an object, as templates expect.
     Assert.assertTrue(TemplateUtil.populateTopLevelKeys(empty, append).get("tags").isObject());
+  }
+
+  @Test
+  public void testPopulateTopLevelKeysDescendsIntoArrayElements() throws Exception {
+    JsonNode stored = TemplateUtil.OBJECT_MAPPER.readTree("{\"fields\":[{\"fieldPath\":\"a\"}]}");
+    JsonPatch patch =
+        Json.createPatch(
+            Json.createArrayBuilder()
+                .add(op("add", "/fields/0/globalTags/tags/-"))
+                .add(op("add", "/fields/9/globalTags/tags/-"))
+                .add(op("add", "/fields/-/globalTags/tags/-"))
+                .build());
+
+    JsonNode populated =
+        TemplateUtil.populateTopLevelKeys(stored, patch, new SchemaMetadata().schema(), Set.of());
+
+    Assert.assertTrue(populated.at("/fields/0/globalTags/tags").isArray());
+    // No element to enter for an out-of-range index or "-": the patch reports the bad path.
+    Assert.assertEquals(populated.get("fields").size(), 1);
   }
 
   private static jakarta.json.JsonObjectBuilder op(String op, String path) {

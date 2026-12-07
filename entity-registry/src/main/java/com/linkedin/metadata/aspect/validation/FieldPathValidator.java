@@ -21,6 +21,7 @@ import com.linkedin.schema.SchemaField;
 import com.linkedin.schema.SchemaMetadata;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonValue;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -87,19 +88,23 @@ public class FieldPathValidator extends AspectPayloadValidator {
         .filter(PatchOperationUtils::isAppliedPatch)
         .forEach(
             item -> {
-              Set<String> before =
+              // Matched as a multiset: one more copy of a stored violation is still new.
+              List<String> before =
                   violations(item.getAspectName(), item.getPreviousRecordTemplate());
               violations(item.getAspectName(), item.getRecordTemplate()).stream()
-                  .filter(violation -> !before.contains(violation))
+                  .filter(violation -> !before.remove(violation))
                   .forEach(violation -> exceptions.addException(item, violation));
             });
     return exceptions.streamAllExceptions();
   }
 
-  /** Empty and duplicated field paths of a stored or patched aspect, as messages. */
-  private static Set<String> violations(String aspectName, @Nullable RecordTemplate aspect) {
+  /**
+   * Empty and duplicated field paths of a stored or patched aspect, as messages: one per empty path
+   * and one per extra copy of a path.
+   */
+  private static List<String> violations(String aspectName, @Nullable RecordTemplate aspect) {
     if (aspect == null) {
-      return Set.of();
+      return new ArrayList<>();
     }
     final boolean isSchemaMetadata = SCHEMA_METADATA_ASPECT_NAME.equals(aspectName);
     final List<String> fieldPaths =
@@ -111,10 +116,12 @@ public class FieldPathValidator extends AspectPayloadValidator {
                     .map(EditableSchemaFieldInfo::getFieldPath)
                     .collect(Collectors.toList());
     final Set<String> seen = new HashSet<>();
-    final Set<String> violations = new HashSet<>();
+    final List<String> violations = new ArrayList<>();
     for (String fieldPath : fieldPaths) {
-      validateFieldPath(fieldPath).ifPresent(violations::add);
-      if (!seen.add(fieldPath)) {
+      Optional<String> invalid = validateFieldPath(fieldPath);
+      if (invalid.isPresent()) {
+        violations.add(invalid.get());
+      } else if (!seen.add(fieldPath)) {
         violations.add(
             String.format(
                 "%s aspect has duplicated field path %s",
