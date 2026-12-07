@@ -521,9 +521,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Logical dataset -> the active contract that may lift an ODCS-set
         # deprecation on it, checked in batches at the end of the run.
         self._deprecations_to_check: Dict[str, List[ODCSContract]] = {}
-        # Logical datasets an active contract itself marks deprecated: no
-        # other contract's clear undoes that.
-        self._deprecated_by_active: Set[str] = set()
+        # Logical datasets a schema entry marks `deprecated: true` this run,
+        # whatever its contract's status: no other contract's clear undoes that.
+        self._deprecated_by_flag: Set[str] = set()
         # Logical datasets a deprecated or retired contract deprecated this run.
         self._deprecated_this_run: Set[str] = set()
         # Contract urns of retired contracts -> context, soft-deleted at the end
@@ -1504,15 +1504,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         # retired version set; a draft, a typo or no status at all does not.
         deprecation = dataset_deprecation(contract, schema_entry)
         # Only a deprecated or retired contract's deprecation can be lifted by
-        # an active one; an active contract's own `deprecated: true` stands.
+        # an active one; a schema entry's own `deprecated: true` stands.
         if is_contract_deprecated_or_retired(contract):
             self._deprecated_this_run.add(logical_urn)
-        if is_contract_active(contract) and (
-            deprecation is None or not deprecation.deprecated
-        ):
-            self._deprecations_to_check.setdefault(logical_urn, []).append(contract)
+        elif deprecation is not None and deprecation.deprecated:
+            self._deprecated_by_flag.add(logical_urn)
         elif is_contract_active(contract):
-            self._deprecated_by_active.add(logical_urn)
+            self._deprecations_to_check.setdefault(logical_urn, []).append(contract)
         for mcp in logical_mcps:
             is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"
             if is_field and isinstance(mcp.aspect, AiContextClass):
@@ -1765,7 +1763,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         """Un-deprecates the logical datasets an earlier run deprecated from a
         contract that is active again, reading their deprecation in batches. A
         deprecation someone set in DataHub is left alone."""
-        for urn in self._deprecated_by_active:
+        for urn in self._deprecated_by_flag:
             self._deprecations_to_check.pop(urn, None)
         if not self._deprecations_to_check:
             return

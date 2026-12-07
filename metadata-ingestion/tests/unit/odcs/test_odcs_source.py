@@ -785,6 +785,56 @@ def test_active_contracts_own_deprecation_is_not_cleared_by_another(
     assert deprecations[-1].deprecated
 
 
+@pytest.mark.parametrize("status", ["draft", "proposed"])
+@pytest.mark.parametrize("flagged_file", ["a.odcs.yaml", "c.odcs.yaml"])
+def test_flag_on_a_contract_not_yet_active_is_not_cleared_by_an_active_one(
+    tmp_path: pathlib.Path, status: str, flagged_file: str
+) -> None:
+    """A draft's `deprecated: true` and an active contract with the same id
+    share a dataset. The graph already holds the draft's write, as it does
+    once the sink has flushed it; the end-of-run clear must still leave it."""
+    flagged = _VALID_CONTRACT_BODY.replace(
+        "status: active", f"status: {status}"
+    ).replace("    physicalName: t\n", "    physicalName: t\n    deprecated: true\n")
+    _write(tmp_path / flagged_file, flagged)
+    _write(tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph = _graph_with_deprecation(
+        "Marked deprecated in ODCS contract test-contract-1"
+    )
+    src = _make_source(tmp_path, graph=graph)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert [d.deprecated for d in deprecations] == [True]
+
+
+def test_deprecation_clear_reports_a_failed_read_and_clears_nothing(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.side_effect = RuntimeError("gms hiccup")
+    src, workunits = _status_run(tmp_path, "active", graph=graph)
+
+    assert not _aspects_of(workunits, DeprecationClass)
+    assert any(
+        w.title == "Could not read the deprecation of ODCS datasets"
+        for w in src.report.warnings
+    )
+
+
+def test_deprecation_clear_without_a_connection_reports_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    src, workunits = _status_run(tmp_path, "active")
+
+    assert not _aspects_of(workunits, DeprecationClass)
+    assert any(
+        i.title == "ODCS deprecations not checked without a DataHub connection"
+        for i in src.report.infos
+    )
+
+
 def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
     src, workunits = _status_run(tmp_path, "retired")
 

@@ -115,7 +115,9 @@ how to disable replication.
   physical table may be hand-written, so it is only reported.
 - **An active contract lifts the deprecation ODCS set.** When an active contract shares a
   logical dataset with a deprecated or retired one in the same run, it wins without reading
-  DataHub, unless its own schema entry sets `deprecated: true`. Lifting a deprecation an
+  DataHub, unless its own schema entry sets `deprecated: true`. It never lifts a
+  `deprecated: true` that any schema entry sets in the same run, whatever that contract's
+  status. Lifting a deprecation an
   earlier run wrote needs a DataHub connection. A deprecation set by hand in DataHub is left
   alone. The ODCS status itself stays in the `odcs.status` property. A one-server contract
   bound to its physical table has no logical dataset to deprecate, so its status is only
@@ -131,7 +133,7 @@ how to disable replication.
   an id whose entries have assertions gets its data contracts (even when a table one of its
   entries binds already has another contract, so that entry gets none), the contracts an earlier run wrote for
   the others are kept, and a warning names the files. The schema entry part is the entry's
-  `id` (ODCS v3.1+), which the spec keeps stable across versions, else its `name`; give
+  `id` (ODCS v3.1+), which the spec asks to keep stable across versions, else its `name`; give
   entries an `id` so renaming one keeps its contract. Characters DataHub reserves in URNs are
   percent-encoded, and so is a `/` inside the id or schema entry part. Each entry with at least one
   assertion, a non-empty id and schema entry part (an entry with either blank gets no data
