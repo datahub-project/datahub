@@ -1129,6 +1129,28 @@ def test_schema_entries_with_the_same_name_in_one_file_are_reported(
     )
 
 
+def test_contract_id_reused_across_files_keeps_separate_contracts_unbound(
+    tmp_path: pathlib.Path,
+) -> None:
+    # As before physical binding: each file's entries get their contracts.
+    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(
+        tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY.replace("name: t\n", "name: u\n")
+    )
+    src = _make_source(tmp_path, data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert {_mcp(wu).entityUrn for wu in _contract_workunits(workunits)} == {
+        "urn:li:dataContract:test-contract-1/t",
+        "urn:li:dataContract:test-contract-1/u",
+    }
+    assert src.report.data_contracts_skipped_shared_id == 0
+    assert any(
+        i.title == "ODCS contract id used by more than one file"
+        for i in src.report.infos
+    )
+
+
 def test_contract_id_reused_across_files_keys_only_the_first_files_contracts(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -1136,7 +1158,7 @@ def test_contract_id_reused_across_files_keys_only_the_first_files_contracts(
     _write(
         tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY.replace("name: t\n", "name: u\n")
     )
-    src = _make_source(tmp_path, data_contract_urn="id")
+    src = _make_source(tmp_path, data_contract_urn="id", bind_to_physical_dataset=True)
     workunits = list(src.get_workunits_internal())
 
     assert {_mcp(wu).entityUrn for wu in _contract_workunits(workunits)} == {
@@ -1500,6 +1522,38 @@ def test_unreadable_table_contracts_warn_without_writing_one(
     )
     assert not src.report.failures
     assert src.report.data_contracts_skipped_lookup_failed == 1
+
+
+def test_unreadable_previous_run_state_fails_the_run_without_skipping_the_file(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _graph_with_table_contracts({_OTHER_CONTRACT_URN: _live_contract()})
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    config = ODCSSourceConfig.model_validate(
+        {
+            "path": str(contract_file),
+            "data_contract_urn": "id",
+            "bind_to_physical_dataset": True,
+            "stateful_ingestion": {"enabled": True, "remove_stale_metadata": True},
+        }
+    )
+    ctx = PipelineContext(run_id="test", pipeline_name="odcs-test")
+    ctx.graph = graph
+    src = ODCSSource(config=config, ctx=ctx)
+    with patch.object(
+        src.state_provider,
+        "get_last_checkpoint",
+        side_effect=RuntimeError("gms hiccup"),
+    ):
+        workunits = list(src.get_workunits_internal())
+
+    assert not _aspects_of(workunits, DataContractPropertiesClass)
+    assert _assertion_entities(workunits) == {_PHYSICAL_URN}
+    assert not src.report.files_skipped
+    assert [f.title for f in src.report.failures] == [
+        "Could not read the previous ODCS run's state"
+    ]
+    assert src.report.data_contracts_skipped_existing_contract == 1
 
 
 def test_table_contracts_unchecked_without_a_graph_is_noted(
