@@ -23,6 +23,7 @@ import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.IncidentStats;
+import com.linkedin.metadata.search.LatestIngestionRuns;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.mxe.SystemMetadata;
@@ -35,7 +36,6 @@ import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.NotImplementedException;
-import org.checkerframework.checker.nullness.qual.NonNull;
 import org.opensearch.action.explain.ExplainResponse;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
@@ -267,6 +267,15 @@ public class EntitySearchServiceTest {
       return Map.of();
     }
 
+    @Nonnull
+    @Override
+    public Map<Urn, LatestIngestionRuns> getLatestIngestionRuns(
+        @Nonnull OperationContext opContext,
+        @Nonnull Set<Urn> ingestionSourceUrns,
+        @Nonnull Set<Urn> excludedExecutionRequests) {
+      return Map.of();
+    }
+
     @Override
     public BrowseResult browse(
         OperationContext opContext,
@@ -360,9 +369,9 @@ public class EntitySearchServiceTest {
 
     @Override
     public boolean validateAndSwapAlias(
-        @NonNull OperationContext opContext,
-        @NonNull String aliasName,
-        @NonNull String newBackingIndex,
+        @Nonnull OperationContext opContext,
+        @Nonnull String aliasName,
+        @Nonnull String newBackingIndex,
         long expectedSourceDocCount)
         throws Exception {
       return false;

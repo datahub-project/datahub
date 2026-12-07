@@ -1,10 +1,52 @@
 ### Capabilities
 
+#### Genie Agents
+
+Set `include_genie_spaces: true` to ingest Genie Agents as external AI agents.
+Use `genie_space_pattern` to filter by space ID. The ingestion identity needs
+at least **CAN EDIT** on each selected space to export its configuration through
+the [Genie management API](https://databricks-sdk-py.readthedocs.io/en/latest/workspace/dashboards/genie.html).
+
+The connector extracts names, descriptions, text instructions, and Databricks
+platform associations. Agent identity uses the workspace URL, space ID, and
+environment, so renaming a space does not change its URN. Keep the workspace URL
+stable between runs.
+
+Tables and metric views listed in the exported configuration become upstream
+datasets, using the same dataset URNs as ordinary Unity Catalog ingestion.
+These edges describe configured dependencies, not observed query activity.
+Set `include_table_lineage: false` to disable their emission.
+
+Genie discovery is workspace-wide and independent of catalog, schema, and table
+filters. Dependencies can reference datasets excluded by those filters. Spaces
+returned by the API are ingested independently; dashboard companion spaces are
+not folded into dashboards. Workspace folder containers, SQL function tools,
+benchmarks, and runtime access history are not extracted.
+
+A space that cannot be exported, an incomplete or invalid export, an unsupported
+export version, or an oversized metadata payload is reported as a warning. The
+warning names the space ID and, when relevant, the bad identifier or the aspect
+that exceeded the payload limit. If that agent was ingested on a previous run,
+it is kept so stateful stale-entity deletion does not remove it, and deletion
+continues for the rest of the run. A failure while listing spaces is also
+reported as a warning. Because the full set of spaces is unknown, every
+previously ingested agent is kept for that run; stale-entity deletion still runs
+for tables, views, notebooks, and other Unity Catalog entities. An unexpected
+error is reported as an ingestion failure, which skips stale-entity deletion for
+the whole run. Export versions 1 and 2 are supported.
+Oversized metadata is rejected before any aspects for that space are emitted;
+instructions and declared dependencies are not silently truncated.
+A valid empty source list emits empty lineage to remove obsolete dependencies
+when `incremental_lineage` is disabled (the default). With `incremental_lineage`
+enabled, new dependencies are added and previously reported dependencies remain.
+
+The server must include the `aiAgent` entity (DataHub v1.7.0 or later).
+
 Use the **Important Capabilities** table above as the source of truth for supported features and whether additional configuration is required.
 
 #### Metric Views
 
-[Unity Catalog Metric Views](https://docs.databricks.com/aws/en/metric-views/) are first-class semantic layer assets that expose dimensions and measures via a YAML specification. DataHub ingests them as datasets with subtype `Metric View` when you opt in with `include_metric_views: true`.
+[Unity Catalog Metric Views](https://docs.databricks.com/aws/en/metric-views/) are first-class semantic layer assets that expose dimensions and measures via a YAML specification. DataHub labels them with the `Metric View` subtype whenever the installed `databricks-sdk` can identify them (see below). Reading their YAML, described below, is opt-in with `include_metric_views: true`.
 
 ```yaml
 source:
@@ -22,10 +64,10 @@ When enabled, each metric view emits:
 - A `ViewProperties` aspect carrying the raw YAML body with `viewLanguage: YAML`. The `materialized` flag is set when the YAML contains `materialization: materialized` (v0.1 string form) or any `materialization:` object (v1.1 form).
 - The dataset description, taken from the YAML top-level `comment` when present (falls back to the underlying Unity Catalog table comment otherwise).
 - Upstream lineage parsed from the YAML `source` and `joins[].source` fields. Both 3-part (`catalog.schema.table`) and 2-part (`schema.table`, resolved against the metric view's own catalog) identifiers are supported, as are backtick-quoted parts (`` `db.with.dots`.schema.table ``). Nested join hierarchies (snowflake-style joins) are walked recursively — every join target along the chain becomes an upstream, and every alias along the chain becomes resolvable in dimension and measure expressions.
-- Column-level lineage parsed from each `dimensions[].expr` / `measures[].expr` using the Databricks SQL dialect (requires `include_column_lineage: true`, which is the default). Unqualified columns map to the source table; `<join_name>.column` references map through the join's `source`.
+- Column-level lineage parsed from each `fields[].expr` / `dimensions[].expr` / `measures[].expr` using the Databricks SQL dialect (requires `include_column_lineage: true`, which is the default). Unqualified columns map to the source table; `<join_name>.column` references map through the join's `source`.
 - Intra-view field-to-field lineage for `MEASURE(name)` composable measure references. A measure expressed as `MEASURE(total_revenue) / MEASURE(order_count)` emits two upstream edges to the `total_revenue` and `order_count` measures within the same metric view dataset. Matching is case-insensitive; the emitted URN uses the canonical case from the spec.
-- A `Dimension` tag on schema fields matching a YAML `dimensions[].name`, and a `Measure` tag on those matching `measures[].name`. Measures with a non-empty `window:` block get an additional `Window Measure` tag alongside `Measure`.
-- Per-column descriptions taken from the YAML `dimensions[].comment` / `measures[].comment` when present, with `description` accepted as a v0.1 fallback (falls back to the underlying Unity Catalog column comment otherwise).
+- A `Dimension` tag on schema fields matching a YAML `fields[].name` or `dimensions[].name`, and a `Measure` tag on those matching `measures[].name`. Measures with a non-empty `window:` block get an additional `Window Measure` tag alongside `Measure`.
+- Per-column descriptions taken from the YAML `fields[].comment` / `dimensions[].comment` / `measures[].comment` when present, with `description` accepted as a v0.1 fallback (falls back to the underlying Unity Catalog column comment otherwise).
 - A filtered set of custom properties: the Spark engine config snapshot Unity Catalog injects as `view.sqlConfig.spark.*` keys (~150 entries per view) is dropped, since it is identical across views in a workspace and crowds the UI. All other source-table properties are preserved unchanged.
 
 #### Metric view custom properties
@@ -36,6 +78,7 @@ The following spec-level properties are surfaced on the metric view dataset so t
 - `metric_view.filter` — the top-level `filter:` expression.
 - `metric_view.joins` — the entire `joins:` hierarchy as a JSON string, preserving `on:` predicates, `using:` shorthand, and any nested joins.
 - `metric_view.materialization.schedule` / `metric_view.materialization.mode` / `metric_view.materialization.materialized_views` — when `materialization:` is a v1.1 object, each subkey lands as a queryable property.
+- `metric_view.join.<join name>.cardinality` and `metric_view.join.<join name>.rely.<key>` — a join's `cardinality` and `rely` settings, for joins that set them. The join name is lowercased.
 
 Per-field agent metadata (Databricks Runtime 17.3+, YAML 1.1) is exposed as dataset-level custom properties keyed `metric_view.field.<name>.*`:
 
@@ -46,7 +89,41 @@ Per-field agent metadata (Databricks Runtime 17.3+, YAML 1.1) is exposed as data
 
 If a metric view's `source` is a SQL subquery, or if it uses a 1-part identifier that DataHub can't resolve, the YAML lineage path is skipped and DataHub falls back to the Unity Catalog table-lineage REST API for upstream resolution.
 
-`include_metric_views` is `false` by default for backwards compatibility — when the flag is off (or when the installed `databricks-sdk` predates `TableType.METRIC_VIEW`), metric views continue to be emitted as plain `Table` entities with no view body.
+`include_metric_views` is `false` by default for backwards compatibility. When the flag is off, metric views are still emitted as `Metric View` datasets with their YAML body as the view definition, but without the lineage, tags, descriptions and properties read from the YAML. When the installed `databricks-sdk` predates `TableType.METRIC_VIEW`, metric views cannot be told apart from tables and are emitted with the `Table` subtype.
+
+#### Metric views as Semantic Models and Metrics
+
+With `include_metric_views: true`, metric views can be ingested as [Semantic Models and Metrics](https://docs.datahub.com/docs/features/feature-guides/metrics-and-semantic-models) instead of `Metric View` datasets. `emit_semantic_model_entities` controls this, the same way as the Snowflake source's setting for semantic views:
+
+| Value            | Behavior                                                                                                                                                                                             |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `null` (default) | On DataHub Cloud 2.1.0 or later with Metrics enabled, emits Semantic Models and Metrics. Elsewhere (older Cloud, OSS without an explicit opt-in, or runs with no DataHub connection) emits datasets. |
+| `true`           | Request Semantic Models and Metrics. On OSS, the server must register these entities.                                                                                                                |
+| `false`          | Always emit `Metric View` datasets.                                                                                                                                                                  |
+
+If the DataHub server's version cannot be read, or checking whether Metrics are enabled on the server fails, metric views are emitted as `Metric View` datasets and the report says why.
+
+Each metric view then becomes:
+
+- A **Semantic Model** holding the YAML as its definition and the `joins` as relationships.
+- A **logical dataset** (subtype `Semantic Model Dataset`) named `<metric view>.source` for the `source` table, and one named `<metric view>.<join name>` per join, nested joins included. Each has upstream lineage to the table it reads, with column-level lineage when `include_column_lineage` is on. A subquery `source` becomes the logical dataset's view definition. A `source` that is a subquery, or a name that is not a 2- or 3-part table name, takes its upstreams from Unity Catalog table lineage, provided it is the only table in the metric view that cannot be read as a table name; otherwise it has no upstreams and the report says so.
+- **Dimensions** as fields on the logical dataset their `expr` reads. They can be declared under `fields:`, the key Databricks documents, or under its synonym `dimensions:`. Unqualified columns read `source`. A dimension reading columns from several tables is placed on `source`, the grain the metric view is computed at, and the report counts it.
+- A **Metric** per measure, downstream of the logical datasets its `expr` reads (`COUNT(1)` reads `source`). `MEASURE(name)` references become metric-to-metric `derivedFrom` lineage. The view's `filter` and a measure's `window` are kept as trailing comments on the expression, since neither is part of `expr`.
+
+A join becomes a relationship when its `on` condition compares columns qualified with the two tables' names (for example `source.customer_id = customer.id`) or when it has a `using` list. Join columns that the metric view does not declare as fields are added to the logical datasets as join keys, not as dimensions, since the metric view cannot be grouped by them. A join whose condition uses unqualified columns does not say which table each column belongs to, so it is left out of the relationships and reported. The relationship's cardinality comes from the join's `cardinality`: `many_to_one`, or no value (the Databricks default), gives many-to-one, and `one_to_many` gives one-to-many, reading from the parent table to the joined one. Any other value leaves the cardinality unset and is reported. A join whose `on` condition is not valid SQL is also left out of the relationships, and the report includes the parse error.
+
+A field's description (`comment`), display name, synonyms and format are read from the YAML. Unity Catalog can move them out of the YAML it returns and keep them on the metric view's columns instead, in which case they are read from the matching column. Depending on the workspace, Unity Catalog may keep only the description, as the column comment, and drop the display name, synonyms and format, so those are then not ingested. A value written in the YAML takes precedence over the column's. The view's `filter` is read the same way. This applies whether metric views are emitted as Semantic Models or as `Metric View` datasets.
+
+On both paths, `fields:` and `dimensions:` are read together, `fields:` first. A field or measure name declared twice keeps its first definition, and the report lists the repeated names. Field and measure entries without a name are skipped and counted in the report.
+
+Semantic Models and Metrics have no custom properties, so the `metric_view.*` properties described above go on the logical datasets instead. The view-level properties (filter, spec version, joins, materialization) and each measure's `metric_view.field.<name>.*` properties are on `<metric view>.source`. Each dimension's `metric_view.field.<name>.*` properties are on the logical dataset that holds the dimension. Unity Catalog's own table properties, such as `metric_view.from.name` or `metric_view.where`, are not copied to the logical datasets as such. When the YAML has no `filter`, the value of `metric_view.where` is still used as the view's filter (`metric_view.filter`).
+
+In this mode:
+
+- Previously ingested `Metric View` datasets are removed by stateful ingestion. Edits made to them in DataHub are not moved to the new entities. The `Dimension`, `Measure` and `Window Measure` tags this source added to metric view fields are soft-deleted (hidden) along with the old datasets. Other assets that were tagged with them still reference them.
+- Usage statistics and profiling are not collected for metric views.
+- Lineage that points at a metric view, from Unity Catalog table lineage, Genie agents and notebooks, points at its logical datasets instead. Column-level lineage from a dimension moves to the dimension's field; column-level lineage from a measure is dropped, since a measure is a Metric rather than a dataset field.
+- A metric view whose YAML cannot be read, or that cannot be mapped to a Semantic Model, is skipped and reported, and the other tables in its schema are still ingested. It is not emitted as a `Metric View` dataset instead, so its entity type does not change between runs. With stateful ingestion, the Semantic Model, Metrics and logical datasets an earlier run ingested for it are kept rather than removed; a `Metric View` dataset from a run that ingested metric views as datasets is removed. Lineage to a skipped view points at its logical datasets that are kept, or, without stateful ingestion, at those its YAML names; when neither is known (its YAML cannot be read and stateful ingestion is off, or nothing was kept from an earlier run), lineage to it is dropped.
 
 #### Usage statistics
 
@@ -76,6 +153,12 @@ The default preparsed path emits table-level usage only (no column `fieldCounts`
 
 When `emit_siblings` is enabled (the default), the connector emits sibling relationships between Unity Catalog external tables and their corresponding `delta-lake` platform entities for tables stored on S3 or other object storage. This means you may see a second dataset entity for each external Delta table — one under the `databricks` platform and one under `delta-lake` — linked as siblings in DataHub. Set `emit_siblings: false` in your recipe to disable this behavior if you don't need cross-platform linkage.
 
+#### Volumes
+
+When `include_volumes` is enabled, each Unity Catalog volume is ingested as a container with the `Volume` subtype, inside its schema container next to that schema's tables. The container carries the volume's comment, owner, tags (when `include_tags` is enabled), created and updated times, and properties for `volume_type` (`MANAGED` or `EXTERNAL`), `storage_location`, `volume_id`, `metastore_id`, `created_by`, `updated_by`, `browse_only` and, when set, `access_point` and `encryption_algorithm`. Use `volume_pattern` to filter volumes by `catalog.schema.volume` name.
+
+Files and folders inside a volume are not ingested, and reads from volume paths (`/Volumes/...`) are not yet mapped to lineage.
+
 #### Lakehouse Federation (foreign catalogs)
 
 DataHub detects Unity Catalog **foreign catalogs** (Lakehouse Federation) and links their tables to the external source dataset each one mirrors (PostgreSQL, SQL Server, MySQL, Snowflake, Redshift, BigQuery, Oracle, Teradata, another Databricks workspace, or Glue/Hive).
@@ -103,6 +186,33 @@ The upstream lineage edge only resolves if the external source is **also ingeste
 :::
 
 The `emit_siblings` option described under _Delta Lake External Tables_ above is unrelated: it governs only the Delta Lake (S3 external table) sibling path, not Lakehouse Federation.
+
+#### Probe support
+
+`datahub recipe probe` checks a recipe against the live workspace before a run. It uses the recipe's own credentials and reads metadata only, through the same Unity Catalog REST API as ingestion.
+
+| Command              | Parameters                   | Returns                                                                                                         |
+| -------------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `catalogs`           | `limit`                      | The catalogs the recipe reads: the pinned `catalogs` list when set, otherwise every catalog the credential sees |
+| `schemas`            | `catalog`, `limit`           | The schemas in one catalog                                                                                      |
+| `tables`             | `catalog`, `schema`, `limit` | The tables in one schema                                                                                        |
+| `views`              | `catalog`, `schema`, `limit` | The views and materialized views in one schema                                                                  |
+| `metric_views`       | `catalog`, `schema`, `limit` | The metric views in one schema                                                                                  |
+| `columns`            | `catalog`, `schema`, `table` | Each column's name, type, nullability, comment and partition index                                              |
+| `notebooks`          | `limit`                      | Notebook paths under `/Shared/`, and any other path the recipe would ingest                                     |
+| `service_principals` | `limit`                      | Display names of the service principals the credential can list, which ingestion uses to show owners by name    |
+| `sql`                | `query`, `limit`             | The result of one `SELECT` over `information_schema`, run on the warehouse named by `warehouse_id`              |
+
+`probe filter` gives the verdict ingestion makes. Keep these rules in mind when you read it:
+
+- `table_pattern` is matched against `catalog.schema.table`, and applies to views and metric views before `view_pattern` or `metric_view_pattern`. `metric_view_pattern` applies only while `include_metric_views` is on.
+- `catalog_pattern` and `schema_pattern` are matched against the full id, `catalog` or `catalog.schema`, prefixed with the metastore name when `include_metastore` is on. Pass the containing names with `--parent`, the metastore first; the catalog, schema and table listings name it in a warning. When no metastore is assigned to the workspace, they warn that ingestion would abort and suggest `include_metastore: false`.
+- With `catalogs` set, a catalog missing from that list is excluded.
+- Notebooks are matched by path against `notebook_pattern`, and are all excluded while `include_notebooks` is off.
+
+A notebook path outside `/Shared/` that the recipe would not ingest is left out of `notebooks` and only counted in a warning, because user folders and personal repos are named after people. `sql` fails without `warehouse_id`, and running it can start a stopped warehouse, which costs money; no other command touches the warehouse. With `include_hive_metastore` on, ingestion reads `hive_metastore` through the warehouse, so the probe lists nothing inside it and says so in a warning.
+
+An object the credential lacks a Unity Catalog privilege on comes back empty, with a warning. Any other refusal fails the command: an invalid or revoked token, a principal without workspace access, an IP access list block, or a `workspace_url` with no metastore behind it.
 
 #### Advanced
 

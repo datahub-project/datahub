@@ -1,18 +1,36 @@
 """Configuration for Document Chunking and Embedding Source."""
 
+import logging
 import re
-from typing import Any, Literal, Optional
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal, Optional, Tuple
 
-from pydantic import Field, field_validator
+from pydantic import Field, PrivateAttr, field_validator
 
 from datahub.configuration import env_vars
 from datahub.configuration.common import ConfigModel, TransparentSecretStr
 
+if TYPE_CHECKING:
+    from datahub.ingestion.graph.config import DatahubClientConfig
+
+logger = logging.getLogger(__name__)
 _LOCAL_EMBEDDING_DEFAULT_ENDPOINT = "http://localhost:11434/v1/embeddings"
 
 # Default per-document chunk cap. Shared with the staleness fingerprint so the cap is
 # only fingerprinted when it deviates from this value (see get_processing_config_fingerprint).
 DEFAULT_MAX_CHUNKS_PER_DOCUMENT = 100
+
+
+@dataclass(frozen=True)
+class ResolvedEmbeddingTarget:
+    transport: Literal["datahub", "direct"]
+    model_provider: str
+    model_id: str
+    model_embedding_key: str
+    semantic_model_version: str
+    endpoint_path: Optional[str] = None
+    # The server does not advertise ONNX pooling, so transport equivalence is unknown.
+    onnx_pooling: Optional[str] = None
 
 
 class ServerEmbeddingConfig(ConfigModel):
@@ -33,6 +51,21 @@ class ServerSemanticSearchConfig(ConfigModel):
     enabled_entities: list[str]
     embedding_config: Optional[ServerEmbeddingConfig] = None
     entity_index_v3_enabled: Optional[bool] = None
+    semantic_content_patch_supported: bool = False
+    generation_enabled: bool = False
+    service_profile_key: Optional[str] = None
+
+    def generates(self, model_embedding_key: Optional[str]) -> bool:
+        """True when the server writes embeddings under this key itself.
+
+        Only the active service profile is generated; a connector-owned key keeps
+        embedding on the client.
+        """
+        return (
+            self.generation_enabled
+            and self.service_profile_key is not None
+            and model_embedding_key == self.service_profile_key
+        )
 
 
 class ChunkingConfig(ConfigModel):
@@ -66,11 +99,18 @@ class EmbeddingConfig(ConfigModel):
     # Core configuration (Optional - loaded from server if not set)
     provider: Optional[
         Literal[
-            "bedrock", "cohere", "openai", "local", "vertex_ai", "onnx", "classical"
+            "bedrock",
+            "cohere",
+            "openai",
+            "local",
+            "vertex_ai",
+            "onnx",
+            "classical",
+            "datahub",
         ]
     ] = Field(
         default=None,
-        description="Embedding provider. 'local' calls a locally-running OpenAI-compatible server (e.g. Ollama). 'vertex_ai' uses GCP. 'onnx' runs a local ONNX model in-process (matches the GMS built-in provider). 'classical' is a deterministic hashed-feature embedding with no external service (matches the GMS built-in provider). If not set, loads from server.",
+        description="Embedding provider. 'datahub' uses the server's advertised embedding service and DataHub credentials. 'local' calls a locally-running OpenAI-compatible server (e.g. Ollama). 'vertex_ai' uses GCP. 'onnx' runs a local ONNX model in-process (matches the GMS built-in provider). 'classical' is a deterministic hashed-feature embedding with no external service (matches the GMS built-in provider). If not set, loads from server.",
     )
     endpoint: Optional[str] = Field(
         default=None,
@@ -98,6 +138,8 @@ class EmbeddingConfig(ConfigModel):
         default=None,
         description="Storage key for embeddings (e.g., 'cohere_embed_v3'). Required if overriding server config. If not set, loads from server.",
     )
+    _semantic_content_patch_supported: bool = PrivateAttr(default=False)
+    _server_generates_embeddings: bool = PrivateAttr(default=False)
     aws_region: Optional[str] = Field(
         default=None,
         description="AWS region for Bedrock. If not set, loads from server.",
@@ -121,7 +163,7 @@ class EmbeddingConfig(ConfigModel):
 
     # Processing configuration (not from server)
     batch_size: int = Field(
-        default=25, description="Batch size for embedding API calls"
+        default=25, gt=0, description="Batch size for embedding API calls"
     )
     request_timeout: float = Field(
         default=60.0,
@@ -152,6 +194,7 @@ class EmbeddingConfig(ConfigModel):
 
     # Internal: cached server config after loading/validation
     _server_config: Optional[ServerEmbeddingConfig] = None
+    _resolved_target: Optional[ResolvedEmbeddingTarget] = None
 
     @field_validator("model_embedding_key")
     @classmethod
@@ -375,75 +418,43 @@ class EmbeddingConfig(ConfigModel):
         )
 
 
-def _get_default_gms_server() -> str:
-    """Get default GMS server URL with fallback to ~/.datahubenv.
+_LOCAL_GMS_SERVER = "http://localhost:8080"
 
-    Priority:
-    1. DATAHUB_GMS_URL environment variable
-    2. ~/.datahubenv file (via load_client_config)
-    3. http://localhost:8080 (hardcoded default)
 
-    Returns:
-        GMS server URL
+def _default_connection() -> Tuple[str, Optional[str]]:
+    """The server and token from the shared CLI resolver, as one pair.
+
+    Reading DATAHUB_GMS_URL/DATAHUB_GMS_TOKEN here independently would pair a
+    selected profile's server with an unrelated exported token and send that
+    bearer token to the wrong instance.
     """
-    # First try env var directly
-    url = env_vars.get_gms_url()
-    if url:
-        return url
+    from datahub.cli import config_utils
 
-    # Fall back to load_client_config which reads from ~/.datahubenv
     try:
-        from datahub.cli import config_utils
+        client_config: "DatahubClientConfig" = config_utils.load_client_config()
+        return client_config.server, client_config.token
+    except config_utils.MissingConfigError:
+        if config_utils.explicit_profile_selected():
+            # A named profile that is missing must fail, not fall back to localhost.
+            raise
+    except Exception as e:
+        if config_utils.explicit_profile_selected():
+            raise
+        logger.debug(f"Could not load DataHub client config: {e}")
+    # Nothing is configured: a local instance, with a token only if one is exported.
+    return _LOCAL_GMS_SERVER, env_vars.get_gms_token()
 
-        # Don't fail if config file doesn't exist - just use localhost
-        if not env_vars.get_skip_config():
-            try:
-                client_config = config_utils.load_client_config()
-                return client_config.server
-            except config_utils.MissingConfigError:
-                # Config file doesn't exist, use default
-                pass
-    except Exception:
-        # If anything goes wrong, fall back to default
-        pass
 
-    return "http://localhost:8080"
+def _get_default_gms_server() -> str:
+    """Default GMS server: the resolved CLI connection (DATAHUB_GMS_URL, a
+    selected profile, or ~/.datahubenv), else http://localhost:8080."""
+    return _default_connection()[0]
 
 
 def _get_default_gms_token() -> Optional[TransparentSecretStr]:
-    """Get default GMS token with fallback to ~/.datahubenv.
-
-    Priority:
-    1. DATAHUB_GMS_TOKEN environment variable
-    2. ~/.datahubenv file (via load_client_config)
-    3. None (no token)
-
-    Returns:
-        GMS token or None
-    """
-    # First try env var directly
-    token = env_vars.get_gms_token()
-    if token:
-        return TransparentSecretStr(token)
-
-    # Fall back to load_client_config which reads from ~/.datahubenv
-    try:
-        from datahub.cli import config_utils
-
-        # Don't fail if config file doesn't exist - just return None
-        if not env_vars.get_skip_config():
-            try:
-                client_config = config_utils.load_client_config()
-                if client_config.token:
-                    return TransparentSecretStr(client_config.token)
-            except config_utils.MissingConfigError:
-                # Config file doesn't exist, no token
-                pass
-    except Exception:
-        # If anything goes wrong, return None
-        pass
-
-    return None
+    """Default GMS token, paired with the server from `_get_default_gms_server`."""
+    token = _default_connection()[1]
+    return TransparentSecretStr(token) if token else None
 
 
 class DataHubConnectionConfig(ConfigModel):
@@ -451,9 +462,11 @@ class DataHubConnectionConfig(ConfigModel):
 
     Defaults are loaded in this priority:
     1. Explicitly configured values in the recipe
-    2. Environment variables (DATAHUB_GMS_URL, DATAHUB_GMS_TOKEN)
-    3. ~/.datahubenv file (created by `datahub init`)
-    4. Hardcoded defaults (http://localhost:8080, no token)
+    2. The DataHub CLI connection: DATAHUB_GMS_URL/DATAHUB_GMS_TOKEN, the
+       selected profile, or ~/.datahubenv (created by `datahub init`)
+    3. Hardcoded defaults (http://localhost:8080, no token)
+
+    The server and token defaults always come from the same source.
     """
 
     server: str = Field(
@@ -618,6 +631,29 @@ def get_processing_config_fingerprint(
     return fingerprint
 
 
+def _semantic_config_field_undefined(error_text: str) -> bool:
+    return "FieldUndefined" in error_text and (
+        "vertexProviderConfig" in error_text
+        or "entityIndexV3" in error_text
+        or "semanticContentPatchSupported" in error_text
+        or "generationEnabled" in error_text
+        or "serviceProfileKey" in error_text
+    )
+
+
+def _only_generation_enabled_is_undefined(error_text: str) -> bool:
+    return (
+        ("generationEnabled" in error_text or "serviceProfileKey" in error_text)
+        and "semanticContentPatchSupported" not in error_text
+        and "vertexProviderConfig" not in error_text
+        and "entityIndexV3" not in error_text
+    )
+
+
+def _server_lacks_vertex_or_entity_index_v3(error_text: str) -> bool:
+    return "vertexProviderConfig" in error_text or "entityIndexV3" in error_text
+
+
 def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
     """Fetch server semantic search configuration via AppConfig query.
 
@@ -632,10 +668,72 @@ def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
     """
     from datahub.configuration.common import GraphError
 
-    # Full query includes vertexProviderConfig (v0.15+) and entityIndexV3. Older
-    # servers reject unknown fields with FieldUndefined; we fall back to the base
-    # query rather than propagating a confusing schema error.
+    # Full query includes the patch flag, vertexProviderConfig (v0.15+), and
+    # entityIndexV3. Older servers reject unknown fields with FieldUndefined.
+    # When stripping fails, drop only the fields named in the error. A server
+    # that lacks the patch flag still returns Vertex settings and entityIndexV3;
+    # a server that lacks those falls through to the oldest query.
     _QUERY_FULL = """
+        query getSemanticSearchConfig {
+          appConfig {
+            semanticSearchConfig {
+              enabled
+              enabledEntities
+              semanticContentPatchSupported
+              generationEnabled
+              serviceProfileKey
+              embeddingConfig {
+                provider
+                modelId
+                modelEmbeddingKey
+                semanticContentPatchSupported
+                awsProviderConfig {
+                  region
+                }
+                vertexProviderConfig {
+                  projectId
+                  location
+                }
+              }
+            }
+            entityIndexV3 {
+              enabled
+            }
+          }
+        }
+    """
+    # Same as the full query, without generationEnabled and serviceProfileKey, which a
+    # server adds together. Keeps the patch flag, Vertex, and entityIndexV3 for a
+    # server one release behind.
+    _QUERY_WITHOUT_GENERATION = """
+        query getSemanticSearchConfig {
+          appConfig {
+            semanticSearchConfig {
+              enabled
+              enabledEntities
+              semanticContentPatchSupported
+              embeddingConfig {
+                provider
+                modelId
+                modelEmbeddingKey
+                semanticContentPatchSupported
+                awsProviderConfig {
+                  region
+                }
+                vertexProviderConfig {
+                  projectId
+                  location
+                }
+              }
+            }
+            entityIndexV3 {
+              enabled
+            }
+          }
+        }
+    """
+    # Same as the full query, without the patch flag. Keeps Vertex and entityIndexV3.
+    _QUERY_WITHOUT_PATCH_FLAG = """
         query getSemanticSearchConfig {
           appConfig {
             semanticSearchConfig {
@@ -680,6 +778,12 @@ def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
         }
     """
 
+    def fetch(query: str) -> Any:
+        return graph.execute_graphql(
+            query=query,
+            operation_name="getSemanticSearchConfig",
+        )
+
     try:
         response = graph.execute_graphql(
             query=_QUERY_FULL,
@@ -688,17 +792,22 @@ def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
         )
     except GraphError as e:
         # When graphql-core is absent, strip_unsupported_fields is a no-op and the
-        # full query reaches the server. Retry without the newer fields.
+        # full query reaches the server. Retry without the fields that failed.
         error_text = str(e)
-        if "FieldUndefined" in error_text and (
-            "vertexProviderConfig" in error_text or "entityIndexV3" in error_text
-        ):
-            response = graph.execute_graphql(
-                query=_QUERY_BASE,
-                operation_name="getSemanticSearchConfig",
-            )
-        else:
+        if not _semantic_config_field_undefined(error_text):
             raise
+        if _only_generation_enabled_is_undefined(error_text):
+            response = fetch(_QUERY_WITHOUT_GENERATION)
+        elif _server_lacks_vertex_or_entity_index_v3(error_text):
+            response = fetch(_QUERY_BASE)
+        else:
+            try:
+                response = fetch(_QUERY_WITHOUT_PATCH_FLAG)
+            except GraphError as retry_error:
+                if _server_lacks_vertex_or_entity_index_v3(str(retry_error)):
+                    response = fetch(_QUERY_BASE)
+                else:
+                    raise
 
     semantic_search_config = response.get("appConfig", {}).get("semanticSearchConfig")
     entity_index_v3 = response.get("appConfig", {}).get("entityIndexV3") or {}
@@ -711,15 +820,21 @@ def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
         )
 
     is_enabled = semantic_search_config["enabled"]
+    embedding_config_dict = semantic_search_config.get("embeddingConfig")
+    patch_supported = _semantic_content_patch_supported(
+        semantic_search_config, embedding_config_dict
+    )
 
     # embeddingConfig is null when semantic search is disabled on the server.
-    embedding_config_dict = semantic_search_config.get("embeddingConfig")
     if not embedding_config_dict:
         return ServerSemanticSearchConfig(
             enabled=is_enabled,
             enabled_entities=semantic_search_config["enabledEntities"],
             embedding_config=None,
             entity_index_v3_enabled=entity_index_v3_enabled,
+            semantic_content_patch_supported=patch_supported,
+            generation_enabled=bool(semantic_search_config.get("generationEnabled")),
+            service_profile_key=semantic_search_config.get("serviceProfileKey"),
         )
 
     # Extract AWS region from nested awsProviderConfig
@@ -763,4 +878,19 @@ def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
         enabled_entities=semantic_search_config["enabledEntities"],
         embedding_config=server_embedding_config,
         entity_index_v3_enabled=entity_index_v3_enabled,
+        semantic_content_patch_supported=patch_supported,
+        generation_enabled=bool(semantic_search_config.get("generationEnabled")),
+        service_profile_key=semantic_search_config.get("serviceProfileKey"),
     )
+
+
+def _semantic_content_patch_supported(
+    semantic_search_config: dict[str, Any],
+    embedding_config: Optional[dict[str, Any]],
+) -> bool:
+    """Prefer the config-level flag. Fall back to the embedding config for older servers."""
+    if semantic_search_config.get("semanticContentPatchSupported") is not None:
+        return bool(semantic_search_config.get("semanticContentPatchSupported"))
+    if embedding_config is not None:
+        return bool(embedding_config.get("semanticContentPatchSupported"))
+    return False

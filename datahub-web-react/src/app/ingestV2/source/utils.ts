@@ -3,7 +3,7 @@ import YAML from 'yamljs';
 
 import { SortingState } from '@components/components/Table/types';
 
-import EntityRegistry from '@app/entity/EntityRegistry';
+import EntityRegistry from '@app/entityV2/EntityRegistry';
 import { SYSTEM_INTERNAL_SOURCE_TYPE } from '@app/ingestV2/constants';
 import {
     StructuredReport,
@@ -18,7 +18,7 @@ import {
 } from '@app/ingestV2/executions/constants';
 import { isExecutionRequestActive } from '@app/ingestV2/executions/utils';
 import { DEFAULT_EXECUTOR_ID, SourceBuilderState, SourceConfig } from '@app/ingestV2/source/builder/types';
-import { capitalizeFirstLetterOnly } from '@app/shared/textUtil';
+import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 import dayjs from '@utils/dayjs';
 
 import {
@@ -540,6 +540,21 @@ export function getSortInput(field: string, order: SortingState): SortCriterion 
         sortOrder: order === SortingState.ASCENDING ? SortOrder.Ascending : SortOrder.Descending,
         field,
     };
+}
+
+export const LAST_RUN_SORT_FIELD = 'lastRunRequestedAtMillis';
+
+/**
+ * The last-run fields only exist while the run event hook is on, so with the controls off a sort or
+ * status filter on them, for example from a saved URL, is dropped rather than sent to the backend.
+ */
+export function getLastRunControls(
+    enabled: boolean,
+    sort: SortCriterion | undefined,
+    lastRunStatus: string | undefined,
+): { sort: SortCriterion | undefined; lastRunStatus: string | undefined } {
+    if (enabled) return { sort, lastRunStatus };
+    return { sort: sort?.field === LAST_RUN_SORT_FIELD ? undefined : sort, lastRunStatus: undefined };
 }
 
 export const DEFAULT_SOURCE_SORT_CRITERION: SortCriterion = {

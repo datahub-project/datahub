@@ -7,10 +7,13 @@ from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
+    ClassVar,
     Dict,
     Iterable,
     List,
+    Mapping,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Type,
@@ -20,9 +23,11 @@ from typing import (
 
 import sqlalchemy.dialects.postgresql.base
 from sqlalchemy import create_engine, inspect, log as sqlalchemy_log
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.engine.reflection import Inspector
-from sqlalchemy.engine.row import LegacyRow
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.engine.row import Row
+from sqlalchemy.exc import NoSuchTableError, ProgrammingError
+from sqlalchemy.pool import Pool, QueuePool
 from sqlalchemy.sql import sqltypes as types
 from sqlalchemy.types import TypeDecorator, TypeEngine
 
@@ -87,7 +92,6 @@ from datahub.metadata.schema_classes import (
     DataPlatformInstanceClass,
     DatasetLineageTypeClass,
     DatasetPropertiesClass,
-    DatasetSnapshotClass,
     DateTypeClass,
     EnumTypeClass,
     FineGrainedLineageClass,
@@ -95,7 +99,6 @@ from datahub.metadata.schema_classes import (
     FineGrainedLineageUpstreamTypeClass,
     ForeignKeyConstraintClass,
     GlobalTagsClass,
-    MetadataChangeEventClass,
     MySqlDDLClass,
     NullTypeClass,
     NumberTypeClass,
@@ -123,7 +126,7 @@ from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_fie
 
 if TYPE_CHECKING:
     from datahub.ingestion.source.profiling.common import (
-        ProfilerRequest as GEProfilerRequest,
+        ProfilerRequest,
     )
     from datahub.ingestion.source.sqlalchemy_profiler.sqlalchemy_profiler import (
         SQLAlchemyProfiler,
@@ -210,7 +213,7 @@ def get_column_type(
     sql_report: SQLSourceReport, dataset_name: str, column_type: Any
 ) -> SchemaFieldDataTypeClass:
     """
-    Maps SQLAlchemy types (https://docs.sqlalchemy.org/en/13/core/type_basics.html) to corresponding schema types
+    Maps SQLAlchemy types (https://docs.sqlalchemy.org/en/20/core/type_basics.html) to corresponding schema types
     """
 
     TypeClass: Optional[Type] = None
@@ -240,8 +243,8 @@ def get_schema_metadata(
     sql_report: SQLSourceReport,
     dataset_name: str,
     platform: str,
-    columns: List[dict],
-    pk_constraints: Optional[dict] = None,
+    columns: Sequence[Mapping[str, Any]],
+    pk_constraints: Optional[Mapping[str, Any]] = None,
     foreign_keys: Optional[List[ForeignKeyConstraintClass]] = None,
     canonical_schema: Optional[List[SchemaFieldClass]] = None,
     simplify_nested_field_paths: bool = False,
@@ -272,6 +275,42 @@ config_options_to_report = [
     "include_views",
     "include_tables",
 ]
+
+
+def _pool_accepts_sizing_options(url: str, options: Dict[str, Any]) -> bool:
+    """Whether the engine's pool will accept QueuePool sizing options.
+
+    `max_overflow` is a QueuePool-only parameter. Any other pool -- NullPool,
+    StaticPool, SingletonThreadPool (in-memory SQLite, Teradata's default) --
+    makes `create_engine()` raise `TypeError: Invalid argument(s) 'max_overflow'`.
+
+    An explicit `poolclass` in the engine options wins over the dialect default,
+    since that is the pool `create_engine()` will actually build.
+
+    If the dialect cannot be resolved, for example because its driver is not
+    installed in this environment, assume it pools. That preserves the previous
+    behaviour for every dialect this check cannot positively rule out.
+    """
+    explicit = options.get("poolclass")
+    if explicit is not None:
+        return isinstance(explicit, type) and issubclass(explicit, QueuePool)
+    try:
+        parsed_url = make_url(url)
+        # get_pool_class is declared on DefaultDialect rather than on the
+        # Dialect interface that get_dialect() is typed as returning, so
+        # resolve it defensively.
+        get_pool_class = getattr(parsed_url.get_dialect(), "get_pool_class", None)
+        if get_pool_class is None:
+            return True
+        pool_class = get_pool_class(parsed_url)
+    except Exception:
+        logger.debug(
+            "Could not resolve the pool class for this connection; "
+            "assuming QueuePool sizing options are supported.",
+            exc_info=True,
+        )
+        return True
+    return issubclass(pool_class, QueuePool)
 
 
 @dataclass
@@ -324,11 +363,22 @@ class ProfileMetadata:
 class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
     """A Base class for all SQL Sources that use SQLAlchemy to extend"""
 
+    # Pool class to default `poolclass` to when profiling is enabled. Sources whose
+    # dialect defaults to a pool that cannot serve parallel connections (for
+    # example Teradata's SingletonThreadPool) set this to QueuePool. It is a
+    # default: a `poolclass` in the user's options still wins.
+    _profiling_pool_class: ClassVar[Optional[Type[Pool]]] = None
+
     def __init__(self, config: SQLCommonConfig, ctx: PipelineContext, platform: str):
         super().__init__(config, ctx)
         self.config: SQLCommonConfig = config
         self.platform = platform
         self.report: SQLSourceReport = SQLSourceReport()
+        # Connections that dropped and could not be re-opened (see
+        # recover_lost_connection), and the object most recently started on the
+        # inspector's connection, which is the one a drop is reported against.
+        self._unreachable_sql_connections: Set[Connection] = set()
+        self._sql_object_in_progress: Optional[str] = None
         self.profile_metadata_info: ProfileMetadata = ProfileMetadata()
 
         self.classification_handler = ClassificationHandler(self.config, self.report)
@@ -367,10 +417,21 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         self.report.sql_aggregator = self.aggregator.report
 
     def _add_default_options(self, sql_config: SQLCommonConfig) -> None:
-        """Add default SQLAlchemy options. Can be overridden by subclasses to add additional defaults."""
+        """Add default SQLAlchemy options.
+
+        Can be overridden by subclasses to add additional defaults. To make
+        profiling default to a particular pool, set `_profiling_pool_class`
+        on the subclass rather than overriding this method.
+        """
+        if not sql_config.is_profiling_enabled():
+            return
+        if self._profiling_pool_class is not None:
+            sql_config.options.setdefault("poolclass", self._profiling_pool_class)
         # Extra default SQLAlchemy option for better connection pooling and threading.
-        # https://docs.sqlalchemy.org/en/14/core/pooling.html#sqlalchemy.pool.QueuePool.params.max_overflow
-        if sql_config.is_profiling_enabled():
+        # https://docs.sqlalchemy.org/en/20/core/pooling.html#sqlalchemy.pool.QueuePool.params.max_overflow
+        if _pool_accepts_sizing_options(
+            sql_config.get_sql_alchemy_url(), sql_config.options
+        ):
             sql_config.options.setdefault(
                 "max_overflow", sql_config.profiling.max_workers
             )
@@ -414,9 +475,14 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         url = self.config.get_sql_alchemy_url()
         logger.debug(f"sql_alchemy_url={url}")
         engine = create_engine(url, **self.config.options)
-        with engine.connect() as conn:
-            inspector = inspect(conn)
-            yield inspector
+        try:
+            with engine.connect() as conn:
+                inspector = inspect(conn)
+                yield inspector
+        finally:
+            # Close the pooled connections now; otherwise they stay open against the
+            # database until the engine is garbage-collected.
+            engine.dispose()
 
     def get_db_name(self, inspector: Inspector) -> str:
         engine = inspector.engine
@@ -525,34 +591,39 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         inspector: Inspector,
         schema: str,
         database: str,
-    ) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         yield from self.gen_schema_containers(schema=schema, database=database)
 
+        context = f"{database}.{schema}"
         if self.config.include_tables:
-            yield from self.loop_tables(inspector, schema, self.config)
+            if self.recover_lost_connection(inspector, context=context):
+                yield from self.loop_tables(inspector, schema, self.config)
 
         if self.config.include_views:
-            yield from self.loop_views(inspector, schema, self.config)
+            if self.recover_lost_connection(inspector, context=context):
+                yield from self.loop_views(inspector, schema, self.config)
 
         if getattr(self.config, "include_stored_procedures", False):
+            if not self.recover_lost_connection(inspector, context=context):
+                return
             try:
                 yield from self.loop_stored_procedures(inspector, schema, self.config)
             except NotImplementedError as e:
                 self.report.warning(
                     title="Stored procedures not supported",
                     message="The current SQL dialect does not support stored procedures.",
-                    context=f"{database}.{schema}",
+                    context=context,
                     exc=e,
                 )
             except Exception as e:
                 self.report.failure(
                     title="Failed to list stored procedures for schema",
                     message="An error occurred while listing procedures for the schema.",
-                    context=f"{database}.{schema}",
+                    context=context,
                     exc=e,
                 )
 
-    def get_workunits_internal(self) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         sql_config = self.config
         if logger.isEnabledFor(logging.DEBUG):
             # If debug logging is enabled, we also want to echo each SQL query issued.
@@ -564,6 +635,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         self._add_default_options(sql_config)
 
         for inspector in self.get_inspectors():
+            self._sql_object_in_progress = None
             db_name = self.get_db_name(inspector)
             yield from self.get_database_level_workunits(
                 inspector=inspector,
@@ -579,6 +651,13 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                     database=db_name,
                 )
 
+            # A drop while reading this database's last object, whose error was
+            # handled inside its processing, would otherwise only ever be a
+            # warning, and stale-entity removal would delete that object.
+            self.recover_lost_connection(
+                inspector, context=db_name, rest_of_database_skipped=False
+            )
+
         # Generate workunit for aggregated SQL parsing results
         yield from self._generate_aggregator_workunits()
 
@@ -590,8 +669,11 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
     ) -> MetadataWorkUnitIterable:
         sql_config = self.config
         for inspector in self.get_inspectors():
+            # As in get_workunits_internal: a drop on this database's first read must
+            # not be reported against the last object of the previous database.
+            self._sql_object_in_progress = None
             profiler = None
-            profile_requests: List["GEProfilerRequest"] = []
+            profile_requests: List["ProfilerRequest"] = []
             profiler = self.get_profiler_instance(inspector)
             try:
                 self.add_profile_metadata(inspector)
@@ -667,7 +749,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         self,
         dataset_urn: str,
         schema: str,
-        fk_dict: Dict[str, str],
+        fk_dict: Mapping[str, Any],
         inspector: Inspector,
     ) -> ForeignKeyConstraintClass:
         referred_schema: Optional[str] = fk_dict.get("referred_schema")
@@ -714,17 +796,90 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
 
         return None
 
+    def recover_lost_connection(
+        self,
+        inspector: Inspector,
+        context: str,
+        rest_of_database_skipped: bool = True,
+    ) -> bool:
+        """Re-open the inspector's connection if the database dropped it.
+
+        Under SQLAlchemy 2.0 every statement runs inside a transaction the
+        connection begins on its own. When the database or the network drops the
+        connection (a restart, an idle-session or firewall timeout, Oracle's
+        ORA-03113), SQLAlchemy invalidates it, and every later statement fails with
+        "Can't reconnect until invalid transaction is rolled back" until rollback()
+        is called. Without this, one drop fails every remaining table, view and
+        procedure in the run. Rolling back and reconnecting lets the run carry on,
+        as it did under SQLAlchemy 1.4.
+
+        Call it before reading each object, with ``context`` naming that object,
+        and again from the object's error handler. A drop is reported against the
+        object that was being read when it happened, as a failure rather than a
+        warning: that object still exists, and a warning alone would let
+        stale-entity removal delete it.
+
+        Returns False when the connection could not be re-opened; later calls for
+        the same connection then return False at once, so callers skip the rest of
+        the database instead of waiting out a connect timeout per object. Pass
+        ``rest_of_database_skipped=False`` when nothing is left to read, so the
+        failure doesn't claim anything was skipped.
+        """
+        connection = getattr(inspector, "bind", None)
+        if not isinstance(connection, Connection):
+            return True
+        if connection in self._unreachable_sql_connections:
+            return False
+        lost_object = self._sql_object_in_progress or context
+        self._sql_object_in_progress = context
+        if not connection.invalidated:
+            return True
+        try:
+            connection.rollback()
+            # rollback() does not reconnect; reading .connection does.
+            _ = connection.connection
+        except Exception as e:
+            self._unreachable_sql_connections.add(connection)
+            message = (
+                "The database connection dropped while this was being read and "
+                "could not be re-opened."
+            )
+            if rest_of_database_skipped:
+                message += (
+                    " The rest of this database was skipped, so it is missing or "
+                    "incomplete in this run."
+                )
+            self.report.failure(
+                title="Database connection lost",
+                message=message,
+                context=lost_object,
+                exc=e,
+            )
+            return False
+        self.report.failure(
+            title="Database connection lost",
+            message="The database connection dropped while this was being read, so "
+            "it is missing or incomplete in this run. The connection was re-opened "
+            "and the rest of the run carried on.",
+            context=lost_object,
+        )
+        return True
+
+    def report_skipped_after_connection_loss(self) -> None:
+        """Count an object skipped because recover_lost_connection gave up."""
+        self.report.objects_skipped_after_connection_loss += 1
+
     def loop_tables(
         self,
         inspector: Inspector,
         schema: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         tables_seen: Set[str] = set()
         data_reader = self.make_data_reader(inspector)
         with data_reader or contextlib.nullcontext():
             try:
-                for table in inspector.get_table_names(schema):
+                for table in self._get_table_names(inspector, schema):
                     dataset_name = self.get_identifier(
                         schema=schema, entity=table, inspector=inspector
                     )
@@ -744,6 +899,11 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                         self.report.report_dropped(dataset_name)
                         continue
 
+                    if not self.recover_lost_connection(
+                        inspector, context=dataset_name
+                    ):
+                        self.report_skipped_after_connection_loss()
+                        continue
                     try:
                         yield from self._process_table(
                             dataset_name,
@@ -759,6 +919,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                             context=f"{schema}.{table}",
                             exc=e,
                         )
+                        self.recover_lost_connection(inspector, context=dataset_name)
             except Exception as e:
                 self.report.failure(
                     "Error processing tables",
@@ -787,7 +948,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         table: str,
         sql_config: SQLCommonConfig,
         data_reader: Optional[DataReader],
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         columns = self._get_columns(dataset_name, inspector, schema, table)
         dataset_urn = make_dataset_urn_with_platform_instance(
             self.platform,
@@ -795,11 +956,6 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             self.config.platform_instance,
             self.config.env,
         )
-        dataset_snapshot = DatasetSnapshotClass(
-            urn=dataset_urn,
-            aspects=[StatusClass(removed=False)],
-        )
-
         description, properties, location_urn = self.get_table_properties(
             inspector, schema, table
         )
@@ -809,10 +965,9 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             description=description,
             customProperties=properties,
         )
-        dataset_snapshot.aspects.append(dataset_properties)
 
         extra_tags = self.get_extra_tags(inspector, schema, table)
-        pk_constraints: dict = inspector.get_pk_constraint(table, schema)
+        pk_constraints: Mapping[str, Any] = inspector.get_pk_constraint(table, schema)
         partitions: Optional[List[str]] = self.get_partitions(inspector, schema, table)
         foreign_keys = self._get_foreign_keys(dataset_urn, inspector, schema, table)
         schema_fields = self.get_schema_fields(
@@ -827,7 +982,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         if self.config.include_table_location_lineage and location_urn:
             self.aggregator.add_known_lineage_mapping(
                 upstream_urn=location_urn,
-                downstream_urn=dataset_snapshot.urn,
+                downstream_urn=dataset_urn,
                 lineage_type=DatasetLineageTypeClass.COPY,
             )
             external_upstream_table = UpstreamClass(
@@ -836,11 +991,11 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             )
 
             yield MetadataChangeProposalWrapper(
-                entityUrn=dataset_snapshot.urn,
+                entityUrn=dataset_urn,
                 aspect=UpstreamLineageClass(
                     upstreams=[external_upstream_table],
                     fineGrainedLineages=self.get_fine_grained_lineages(
-                        dataset_urn=dataset_snapshot.urn,
+                        dataset_urn=dataset_urn,
                         upstream_dataset_urn=location_urn,
                         schema_fields=schema_fields,
                     ),
@@ -858,7 +1013,6 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         )
         self._classify(dataset_name, schema, table, data_reader, schema_metadata)
 
-        dataset_snapshot.aspects.append(schema_metadata)
         if self._save_schema_to_resolver():
             self.aggregator.register_schema(dataset_urn, schema_metadata)
             self.discovered_datasets.add(dataset_name)
@@ -867,8 +1021,11 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         yield from self.add_table_to_schema_container(
             dataset_urn=dataset_urn, db_name=db_name, schema=schema
         )
-        mce = MetadataChangeEventClass(proposedSnapshot=dataset_snapshot)
-        yield SqlWorkUnit(id=dataset_name, mce=mce)
+        for mcp in MetadataChangeProposalWrapper.construct_many(
+            dataset_urn,
+            [StatusClass(removed=False), dataset_properties, schema_metadata],
+        ):
+            yield mcp.as_workunit()
         dpi_aspect = self.get_dataplatform_instance_aspect(dataset_urn=dataset_urn)
         if dpi_aspect:
             yield dpi_aspect
@@ -883,7 +1040,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         if self.config.include_table_location_lineage and location_urn:
             self.aggregator.add_known_lineage_mapping(
                 upstream_urn=location_urn,
-                downstream_urn=dataset_snapshot.urn,
+                downstream_urn=dataset_urn,
                 lineage_type=DatasetLineageTypeClass.COPY,
             )
 
@@ -964,13 +1121,15 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         except ProgrammingError as pe:
             # Snowflake needs schema names quoted when fetching table comments.
             logger.debug(
-                f"Encountered ProgrammingError. Retrying with quoted schema name for schema {schema} and table {table}",
+                "Encountered ProgrammingError (%s). Retrying with quoted schema name for schema %s and table %s",
                 pe,
+                schema,
+                table,
             )
             table_info: dict = inspector.get_table_comment(table, f'"{schema}"')  # type: ignore
 
         description = table_info.get("text")
-        if isinstance(description, LegacyRow):
+        if isinstance(description, Row):
             # Handling for value type tuple which is coming for dialect 'db2+ibm_db'
             description = table_info["text"][0]
 
@@ -997,12 +1156,12 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
 
     def _get_columns(
         self, dataset_name: str, inspector: Inspector, schema: str, table: str
-    ) -> List[dict]:
-        columns = []
+    ) -> Sequence[Mapping[str, Any]]:
+        columns: Sequence[Mapping[str, Any]] = []
         try:
             columns = inspector.get_columns(table, schema)
             if len(columns) == 0:
-                self.warn(logger, "missing column information", dataset_name)
+                self.warn(logger, dataset_name, "missing column information")
         except Exception as e:
             logger.error(traceback.format_exc())
             self.warn(
@@ -1067,9 +1226,9 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
     def get_schema_fields(
         self,
         dataset_name: str,
-        columns: List[dict],
+        columns: Sequence[Mapping[str, Any]],
         inspector: Inspector,
-        pk_constraints: Optional[dict] = None,
+        pk_constraints: Optional[Mapping[str, Any]] = None,
         partition_keys: Optional[List[str]] = None,
         tags: Optional[Dict[str, List[str]]] = None,
     ) -> List[SchemaFieldClass]:
@@ -1092,9 +1251,9 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
     def get_schema_fields_for_column(
         self,
         dataset_name: str,
-        column: dict,
+        column: Mapping[str, Any],
         inspector: Inspector,
-        pk_constraints: Optional[dict] = None,
+        pk_constraints: Optional[Mapping[str, Any]] = None,
         partition_keys: Optional[List[str]] = None,
         tags: Optional[List[str]] = None,
     ) -> List[SchemaFieldClass]:
@@ -1137,9 +1296,9 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         inspector: Inspector,
         schema: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         try:
-            for view in inspector.get_view_names(schema):
+            for view in self._get_view_names(inspector, schema):
                 dataset_name = self.get_identifier(
                     schema=schema, entity=view, inspector=inspector
                 )
@@ -1151,6 +1310,9 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                     self.report.report_dropped(dataset_name)
                     continue
 
+                if not self.recover_lost_connection(inspector, context=dataset_name):
+                    self.report_skipped_after_connection_loss()
+                    continue
                 try:
                     yield from self._process_view(
                         dataset_name=dataset_name,
@@ -1165,6 +1327,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                         context=f"{schema}.{view}",
                         exc=e,
                     )
+                    self.recover_lost_connection(inspector, context=dataset_name)
         except Exception as e:
             self.report.failure(
                 "Error processing views",
@@ -1172,12 +1335,33 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                 exc=e,
             )
 
+    def _get_table_names(self, inspector: Inspector, schema: str) -> List[str]:
+        """Names of the tables loop_tables ingests and loop_profiler_requests
+        profiles. Override to drop table-like objects the dialect lists but the
+        source should skip (e.g. partitions of a partitioned table)."""
+        return inspector.get_table_names(schema)
+
+    def _get_view_names(self, inspector: Inspector, schema: str) -> List[str]:
+        """Names of the views loop_views ingests. Override to add view-like
+        objects the dialect lists separately (e.g. materialized views)."""
+        return inspector.get_view_names(schema)
+
     def _get_view_definition(self, inspector: Inspector, schema: str, view: str) -> str:
         try:
             view_definition = inspector.get_view_definition(view, schema)
             # Some dialects return a TextClause instead of a raw string, so we need to convert them to a string.
             return str(view_definition) if view_definition else ""
         except NotImplementedError:
+            return ""
+        except NoSuchTableError:
+            # SA 2.0 dialects (e.g. Oracle, Postgres) raise this when the
+            # catalog has no view text, where 1.4 returned None. The view was
+            # already enumerated and its columns reflected, so keep 1.4's
+            # behaviour of emitting it without a definition instead of letting
+            # loop_views drop it as "Error processing view".
+            logger.debug(
+                f"No view definition available for {schema}.{view}", exc_info=True
+            )
             return ""
 
     def get_view_default_db_schema(
@@ -1216,7 +1400,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         schema: str,
         view: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         dataset_urn = make_dataset_urn_with_platform_instance(
             self.platform,
             dataset_name,
@@ -1277,10 +1461,6 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                 default_schema=default_schema,
             )
 
-        dataset_snapshot = DatasetSnapshotClass(
-            urn=dataset_urn,
-            aspects=[StatusClass(removed=False)],
-        )
         db_name = self.get_db_name(inspector)
         yield from self.add_table_to_schema_container(
             dataset_urn=dataset_urn,
@@ -1293,11 +1473,11 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             description=description,
             customProperties=properties,
         )
-        dataset_snapshot.aspects.append(dataset_properties)
-        if schema_metadata:
-            dataset_snapshot.aspects.append(schema_metadata)
-        mce = MetadataChangeEventClass(proposedSnapshot=dataset_snapshot)
-        yield SqlWorkUnit(id=dataset_name, mce=mce)
+        for mcp in MetadataChangeProposalWrapper.construct_many(
+            dataset_urn,
+            [StatusClass(removed=False), dataset_properties, schema_metadata],
+        ):
+            yield mcp.as_workunit()
         dpi_aspect = self.get_dataplatform_instance_aspect(dataset_urn=dataset_urn)
         if dpi_aspect:
             yield dpi_aspect
@@ -1401,11 +1581,15 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         inspector: Inspector,
         schema: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable["GEProfilerRequest"]:
+    ) -> Iterable["ProfilerRequest"]:
         from datahub.ingestion.source.profiling.common import (
-            ProfilerRequest as GEProfilerRequest,
+            ProfilerRequest,
         )
 
+        if not self.recover_lost_connection(
+            inspector, context=f"{self.get_db_name(inspector)}.{schema}"
+        ):
+            return
         tables_seen: Set[str] = set()
         profile_candidates = None  # Default value if profile candidates not available.
         if (
@@ -1427,7 +1611,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             except NotImplementedError:
                 logger.debug("Source does not support generating profile candidates.")
 
-        for table in inspector.get_table_names(schema):
+        for table in self._get_table_names(inspector, schema):
             dataset_name = self.get_identifier(
                 schema=schema, entity=table, inspector=inspector
             )
@@ -1454,8 +1638,8 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             ):
                 self.warn(
                     logger,
-                    "profile skipped as partitioned table is empty or partition id was invalid",
                     dataset_name,
+                    "profile skipped as partitioned table is empty or partition id was invalid",
                 )
                 continue
 
@@ -1472,7 +1656,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             logger.debug(
                 f"Preparing profiling request for {schema}, {table}, {partition}"
             )
-            yield GEProfilerRequest(
+            yield ProfilerRequest(
                 pretty_name=dataset_name,
                 batch_kwargs=self.prepare_profiler_args(
                     inspector=inspector,
@@ -1492,7 +1676,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
 
     def loop_profiler(
         self,
-        profile_requests: List["GEProfilerRequest"],
+        profile_requests: List["ProfilerRequest"],
         profiler: "SQLAlchemyProfiler",
         platform: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:

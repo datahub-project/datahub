@@ -1,6 +1,6 @@
 ### Overview
 
-The `odcs` module ingests Open Data Contract Standard (ODCS) v3.0 and v3.1 YAML files from
+The `odcs` module ingests Open Data Contract Standard (ODCS) v3.0, v3.1 and v3.2 YAML files from
 a path, directory, or glob, and models each contract as a **logical dataset** on the `odcs`
 platform: dataset properties, canonical schema metadata, ownership, top-level and
 column-level tags, a link to the source document, and the contract's `quality[]` rules as
@@ -21,14 +21,14 @@ this source and is being phased out. To ingest ODCS YAML, use `source.type: odcs
 ### Prerequisites
 
 **A single ODCS file may describe multiple tables.** Each `schema[]` entry becomes its own
-logical `odcs` Dataset. Contract-level metadata (description, owners, top-level tags)
-applies to every logical dataset by default. See the Concept Mapping table on the platform
+logical `odcs` Dataset. Contract-level owners and top-level tags apply to every logical
+dataset by default, and the contract `description` is added to every table's description. See the Concept Mapping table on the platform
 Overview above for per-row semantics, and the [Limitations](#limitations) section below for
 how to disable replication.
 
-- ODCS v3.0 and v3.1 are supported (any `3.0.x` patch level validates against the same
-  v3.0.2 JSON Schema; `3.1.0` against the v3.1 schema). Contracts whose `apiVersion` reports
-  v2.x — or any value outside `odcs_versions` — are skipped with a warning.
+- ODCS v3.0, v3.1 and v3.2 are supported (any `3.0.x` patch level validates against the same
+  v3.0.2 JSON Schema; `3.1.0` and `3.2.0` against their own schemas). Contracts whose
+  `apiVersion` reports v2.x — or any value outside `odcs_versions` — are skipped with a warning.
 - **Filter which datasets are ingested with `dataset_pattern`.** The allow/deny regexes
   match the composed logical dataset name (`{contract_id}.{schema_name}`, per
   `logical_dataset_name_template`). A non-matching `schema[]` entry is skipped along with its
@@ -49,11 +49,30 @@ how to disable replication.
   the bound physical table. The physical write is always non-primary because the contract URN
   matches the hand-authored SDK convention exactly — enabling it makes ODCS the owner of that
   table's contract — and it requires `emit_logical_parent`.
+- **Contract URNs can follow the ODCS `id`.** By default a contract URN is derived from the
+  dataset it governs, so with `emit_physical_data_contract` two contracts bound to one table,
+  or an ODCS contract and a hand-written one, become one entity. Set
+  `data_contract_urn: id` to key each `schema[]` entry's contract as
+  `urn:li:dataContract:<id>/<schema entry>`, with `data_contract_urn_prefix: <org>/<repo>` in
+  front if ids are only unique within a repository. The schema entry part is the entry's
+  `id` (ODCS v3.1+), which the spec keeps stable across versions, else its `name`; give
+  entries an `id` so renaming one keeps its contract. Characters DataHub reserves in URNs are
+  percent-encoded, and so is a `/` inside the id or schema entry part. Each entry with at least one
+  assertion, and a URN within DataHub's 512-byte limit once URL-encoded, then has a single
+  contract that ODCS owns and stale removal manages, holding the
+  full ODCS YAML in `rawContract`, with any `user:password@` in URLs redacted. It goes on the
+  logical dataset, with its assertions; `emit_physical_data_contract` is refused in this
+  mode, since it would move the contract onto the physical table without them. Switching an existing source to `id` replaces the dataset-keyed contracts on its
+  logical datasets, which stale removal soft-deletes on the next run. A dataset-keyed
+  contract an earlier run wrote on a physical table is left in place.
 - **Physical binding is derived from the contract itself.** The spec requires
   `servers[].type`; the source maps supported types (postgres, mysql, snowflake, bigquery,
-  redshift, databricks, sqlserver, trino) to DataHub platforms and composes fully-qualified
+  redshift, databricks, sqlserver, trino, glue, iceberg) to DataHub platforms and composes fully-qualified
   dataset names from the server's own fields (e.g. `database.schema.table`). Use
-  `server_overrides` to refine `env` / `platform_instance`, or `physical_urn_overrides`
+  `server_overrides` to refine `env` / `platform_instance` (for every contract, or for one
+  with `contract: <id>`, so one server name can be DEV in one contract and PROD in another;
+  overrides whose `contract` matches no contract read in the run are reported),
+  or `physical_urn_overrides`
   (keyed by contract id, then `schema[]` entry name) for explicit URNs. Binding affects only
   the `logicalParent` link.
 - **Derived physical URNs are verified by default.** With a DataHub graph available
@@ -67,6 +86,11 @@ how to disable replication.
   `outputPorts`. The product must already exist, resolved by id or by display name; the
   association is an additive patch that never clears assets added by hand or by another
   source.
+- **Domain assignment is opt-in.** The contract-level `domain` field is emitted only as the
+  `odcs.domain` custom property by default. Set `emit_domain_association: true` to set that
+  DataHub Domain on the contract's logical `odcs` datasets, resolved by id or by name and
+  created when missing (`verify_domain_exists: true` reports it instead). The contract then
+  owns that domain: removing `domain` from a contract clears it, including one set by hand.
 - **Logical Models are in private beta.** The logical `odcs` datasets this source emits —
   and the assertions attached to them — render in the UI only when `LOGICAL_MODELS_ENABLED`
   is enabled (off by default). The metadata is ingested either way. The recommended workflow
@@ -74,9 +98,11 @@ how to disable replication.
   enable `LOGICAL_MODELS_ENABLED` to see the logical models, their assertions, and their
   physical links.
 - Files are loaded leniently by default (`strict_validation: false`) so that contracts with
-  extra or non-conformant fields are accepted with warnings. Spec-valid fields the source
-  does not map (SLA, support, pricing, relationships, …) are summarized once per file as an
-  info; genuinely unknown fields warn individually. Set `strict_validation: true` to fail on
+  extra or non-conformant fields are accepted with warnings. Spec-valid sections the source
+  does not read (pricing, relationships, …) are summarized once per file as an
+  info (`report.spec_fields_ignored`), together with fields the source reads but does not map;
+  genuinely unknown fields warn individually. See [Limitations](#limitations) for the full
+  list and the other lossy mappings that are reported. Set `strict_validation: true` to fail on
   JSON Schema violations — recommended for multi-tenant or untrusted directories.
 - **Stale-metadata removal uses standard stateful ingestion.** Enable it via the
   `stateful_ingestion` block (server-side checkpoints; requires a DataHub graph). When you

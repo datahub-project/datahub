@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.testng.Assert.*;
 
+import com.linkedin.api.ApiProperties;
 import com.linkedin.common.Documentation;
 import com.linkedin.common.DocumentationAssociation;
 import com.linkedin.common.DocumentationAssociationArray;
@@ -16,6 +17,7 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.DescriptionUpdateInput;
 import com.linkedin.dataset.EditableDatasetProperties;
 import com.linkedin.entity.client.EntityClient;
+import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.mxe.MetadataChangeProposal;
 import graphql.schema.DataFetchingEnvironment;
@@ -94,8 +96,7 @@ public class UpdateDescriptionResolverTest {
 
     assertThrows(Exception.class, () -> resolver.get(mockEnv).get());
 
-    Mockito.verify(mockEntityService, Mockito.never())
-        .ingestProposal(any(), any(), any(), eq(false));
+    verifyNoIngestProposal(mockEntityService);
   }
 
   @Test
@@ -116,8 +117,7 @@ public class UpdateDescriptionResolverTest {
 
     assertThrows(Exception.class, () -> resolver.get(mockEnv).get());
 
-    Mockito.verify(mockEntityService, Mockito.never())
-        .ingestProposal(any(), any(), any(), eq(false));
+    verifyNoIngestProposal(mockEntityService);
   }
 
   @Test
@@ -152,20 +152,7 @@ public class UpdateDescriptionResolverTest {
     assertTrue(result);
 
     // Verify that ingestProposal was called with the DOCUMENTATION_ASPECT_NAME
-    Mockito.verify(mockEntityService, Mockito.times(1))
-        .ingestProposal(
-            any(),
-            Mockito.argThat(
-                proposal -> {
-                  if (proposal instanceof MetadataChangeProposal) {
-                    MetadataChangeProposal mcp = (MetadataChangeProposal) proposal;
-                    return mcp.getAspectName().equals(DOCUMENTATION_ASPECT_NAME)
-                        && mcp.getEntityUrn().toString().equals(TEST_DOCUMENT_URN);
-                  }
-                  return false;
-                }),
-            any(),
-            eq(false));
+    verifyDocumentationProposal();
   }
 
   @Test
@@ -186,8 +173,7 @@ public class UpdateDescriptionResolverTest {
 
     assertThrows(Exception.class, () -> resolver.get(mockEnv).get());
 
-    Mockito.verify(mockEntityService, Mockito.never())
-        .ingestProposal(any(), any(), any(), eq(false));
+    verifyNoIngestProposal(mockEntityService);
   }
 
   @Test
@@ -208,8 +194,7 @@ public class UpdateDescriptionResolverTest {
 
     assertThrows(Exception.class, () -> resolver.get(mockEnv).get());
 
-    Mockito.verify(mockEntityService, Mockito.never())
-        .ingestProposal(any(), any(), any(), eq(false));
+    verifyNoIngestProposal(mockEntityService);
   }
 
   @Test
@@ -260,24 +245,7 @@ public class UpdateDescriptionResolverTest {
     assertTrue(result);
 
     // Verify that ingestProposal was called and the MCP contains both propagated doc and new UI doc
-    Mockito.verify(mockEntityService, Mockito.times(1))
-        .ingestProposal(
-            any(),
-            Mockito.argThat(
-                proposal -> {
-                  if (proposal instanceof MetadataChangeProposal) {
-                    MetadataChangeProposal mcp = (MetadataChangeProposal) proposal;
-                    if (!mcp.getAspectName().equals(DOCUMENTATION_ASPECT_NAME)) {
-                      return false;
-                    }
-                    // The proposal should contain documentation with multiple entries
-                    // (propagated preserved + new UI doc)
-                    return mcp.getEntityUrn().toString().equals(TEST_DOCUMENT_URN);
-                  }
-                  return false;
-                }),
-            any(),
-            eq(false));
+    verifyDocumentationProposal();
   }
 
   @Test
@@ -324,20 +292,7 @@ public class UpdateDescriptionResolverTest {
     assertTrue(result);
 
     // Verify that ingestProposal was called
-    Mockito.verify(mockEntityService, Mockito.times(1))
-        .ingestProposal(
-            any(),
-            Mockito.argThat(
-                proposal -> {
-                  if (proposal instanceof MetadataChangeProposal) {
-                    MetadataChangeProposal mcp = (MetadataChangeProposal) proposal;
-                    return mcp.getAspectName().equals(DOCUMENTATION_ASPECT_NAME)
-                        && mcp.getEntityUrn().toString().equals(TEST_DOCUMENT_URN);
-                  }
-                  return false;
-                }),
-            any(),
-            eq(false));
+    verifyDocumentationProposal();
   }
 
   @Test
@@ -395,19 +350,52 @@ public class UpdateDescriptionResolverTest {
     assertTrue(result);
 
     // Verify that ingestProposal was called
+    verifyDocumentationProposal();
+  }
+
+  @Test
+  public void testUpdateApiDescription() throws Exception {
+    // APIs have no editable-properties aspect: the description is written onto apiProperties.
+    Urn urn = Urn.createFromString("urn:li:api:test-api");
+    Mockito.when(mockEntityService.exists(any(), eq(urn), eq(true))).thenReturn(true);
+
+    QueryContext mockContext = getMockAllowContext(TEST_ACTOR_URN);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+
+    DescriptionUpdateInput input = new DescriptionUpdateInput();
+    input.setResourceUrn(urn.toString());
+    input.setDescription(TEST_DESCRIPTION);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(input);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    assertTrue(resolver.get(mockEnv).get());
+
+    // No existing aspect: the fallback seeds the required name from the urn id.
+    ApiProperties expected = new ApiProperties();
+    expected.setName("test-api");
+    expected.setDescription(TEST_DESCRIPTION);
+    verifySingleIngestProposal(
+        mockEntityService,
+        1,
+        MutationUtils.buildMetadataChangeProposalWithUrn(
+            urn, API_PROPERTIES_ASPECT_NAME, expected));
+  }
+
+  /** One documentation write for the test document, and nothing else. */
+  private void verifyDocumentationProposal() {
     Mockito.verify(mockEntityService, Mockito.times(1))
         .ingestProposal(
             any(),
-            Mockito.argThat(
-                proposal -> {
-                  if (proposal instanceof MetadataChangeProposal) {
-                    MetadataChangeProposal mcp = (MetadataChangeProposal) proposal;
-                    return mcp.getAspectName().equals(DOCUMENTATION_ASPECT_NAME)
-                        && mcp.getEntityUrn().toString().equals(TEST_DOCUMENT_URN);
+            Mockito.<AspectsBatch>argThat(
+                batch -> {
+                  if (batch.getMCPItems().size() != 1) {
+                    return false;
                   }
-                  return false;
+                  MetadataChangeProposal mcp =
+                      batch.getMCPItems().get(0).getMetadataChangeProposal();
+                  return mcp.getAspectName().equals(DOCUMENTATION_ASPECT_NAME)
+                      && mcp.getEntityUrn().toString().equals(TEST_DOCUMENT_URN);
                 }),
-            any(),
             eq(false));
   }
 }

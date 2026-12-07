@@ -1,4 +1,4 @@
-import { get } from 'lodash';
+import get from 'lodash/get';
 
 import { FieldType, RecipeField, setFieldValueOnRecipe } from '@app/ingestV2/source/builder/RecipeForm/common';
 
@@ -33,5 +33,6 @@ function createDocumentImportModeField(defaultMode: DocumentImportModeValue): Re
 }
 
 export const GITHUB_DOCUMENTS_IMPORT_MODE = createDocumentImportModeField('NATIVE');
+export const GITLAB_DOCUMENTS_IMPORT_MODE = createDocumentImportModeField('NATIVE');
 export const NOTION_DOCUMENTS_IMPORT_MODE = createDocumentImportModeField('EXTERNAL');
 export const CONFLUENCE_DOCUMENTS_IMPORT_MODE = createDocumentImportModeField('EXTERNAL');

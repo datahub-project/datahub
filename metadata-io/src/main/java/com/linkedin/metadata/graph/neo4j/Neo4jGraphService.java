@@ -104,9 +104,10 @@ public class Neo4jGraphService implements GraphService {
       return;
     }
     log.debug(
-        String.format(
-            "Adding Edge source: %s, destination: %s, type: %s",
-            edge.getSource(), edge.getDestination(), edge.getRelationshipType()));
+        "Adding Edge source: {}, destination: {}, type: {}",
+        edge.getSource(),
+        edge.getDestination(),
+        edge.getRelationshipType());
 
     final String sourceType = edge.getSource().getEntityType();
     final String destinationType = edge.getDestination().getEntityType();
@@ -241,9 +242,10 @@ public class Neo4jGraphService implements GraphService {
       return;
     }
     log.debug(
-        String.format(
-            "Deleting Edge source: %s, destination: %s, type: %s",
-            edge.getSource(), edge.getDestination(), edge.getRelationshipType()));
+        "Deleting Edge source: {}, destination: {}, type: {}",
+        edge.getSource(),
+        edge.getDestination(),
+        edge.getRelationshipType());
 
     final String sourceType = edge.getSource().getEntityType();
     final String destinationType = edge.getDestination().getEntityType();
@@ -594,7 +596,7 @@ public class Neo4jGraphService implements GraphService {
               destFilter.propertyMap,
               whereClause);
     }
-    log.info(baseStatementString);
+    log.debug(baseStatementString);
 
     final String returnNodes =
         "RETURN dest, type(r)"; // Return both related entity and the relationship type.
@@ -1169,7 +1171,7 @@ public class Neo4jGraphService implements GraphService {
               destFilter.propertyMap,
               whereClause);
     }
-    log.info(baseStatementString);
+    log.debug(baseStatementString);
 
     final String returnNodes =
         "RETURN dest, src, type(r)"; // Return both related entity and the relationship type.
@@ -1201,7 +1203,7 @@ public class Neo4jGraphService implements GraphService {
                         relationshipDirection,
                         null));
     final int totalCount = runQuery(countStatement).single().get(0).asInt();
-    log.info("Total Related Entities: {}", totalCount);
+    log.debug("Total Related Entities: {}", totalCount);
     String nextScrollId = null;
     if (relatedEntities.size() == count) {
       String pitId = Integer.toString(offset + count);
