@@ -826,6 +826,10 @@ def _create_mysql_connection(
                 f"Connection create attempt {attempt} returned "
                 f"{connection_response.status_code}: {connection_response.text[:200]}"
             )
+            status = connection_response.status_code
+            if 400 <= status < 500 and status not in (408, 429):
+                # Airbyte rejected the request itself; sending it again cannot help.
+                break
         except requests.exceptions.RequestException as e:
             print(f"Connection create attempt {attempt} failed: {e}")
 

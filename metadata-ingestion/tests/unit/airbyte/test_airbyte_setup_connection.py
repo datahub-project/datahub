@@ -132,3 +132,31 @@ def test_create_that_completes_during_the_retry_wait_is_not_duplicated(
 
     assert created_ids["mysql_to_pg_connection_id"] == "c-late"
     assert create.call_count == 1
+
+
+@pytest.mark.parametrize("status_code", [400, 422])
+def test_create_rejected_as_invalid_is_not_retried(status_code: int) -> None:
+    with requests_mock.Mocker() as mocker:
+        create = mocker.post(f"{API_URL}/connections/create", status_code=status_code)
+        mocker.post(f"{API_URL}/connections/list", json={"connections": []})
+        created_ids = _create(mocker)
+
+    assert "mysql_to_pg_connection_id" not in created_ids
+    assert create.call_count == 1
+
+
+@pytest.mark.parametrize("status_code", [408, 429])
+def test_create_throttled_or_timed_out_is_retried(status_code: int) -> None:
+    with requests_mock.Mocker() as mocker:
+        create = mocker.post(
+            f"{API_URL}/connections/create",
+            [
+                {"status_code": status_code},
+                {"json": {"connectionId": "c-3"}, "status_code": 200},
+            ],
+        )
+        mocker.post(f"{API_URL}/connections/list", json={"connections": []})
+        created_ids = _create(mocker)
+
+    assert created_ids["mysql_to_pg_connection_id"] == "c-3"
+    assert create.call_count == 2
