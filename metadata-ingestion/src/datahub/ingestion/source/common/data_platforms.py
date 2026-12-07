@@ -98,8 +98,8 @@ def validate_known_data_platform(platform: str) -> str:
     suggestions = difflib.get_close_matches(platform, sorted(known), n=3)
     hint = f" Did you mean one of: {', '.join(suggestions)}?" if suggestions else ""
     raise ValueError(
-        f"Unknown DataHub platform {platform!r}. It must match the platform name a "
-        f"DataHub source connector emits in its dataset URNs (e.g. snowflake, "
-        f"bigquery, postgres, s3).{hint} A custom platform registered only in your "
-        f"DataHub instance cannot be validated here."
+        f"Unknown DataHub platform {platform!r}: no connector in DataHub's connector "
+        f"registry uses it. It must match the platform your warehouse or lake source "
+        f"emits (e.g. snowflake, bigquery, postgres, s3).{hint} A custom platform "
+        f"registered only in your DataHub instance cannot be validated here."
     )
