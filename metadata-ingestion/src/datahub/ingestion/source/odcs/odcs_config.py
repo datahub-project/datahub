@@ -314,7 +314,7 @@ class ODCSSourceConfig(
             raise ValueError(
                 "emit_physical_data_contract is not supported with data_contract_urn "
                 "ID: it would move the data contract onto the physical table without "
-                "its assertions. Use bind_to_physical_dataset, which moves both."
+                "its assertions. Drop it, or use bind_to_physical_dataset, which moves both."
             )
         return self
 
@@ -366,7 +366,7 @@ class ODCSSourceConfig(
     )
     emit_physical_data_contract: bool = Field(
         default=False,
-        description="Also put the contract on the bound physical table. With the default `entity` urn this replaces a hand-written contract on that table. Requires `emit_logical_parent`. Not supported with `data_contract_urn: ID`; use `bind_to_physical_dataset`.",
+        description="With `emit_data_contract`, also put the contract on the bound physical table. With the default `entity` urn this replaces a hand-written contract on that table. Requires `emit_logical_parent`. Not supported with `data_contract_urn: ID`; use `bind_to_physical_dataset`.",
     )
     bind_to_physical_dataset: bool = Field(
         default=False,
