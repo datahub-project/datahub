@@ -611,7 +611,7 @@ def test_held_contract_that_fails_to_write_keeps_the_old_one(
         with patch.object(ODCSSource, "_emit_data_contract", emit):
             second = _run(tmp_path, datahub, 1, Run({"c.yaml": _contract("c2")}))
     assert first == Outcome(live=[OURS])
-    assert second == Outcome(live=[OURS], skipped=1)
+    assert second == Outcome(live=[OURS])
     assert "Could not write a held ODCS data contract" in second.warnings
 
 
@@ -649,4 +649,124 @@ def test_held_contract_that_fails_to_write_stops_the_one_taking_its_table(
                 Run({"c.yaml": _contract(entries=["a@other", "b"])}),
             )
     assert first == Outcome(live=["urn:li:dataContract:c1/a"])
-    assert second == Outcome(live=["urn:li:dataContract:c1/a"], skipped=2)
+    assert second == Outcome(live=["urn:li:dataContract:c1/a"], skipped=1)
+
+
+def _live_by_table(datahub: FakeDataHub) -> Dict[str, List[str]]:
+    tables: Dict[str, List[str]] = {}
+    for urn, aspects in sorted(datahub.contracts.items()):
+        if not aspects["status"].removed:
+            tables.setdefault(aspects["dataContractProperties"].entity, []).append(urn)
+    return tables
+
+
+def _c(name: str) -> str:
+    return f"urn:li:dataContract:{name}"
+
+
+# Each: runs, the contract whose write raises in the last run (or None), and
+# the live contracts per table after the last run.
+LEFT_AS_BEFORE = {
+    "a-write-raises-while-files-are-read": (
+        [
+            Run({"a.yaml": _contract("c1", ["a"])}),
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a@other"]),
+                    "n.yaml": _contract("c2", ["n"]),
+                }
+            ),
+        ],
+        _c("c1/a"),
+        {TABLE: [_c("c1/a")]},
+    ),
+    "a-write-raises-while-stale-removal-is-skipped": (
+        [
+            Run({"a.yaml": _contract("c1", ["a"])}),
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a@other"]),
+                    "n.yaml": _contract("c2", ["n"]),
+                },
+                fail_safe_threshold=1.0,
+            ),
+        ],
+        _c("c1/a"),
+        {TABLE: [_c("c1/a")]},
+    ),
+    "a-replacing-write-raises": (
+        [
+            Run({"a.yaml": _contract("c1", ["orders"])}),
+            Run({"a.yaml": _contract("c1", ["orders#ord"])}),
+        ],
+        _c("c1/ord"),
+        {TABLE: [OURS]},
+    ),
+    "a-held-write-raises-so-its-blockers-stay": (
+        [
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a"]),
+                    "z.yaml": _contract("c9", ["z@other"]),
+                }
+            ),
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a@other"]),
+                    "n.yaml": _contract("c2", ["n"]),
+                }
+            ),
+        ],
+        _c("c2/n"),
+        {TABLE: [_c("c1/a")], OTHER_TABLE: [_c("c9/z")]},
+    ),
+    "held-entry-after-a-written-one-with-its-urn": (
+        [
+            Run({"a.yaml": _contract("c0", ["x"])}),
+            Run({"a.yaml": _contract("c1", ["y@other", "y"])}),
+        ],
+        None,
+        {TABLE: [_c("c0/x")], OTHER_TABLE: [_c("c1/y")]},
+    ),
+    "two-held-entries-share-a-urn": (
+        [
+            Run(
+                {
+                    "a.yaml": _contract("c0", ["x"]),
+                    "b.yaml": _contract("c9", ["z@other"]),
+                }
+            ),
+            Run({"a.yaml": _contract("c1", ["y", "y@other"])}),
+        ],
+        None,
+        {TABLE: [_c("c1/y")], OTHER_TABLE: [_c("c9/z")]},
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(LEFT_AS_BEFORE))
+def test_no_table_loses_its_contract(tmp_path: pathlib.Path, name: str) -> None:
+    runs, failing, expected = LEFT_AS_BEFORE[name]
+    datahub = FakeDataHub()
+    original = ODCSSource._emit_data_contract
+
+    def emit(self: ODCSSource, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("contract_urn") == failing:
+            raise ValueError("bad aspect")
+        return original(self, *args, **kwargs)
+
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        for i, run in enumerate(runs[:-1]):
+            _run(tmp_path, datahub, i, run)
+        with patch.object(ODCSSource, "_emit_data_contract", emit):
+            _run(tmp_path, datahub, len(runs) - 1, runs[-1])
+    assert _live_by_table(datahub) == expected
