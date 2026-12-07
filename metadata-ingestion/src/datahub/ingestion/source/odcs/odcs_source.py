@@ -358,6 +358,8 @@ class _HeldContract:
     contract: "ODCSContract"
     assertions: "_ContractAssertions"
     raw_contract: Optional[str]
+    # Its urn keyed on the entry's name: its old key once it gained an id.
+    name_urn: Optional[str] = None
 
 
 class _ContractAssertions(BaseModel):
@@ -523,6 +525,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._contract_entities: Dict[str, str] = {}
         # Contracts kept in the stale-removal state without being written.
         self._kept_contract_urns: Set[str] = set()
+        # Id-keyed contract urns of this run's schema entries not written.
+        self._unwritten_contract_urns: Set[str] = set()
         self._contracts_without_bindings = 0
         # Paths this run couldn't list; a contract there may still be written.
         self._unread_inputs: List[str] = []
@@ -2153,11 +2157,22 @@ class ODCSSource(StatefulIngestionSourceBase):
         entity_urn = binding.logical_urn
         replaced: Optional[Set[str]] = None
         if physical_urn is not None and on_physical:
+            prefix = self.config.data_contract_urn_prefix
+            name_urn = odcs_data_contract_id_urn(
+                contract, binding.schema_entry.model_copy(update={"id": None}), prefix
+            )
             current_urns = {
+                odcs_data_contract_id_urn(contract, entry, prefix)
+                for entry in contract.schema_ or []
+            } | {
+                # Another entry's key before it gained an id: its old contract,
+                # not this entry's to replace.
                 odcs_data_contract_id_urn(
-                    contract, entry, self.config.data_contract_urn_prefix
+                    contract, entry.model_copy(update={"id": None}), prefix
                 )
                 for entry in contract.schema_ or []
+                if entry is not binding.schema_entry
+                and schema_entry_key(entry) != entry.name
             }
             replaced = self._physical_table_takes_contract(
                 physical_urn,
@@ -2173,6 +2188,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     contract=contract,
                     assertions=assertions,
                     raw_contract=raw_contract,
+                    name_urn=name_urn,
                 ),
             )
             if replaced is None:
@@ -2274,6 +2290,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 # Not a failure, which would skip stale removal for the whole
                 # source on every run while the error lasts.
                 self.report.data_contracts_skipped_lookup_failed += 1
+                self._unwritten_contract_urns.add(contract_urn)
                 # Unread: what's on the table is unknown, so stale removal pauses.
                 self._unread_inputs.append(f"data contracts on {table_urn}")
                 self._keep_earlier_contracts(contract_urn, table_urn, source_uri, e)
@@ -2347,6 +2364,7 @@ class ODCSSource(StatefulIngestionSourceBase):
     ) -> None:
         """A contract not written this run, and the old-key ones it would have
         replaced, stay as an earlier run wrote them, not stale-removed."""
+        self._unwritten_contract_urns.add(contract_urn)
         if linked or contract_urn in self._previous_run_contract_urns():
             self._keep_contract(contract_urn)
         for urn in replacing:
@@ -2361,6 +2379,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         the contracts they replace; the rest stay blocked, as they would have
         been when read. All are decided together, so holds that depend on each
         other (two contracts trading tables) don't hinge on read order."""
+        if not self.config.bind_to_physical_dataset:
+            # Nothing is held, and stale removal works as it always has.
+            return
         unread = self._unread_input_names()
         writing, built, failed = self._build_held_contracts(bool(unread))
         held_back = self._held_back_by(failed) - failed
@@ -2455,6 +2476,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 held.blockers,
                 f" kept={', '.join(sorted(kept)) or 'none'}",
             )
+        self._keep_contracts_for_new_keys(removed)
         if unread:
             self._pause_stale_removal(unread, removed)
         yield from ()
@@ -2621,11 +2643,60 @@ class ODCSSource(StatefulIngestionSourceBase):
                     return "kept"
                 if self._held_contracts[urn].table_urn == held.table_urn:
                     return "claimed"
-            elif urn in self._kept_contract_urns:
+            elif urn in self._kept_contract_urns or self._kept_for_a_new_key(
+                urn, writing
+            ):
                 return "kept"
             elif unread:
                 return "unread"
+        for urn in sorted(held.replacing - {held.name_urn}):
+            # An old key not surely its own (an id changed or was dropped) may be
+            # another entry's whose new key isn't written: it stays for that one.
+            if self._kept_for_a_new_key(urn, writing):
+                return "kept"
         return None
+
+    def _kept_for_a_new_key(self, urn: str, writing: Set[str]) -> bool:
+        """A contract no schema entry has any more, from an ODCS contract with
+        an entry whose new key isn't written (still held and not in `writing`,
+        or already unwritten). It may be that entry's contract under its old
+        key, possibly on another table, so it stays until the new one is
+        written."""
+        if urn in self._seen_contract_urns:
+            return False
+        prefix = urn.rsplit("/", 1)[0] + "/"
+        previous = self._previous_run_contract_urns()
+        unwritten = self._unwritten_contract_urns | {
+            u for u in self._held_contracts if u not in writing
+        }
+        return any(u.startswith(prefix) and u not in previous for u in unwritten)
+
+    def _keep_contracts_for_new_keys(self, removed: Set[str]) -> None:
+        """Keeps, and reports, what `_kept_for_a_new_key` held in place."""
+        previous = self._previous_run_contract_urns()
+        new_keys: Dict[str, List[str]] = {}
+        for urn in sorted(self._unwritten_contract_urns - previous):
+            new_keys.setdefault(urn.rsplit("/", 1)[0] + "/", []).append(urn)
+        for prefix, urns in sorted(new_keys.items()):
+            kept = {
+                urn
+                for urn in previous
+                if urn.startswith(prefix) and urn not in self._seen_contract_urns
+            } - removed
+            if not kept:
+                continue
+            for urn in kept:
+                self._keep_contract(urn)
+            self.report.warning(
+                title="ODCS data contracts kept for a schema entry's new key",
+                message="A schema entry of this ODCS contract has a new key (it "
+                "gained or changed its id, or is new) and its data contract under "
+                "that key wasn't written in this run, so the contracts an earlier "
+                "run wrote for this ODCS contract that no entry has now are kept, "
+                "not stale-removed: one may be that entry's contract under its old "
+                "key. They are removed in the first run that writes the new one.",
+                context=f"new={', '.join(urns)} kept={', '.join(sorted(kept))}",
+            )
 
     def _report_still_held(
         self,

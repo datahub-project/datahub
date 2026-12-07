@@ -161,6 +161,7 @@ class Run:
     stale_removal: bool = True
     missing_path: bool = False
     fail_safe_threshold: float = 100.0
+    bind: bool = True
 
 
 @dataclass
@@ -195,7 +196,7 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
                     "path": [str(contract_dir)]
                     + ([str(contract_dir / "missing")] if run.missing_path else []),
                     "data_contract_urn": "id",
-                    "bind_to_physical_dataset": True,
+                    "bind_to_physical_dataset": run.bind,
                     "stateful_ingestion": {
                         "enabled": True,
                         "remove_stale_metadata": run.stale_removal,
@@ -528,6 +529,44 @@ SCENARIOS = {
             Outcome(live=["urn:li:dataContract:c1/ord"], soft_deleted=[OURS]),
         ],
     ),
+    "entry-changes-id-and-table-while-its-new-table-is-held": (
+        [
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a"]),
+                    "z.yaml": _contract("c9", ["z@other"]),
+                }
+            ),
+            # c1/i1 waits for c9/z, still written on the other table, so c1/a
+            # (its old key) stays on TABLE, and c2/n waits for it.
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a#i1@other"]),
+                    "z.yaml": _contract("c9", ["z@other"]),
+                    "n.yaml": _contract("c2", ["n"]),
+                }
+            ),
+            # c9/z gone: c1/i1 takes the other table and c2/n takes TABLE.
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a#i1@other"]),
+                    "n.yaml": _contract("c2", ["n"]),
+                }
+            ),
+        ],
+        [
+            Outcome(live=["urn:li:dataContract:c1/a"]),
+            Outcome(
+                live=["urn:li:dataContract:c1/a"],
+                skipped=2,
+                warns="ODCS data contracts kept for a schema entry's new key",
+            ),
+            Outcome(
+                live=["urn:li:dataContract:c2/n"],
+                soft_deleted=["urn:li:dataContract:c1/a", "urn:li:dataContract:c9/z"],
+            ),
+        ],
+    ),
 }
 
 
@@ -729,6 +768,44 @@ LEFT_AS_BEFORE = {
         _c("c2/n"),
         {TABLE: [_c("c1/a")], OTHER_TABLE: [_c("c9/z")]},
     ),
+    "an-entry-changes-id-and-table-and-its-new-contract-waits": (
+        [
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a"]),
+                    "z.yaml": _contract("c9", ["z@other"]),
+                }
+            ),
+            Run(
+                {
+                    "a.yaml": _contract("c1", ["a#i1@other"]),
+                    "z.yaml": _contract("c9", ["z@other"]),
+                }
+            ),
+        ],
+        None,
+        {TABLE: [_c("c1/a")], OTHER_TABLE: [_c("c9/z")]},
+    ),
+    "a-new-entry-on-the-table-of-one-that-gained-an-id-and-moved": (
+        [
+            Run(
+                {
+                    "a.yaml": _contract("c2", ["b"]),
+                    "z.yaml": _contract("c9", ["z@other"]),
+                }
+            ),
+            # c2/b is b's old key, not a's to replace: it stays while c2/i2
+            # waits for c9/z, and a waits for it.
+            Run(
+                {
+                    "a.yaml": _contract("c2", ["a", "b#i2@other"]),
+                    "z.yaml": _contract("c9", ["z@other"]),
+                }
+            ),
+        ],
+        None,
+        {TABLE: [_c("c2/b")], OTHER_TABLE: [_c("c9/z")]},
+    ),
     "held-entry-after-a-written-one-with-its-urn": (
         [
             Run({"a.yaml": _contract("c0", ["x"])}),
@@ -779,6 +856,36 @@ def test_no_table_loses_its_contract(tmp_path: pathlib.Path, name: str) -> None:
         with patch.object(ODCSSource, "_emit_data_contract", emit):
             _run(tmp_path, datahub, len(runs) - 1, runs[-1])
     assert _live_by_table(datahub) == expected
+
+
+def test_unbound_run_with_an_unreadable_file_removes_as_before(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Without bind_to_physical_dataset, stale removal isn't paused: the
+    # unreadable file's contract goes, as it did before physical binding.
+    datahub = FakeDataHub()
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        files = {"a.yaml": _contract("c1", ["a"]), "b.yaml": _contract("c2", ["b"])}
+        _run(tmp_path, datahub, 0, Run(files, bind=False))
+        second = _run(
+            tmp_path,
+            datahub,
+            1,
+            Run({**files, "b.yaml": "id: [unclosed\n"}, bind=False),
+        )
+    assert second.soft_deleted == [_c("c2/b")]
+    assert "Stale removal paused: part of the ODCS run couldn't be read" not in (
+        second.warnings
+    )
 
 
 def test_shared_urn_held_first_and_not_written_says_so(tmp_path: pathlib.Path) -> None:

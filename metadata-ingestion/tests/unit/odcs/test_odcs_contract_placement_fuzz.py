@@ -12,8 +12,10 @@ SEEDS = int(os.environ.get("ODCS_PLACEMENT_FUZZ_SEEDS", "40"))
 # Seeds that once broke a requirement, one or two per kind of failure:
 # an unreadable file's contracts stale-removed (125, 1832); a failed lookup
 # (216, 53); a contract kept after a failed lookup moved by a hold (76, 352); a
-# failed build after another contract moved off its table (564, 1105).
-REGRESSION_SEEDS = [53, 76, 125, 216, 352, 564, 1105, 1832]
+# failed build after another contract moved off its table (564, 1105); an
+# entry whose id changed, with its new contract unwritten, losing the old one to
+# another entry of the same contract (705, 1861).
+REGRESSION_SEEDS = [53, 76, 125, 216, 352, 564, 705, 1105, 1832, 1861]
 
 
 def _allowed(violation: dict) -> bool:

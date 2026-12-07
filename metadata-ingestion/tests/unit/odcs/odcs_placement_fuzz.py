@@ -3,7 +3,8 @@
 A scenario is a few runs of ODCS files (contracts with schema entries bound to
 a few tables), with optional faults: an unreadable file, a contract whose build
 raises, a table whose contract lookup fails. After each run the requirements
-are checked against a fake DataHub; then the last config runs twice more with
+(no table bound this run loses its contract, none gets two, no entry loses its
+contract) are checked against a fake DataHub; then the last config runs twice more with
 no faults and must settle; then the whole scenario runs again with the files'
 read order reversed and must reach the same shape.
 """
@@ -202,6 +203,38 @@ def _one_run(
     return None
 
 
+def _entries_by_identity(run: Dict[str, Any]) -> Dict[Tuple[str, str], str]:
+    """(contract id, entry name) -> urn, for names used once in that contract."""
+    found: Dict[Tuple[str, str], List[str]] = {}
+    for spec in run["files"].values():
+        for entry in spec["entries"]:
+            found.setdefault((spec["cid"], entry[0]), []).append(
+                contract_urn(spec["cid"], entry)
+            )
+    return {key: urns[0] for key, urns in found.items() if len(urns) == 1}
+
+
+def _check_entries_kept(
+    before: Dict[str, List[str]],
+    after: Dict[str, List[str]],
+    previous: Dict[str, Any],
+    run: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """An entry that had its contract keeps one: under its new key, or under
+    its old key until the new one is written (an id or table change)."""
+    live_before = {urn for urns in before.values() for urn in urns}
+    live_after = {urn for urns in after.values() for urn in urns}
+    old = _entries_by_identity(previous)
+    violations = []
+    for key, urn in sorted(_entries_by_identity(run).items()):
+        old_urn = old.get(key)
+        if old_urn in live_before and not {old_urn, urn} & live_after:
+            violations.append(
+                {"kind": "entry-lost-contract", "old": old_urn, "new": urn}
+            )
+    return violations
+
+
 def _check_run(
     before: Dict[str, List[str]],
     after: Dict[str, List[str]],
@@ -300,6 +333,10 @@ def _play(
                     )
                 for v in _check_run(before, after, run):
                     violations.append({**v, "run": index, "fault": fault})
+                if index and not scenario["contested"]:
+                    previous = plan[index - 1][0]
+                    for v in _check_entries_kept(before, after, previous, run):
+                        violations.append({**v, "run": index, "fault": fault})
             settled = (
                 []
                 if scenario["contested"]
