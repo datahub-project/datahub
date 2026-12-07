@@ -2189,7 +2189,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.failure(
                 title="Could not read the previous ODCS run's glossary terms",
                 message="No glossary term or description an earlier run wrote was "
-                "removed in this run.",
+                "cleaned up at the end of this run. A description the contract "
+                "cleared in this run was still removed.",
                 context=str(self._term_state.job_id),
                 exc=self._term_state.read_error,
             )
