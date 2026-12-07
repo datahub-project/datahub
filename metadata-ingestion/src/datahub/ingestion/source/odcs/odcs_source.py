@@ -2243,7 +2243,9 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
             elif unread:
                 # A file or contract this run couldn't read may still put this
-                # urn in force, so nothing is deleted until a complete run.
+                # urn in force, so nothing is deleted until a complete run,
+                # by this or by stale removal (which an unbound run doesn't pause).
+                self._keep_contract(urn)
                 self.report.info(
                     title="Retired ODCS contract's data contract kept: part of the run unread",
                     message="Part of this run couldn't be read, and it may still use "
