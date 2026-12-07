@@ -74,6 +74,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_to_schema_assertion_mcps,
     odcs_to_sla_freshness_assertion_mcps,
     physical_column_paths,
+    physical_urn_overrides_for,
     redact_url_credentials,
     schema_entry_key,
     substitute_object_placeholder,
@@ -1295,7 +1296,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._report_lossy_mappings(raw_dict, contract, source_uri)
 
         self._contract_ids_read.add(contract.id.strip())
-        overrides = self.config.physical_urn_overrides.get(contract.id)
+        overrides = physical_urn_overrides_for(contract, self.config)
         if overrides:
             schema_names = {entry.name for entry in contract.schema_ or []}
             unmatched = sorted(set(overrides) - schema_names)
@@ -2280,6 +2281,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 context=f"file={source_uri} contract={contract.id!r} "
                 f"schema_index={binding.index}",
             )
+            if contract_urn_part(contract.id):
+                # Its key may have been its name before: the contracts an
+                # earlier run wrote for this contract id stay, as for any key
+                # that isn't written.
+                self._unwritten_contract_urns.add(contract_urn)
             return
         if assertions.is_empty:
             self.report.data_contracts_skipped_no_assertions += 1

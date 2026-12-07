@@ -601,6 +601,28 @@ def _override_binding(
     )
 
 
+def physical_urn_overrides_for(
+    contract: ODCSContract, config: ODCSSourceConfig
+) -> Optional[Dict[str, str]]:
+    """The contract's `physical_urn_overrides` entry: the exact id's, else the
+    one whose stripped key is the stripped id, as server_overrides' `contract`
+    is matched."""
+    exact = config.physical_urn_overrides.get(contract.id)
+    if exact is not None:
+        return exact
+    contract_id = contract.id.strip()
+    if not contract_id:
+        return None
+    return next(
+        (
+            entries
+            for key, entries in config.physical_urn_overrides.items()
+            if key.strip() == contract_id
+        ),
+        None,
+    )
+
+
 def odcs_to_physical_bindings(
     contract: ODCSContract, config: ODCSSourceConfig
 ) -> List[PhysicalBinding]:
@@ -620,15 +642,7 @@ def odcs_to_physical_bindings(
     if not contract.schema_:
         return bindings
 
-    # Matched on the stripped id, as server_overrides' `contract` is.
-    overrides = next(
-        (
-            entries
-            for contract_id, entries in config.physical_urn_overrides.items()
-            if contract_id.strip() == contract.id.strip()
-        ),
-        None,
-    )
+    overrides = physical_urn_overrides_for(contract, config)
     resolved, server_refusal = _resolve_server(contract, config)
 
     for index, schema_entry in enumerate(contract.schema_):
