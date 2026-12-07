@@ -40,7 +40,7 @@ class Resolution:
     env: Optional[str] = None
     from_registry: bool = False
 
-    def env_or(self, env: str, env_is_default: bool) -> str:
+    def env_or(self, env: Optional[str], env_is_default: bool) -> Optional[str]:
         """The claim's env replaces the consumer's only when the consumer's env came
         from a default: a job that sets DEV on purpose keeps DEV."""
         if self.from_registry and env_is_default and self.env:
@@ -56,6 +56,9 @@ class PlatformInstanceRegistryReport(Report):
     snapshot_loaded: bool = False
     snapshot_entries: int = 0
     snapshot_error: Optional[str] = None
+    # Set when the server builds connection keys differently from this client. Keys
+    # the two disagree on do not resolve, and nothing else says why.
+    normalizer_version_mismatch: Optional[str] = None
     resolved_from_registry: int = 0
     unresolved: int = 0
     unresolved_namespaces: LossySet[str] = field(default_factory=LossySet)
@@ -123,9 +126,13 @@ class PlatformInstanceResolver:
         report = report or PlatformInstanceRegistryReport()
         server_version = snapshot.get("normalizerVersion")
         if server_version is not None and server_version != NORMALIZER_VERSION:
+            report.normalizer_version_mismatch = (
+                f"server {server_version}, client {NORMALIZER_VERSION}: some "
+                "connections may not resolve. Upgrade the older side."
+            )
             logger.warning(
-                f"Platform instance registry normalizer version mismatch: server "
-                f"{server_version}, client {NORMALIZER_VERSION}. Some connections may not resolve."
+                "Platform instance registry normalizer version mismatch: "
+                f"{report.normalizer_version_mismatch}"
             )
         entries: Dict[Tuple[str, str], RegistryEntry] = {}
         for raw in snapshot.get("entries") or []:

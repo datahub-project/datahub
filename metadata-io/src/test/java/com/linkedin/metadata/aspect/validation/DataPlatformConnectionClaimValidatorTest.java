@@ -8,6 +8,8 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -26,6 +28,7 @@ import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.nio.file.Path;
 import java.util.List;
 import javax.annotation.Nullable;
 import org.testng.annotations.Test;
@@ -83,6 +86,63 @@ public class DataPlatformConnectionClaimValidatorTest {
                 claim(null, DataPlatformConnectionClaimOrigin.CONNECTOR))
             .size(),
         1);
+  }
+
+  @Test
+  public void testOnlyClaimantMovesItsOwnClaim() {
+    DataPlatformConnectionInfo previous =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod"));
+    DataPlatformConnectionInfo proposed =
+        claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod"));
+
+    assertTrue(validate(proposed, previous).isEmpty());
+  }
+
+  @Test
+  public void testClaimSharedWithAnotherPipelineCannotBeMoved() {
+    DataPlatformConnectionInfo previous =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod", "sf-prod-usage"));
+    DataPlatformConnectionInfo proposed =
+        claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod"));
+
+    assertEquals(validate(proposed, previous).size(), 1);
+  }
+
+  @Test
+  public void testConnectorCannotMoveAnOperatorClaimItIsListedOn() {
+    DataPlatformConnectionInfo previous =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.OPERATOR)
+            .setClaimedBy(new StringArray("sf-prod"));
+    DataPlatformConnectionInfo proposed =
+        claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod"));
+
+    assertEquals(validate(proposed, previous).size(), 1);
+  }
+
+  @Test
+  public void testPrecedenceMatchesTheSharedVectors() throws Exception {
+    JsonNode expected =
+        new ObjectMapper()
+            .readTree(
+                Path.of(
+                        "../metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json")
+                    .toFile())
+            .get("claimPrecedence");
+
+    for (DataPlatformConnectionClaimOrigin origin : DataPlatformConnectionClaimOrigin.values()) {
+      if (origin == DataPlatformConnectionClaimOrigin.$UNKNOWN) {
+        continue;
+      }
+      assertTrue(expected.has(origin.name()), origin + " has no precedence in the vectors");
+      assertEquals(
+          DataPlatformConnectionClaimValidator.precedence(origin),
+          expected.get(origin.name()).asInt());
+    }
   }
 
   @Test

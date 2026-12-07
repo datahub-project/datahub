@@ -31,8 +31,10 @@ import lombok.extern.slf4j.Slf4j;
  *       another connection and consumers hashing their namespace would never find it.
  *   <li>A claim for a different instance replaces the stored one only when it has higher precedence
  *       (operator over connector over legacy-map import), or when the stored claim is a retired
- *       alias being taken over by an active claim. Two connectors of equal precedence that disagree
- *       are rejected, so the first claim keeps resolving and the losing run reports it.
+ *       alias being taken over by an active claim, or when it comes from the only pipelines that
+ *       present the stored claim (a recipe whose platform instance changed). Two connectors of
+ *       equal precedence that disagree are rejected, so the first claim keeps resolving and the
+ *       losing run reports it.
  * </ul>
  */
 @Setter
@@ -95,6 +97,10 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
         && proposed.getState() == DataPlatformConnectionClaimState.ACTIVE) {
       return null;
     }
+    if (precedence(proposed.getOrigin()) == precedence(previous.getOrigin())
+        && onlyClaimantsMoveTheClaim(previous, proposed)) {
+      return null;
+    }
     return AspectValidationException.forItem(
         item,
         String.format(
@@ -104,6 +110,20 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
             previous.getOrigin(),
             proposed.getOrigin(),
             describeInstance(proposed)));
+  }
+
+  /**
+   * Whether every pipeline presenting the stored claim also presents the proposed one. That is a
+   * recipe whose platform instance changed, not two recipes that disagree: nobody else relies on
+   * the stored instance, so the recipe may move its own claim. A claim no pipeline is listed on is
+   * never moved this way.
+   */
+  private static boolean onlyClaimantsMoveTheClaim(
+      @Nonnull DataPlatformConnectionInfo previous, @Nonnull DataPlatformConnectionInfo proposed) {
+    return previous.hasClaimedBy()
+        && !previous.getClaimedBy().isEmpty()
+        && proposed.hasClaimedBy()
+        && proposed.getClaimedBy().containsAll(previous.getClaimedBy());
   }
 
   private static boolean sameInstance(
@@ -116,6 +136,8 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
     return instance == null ? "no instance" : instance.toString();
   }
 
+  // Mirrored by _PRECEDENCE in the Python claims module; both are checked against the
+  // claimPrecedence block of namespace_test_vectors.json.
   static int precedence(@Nonnull DataPlatformConnectionClaimOrigin origin) {
     switch (origin) {
       case OPERATOR:

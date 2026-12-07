@@ -86,5 +86,6 @@ def _resolve_platform_instance(
     if not resolution.resolved:
         return
     connection_def.platform_instance = resolution.instance
-    if env_is_default and resolution.env:
-        connection_def.platform_env = resolution.env
+    connection_def.platform_env = resolution.env_or(
+        connection_def.platform_env, env_is_default
+    )

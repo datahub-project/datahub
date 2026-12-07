@@ -1,8 +1,12 @@
+import json
+import pathlib
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
 
 from datahub.configuration.common import OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.rest_emitter import EmitMode
 from datahub.ingestion.connection_registry.claims import (
+    _PRECEDENCE,
     ConnectionClaim,
     ConnectionClaimReport,
     claim_connections,
@@ -27,7 +31,7 @@ class _FakeGraph:
         self.has_registry = True
 
     def get_platform_instance_snapshot(
-        self, platforms: Sequence[str]
+        self, platforms: Optional[Sequence[str]] = None
     ) -> Optional[Dict[str, Any]]:
         return {"entries": []} if self.has_registry else None
 
@@ -47,14 +51,19 @@ class _FakeGraph:
         ]
 
     def get_aspect_with_version(
-        self, urn: str, aspect_type: Type[DataPlatformConnectionInfoClass]
+        self, entity_urn: str, aspect_type: Type[DataPlatformConnectionInfoClass]
     ) -> Tuple[Optional[DataPlatformConnectionInfoClass], str]:
-        if urn not in self.store:
+        if entity_urn not in self.store:
             return None, "-1"
-        aspect, version = self.store[urn]
+        aspect, version = self.store[entity_urn]
         return aspect, str(version)
 
-    def emit_mcp(self, mcp: MetadataChangeProposalWrapper, emit_mode: object) -> None:
+    def emit_mcp(
+        self,
+        mcp: MetadataChangeProposalWrapper,
+        *,
+        emit_mode: Optional[EmitMode] = None,
+    ) -> None:
         assert mcp.entityUrn is not None and mcp.headers is not None
         if self.fail_writes:
             raise OperationalError("unavailable", {"status": 503})
@@ -70,7 +79,8 @@ class _FakeGraph:
         self.store[mcp.entityUrn] = (mcp.aspect, (current[1] if current else 0) + 1)
         self.writes.append(mcp)
 
-    is_version_conflict = staticmethod(DataHubGraph.is_version_conflict)
+    def is_version_conflict(self, error: OperationalError) -> bool:
+        return DataHubGraph.is_version_conflict(error)
 
 
 def _claim(
@@ -89,7 +99,7 @@ def _run(
     graph: _FakeGraph, claim: ConnectionClaim, pipeline: Optional[str] = "sf-prod"
 ) -> ConnectionClaimReport:
     report = ConnectionClaimReport()
-    claim_connections(graph, [claim], report, pipeline_name=pipeline)  # type: ignore[arg-type]
+    claim_connections(graph, [claim], report, pipeline_name=pipeline)
     return report
 
 
@@ -142,6 +152,35 @@ def test_conflicting_claim_of_equal_precedence_is_rejected() -> None:
 
     assert len(report.claims_rejected) == 1
     assert len(graph.writes) == 1
+
+
+def test_recipe_can_move_its_own_claim_to_another_instance() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", ("snowflake:account:acme.prod",)))
+
+    report = _run(graph, _claim("prod_b"))
+
+    assert list(report.claims_rejected) == []
+    info = graph.store[_claim("prod_b").key.urn][0]
+    assert (
+        info.instance
+        == "urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_b)"
+    )
+    assert info.claimedBy == ["sf-prod"]
+
+
+def test_claim_shared_with_another_pipeline_cannot_be_moved() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim("prod_a"), pipeline="sf-prod-usage")
+
+    report = _run(graph, _claim("prod_b"), pipeline="sf-prod")
+
+    assert len(report.claims_rejected) == 1
+    assert graph.store[_claim("prod_a").key.urn][0].claimedBy == [
+        "sf-prod",
+        "sf-prod-usage",
+    ]
 
 
 def test_version_conflict_is_retried() -> None:
@@ -237,3 +276,13 @@ def test_server_without_registry_is_not_claimed_against() -> None:
     assert report.claims_skipped is not None
     assert graph.writes == []
     assert list(report.claims_failed) == []
+
+
+def test_precedence_matches_the_vectors_shared_with_the_server() -> None:
+    vectors = json.loads(
+        (pathlib.Path(__file__).parent / "namespace_test_vectors.json").read_text()
+    )
+
+    assert {str(origin): rank for origin, rank in _PRECEDENCE.items()} == vectors[
+        "claimPrecedence"
+    ]

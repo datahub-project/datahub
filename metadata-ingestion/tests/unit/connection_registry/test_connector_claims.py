@@ -6,6 +6,9 @@ from confluent_kafka.admin import BrokerMetadata, ClusterMetadata
 from sqlalchemy import create_engine, inspect
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.connection_registry.claims import (
+    claim_platform_instance_connections,
+)
 from datahub.ingestion.source.aws.glue import GlueSource, GlueSourceConfig
 from datahub.ingestion.source.kafka.kafka_config import KafkaSourceConfig
 from datahub.ingestion.source.kafka.kafka_connection_claims import (
@@ -44,10 +47,14 @@ def test_failed_fingerprint_query_claims_without_it() -> None:
     source = MySQLSource(
         MySQLConfig(host_port="db.internal:3306"), PipelineContext(run_id="t")
     )
+    graph = _FakeGraph()
+    source.ctx.graph = graph  # type: ignore[assignment]
     # SQLite has no @@server_uuid, so the query fails like a missing grant would.
     inspector = inspect(create_engine("sqlite://"))
 
-    assert source._read_connection_fingerprints(inspector) == []
+    source._claim_platform_instance_connections(inspector)
+
+    assert _stored(graph)["mysql://db.internal:3306"].fingerprints == []
     assert source.report.platform_instance_claims.fingerprint_unavailable is not None
 
 
@@ -143,7 +150,12 @@ def test_unity_claims_the_workspace_with_the_metastore_id(
     proxy.assigned_metastore.return_value = MagicMock(metastore_id="MS-1")
     unity_source.unity_catalog_api_proxy = proxy
 
-    unity_source._claim_platform_instance_connections()
+    claim_platform_instance_connections(
+        unity_source.ctx,
+        unity_source.report,
+        unity_source._build_workspace_claims,
+        "Databricks workspace",
+    )
 
     graph = unity_source.ctx.graph
     assert isinstance(graph, _FakeGraph)
@@ -165,7 +177,12 @@ def test_redshift_records_its_namespace_id() -> None:
     connection = MagicMock()
     connection.cursor.return_value.fetchone.return_value = ("NS-1",)
 
-    source._claim_platform_instance_connections(connection)
+    claim_platform_instance_connections(
+        source.ctx,
+        source.report,
+        lambda: source._build_connection_claims(connection),
+        "Redshift",
+    )
 
     info = _stored(graph)["redshift://main.us-east-1:5439"]
     assert info.scope == "dev"

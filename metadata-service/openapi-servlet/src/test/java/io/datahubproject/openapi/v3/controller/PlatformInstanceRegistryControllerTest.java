@@ -2,12 +2,15 @@ package io.datahubproject.openapi.v3.controller;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotEquals;
+import static org.testng.Assert.assertNotSame;
+import static org.testng.Assert.assertSame;
 
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ClaimedConnection;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.Entry;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.Snapshot;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import org.testng.annotations.Test;
@@ -38,6 +41,20 @@ public class PlatformInstanceRegistryControllerTest {
     assertEquals(first.getVersion(), reordered.getVersion());
     assertEquals(first.getEntries(), reordered.getEntries());
     assertNotEquals(first.getVersion(), changed.getVersion());
+  }
+
+  @Test
+  public void testSnapshotIsBuiltOncePerCacheRefreshAndFilter() {
+    PlatformInstanceRegistryController controller = new PlatformInstanceRegistryController();
+    List<Claim> claims =
+        List.of(claim("snowflake", 'a', List.of()), claim("postgres", 'b', List.of()));
+    List<Claim> refreshed = List.copyOf(new ArrayList<>(claims));
+
+    Snapshot all = controller.snapshotFor(claims, null);
+
+    assertSame(controller.snapshotFor(claims, null), all);
+    assertEquals(controller.snapshotFor(claims, Set.of("postgres")).getEntries().size(), 1);
+    assertNotSame(controller.snapshotFor(refreshed, null), all);
   }
 
   @Test
