@@ -5181,6 +5181,24 @@ def test_bound_table_gets_the_contract_description_attributed(
     )
 
 
+def test_descriptions_without_stateful_ingestion_say_they_stay(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "    physicalName: t\n",
+        "    physicalName: t\n    description: One row per order.\n",
+    )
+    src = _physical_first_source(tmp_path, body)
+    list(src.get_workunits_internal())
+
+    assert src.report.physical_descriptions_written
+    assert any(
+        i.title == "ODCS glossary terms and descriptions are only removed with "
+        "stateful ingestion"
+        for i in src.report.infos
+    )
+
+
 def test_bound_table_without_a_description_clears_the_contracts_entry(
     tmp_path: pathlib.Path,
 ) -> None:

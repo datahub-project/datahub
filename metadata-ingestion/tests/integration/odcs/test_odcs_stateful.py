@@ -555,6 +555,8 @@ def test_unbinding_a_table_removes_the_contract_description(
     [removed] = _documentation_ops(out2)[physical_urn]
     assert removed["op"] == "remove" and contract_key in removed["path"]
     assert _removed_descriptions(reports[1]) == [physical_urn]
+    assert reports[1].physical_descriptions_removed == 1
+    assert reports[1].governance_terms_removed == 0
 
 
 def _removed_descriptions(report: Any) -> List[str]:

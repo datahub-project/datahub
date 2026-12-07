@@ -470,6 +470,7 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     governance_terms_entities_patched: int = 0
     governance_terms_removed: int = 0
     physical_descriptions_written: int = 0
+    physical_descriptions_removed: int = 0
     contracts_without_schema: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
@@ -2182,12 +2183,16 @@ class ODCSSource(StatefulIngestionSourceBase):
         for target in self._descriptions_cleared:
             self._term_state.forget(target)
         if not self._term_state.is_checkpointing_enabled():
-            if self.report.governance_terms_entities_patched:
+            if (
+                self.report.governance_terms_entities_patched
+                or self.report.physical_descriptions_written
+            ):
                 self.report.info(
-                    title="ODCS glossary terms are only removed with stateful ingestion",
-                    message="Terms a contract stops giving are replaced on each "
-                    "run, but terms on a column, table or contract the run no "
-                    "longer reads stay until stateful ingestion is enabled.",
+                    title="ODCS glossary terms and descriptions are only removed with "
+                    "stateful ingestion",
+                    message="Terms and descriptions a contract stops giving are "
+                    "replaced on each run, but those on a column, table or contract "
+                    "the run no longer reads stay until stateful ingestion is enabled.",
                 )
             return
         previous = self._term_state.previous_targets()
@@ -2234,7 +2239,10 @@ class ODCSSource(StatefulIngestionSourceBase):
         current = self._term_state.recorded_targets()
         for target in previous:
             if target not in current and target not in self._descriptions_cleared:
-                self.report.governance_terms_removed += 1
+                if target.aspect == DocumentationClass.ASPECT_NAME:
+                    self.report.physical_descriptions_removed += 1
+                else:
+                    self.report.governance_terms_removed += 1
                 if target.aspect == DocumentationClass.ASPECT_NAME:
                     self.report.info(
                         title="ODCS description removed",
