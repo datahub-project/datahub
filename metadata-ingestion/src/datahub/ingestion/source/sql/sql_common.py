@@ -51,7 +51,11 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.source_protocols import MetadataWorkUnitIterable
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.connection_registry.claims import claim_connections_and_report
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    claim_platform_instance_connections,
+    read_fingerprint_or_report,
+)
 from datahub.ingestion.glossary.classification_mixin import (
     SAMPLE_SIZE_MULTIPLIER,
     ClassificationHandler,
@@ -643,20 +647,6 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         default, records no fingerprint."""
         return None
 
-    def _read_connection_fingerprints(self, inspector: Inspector) -> List[str]:
-        query = self.get_connection_fingerprint_query()
-        if query is None:
-            return []
-        try:
-            return [read_fingerprint(inspector.engine, query)]
-        except Exception as e:
-            logger.info(f"Could not read the {query.kind} fingerprint: {e}")
-            self.report.platform_instance_claims.fingerprint_unavailable = (
-                f"Could not read {query.kind}, so the claim has no fingerprint. "
-                f"{query.hint} Error: {e}"
-            )
-            return []
-
     def _claim_platform_instance_connections(
         self, inspector: Optional[Inspector] = None
     ) -> None:
@@ -666,31 +656,24 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             or not config.claim_platform_instance_connections
         ):
             return
-        try:
-            # Without a DataHub connection nothing is claimed, so the server is not
-            # queried for its identity either.
-            fingerprints = (
-                self._read_connection_fingerprints(inspector)
-                if inspector is not None and self.ctx.graph is not None
-                else []
+
+        def build_claims() -> Sequence[ConnectionClaim]:
+            query = self.get_connection_fingerprint_query()
+            fingerprints: Sequence[str] = ()
+            if inspector is not None and query is not None:
+                engine = inspector.engine
+                fingerprints = read_fingerprint_or_report(
+                    self.report.platform_instance_claims,
+                    query.kind,
+                    lambda: read_fingerprint(engine, query),
+                    hint=query.hint,
+                )
+            return build_sql_connection_claims(
+                config, self.platform, self.get_connection_claim_scope(), fingerprints
             )
-            claims = build_sql_connection_claims(
-                config,
-                self.platform,
-                self.get_connection_claim_scope(),
-                fingerprints,
-            )
-        except Exception as e:
-            # A claim is never worth failing ingestion for.
-            self.report.platform_instance_claims.claims_failed.append(str(e))
-            return
-        claim_connections_and_report(
-            source_report=self.report,
-            claims_report=self.report.platform_instance_claims,
-            graph=self.ctx.graph,
-            claims=claims,
-            pipeline_name=self.ctx.pipeline_name,
-            platform_name=self.platform,
+
+        claim_platform_instance_connections(
+            self.ctx, self.report, build_claims, self.platform
         )
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:

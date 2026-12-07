@@ -1,6 +1,6 @@
 import logging
 from collections import defaultdict
-from typing import Dict, Iterable, List, Optional, Type, Union
+from typing import Dict, Iterable, List, Optional, Sequence, Type, Union
 
 import humanfriendly
 
@@ -36,7 +36,11 @@ from datahub.ingestion.api.source_helpers import (
     create_dataset_props_patch_builder,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.connection_registry.claims import claim_connections_and_report
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    claim_platform_instance_connections,
+    read_fingerprint_or_report,
+)
 from datahub.ingestion.glossary.classification_mixin import (
     ClassificationHandler,
     classification_workunit_processor,
@@ -329,37 +333,29 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
         config = RedshiftConfig.model_validate(config_dict)
         return cls(config, ctx)
 
-    def _claim_platform_instance_connections(
+    def _build_connection_claims(
         self, connection: redshift_connector.Connection
-    ) -> None:
-        fingerprints: List[str] = []
-        if self.ctx.graph is not None:
-            try:
-                # The namespace id is the same for a provisioned cluster and a
-                # serverless workgroup, survives endpoint changes and needs no grant.
-                namespace = RedshiftDataDictionary.get_query_result(
-                    connection, "select current_namespace"
-                ).fetchone()
-                if namespace and namespace[0]:
-                    fingerprints.append(f"redshift:namespace:{namespace[0]}".lower())
-            except Exception as e:
-                self.report.platform_instance_claims.fingerprint_unavailable = (
-                    f"Could not read current_namespace, so the claim has no "
-                    f"fingerprint. Error: {e}"
-                )
-        claim_connections_and_report(
-            source_report=self.report,
-            claims_report=self.report.platform_instance_claims,
-            graph=self.ctx.graph,
-            # One database per recipe, and dataset names start with it.
-            claims=build_sql_connection_claims(
-                self.config,
-                "redshift",
-                scope=self.config.database,
-                fingerprints=fingerprints,
+    ) -> Sequence[ConnectionClaim]:
+        def read_namespace_id() -> Optional[str]:
+            # The namespace id is the same for a provisioned cluster and a serverless
+            # workgroup, survives endpoint changes and needs no grant.
+            namespace = RedshiftDataDictionary.get_query_result(
+                connection, "select current_namespace"
+            ).fetchone()
+            if namespace and namespace[0]:
+                return f"redshift:namespace:{namespace[0]}".lower()
+            return None
+
+        # One database per recipe, and dataset names start with it.
+        return build_sql_connection_claims(
+            self.config,
+            "redshift",
+            scope=self.config.database,
+            fingerprints=read_fingerprint_or_report(
+                self.report.platform_instance_claims,
+                "current_namespace",
+                read_namespace_id,
             ),
-            pipeline_name=self.ctx.pipeline_name,
-            platform_name="Redshift",
         )
 
     @staticmethod
@@ -462,7 +458,12 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
             return
 
         if self.config.claim_platform_instance_connections:
-            self._claim_platform_instance_connections(connection)
+            claim_platform_instance_connections(
+                self.ctx,
+                self.report,
+                lambda: self._build_connection_claims(connection),
+                "Redshift",
+            )
 
         database = self.config.database
         logger.info(f"Processing db {database}")

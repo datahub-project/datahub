@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 
-from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaimsReportMixin,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
 )
@@ -8,11 +10,8 @@ from datahub.utilities.lossy_collections import LossyList
 
 
 @dataclass
-class KafkaSourceReport(StaleEntityRemovalSourceReport):
+class KafkaSourceReport(StaleEntityRemovalSourceReport, ConnectionClaimsReportMixin):
     topics_scanned: int = 0
-    platform_instance_claims: ConnectionClaimReport = field(
-        default_factory=ConnectionClaimReport
-    )
     filtered: LossyList[str] = field(default_factory=LossyList)
 
     # Surface profiling/sampling/schema-resolution skips in the report, not just logs.

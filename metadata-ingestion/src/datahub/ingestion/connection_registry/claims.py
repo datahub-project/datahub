@@ -8,14 +8,28 @@ rely on it, and a Kafka or file sink would hide a rejection.
 
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Protocol,
+    Sequence,
+    Set,
+    Tuple,
+    Type,
+    Union,
+)
+
+from typing_extensions import LiteralString
 
 from datahub.configuration.common import OperationalError
 from datahub.emitter.mce_builder import make_dataplatform_instance_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import EmitMode
+from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.report import Report
-from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.connection_registry.namespace import (
     ConnectionKey,
 )
@@ -26,22 +40,45 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.utilities.lossy_collections import LossyList
 
-if TYPE_CHECKING:
-    from datahub.ingestion.graph.client import DataHubGraph
-
 logger = logging.getLogger(__name__)
 
 ClaimOrigin = Union[str, DataPlatformConnectionClaimOriginClass]
 
 _MAX_ATTEMPTS = 3
 
-# Mirrors DataPlatformConnectionClaimValidator.precedence on the server.
+# Mirrors DataPlatformConnectionClaimValidator.precedence on the server. Both are checked
+# against the claimPrecedence block of namespace_test_vectors.json, so they cannot drift.
 _PRECEDENCE: Dict[ClaimOrigin, int] = {
     DataPlatformConnectionClaimOriginClass.OPERATOR: 3,
     DataPlatformConnectionClaimOriginClass.CONNECTOR: 2,
     DataPlatformConnectionClaimOriginClass.FINGERPRINT_MATCH: 2,
     DataPlatformConnectionClaimOriginClass.LEGACY_MAP_IMPORT: 1,
 }
+
+
+class ClaimsGraph(Protocol):
+    """The part of ``DataHubGraph`` that claiming uses."""
+
+    def get_aspect_with_version(
+        self, entity_urn: str, aspect_type: Type[DataPlatformConnectionInfoClass]
+    ) -> Tuple[Optional[DataPlatformConnectionInfoClass], str]: ...
+
+    def emit_mcp(
+        self,
+        mcp: MetadataChangeProposalWrapper,
+        *,
+        emit_mode: Optional[EmitMode] = None,
+    ) -> object: ...
+
+    def is_version_conflict(self, error: OperationalError) -> bool: ...
+
+    def get_platform_instance_snapshot(
+        self, platforms: Optional[Sequence[str]] = None
+    ) -> Optional[Dict[str, Any]]: ...
+
+    def get_connections_claimed_by(
+        self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
+    ) -> Optional[List[str]]: ...
 
 
 @dataclass(frozen=True)
@@ -69,8 +106,37 @@ class ConnectionClaimReport(Report):
     claims_retired: LossyList[str] = field(default_factory=LossyList)
 
 
+@dataclass
+class ConnectionClaimsReportMixin:
+    """For the report of a source that claims its connections."""
+
+    platform_instance_claims: ConnectionClaimReport = field(
+        default_factory=ConnectionClaimReport
+    )
+
+
+class _ClaimingSourceReport(Protocol):
+    platform_instance_claims: ConnectionClaimReport
+
+    def warning(
+        self,
+        message: LiteralString,
+        context: Optional[str] = None,
+        title: Optional[LiteralString] = None,
+    ) -> None: ...
+
+
 def _precedence(origin: ClaimOrigin) -> int:
     return _PRECEDENCE.get(origin, 0)
+
+
+def _is_only_claimant(
+    existing: DataPlatformConnectionInfoClass, pipeline_name: Optional[str]
+) -> bool:
+    """Whether this pipeline is the only one presenting the stored claim. It may then
+    move the claim to another instance: that is a recipe whose platform_instance
+    changed, not two recipes that disagree."""
+    return bool(existing.claimedBy) and set(existing.claimedBy) == {pipeline_name}
 
 
 def _desired_claim(
@@ -109,7 +175,7 @@ def _desired_claim(
 
 
 def claim_connections(
-    graph: Optional["DataHubGraph"],
+    graph: Optional[ClaimsGraph],
     claims: Sequence[ConnectionClaim],
     report: ConnectionClaimReport,
     pipeline_name: Optional[str],
@@ -145,28 +211,62 @@ def claim_connections(
             report.claims_failed.append(f"retiring claims: {e}")
 
 
-def claim_connections_and_report(
-    source_report: SourceReport,
-    claims_report: ConnectionClaimReport,
-    graph: Optional["DataHubGraph"],
-    claims: Sequence[ConnectionClaim],
-    pipeline_name: Optional[str],
+def claim_platform_instance_connections(
+    ctx: PipelineContext,
+    report: _ClaimingSourceReport,
+    build_claims: Callable[[], Sequence[ConnectionClaim]],
     platform_name: str,
 ) -> None:
-    """``claim_connections``, plus the run-report warning a source shows when another
-    recipe holds one of its connections for a different instance."""
-    claim_connections(graph, claims, claims_report, pipeline_name=pipeline_name)
+    """What a source calls to claim its connections. ``build_claims`` may query the
+    source system (e.g. for a fingerprint); it is not called without a DataHub
+    connection, and a claim it cannot build is reported, never raised."""
+    claims_report = report.platform_instance_claims
+    claims: Sequence[ConnectionClaim] = []
+    if ctx.graph is not None:
+        try:
+            claims = build_claims()
+        except Exception as e:
+            logger.info(f"Could not build the {platform_name} connection claims: {e}")
+            claims_report.claims_failed.append(str(e))
+            return
+    claim_connections(ctx.graph, claims, claims_report, pipeline_name=ctx.pipeline_name)
     if claims_report.claims_rejected:
-        source_report.warning(
+        report.warning(
             title="Platform instance claim rejected",
-            message=f"Another recipe already claimed this {platform_name} connection "
-            "for a different platform instance. Consumers keep resolving to that claim.",
+            message=f"This {platform_name} connection is already claimed for a "
+            "different platform instance, by another recipe or an operator. Consumers "
+            "keep resolving to that claim.",
             context=str(list(claims_report.claims_rejected)),
         )
 
 
+def read_fingerprint_or_report(
+    report: ConnectionClaimReport,
+    kind: str,
+    read: Callable[[], Optional[str]],
+    hint: str = "",
+) -> Tuple[str, ...]:
+    """The server's own identity as claim fingerprints. A claim is still made when the
+    identity cannot be read; the report says why it has no fingerprint."""
+    try:
+        fingerprint = read()
+    except Exception as e:
+        logger.info(f"Could not read the {kind} fingerprint: {e}")
+        report.fingerprint_unavailable = " ".join(
+            part
+            for part in (
+                f"Could not read {kind}, so the claim has no fingerprint.",
+                hint,
+                f"Error: {e}",
+            )
+            if part
+        )
+        return ()
+    return (fingerprint,) if fingerprint else ()
+
+
 def _server_has_registry(
-    graph: "DataHubGraph",
+    graph: ClaimsGraph,
     claims: Sequence[ConnectionClaim],
     report: ConnectionClaimReport,
 ) -> bool:
@@ -199,24 +299,54 @@ def _dedupe(claims: Sequence[ConnectionClaim]) -> List[ConnectionClaim]:
     return unique
 
 
+def _write_versioned(
+    graph: ClaimsGraph,
+    urn: str,
+    build: Callable[
+        [Optional[DataPlatformConnectionInfoClass]],
+        Optional[DataPlatformConnectionInfoClass],
+    ],
+) -> Tuple[Optional[DataPlatformConnectionInfoClass], Optional[OperationalError]]:
+    """Reads the claim, writes what ``build`` returns for it with If-Version-Match, and
+    starts over when another writer got in between. ``build`` returns None to write
+    nothing. Returns the claim written (None when nothing was), or the error that
+    stopped the write."""
+    for attempt in range(_MAX_ATTEMPTS):
+        existing, version = graph.get_aspect_with_version(
+            urn, DataPlatformConnectionInfoClass
+        )
+        desired = build(existing)
+        if desired is None:
+            return None, None
+        mcp = MetadataChangeProposalWrapper(entityUrn=urn, aspect=desired)
+        mcp.headers = {"If-Version-Match": version}
+        try:
+            graph.emit_mcp(mcp, emit_mode=EmitMode.SYNC_PRIMARY)
+        except OperationalError as e:
+            if graph.is_version_conflict(e) and attempt < _MAX_ATTEMPTS - 1:
+                continue
+            return None, e
+        return desired, None
+    return None, None
+
+
 def _claim_one(
-    graph: "DataHubGraph",
+    graph: ClaimsGraph,
     claim: ConnectionClaim,
     report: ConnectionClaimReport,
     pipeline_name: Optional[str],
     origin: ClaimOrigin,
 ) -> None:
-    for attempt in range(_MAX_ATTEMPTS):
-        existing, version = graph.get_aspect_with_version(
-            claim.key.urn, DataPlatformConnectionInfoClass
-        )
+    def build(
+        existing: Optional[DataPlatformConnectionInfoClass],
+    ) -> Optional[DataPlatformConnectionInfoClass]:
         desired = _desired_claim(claim, existing, pipeline_name, origin)
-
         if (
             existing is not None
             and existing.instance != desired.instance
             and existing.state == DataPlatformConnectionClaimStateClass.ACTIVE
             and _precedence(existing.origin) >= _precedence(origin)
+            and not _is_only_claimant(existing, pipeline_name)
         ):
             # The server would reject it too; checking first gives a clearer report.
             report.claims_rejected.append(
@@ -224,29 +354,23 @@ def _claim_one(
                 f"{existing.instance or 'no instance'} ({existing.origin}); this recipe "
                 f"claims {desired.instance or 'no instance'}"
             )
-            return
-
+            return None
         if existing == desired:
             report.claims_unchanged += 1
-            return
+            return None
+        return desired
 
-        mcp = MetadataChangeProposalWrapper(entityUrn=claim.key.urn, aspect=desired)
-        mcp.headers = {"If-Version-Match": version}
-        try:
-            graph.emit_mcp(mcp, emit_mode=EmitMode.SYNC_PRIMARY)
-        except OperationalError as e:
-            if graph.is_version_conflict(e) and attempt < _MAX_ATTEMPTS - 1:
-                continue
-            report.claims_failed.append(f"{claim.key.namespace}: {e}")
-            return
+    written, error = _write_versioned(graph, claim.key.urn, build)
+    if error is not None:
+        report.claims_failed.append(f"{claim.key.namespace}: {error}")
+    elif written is not None:
         report.claims_written.append(
             f"{claim.key.namespace} -> {claim.instance or 'no instance'}"
         )
-        return
 
 
 def _release_unpresented(
-    graph: "DataHubGraph",
+    graph: ClaimsGraph,
     presented: Sequence[ConnectionClaim],
     report: ConnectionClaimReport,
     pipeline_name: str,
@@ -270,39 +394,32 @@ def _release_unpresented(
 
 
 def _release_one(
-    graph: "DataHubGraph",
+    graph: ClaimsGraph,
     urn: str,
     platforms: Set[str],
     report: ConnectionClaimReport,
     pipeline_name: str,
 ) -> None:
-    for attempt in range(_MAX_ATTEMPTS):
-        existing, version = graph.get_aspect_with_version(
-            urn, DataPlatformConnectionInfoClass
-        )
+    def build(
+        existing: Optional[DataPlatformConnectionInfoClass],
+    ) -> Optional[DataPlatformConnectionInfoClass]:
         # The registry cache can lag behind the claim, so re-check what it says.
         if (
             existing is None
             or existing.platform not in platforms
             or pipeline_name not in existing.claimedBy
         ):
-            return
+            return None
         released = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
         released.claimedBy = [p for p in existing.claimedBy if p != pipeline_name]
         if not released.claimedBy:
             released.state = DataPlatformConnectionClaimStateClass.RETIRED
+        return released
 
-        mcp = MetadataChangeProposalWrapper(entityUrn=urn, aspect=released)
-        mcp.headers = {"If-Version-Match": version}
-        try:
-            graph.emit_mcp(mcp, emit_mode=EmitMode.SYNC_PRIMARY)
-        except OperationalError as e:
-            if graph.is_version_conflict(e) and attempt < _MAX_ATTEMPTS - 1:
-                continue
-            report.claims_failed.append(f"{existing.connectionNamespace}: {e}")
-            return
-        if released.claimedBy:
-            report.claims_released.append(existing.connectionNamespace)
-        else:
-            report.claims_retired.append(existing.connectionNamespace)
-        return
+    released, error = _write_versioned(graph, urn, build)
+    if error is not None:
+        report.claims_failed.append(f"{urn}: {error}")
+    elif released is not None and released.claimedBy:
+        report.claims_released.append(released.connectionNamespace)
+    elif released is not None:
+        report.claims_retired.append(released.connectionNamespace)

@@ -289,6 +289,10 @@ test {
 // this every suite task below silently runs zero tests (NO-SOURCE). The root build.gradle's
 // dead-suite guard fails the build if that recurs, or if a suite discovers zero tests.
 tasks.withType(Test).configureEach {
+  // Claim precedence is pinned by a file metadata-ingestion owns; a change to it must rerun
+  // DataPlatformConnectionClaimValidatorTest.
+  inputs.file("${rootDir}/metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json")
+      .withPropertyName("connectionRegistryVectors")
   testClassesDirs = sourceSets.test.output.classesDirs
   classpath = sourceSets.test.runtimeClasspath
   // Es8SemanticSearchIT (group es8-semantic) boots its own ES 8 container. Where it runs is set in

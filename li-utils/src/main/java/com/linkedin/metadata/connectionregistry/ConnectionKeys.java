@@ -29,7 +29,12 @@ public final class ConnectionKeys {
   @Nonnull
   public static String connectionId(
       @Nonnull String platformId, @Nonnull String namespace, @Nullable String scope) {
-    String input = platformId + "|" + namespace + (scope == null ? "" : "|" + scope);
+    return sha256Hex(platformId + "|" + namespace + (scope == null ? "" : "|" + scope));
+  }
+
+  /** Lowercase hex SHA-256 of the UTF-8 bytes of {@code input}. */
+  @Nonnull
+  public static String sha256Hex(@Nonnull String input) {
     try {
       MessageDigest digest = MessageDigest.getInstance("SHA-256");
       return HexFormat.of().formatHex(digest.digest(input.getBytes(StandardCharsets.UTF_8)));

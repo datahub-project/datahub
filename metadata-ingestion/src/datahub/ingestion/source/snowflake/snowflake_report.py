@@ -3,7 +3,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Dict, List, MutableSet, Optional
 
 from datahub.ingestion.api.report import Report
-from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaimsReportMixin,
+)
 from datahub.ingestion.glossary.classification_mixin import ClassificationReportMixin
 from datahub.ingestion.source.common.semantic_model_gate import (
     SemanticModelEmissionReport,
@@ -103,11 +105,9 @@ class SnowflakeV2Report(
     StatefulIngestionReport,
     ClassificationReportMixin,
     SemanticModelEmissionReport,
+    ConnectionClaimsReportMixin,
 ):
     account_locator: Optional[str] = None
-    platform_instance_claims: ConnectionClaimReport = field(
-        default_factory=ConnectionClaimReport
-    )
     region: Optional[str] = None
 
     schemas_scanned: int = 0

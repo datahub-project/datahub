@@ -1,7 +1,10 @@
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
-from datahub.ingestion.connection_registry.namespace import make_connection_key
+from datahub.ingestion.connection_registry.namespace import (
+    NORMALIZER_VERSION,
+    make_connection_key,
+)
 from datahub.ingestion.connection_registry.resolver import (
     PlatformInstanceRegistryReport,
     PlatformInstanceResolver,
@@ -123,3 +126,13 @@ def test_from_graph_handles_server_without_registry() -> None:
 
     assert not resolver.report.snapshot_loaded
     assert not resolver.resolve("snowflake", "acme-prod").resolved
+
+
+def test_normalizer_version_mismatch_is_reported() -> None:
+    report = PlatformInstanceRegistryReport()
+
+    PlatformInstanceResolver.from_snapshot(
+        {"normalizerVersion": NORMALIZER_VERSION + 1, "entries": []}, report
+    )
+
+    assert report.normalizer_version_mismatch is not None

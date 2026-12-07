@@ -74,8 +74,8 @@ from datahub.ingestion.api.report import EntityFilterReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
-    ConnectionClaimReport,
-    claim_connections_and_report,
+    ConnectionClaimsReportMixin,
+    claim_platform_instance_connections,
 )
 from datahub.ingestion.connection_registry.config import (
     PlatformInstanceRegistryProducerConfigMixin,
@@ -721,11 +721,8 @@ def simplify_glue_field_path(field_path: str) -> str:
 
 
 @dataclass
-class GlueSourceReport(StaleEntityRemovalSourceReport):
+class GlueSourceReport(StaleEntityRemovalSourceReport, ConnectionClaimsReportMixin):
     catalog_id: Optional[str] = None
-    platform_instance_claims: ConnectionClaimReport = dataclass_field(
-        default_factory=ConnectionClaimReport
-    )
     tables_scanned = 0
     views_scanned = 0
     filtered: LossyList[str] = dataclass_field(default_factory=LossyList)
@@ -2602,19 +2599,6 @@ class GlueSource(StatefulIngestionSourceBase):
                 domain_urn=domain_urn,
             )
 
-    def _claim_platform_instance_connections(self) -> None:
-        claims: List[ConnectionClaim] = []
-        if self.ctx.graph is not None:
-            claims = self._build_catalog_claims()
-        claim_connections_and_report(
-            source_report=self.report,
-            claims_report=self.report.platform_instance_claims,
-            graph=self.ctx.graph,
-            claims=claims,
-            pipeline_name=self.ctx.pipeline_name,
-            platform_name="Glue catalog",
-        )
-
     def _build_catalog_claims(self) -> List[ConnectionClaim]:
         """The catalog is one per account and region: glue://{region}:{account}, the key
         a consumer derives from a Glue ARN in an OpenLineage event."""
@@ -2650,7 +2634,9 @@ class GlueSource(StatefulIngestionSourceBase):
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         if self.source_config.claim_platform_instance_connections:
-            self._claim_platform_instance_connections()
+            claim_platform_instance_connections(
+                self.ctx, self.report, self._build_catalog_claims, "Glue catalog"
+            )
         databases, tables = self.get_all_databases_and_tables()
 
         for database in databases:

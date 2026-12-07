@@ -9,6 +9,7 @@ import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.metadata.authorization.ApiOperation;
+import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
 import io.datahubproject.metadata.context.OperationContext;
@@ -17,14 +18,13 @@ import io.datahubproject.openapi.exception.UnauthorizedException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -47,9 +47,9 @@ import org.springframework.web.bind.annotation.RestController;
  * Serves the platform instance registry as one snapshot, so consumers (BI sources, Spark, Airflow)
  * can resolve every connection they see from memory instead of calling GMS per dataset.
  *
- * <p>The snapshot carries only hashed connection keys: it is downloaded by every job, so it must
- * not spread internal hostnames or account ids. Readable namespaces stay on the connection entity
- * itself.
+ * <p>The snapshot carries connection keys as hashes because a consumer only needs to match its own
+ * connection, not read anyone else's. The hash is not a privacy control: hostnames and account ids
+ * are guessable, so a SHA-256 of one can be brute-forced. Do not rely on it to keep them secret.
  */
 @RestController("PlatformInstanceRegistryController")
 @RequestMapping("/openapi/v3/platform-instances")
@@ -59,7 +59,12 @@ import org.springframework.web.bind.annotation.RestController;
     description = "Resolve connections to the platform instance that claimed them.")
 public class PlatformInstanceRegistryController {
 
+  private static final int MAX_MEMOIZED_FILTERS = 64;
+
+  private record SnapshotMemo(List<Claim> claims, Map<Optional<Set<String>>, Snapshot> byFilter) {}
+
   @Autowired private PlatformInstanceRegistryCache registryCache;
+  @Nullable private volatile SnapshotMemo snapshotMemo;
   @Autowired private AuthorizerChain authorizationChain;
 
   @Qualifier("systemOperationContext")
@@ -77,10 +82,8 @@ public class PlatformInstanceRegistryController {
       @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String ifNoneMatch) {
     authorizeRead(request, "getPlatformInstanceSnapshot");
 
-    // Claims are read as the system: the caller is authorized for the entity type above, and the
-    // snapshot exposes only hashed keys.
-    Snapshot snapshot =
-        buildSnapshot(toEntries(registryCache.getClaims(), parsePlatforms(platforms)));
+    // Claims are read as the system: the caller is authorized for the entity type above.
+    Snapshot snapshot = snapshotFor(registryCache.getClaims(), parsePlatforms(platforms));
     String etag = "\"" + snapshot.getVersion() + "\"";
     if (etag.equals(ifNoneMatch)) {
       return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
@@ -100,6 +103,30 @@ public class PlatformInstanceRegistryController {
     authorizeRead(request, "getPlatformInstanceClaims");
     return ResponseEntity.ok(
         claimedBy(registryCache.getClaims(), claimedBy, parsePlatforms(platforms)));
+  }
+
+  /**
+   * Every job fetches the snapshot, so it is sorted and hashed once per refresh of the registry
+   * cache and platform filter, not once per request. The cache hands out the same list until it
+   * refreshes, which is what identifies a refresh here.
+   */
+  @VisibleForTesting
+  Snapshot snapshotFor(@Nonnull List<Claim> claims, @Nullable Set<String> platforms) {
+    SnapshotMemo memo = snapshotMemo;
+    if (memo == null || memo.claims() != claims) {
+      memo = new SnapshotMemo(claims, new ConcurrentHashMap<>());
+      snapshotMemo = memo;
+    }
+    Optional<Set<String>> filter = Optional.ofNullable(platforms);
+    Snapshot snapshot = memo.byFilter().get(filter);
+    if (snapshot == null) {
+      snapshot = buildSnapshot(toEntries(claims, platforms));
+      // Filters come from the request, so the memo is bounded.
+      if (memo.byFilter().size() < MAX_MEMOIZED_FILTERS) {
+        memo.byFilter().put(filter, snapshot);
+      }
+    }
+    return snapshot;
   }
 
   private void authorizeRead(HttpServletRequest request, String action) {
@@ -182,22 +209,10 @@ public class PlatformInstanceRegistryController {
           .append(e.getEnv() == null ? "" : e.getEnv());
     }
     return Snapshot.builder()
-        .version(sha256(canonical.toString()).substring(0, 16))
+        .version(ConnectionKeys.sha256Hex(canonical.toString()).substring(0, 16))
         .normalizerVersion(NORMALIZER_VERSION)
-        .keyHash("sha256")
-        // Set once GMS can resolve tagged lineage edges on write; until then clients must not tag.
-        .acceptsTags(false)
         .entries(entries)
         .build();
-  }
-
-  private static String sha256(String input) {
-    try {
-      MessageDigest digest = MessageDigest.getInstance("SHA-256");
-      return HexFormat.of().formatHex(digest.digest(input.getBytes(StandardCharsets.UTF_8)));
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException("SHA-256 is not available", e);
-    }
   }
 
   @Value
@@ -207,8 +222,6 @@ public class PlatformInstanceRegistryController {
     String version;
 
     int normalizerVersion;
-    String keyHash;
-    boolean acceptsTags;
     List<Entry> entries;
   }
 
