@@ -36,24 +36,15 @@ test.describe('manage ownership', () => {
     const editedDescription = 'Edited description';
 
     // CREATE: Add a new ownership type
-    logger.info(`Creating ownership type: ${testOwnershipType}`);
-    await ownershipPage.openCreateModal();
-    await ownershipPage.setOwnershipTypeName(testOwnershipType);
-    await ownershipPage.setOwnershipTypeDescription(initialDescription);
-    await ownershipPage.saveOwnershipType(testOwnershipType);
+    await ownershipPage.createOwnershipType(testOwnershipType, initialDescription);
     logger.info(`Created: ${testOwnershipType}`);
 
     // EDIT: Update the description
-    logger.info(`Editing ownership type: ${testOwnershipType}`);
-    await ownershipPage.openRowDropdown(testOwnershipType);
-    await ownershipPage.clickEditMenu();
-    await ownershipPage.setOwnershipTypeDescription(editedDescription);
-    await ownershipPage.saveOwnershipType(testOwnershipType);
+    await ownershipPage.editOwnershipType(testOwnershipType, editedDescription);
     await ownershipPage.expectItemVisible(editedDescription);
     logger.info(`Edited: ${testOwnershipType}`);
 
     // DELETE: Remove the ownership type
-    logger.info(`Deleting ownership type: ${testOwnershipType}`);
     await ownershipPage.deleteOwnershipType(testOwnershipType);
     logger.info(`Deleted: ${testOwnershipType}`);
 
