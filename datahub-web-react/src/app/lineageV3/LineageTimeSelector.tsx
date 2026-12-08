@@ -1,6 +1,7 @@
-import { Tooltip } from '@components';
+import { Icon, Tooltip } from '@components';
 import { CalendarBlank } from '@phosphor-icons/react/dist/csr/CalendarBlank';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { Button, Space } from 'antd';
 import i18next from 'i18next';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -14,6 +15,11 @@ import type { Dayjs } from '@utils/dayjs';
 const { RangePicker } = DatePicker;
 
 export type Datetime = Dayjs | null;
+
+const TriggerWrapper = styled.div`
+    display: inline-flex;
+    align-items: center;
+`;
 
 const TimeRangeTrigger = styled.button`
     display: inline-flex;
@@ -31,6 +37,10 @@ const TimeRangeTrigger = styled.button`
 
 const TriggerCaret = styled(CaretDown).attrs({ size: 12 })`
     color: ${(props) => props.theme.colors.icon};
+`;
+
+const ClearIcon = styled(Icon)`
+    cursor: pointer;
 `;
 
 const ConfirmButtonWrapper = styled.div`
@@ -90,12 +100,24 @@ export default function LineageTimeSelector({ onChange, startTimeMillis, endTime
         [onChange, startDate, endDate],
     );
 
-    const handleRangeChange = useCallback((dates: [Datetime, Datetime] | null) => {
-        const [start, end] = dates || [null, null];
+    const handleClear = useCallback(() => {
+        setStartDate(null);
+        setEndDate(null);
+        onChange(null, null);
+    }, [onChange]);
 
-        setStartDate(start?.startOf('day') ?? null);
-        setEndDate(end?.endOf('day') ?? null);
-    }, []);
+    const handleRangeChange = useCallback(
+        (dates: [Datetime, Datetime] | null) => {
+            if (!dates) {
+                handleClear();
+                return;
+            }
+            const [start, end] = dates;
+            setStartDate(start?.startOf('day') ?? null);
+            setEndDate(end?.endOf('day') ?? null);
+        },
+        [handleClear],
+    );
 
     const showText = !isOpen && (startDate === null || endDate === null);
 
@@ -109,13 +131,26 @@ export default function LineageTimeSelector({ onChange, startTimeMillis, endTime
     return (
         <>
             {showText ? (
-                <Tooltip title={t('timeSelector.filterTooltip')} placement="topLeft" showArrow={false}>
-                    <TimeRangeTrigger type="button" onClick={() => handleOpenChange(true)}>
-                        <CalendarBlank size={16} />
-                        {getTimeRangeDescription(startDate, endDate)}
-                        <TriggerCaret />
-                    </TimeRangeTrigger>
-                </Tooltip>
+                <TriggerWrapper>
+                    <Tooltip title={t('timeSelector.filterTooltip')} placement="topLeft" showArrow={false}>
+                        <TimeRangeTrigger type="button" onClick={() => handleOpenChange(true)}>
+                            <CalendarBlank size={16} />
+                            {getTimeRangeDescription(startDate, endDate)}
+                            <TriggerCaret />
+                        </TimeRangeTrigger>
+                    </Tooltip>
+                    {(startDate || endDate) && (
+                        <ClearIcon
+                            className="clear-search"
+                            icon={X}
+                            size="lg"
+                            role="button"
+                            aria-label={t('timeSelector.clear')}
+                            data-testid="lineage-time-selector-clear"
+                            onClick={handleClear}
+                        />
+                    )}
+                </TriggerWrapper>
             ) : (
                 <Space direction="vertical" size={12}>
                     <RangePicker

@@ -126,6 +126,7 @@
     "searchBar.hideTooltip": "Hide search bar",
     "searchBar.showTooltip": "Show search bar",
     "timeSelector.allTime": "All Time",
+    "timeSelector.clear": "Clear time range",
     "timeSelector.filterTooltip": "Filter lineage edges by observed date",
     "timeSelector.from": "From {{date}}",
     "timeSelector.last14Days": "Last 14 days",
