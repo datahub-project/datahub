@@ -264,7 +264,7 @@
     "odcs.gitDeployKey.tooltip": "En privat SSH-nyckel med läsåtkomst till Git-repositoryt. Repositoryt klonas över SSH, så en nyckel behövs även för ett offentligt repository.",
     "odcs.gitRepo.helper": "Git-repository som klonas och genomsöks efter kontrakt",
     "odcs.gitRepo.label": "Git-repository",
-    "odcs.gitRepo.tooltip": "Git-repository som klonas grunt och genomsöks efter ODCS-filer. Accepterar en GitHub-kortform (org/repo) eller en GitHub- eller GitLab-URL. Sökvägsposter utan URI löses relativt till utcheckningen.",
+    "odcs.gitRepo.tooltip": "Git-repository som klonas grunt och genomsöks efter ODCS-filer. Accepterar en GitHub-kortform (org/repo) eller en GitHub- eller GitLab-URL. Sökvägsposter utan URI löses relativt till utcheckningen. Repositoryt och grenen bygger också länken från varje kontrakt i DataHub till dess fil.",
     "odcs.httpPassword.helper": "Krävs när ett användarnamn har angetts",
     "odcs.httpPassword.label": "HTTP-lösenord",
     "odcs.httpPassword.tooltip": "Lösenord för HTTP basic-autentisering, tillsammans med användarnamnet ovan.",

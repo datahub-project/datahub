@@ -264,7 +264,7 @@
     "odcs.gitDeployKey.tooltip": "Una clave privada SSH con acceso de lectura al repositorio Git. El repositorio se clona por SSH, así que se necesita una clave incluso para un repositorio público.",
     "odcs.gitRepo.helper": "Repositorio Git que se clona y en el que se buscan contratos",
     "odcs.gitRepo.label": "Repositorio Git",
-    "odcs.gitRepo.tooltip": "Repositorio Git que se clona de forma superficial y en el que se buscan archivos ODCS. Acepta una forma abreviada de GitHub (org/repo) o una URL de GitHub o GitLab. Las entradas de ruta sin URI se resuelven respecto al checkout.",
+    "odcs.gitRepo.tooltip": "Repositorio Git que se clona de forma superficial y en el que se buscan archivos ODCS. Acepta una forma abreviada de GitHub (org/repo) o una URL de GitHub o GitLab. Las entradas de ruta sin URI se resuelven respecto al checkout. El repositorio y la rama también forman el enlace de cada contrato en DataHub a su archivo.",
     "odcs.httpPassword.helper": "Obligatoria si se indica un usuario",
     "odcs.httpPassword.label": "Contraseña HTTP",
     "odcs.httpPassword.tooltip": "Contraseña para la autenticación HTTP básica, asociada al nombre de usuario de arriba.",

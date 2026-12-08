@@ -264,7 +264,7 @@
     "odcs.gitDeployKey.tooltip": "Yksityinen SSH-avain, jolla on lukuoikeus Git-repositorioon. Repositorio kloonataan SSH:n kautta, joten avain tarvitaan myös julkiselle repositoriolle.",
     "odcs.gitRepo.helper": "Git-repositorio, joka kloonataan ja josta haetaan sopimuksia",
     "odcs.gitRepo.label": "Git-repositorio",
-    "odcs.gitRepo.tooltip": "Git-repositorio, joka kloonataan matalana ja josta haetaan ODCS-tiedostoja. Hyväksyy GitHub-lyhenteen (org/repo) tai GitHub- tai GitLab-URL:n. Polkumerkinnät ilman URI:a ratkaistaan suhteessa checkoutiin.",
+    "odcs.gitRepo.tooltip": "Git-repositorio, joka kloonataan matalana ja josta haetaan ODCS-tiedostoja. Hyväksyy GitHub-lyhenteen (org/repo) tai GitHub- tai GitLab-URL:n. Polkumerkinnät ilman URI:a ratkaistaan suhteessa checkoutiin. Repositorio ja haara muodostavat myös linkin kustakin DataHubin sopimuksesta sen tiedostoon.",
     "odcs.httpPassword.helper": "Pakollinen, kun käyttäjänimi on annettu",
     "odcs.httpPassword.label": "HTTP-salasana",
     "odcs.httpPassword.tooltip": "Salasana HTTP-perustodennukseen yhdessä yllä olevan käyttäjänimen kanssa.",

@@ -264,7 +264,7 @@
     "odcs.gitDeployKey.tooltip": "具有 Git 存放庫讀取權限的 SSH 私密金鑰。存放庫透過 SSH 複製，因此即使是公開存放庫也需要金鑰。",
     "odcs.gitRepo.helper": "要複製並掃描合約的 Git 存放庫",
     "odcs.gitRepo.label": "Git 存放庫",
-    "odcs.gitRepo.tooltip": "要淺層複製並掃描 ODCS 檔案的 Git 存放庫。可使用 GitHub 簡寫（org/repo）或 GitHub、GitLab 的 URL。非 URI 的路徑項目將相對於簽出目錄解析。",
+    "odcs.gitRepo.tooltip": "要淺層複製並掃描 ODCS 檔案的 Git 存放庫。可使用 GitHub 簡寫（org/repo）或 GitHub、GitLab 的 URL。非 URI 的路徑項目將相對於簽出目錄解析。存放庫和分支也用於產生 DataHub 中每個合約指向其檔案的連結。",
     "odcs.httpPassword.helper": "設定了使用者名稱時必填",
     "odcs.httpPassword.label": "HTTP 密碼",
     "odcs.httpPassword.tooltip": "HTTP 基本驗證的密碼，與上方的使用者名稱配對使用。",

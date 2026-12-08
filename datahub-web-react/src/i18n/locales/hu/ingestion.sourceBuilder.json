@@ -264,7 +264,7 @@
     "odcs.gitDeployKey.tooltip": "Egy privát SSH-kulcs olvasási hozzáféréssel a Git-tárházhoz. A tárház klónozása SSH-n keresztül történik, ezért nyilvános tárházhoz is kulcs szükséges.",
     "odcs.gitRepo.helper": "A klónozandó és Contractok után átkutatandó Git-tárház",
     "odcs.gitRepo.label": "Git-tárház",
-    "odcs.gitRepo.tooltip": "A sekélyen klónozandó és ODCS-fájlok után átkutatandó Git-tárház. Elfogad GitHub-rövidítést (org/repo) vagy GitHub- vagy GitLab-URL-t. Az URI nélküli elérési út bejegyzések a checkouthoz képest oldódnak fel.",
+    "odcs.gitRepo.tooltip": "A sekélyen klónozandó és ODCS-fájlok után átkutatandó Git-tárház. Elfogad GitHub-rövidítést (org/repo) vagy GitHub- vagy GitLab-URL-t. Az URI nélküli elérési út bejegyzések a checkouthoz képest oldódnak fel. A tárház és az ág adja azt a hivatkozást is, amely a DataHub minden szerződésétől a fájljához vezet.",
     "odcs.httpPassword.helper": "Kötelező, ha meg van adva felhasználónév",
     "odcs.httpPassword.label": "HTTP-jelszó",
     "odcs.httpPassword.tooltip": "Jelszó a HTTP alapszintű hitelesítéshez, a fenti felhasználónévvel együtt.",

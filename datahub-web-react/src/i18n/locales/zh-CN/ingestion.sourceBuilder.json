@@ -264,7 +264,7 @@
     "odcs.gitDeployKey.tooltip": "具有 Git 仓库读取权限的 SSH 私钥。仓库通过 SSH 克隆，因此即使是公共仓库也需要密钥。",
     "odcs.gitRepo.helper": "要克隆并扫描契约的 Git 仓库",
     "odcs.gitRepo.label": "Git 仓库",
-    "odcs.gitRepo.tooltip": "要浅克隆并扫描 ODCS 文件的 Git 仓库。可使用 GitHub 简写（org/repo）或 GitHub、GitLab 的 URL。非 URI 的路径条目将相对于检出目录解析。",
+    "odcs.gitRepo.tooltip": "要浅克隆并扫描 ODCS 文件的 Git 仓库。可使用 GitHub 简写（org/repo）或 GitHub、GitLab 的 URL。非 URI 的路径条目将相对于检出目录解析。仓库和分支还用于生成 DataHub 中每个合约指向其文件的链接。",
     "odcs.httpPassword.helper": "设置了用户名时必填",
     "odcs.httpPassword.label": "HTTP 密码",
     "odcs.httpPassword.tooltip": "HTTP 基本认证的密码，与上方的用户名配对使用。",
