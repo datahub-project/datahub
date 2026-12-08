@@ -15,6 +15,7 @@ import jsonschema
 import yaml
 from pydantic import BaseModel, ValidationError
 
+from datahub.configuration.git import GitInfo
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_patch_builder import MetadataPatchProposal
@@ -205,6 +206,15 @@ def _is_remote_uri(raw: str) -> bool:
     return is_s3_uri(raw) or is_gcs_uri(raw) or is_http_uri(raw)
 
 
+def _without_userinfo(url: str) -> str:
+    """A URL without the credentials before its host; its query and fragment
+    are kept. Non-URL values pass through."""
+    parts = urlsplit(url)
+    if not parts.scheme or "@" not in parts.netloc:
+        return url
+    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
 def _locator_url(url: str) -> str:
     """A URL as stored in a locator: without userinfo, query or fragment, where
     tokens and presigned signatures live. Non-URL values pass through."""
@@ -213,6 +223,38 @@ def _locator_url(url: str) -> str:
         return url
     host = parts.netloc.rpartition("@")[2]
     return urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+def _has_ambiguous_userinfo(url: str) -> bool:
+    """A `?` or `#` before an `@`, ahead of the first `/`. A raw `?` or `#` in
+    a password does that, and a parser then ends the host inside the password,
+    so the host and the credentials can't be told apart."""
+    authority = url.partition("://")[2].partition("/")[0]
+    before_at = authority.rpartition("@")[0]
+    return "?" in before_at or "#" in before_at
+
+
+def _git_url_may_hide_credentials(url: str) -> bool:
+    """For a git repo URL or url_template, which hold no `@` in their path: a
+    raw `/` in a password also moves the rest of it into the path."""
+    return _has_ambiguous_userinfo(url) or "@" in urlsplit(url).path
+
+
+def _masked_url(url: str) -> str:
+    """A URL for reports: everything before its last `@` masked, and nothing
+    after the host and path, where tokens live."""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        return url
+    match = re.match(r"[\w.~%/:-]*", rest.rpartition("@")[2])
+    return f"{scheme}://***@{match.group() if match else ''}"
+
+
+_AMBIGUOUS_URL_MESSAGE = (
+    "A raw `#`, `?` or `/` in the URL's password makes part of it read as the "
+    "host, so its host and credentials can't be told apart. Percent-encode "
+    "those characters, or leave the credentials out."
+)
 
 
 def _uri_basename(uri: str) -> str:
@@ -613,6 +655,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._checkout_dir: Optional[pathlib.Path] = None
         self._source_detail: Dict[str, str] = {}
         self._source_link: Optional[str] = None
+        self._git_link_ref = self._git_link_reference()
         self._contract_url_supported: Optional[bool] = None
         # Lifecycle stage urns the server accepts on a data contract, read once.
         self._contract_stages: Optional[Set[str]] = None
@@ -1363,6 +1406,17 @@ class ODCSSource(StatefulIngestionSourceBase):
     def _process_uri(self, uri: str) -> Iterable[MetadataWorkUnit]:
         self.report.contracts_scanned += 1
         self.report.remote_files_scanned += 1
+        if is_http_uri(uri) and _has_ambiguous_userinfo(uri):
+            # Not fetched: the host it would go to, and the link written for
+            # it, could be part of the password.
+            self.report.warning(
+                title="Skipped ODCS contract URLs whose host can't be told safely",
+                message=_AMBIGUOUS_URL_MESSAGE,
+                context=_masked_url(uri),
+            )
+            self.report.files_skipped.append(_masked_url(uri))
+            self.report.contracts_skipped += 1
+            return
         loaded = self._load_remote_yaml(uri)
         if loaded is None:
             self.report.contracts_skipped += 1
@@ -1396,15 +1450,46 @@ class ODCSSource(StatefulIngestionSourceBase):
         relative = pathlib.Path(os.path.relpath(file_path, root))
         return file_path.name if ".." in relative.parts else relative.as_posix()
 
+    def _git_link_reference(self) -> Optional[GitInfo]:
+        """`git_info` as the file links are built from: the repo without its
+        credentials, query or fragment, and the branch percent-encoded like
+        the file path. None, with a warning, when the repo URL can't be
+        cleaned safely."""
+        git_info = self.config.git_info
+        if git_info is None:
+            return None
+        link_ref = git_info.model_copy(
+            update={
+                "repo": _locator_url(git_info.repo),
+                "branch": quote(git_info.branch, safe="/"),
+            }
+        )
+        for setting, url in (
+            ("git_info.repo", git_info.repo),
+            ("git_info.url_template", git_info.url_template or ""),
+        ):
+            if _git_url_may_hide_credentials(url):
+                self.report.warning(
+                    title="Could not link ODCS contracts to their files on the git host",
+                    message=_AMBIGUOUS_URL_MESSAGE,
+                    context=f"{setting}={_masked_url(url)}",
+                )
+                return None
+        return link_ref
+
     def _contract_source_link(
         self, file: str, source_uri: str, from_checkout: bool
     ) -> Optional[str]:
         """Where people can open the contract file: on the git host for a file
         in the checkout, as `git_info` builds the link (its branch, so the link
         doesn't change with every commit), or the URL of a remote contract."""
-        if from_checkout and self.config.git_info is not None:
-            return _locator_url(
-                self.config.git_info.get_url_for_file_path(quote(file, safe="/"))
+        if from_checkout:
+            if self._git_link_ref is None:
+                return None
+            # Only credentials are removed from the built link: a url_template
+            # may put the path or branch in the query or fragment.
+            return _without_userinfo(
+                self._git_link_ref.get_url_for_file_path(quote(file, safe="/"))
             )
         if is_http_uri(source_uri):
             return _locator_url(source_uri)
