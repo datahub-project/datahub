@@ -808,6 +808,13 @@ quickstart_configs.each { taskName, config ->
     }
 }
 
+// The spark smoke CI runs these suites and integrationTest in one Gradle call; keep the
+// quickstart stack from starting while their Spark JVMs and testcontainers are still up.
+tasks.named('quickstartSparkComposeUp') {
+    mustRunAfter ':metadata-integration:java:acryl-spark-lineage:sparkRealSmokeTest',
+            ':metadata-integration:java:acryl-spark-lineage:sparkSmoke4Test'
+}
+
 // quickstartDebugBuiltinEmbedding auto-downloads the ONNX model if not present, and builds the
 // onnx boot archives that docker-compose.onnx-override.yml mounts over the default war/jar so the
 // debug stack exercises the real ONNX-variant artifacts.
