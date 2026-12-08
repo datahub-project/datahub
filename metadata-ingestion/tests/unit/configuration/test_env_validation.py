@@ -37,7 +37,9 @@ def test_custom_env_ids_are_accepted_and_upper_cased() -> None:
     assert validate_env("E" + "1" * 63) == "E" + "1" * 63
 
 
-@pytest.mark.parametrize("env", ["my-env", "1ENV", "_ENV", "MY ENV", "", "E" * 65])
+@pytest.mark.parametrize(
+    "env", ["my-env", "1ENV", "_ENV", "MY ENV", "", "E" * 65, "MY_ENV\n"]
+)
 def test_malformed_envs_are_rejected(env: str) -> None:
     with pytest.raises(ValueError, match="env must be one of"):
         validate_env(env)

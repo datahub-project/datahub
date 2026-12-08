@@ -39,6 +39,7 @@ import graphql.schema.DataFetchingEnvironment;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.stream.Collectors;
 import org.testng.Assert.ThrowingRunnable;
@@ -209,6 +210,34 @@ public class CustomFabricTypeResolversTest {
     return result.getCustomFabricTypes().stream()
         .map(CustomFabricType::getId)
         .collect(Collectors.toList());
+  }
+
+  /** Editing a deprecated environment returns it still deprecated. */
+  @Test
+  public void updateReturnsTheCurrentDeprecation() throws Exception {
+    EntityClient client = mock(EntityClient.class);
+    when(client.getV2(
+            any(),
+            eq(Constants.CUSTOM_FABRIC_TYPE_ENTITY_NAME),
+            eq(MY_ENV),
+            eq(
+                Set.of(
+                    Constants.CUSTOM_FABRIC_TYPE_INFO_ASPECT_NAME,
+                    Constants.DEPRECATION_ASPECT_NAME))))
+        .thenReturn(
+            response(
+                MY_ENV,
+                new CustomFabricTypeInfo().setDisplayName("Old"),
+                new Deprecation().setDeprecated(true).setNote("").setActor(ACTOR)));
+    QueryContext context = getMockAllowContext();
+    DataFetchingEnvironment env = mock(DataFetchingEnvironment.class);
+    when(env.getContext()).thenReturn(context);
+    when(env.getArgument("input"))
+        .thenReturn(Map.of("urn", MY_ENV.toString(), "displayName", "New"));
+
+    CustomFabricType result = new UpdateCustomFabricTypeResolver(client).get(env).join();
+
+    assertTrue(result.getDeprecation().getDeprecated());
   }
 
   private static EntityResponse response(Urn urn, RecordTemplate... aspects) {

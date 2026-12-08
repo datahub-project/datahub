@@ -11,13 +11,14 @@ from datahub.emitter.mce_builder import ALL_ENV_TYPES, DEFAULT_ENV
 logger = logging.getLogger(__name__)
 
 # The shape of a custom environment id, as the server checks it (FabricTypeNames).
-_CUSTOM_ENV_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+# Used with fullmatch: `$` alone would also accept a trailing newline.
+_CUSTOM_ENV_PATTERN = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 
 def is_env_name(env: str) -> bool:
     """Whether a value, exactly as written, can be an env in a URN: a built-in FabricType
     value or shaped like a custom environment id. URNs are identity, so `prod` is not."""
-    return env in ALL_ENV_TYPES or _CUSTOM_ENV_PATTERN.match(env) is not None
+    return env in ALL_ENV_TYPES or _CUSTOM_ENV_PATTERN.fullmatch(env) is not None
 
 
 def validate_env(env: str) -> str:
