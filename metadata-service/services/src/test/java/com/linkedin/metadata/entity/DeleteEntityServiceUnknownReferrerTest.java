@@ -42,8 +42,8 @@ import org.testng.annotations.Test;
 
 /**
  * A referrer of an entity type only a newer version registered, met by the reference cleanup while
- * unknown data is tolerated: it is skipped, so its reference stays, and counted once as the
- * cascade's {@code unknown_referrer_left} outcome, not also as an error.
+ * unknown data is tolerated: it is skipped, so its reference stays, and each such reference is
+ * counted as the cascade's {@code unknown_reference_left} outcome, not also as an error.
  */
 public class DeleteEntityServiceUnknownReferrerTest {
 
@@ -95,20 +95,20 @@ public class DeleteEntityServiceUnknownReferrerTest {
   }
 
   @Test
-  public void testReferenceCleanupCountsTheReferrerOnceAsAnOutcome() throws Exception {
+  public void testReferenceCleanupCountsTheReferenceAsAnOutcome() throws Exception {
     deleteEntityService.deleteReferencesTo(opContext, TAG, false);
 
-    assertEquals(unknownReferrersLeft(), 1.0);
+    assertEquals(unknownReferencesLeft(), 1.0);
     assertEquals(errors(), 0.0);
     verify(entityService, never())
         .getEntityV2(any(OperationContext.class), anyString(), eq(UNKNOWN_TYPE_REFERRER), anySet());
   }
 
   @Test
-  public void testGraphReferenceCleanupCountsTheReferrerOnceAsAnOutcome() {
+  public void testGraphReferenceCleanupCountsTheReferenceAsAnOutcome() {
     deleteEntityService.deleteGraphReferences(opContext, TAG);
 
-    assertEquals(unknownReferrersLeft(), 1.0);
+    assertEquals(unknownReferencesLeft(), 1.0);
     assertEquals(errors(), 0.0);
   }
 
@@ -116,14 +116,14 @@ public class DeleteEntityServiceUnknownReferrerTest {
   public void testDryRunCountsNothing() {
     deleteEntityService.deleteReferencesTo(opContext, TAG, true);
 
-    assertEquals(unknownReferrersLeft(), 0.0);
+    assertEquals(unknownReferencesLeft(), 0.0);
     assertEquals(errors(), 0.0);
   }
 
   @Test
-  public void testCleanupWarnsOnceCountingEachReferrerOnceByEntityType() {
+  public void testCleanupWarnsOnceCountingEachReferenceByEntityType() {
     // Two referrers of types only a newer version knows; the first has two relationships to the
-    // tag, so the graph returns it twice. Each referrer is counted once, by its entity type.
+    // tag, so the graph returns it twice. Each relationship is a reference left, so it counts 2.
     final Urn otherTypeReferrer = UrnUtils.getUrn("urn:li:otherNewerType:xyz");
     givenGraphReferrers(
         incoming("TaggedWith", UNKNOWN_TYPE_REFERRER),
@@ -139,7 +139,7 @@ public class DeleteEntityServiceUnknownReferrerTest {
       logger.detachAppender(logs);
     }
 
-    assertEquals(unknownReferrersLeft(), 2.0);
+    assertEquals(unknownReferencesLeft(), 3.0);
     assertEquals(errors(), 0.0);
     final List<String> warnings =
         logs.list.stream()
@@ -149,7 +149,7 @@ public class DeleteEntityServiceUnknownReferrerTest {
     assertEquals(warnings.size(), 1, warnings.toString());
     final String warning = warnings.get(0);
     assertTrue(warning.contains(TAG.toString()), warning);
-    assertTrue(warning.contains("{entityFromNewerBuild=1, otherNewerType=1}"), warning);
+    assertTrue(warning.contains("{entityFromNewerBuild=2, otherNewerType=1}"), warning);
     assertTrue(warning.contains("datahub delete references"), warning);
   }
 
@@ -163,7 +163,7 @@ public class DeleteEntityServiceUnknownReferrerTest {
     assertNull(
         meterRegistry
             .find("datahub.cascade.outcomes")
-            .tag("outcome", DeleteEntityService.UNKNOWN_REFERRER_LEFT_OUTCOME)
+            .tag("outcome", DeleteEntityService.UNKNOWN_REFERENCE_LEFT_OUTCOME)
             .counter());
   }
 
@@ -201,11 +201,11 @@ public class DeleteEntityServiceUnknownReferrerTest {
         null);
   }
 
-  private double unknownReferrersLeft() {
+  private double unknownReferencesLeft() {
     Counter counter =
         meterRegistry
             .find("datahub.cascade.outcomes")
-            .tag("outcome", DeleteEntityService.UNKNOWN_REFERRER_LEFT_OUTCOME)
+            .tag("outcome", DeleteEntityService.UNKNOWN_REFERENCE_LEFT_OUTCOME)
             .counter();
     return counter == null ? 0.0 : counter.count();
   }

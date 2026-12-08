@@ -861,8 +861,8 @@ public class DeleteEntityServiceTest {
 
   @Test
   public void testReferrerOfUnknownEntityTypeLeftIsCounted() {
-    // Its reference stays, so it is counted once, as the cascade's unknown_referrer_left outcome,
-    // and not again as an error.
+    // Its reference stays, so it is counted as the cascade's unknown_reference_left outcome, and
+    // not again as an error.
     SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     DeleteEntityService deleteEntityService =
         serviceWithAnUnknownTypeReferrer(
@@ -874,7 +874,7 @@ public class DeleteEntityServiceTest {
     Counter left =
         meterRegistry
             .find("datahub.cascade.outcomes")
-            .tag("outcome", DeleteEntityService.UNKNOWN_REFERRER_LEFT_OUTCOME)
+            .tag("outcome", DeleteEntityService.UNKNOWN_REFERENCE_LEFT_OUTCOME)
             .counter();
     assertNotNull(left);
     assertEquals(left.count(), 1.0);
@@ -895,7 +895,7 @@ public class DeleteEntityServiceTest {
     Counter left =
         meterRegistry
             .find("datahub.cascade.outcomes")
-            .tag("outcome", DeleteEntityService.UNKNOWN_REFERRER_LEFT_OUTCOME)
+            .tag("outcome", DeleteEntityService.UNKNOWN_REFERENCE_LEFT_OUTCOME)
             .counter();
     assertNotNull(left);
     assertEquals(left.count(), 1.0);
@@ -930,7 +930,7 @@ public class DeleteEntityServiceTest {
     assertNull(
         meterRegistry
             .find("datahub.cascade.outcomes")
-            .tag("outcome", DeleteEntityService.UNKNOWN_REFERRER_LEFT_OUTCOME)
+            .tag("outcome", DeleteEntityService.UNKNOWN_REFERENCE_LEFT_OUTCOME)
             .counter());
   }
 
