@@ -35,6 +35,8 @@ import com.linkedin.data.DataMap;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.graphql.generated.Assertion;
 import com.linkedin.datahub.graphql.generated.FixedIntervalSchedule;
+import com.linkedin.datahub.graphql.generated.StringValue;
+import com.linkedin.datahub.graphql.generated.StructuredPropertiesEntry;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
@@ -46,6 +48,11 @@ import com.linkedin.schema.SchemaFieldArray;
 import com.linkedin.schema.SchemaFieldDataType;
 import com.linkedin.schema.SchemaMetadata;
 import com.linkedin.schema.StringType;
+import com.linkedin.structured.PrimitivePropertyValue;
+import com.linkedin.structured.PrimitivePropertyValueArray;
+import com.linkedin.structured.StructuredProperties;
+import com.linkedin.structured.StructuredPropertyValueAssignment;
+import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -94,6 +101,34 @@ public class AssertionMapperTest {
     assertEquals(assertion.getTags().getTags().size(), 1);
     assertEquals(
         assertion.getTags().getTags().get(0).getTag().getUrn().toString(), "urn:li:tag:test");
+  }
+
+  @Test
+  public void testMapStructuredProperties() {
+    HashMap<String, EnvelopedAspect> aspects = new HashMap<>();
+    aspects.put(
+        Constants.ASSERTION_INFO_ASPECT_NAME,
+        createEnvelopedAspect(createFreshnessAssertionInfoWithoutNullableFields().data()));
+    StructuredProperties structuredProperties =
+        new StructuredProperties()
+            .setProperties(
+                new StructuredPropertyValueAssignmentArray(
+                    new StructuredPropertyValueAssignment()
+                        .setPropertyUrn(UrnUtils.getUrn("urn:li:structuredProperty:io.test.tier"))
+                        .setValues(
+                            new PrimitivePropertyValueArray(
+                                PrimitivePropertyValue.create("gold")))));
+    aspects.put(
+        Constants.STRUCTURED_PROPERTIES_ASPECT_NAME,
+        createEnvelopedAspect(structuredProperties.data()));
+
+    Assertion assertion = AssertionMapper.map(null, createEntityResponse(aspects));
+
+    assertEquals(assertion.getStructuredProperties().getProperties().size(), 1);
+    StructuredPropertiesEntry entry = assertion.getStructuredProperties().getProperties().get(0);
+    assertEquals(entry.getStructuredProperty().getUrn(), "urn:li:structuredProperty:io.test.tier");
+    assertEquals(((StringValue) entry.getValues().get(0)).getStringValue(), "gold");
+    assertEquals(entry.getAssociatedUrn(), "urn:li:assertion:1");
   }
 
   @Test
