@@ -61,7 +61,7 @@ stale_after: "2027-01-07T00:00:00Z"
 
 <!-- generated:minimal end -->
 
-- Declare `okf_version` in the root `index.md` and link to the concepts there.
+- Declare `okf_version` in the root `index.md` and link to the concepts there. The spec recommends `okf_version` (producers SHOULD declare it) rather than requiring it; it tells readers which version's rules apply.
 - `orders.md` is a concept because it has `type`. Only `type` is required; the other fields add context.
 - `description` explains what each row represents. The body cites `sources` by matching the footnote label to its `id`.
 - `generated` records the authoring tool and meaningful edit time; `verified` records the human review. `stale_after` sets the next review deadline.

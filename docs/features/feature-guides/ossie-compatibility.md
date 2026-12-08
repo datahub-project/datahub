@@ -112,7 +112,7 @@ import os
 from pathlib import Path
 
 import yaml
-from datahub.metadata.schema_classes import DialectClass
+from datahub.metadata.schema_classes import DialectClass, SemanticFieldTypeClass
 from datahub.metadata.urns import DatasetUrn
 from datahub.sdk import (
     AiContextInput, DataHubClient, DialectExpressionInput, Metric, SemanticFieldInput,
@@ -178,7 +178,8 @@ for dataset in data.get("datasets", []):
         # A field used in a metric is not automatically a measure.
         fields.append(SemanticFieldInput(
             field_path=field["name"], type=types[datatype],
-            semantic_type="DIMENSION" if "dimension" in field else "OTHER",
+            semantic_type=(SemanticFieldTypeClass.DIMENSION if "dimension" in field
+                           else SemanticFieldTypeClass.OTHER),
             is_part_of_key=field["name"] in dataset.get("primary_key", []),
             is_time_dimension=dimension.get("is_time", datatype in
                                            {"Date", "Time", "DateTime", "DateTimeTz"}),

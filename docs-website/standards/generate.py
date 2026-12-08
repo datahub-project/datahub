@@ -199,10 +199,15 @@ def bundle_blocks(config: dict[str, Json]) -> dict[str, str]:
             raise ValueError(f"Path resolution differs: {entry['file']}")
         print(f"PASS {entry['file']} against {entry['rules']}")
         if "marker" in entry:
-            files = sorted(path.rglob("*.md"))
+            files = [
+                file for file in sorted(path.rglob("*.md"))
+                if file.resolve().is_relative_to(path.resolve())
+                and not (string(entry["rules"]) == "0.3"
+                         and any(part.startswith(".") for part in file.relative_to(path).parts))
+            ]
             tree = "bundle/\n" + "\n".join("  " + file.relative_to(path).as_posix() for file in files)
             blocks[string(entry["marker"])] = "```text\n" + tree + "\n```\n\n" + "\n\n".join(
-                f"`{file.relative_to(path)}`:\n\n{fenced(file.read_text().rstrip(), 'markdown')}" for file in files)
+                f"`{file.relative_to(path)}`:\n\n{fenced(file.read_text(encoding='utf-8').rstrip(), 'markdown')}" for file in files)
     return blocks
 
 
@@ -260,6 +265,38 @@ def rdf_blocks(config: dict[str, Json]) -> dict[str, str]:
     return blocks
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys, so the validated document matches the displayed file."""
+
+
+def _construct_unique_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False) -> dict:
+    seen: set = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in seen:
+            raise ValueError(f"Duplicate key {key!r} at line {key_node.start_mark.line + 1}")
+        seen.add(key)
+    return loader.construct_mapping(node, deep=deep)
+
+
+_UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping)
+
+
+def _unique_json_object(pairs: list[tuple[str, Json]]) -> dict[str, Json]:
+    result: dict[str, Json] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
+def load_example(source: str, language: str) -> Json:
+    if language == "json":
+        return json.loads(source, object_pairs_hook=_unique_json_object)
+    return yaml.load(source, Loader=_UniqueKeyLoader)  # noqa: S506 - SafeLoader subclass
+
+
 def replace_block(page: str, name: str, content: str) -> str:
     start = f"<!-- generated:{name} start -->"
     end = f"<!-- generated:{name} end -->"
@@ -313,7 +350,7 @@ def generate(standard: str, check: bool) -> bool:
         source = (ROOT / string(example["file"])).read_text()
         # Reject YAML dates, non-finite numbers and other non-JSON values before validation.
         language = string(example.get("language", "yaml"))
-        document: Json = json.loads(source) if language == "json" else yaml.safe_load(source)
+        document: Json = load_example(source, language)
         json.dumps(document, allow_nan=False)
         if "schema" in example:
             schema = schemas[string(example["schema"])]
@@ -348,6 +385,9 @@ def generate(standard: str, check: bool) -> bool:
         )
     path = REPO / string(config["page"])
     original = path.read_text()
+    unclaimed = set(re.findall(r"<!-- generated:([\w-]+) start -->", original)) - set(blocks)
+    if unclaimed:
+        raise ValueError(f"{config['page']}: no generator for marker(s): {', '.join(sorted(unclaimed))}")
     generated = original
     for name, content in blocks.items():
         generated = replace_block(generated, name, content)

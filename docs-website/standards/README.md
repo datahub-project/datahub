@@ -62,7 +62,7 @@ Otherwise it must supply the block; missing metadata fails generation rather tha
 silently omitting a row. A manifest replaces a catalog-only entry with the same filename stem as its
 `standard` key, so a new page needs no overview edit or duplicate row.
 
-Run the generator, all unit tests, and `generate.py --check` after editing. The
+Run the generator, all unit tests, and `python docs-website/standards/generate.py --check` after editing. The
 overview's two catalog groups live between `generated:catalog` markers. Review
 the prose and decision list when adding a standard with a new purpose.
 
@@ -99,7 +99,7 @@ the prose and decision list when adding a standard with a new purpose.
    grouped source list. Each version section keeps one `Source` link. Link the
    upstream change log near the version table. Set `last_checked` and
    `upstream_commit` after reviewing upstream and product docs.
-5. Regenerate, run `generate.py --check` for every standard and the overview plus the unit tests, and format the
+5. Regenerate, run `python docs-website/standards/generate.py --check` for every standard and the overview plus the unit tests, and format the
    changed Markdown through the repository's Gradle tasks. Run `--check` again
    after formatting. Generated blocks must stay current after Prettier.
 6. Verify schema bytes, upstream links, and recorded commit metadata against

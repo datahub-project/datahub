@@ -186,7 +186,7 @@ def check_bundle(root: Path, pin: str, *, require_version: bool = False) -> Resu
                 # 0.3 L498-L500: no frontmatter; old logs L316 / L550 date headings.
                 if pin == "0.3" and values is not None:
                     raise ValueError("log.md must have no frontmatter")
-                for heading in re.findall(r"^## (.+)$", file.read_text(), re.MULTILINE):
+                for heading in re.findall(r"^## (.+)$", file.read_text(encoding="utf-8"), re.MULTILINE):
                     if not re.fullmatch(DATE, heading):
                         raise ValueError("Log date heading must be YYYY-MM-DD")
                     date.fromisoformat(heading)

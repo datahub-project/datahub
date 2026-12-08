@@ -162,7 +162,7 @@ metrics:
 <!-- generated:minimal end -->
 
 - `version` selects the format; `name` names the model.
-- Each dataset's `name` is its model identifier; `source` names its underlying table.
+- Each dataset's `name` identifies it within the model; `source` names its underlying table.
 - `expression` contains the calculation. `expression: { sql: order_id }` reads the source column with portable SQL.
 - `dimension: {}` marks `customer_id` for grouping or filtering.
 - `customers.primary_key` identifies its unique customer field.

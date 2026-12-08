@@ -917,5 +917,5 @@ checks:
   source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L498-L500
 - rule: Path fields resolve from their file; do not read outside root
   source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L377-L406
-- rule: 'Documentation fixture policy: require root okf_version; optional in the spec'
-  source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L479-L704
+- rule: 'Docs-site fixture policy: require root okf_version (the spec says producers SHOULD declare it)'
+  source: https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L460-L481

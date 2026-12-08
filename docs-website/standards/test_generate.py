@@ -92,8 +92,30 @@ class GenerationTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     generate.generate("ossie", check=True)
 
+    def test_examples_with_duplicate_keys_are_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            generate.load_example("name: a\nname: b\n", "yaml")
+        with self.assertRaises(ValueError):
+            generate.load_example('{"name": "a", "name": "b"}', "json")
+        self.assertEqual(generate.load_example("name: a\nother: b\n", "yaml"), {"name": "a", "other": "b"})
+
+    def test_page_marker_without_a_generator_fails(self) -> None:
+        page = generate.REPO / "docs/standards/apache-ossie.md"
+        original = page.read_text()
+        try:
+            page.write_text(original + "\n<!-- generated:orphan start -->\n\nold\n\n<!-- generated:orphan end -->\n")
+            with self.assertRaisesRegex(ValueError, "orphan"), contextlib.redirect_stdout(io.StringIO()):
+                generate.generate("ossie", check=True)
+        finally:
+            page.write_text(original)
+
     def test_malformed_markers_fail_instead_of_losing_prose(self) -> None:
-        for page in ["No markers", "<!-- generated:x end --><!-- generated:x start -->"]:
+        for page in [
+            "No markers",
+            "<!-- generated:x end --><!-- generated:x start -->",
+            "<!-- generated:x start --><!-- generated:x start --><!-- generated:x end -->",
+            "<!-- generated:x start --><!-- generated:x end --><!-- generated:x end -->",
+        ]:
             with self.assertRaises(ValueError):
                 generate.replace_block(page, "x", "new")
 
