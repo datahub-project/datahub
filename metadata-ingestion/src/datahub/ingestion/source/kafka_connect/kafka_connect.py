@@ -113,7 +113,8 @@ def start_jvm_for_java_regex() -> None:
     """Start the JVM that Java-regex matching (topics.regex, Debezium include/exclude
     lists, RegexRouter transforms) runs on, if it is not running yet. Nothing starts
     it at import time, so callers that evaluate those regexes must call this first.
-    Without a usable JVM it logs one warning and Java-regex matching is skipped."""
+    Without a usable JVM it logs one warning; each caller then handles the
+    JavaRegexUnavailableError (an ImportError) that java_pattern_class() raises."""
     load_java_pattern_class()
 
 
