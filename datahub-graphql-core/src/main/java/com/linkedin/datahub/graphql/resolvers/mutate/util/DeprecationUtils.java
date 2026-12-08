@@ -45,13 +45,13 @@ public class DeprecationUtils {
                 new ConjunctivePrivilegeGroup(
                     ImmutableList.of(PoliciesConfig.EDIT_ENTITY_DEPRECATION_PRIVILEGE.getType()))));
 
-    // An entity type whose API privilege map lets a manage privilege update it (e.g. Manage
-    // Environments for customFabricType) lets that privilege deprecate it too, as REST already
-    // does. For any other type, UPDATE is EDIT_ENTITY, which the groups above include.
+    // Manage Environments can deprecate an environment, as it can update one over REST. Other
+    // entity types keep the groups above.
     return AuthorizationUtils.isAuthorized(
             context, entityUrn.getEntityType(), entityUrn.toString(), orPrivilegeGroups)
-        || AuthUtil.isAuthorizedEntityUrns(
-            context.getOperationContext(), ApiOperation.UPDATE, List.of(entityUrn));
+        || (Constants.CUSTOM_FABRIC_TYPE_ENTITY_NAME.equals(entityUrn.getEntityType())
+            && AuthUtil.isAuthorizedEntityUrns(
+                context.getOperationContext(), ApiOperation.UPDATE, List.of(entityUrn)));
   }
 
   public static void updateDeprecationForResources(

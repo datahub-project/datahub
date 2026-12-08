@@ -49,7 +49,8 @@ public class CreateCustomFabricTypeResolver
         () -> {
           if (!AuthorizationUtils.canManageCustomFabricType(context, ApiOperation.CREATE, urn)) {
             throw new AuthorizationException(
-                "Unauthorized to create environments. Please contact your DataHub administrator.");
+                "Unauthorized to create environments: requires the Manage Environments privilege."
+                    + " Please contact your DataHub administrator.");
           }
           try {
             if (entityClient.exists(context.getOperationContext(), urn)) {

@@ -47,7 +47,8 @@ public class UpdateCustomFabricTypeResolver
           // Authorize first so a caller without the privilege learns nothing about the URN's type.
           if (!AuthorizationUtils.canManageCustomFabricType(context, ApiOperation.UPDATE, urn)) {
             throw new AuthorizationException(
-                "Unauthorized to edit environments. Please contact your DataHub administrator.");
+                "Unauthorized to edit environments: requires the Manage Environments privilege."
+                    + " Please contact your DataHub administrator.");
           }
           if (!CUSTOM_FABRIC_TYPE_ENTITY_NAME.equals(urn.getEntityType())) {
             throw new DataHubGraphQLException(

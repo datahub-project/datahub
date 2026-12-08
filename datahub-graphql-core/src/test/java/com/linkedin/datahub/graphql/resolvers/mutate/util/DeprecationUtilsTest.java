@@ -28,6 +28,7 @@ public class DeprecationUtilsTest {
   private static final Urn ENVIRONMENT = UrnUtils.getUrn("urn:li:customFabricType:MY_ENV");
   private static final Urn DATASET =
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.tbl,PROD)");
+  private static final Urn SECRET = UrnUtils.getUrn("urn:li:dataHubSecret:my-secret");
 
   @Test
   public void manageEnvironmentsDeprecatesEnvironmentsOnly() {
@@ -36,6 +37,14 @@ public class DeprecationUtilsTest {
 
     assertTrue(DeprecationUtils.isAuthorizedToUpdateDeprecationForEntity(context, ENVIRONMENT));
     assertFalse(DeprecationUtils.isAuthorizedToUpdateDeprecationForEntity(context, DATASET));
+  }
+
+  /** A manage privilege that can update another entity type over REST does not deprecate it. */
+  @Test
+  public void otherManagePrivilegesDoNotDeprecate() {
+    QueryContext context = contextGranting("MANAGE_SECRETS");
+
+    assertFalse(DeprecationUtils.isAuthorizedToUpdateDeprecationForEntity(context, SECRET));
   }
 
   @Test

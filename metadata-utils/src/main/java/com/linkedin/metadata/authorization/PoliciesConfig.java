@@ -1562,7 +1562,11 @@ public class PoliciesConfig {
                       .put(
                           ApiOperation.READ,
                           Disjunctive.disjoint(
-                              VIEW_ENTITY_PAGE_PRIVILEGE, MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
+                              VIEW_ENTITY_PAGE_PRIVILEGE,
+                              GET_ENTITY_PRIVILEGE,
+                              EDIT_ENTITY_PRIVILEGE,
+                              DELETE_ENTITY_PRIVILEGE,
+                              MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
                       .put(
                           ApiOperation.UPDATE,
                           Disjunctive.disjoint(

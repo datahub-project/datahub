@@ -134,6 +134,25 @@ public class AuthUtilTest {
     }
   }
 
+  /** Reading an environment accepts the same entity privileges as reading any other entity. */
+  @Test
+  public void testCustomFabricTypeReadMatchesGenericEntityRead() {
+    final Urn fabricTypeValue = UrnUtils.getUrn("urn:li:customFabricType:MY_ENV");
+    Authorizer authorizer =
+        mockAuthorizer(
+            Map.of(
+                TEST_AUTH_A.getActor().toUrnStr(),
+                Map.of("GET_ENTITY_PRIVILEGE", Set.of(fabricTypeValue))));
+    Authentication noGrants = new Authentication(new Actor(ActorType.USER, "testC"), "");
+
+    assertTrue(
+        AuthUtil.isAuthorizedEntityUrns(
+            TestAuthSession.from(TEST_AUTH_A, authorizer), READ, List.of(fabricTypeValue)));
+    assertFalse(
+        AuthUtil.isAuthorizedEntityUrns(
+            TestAuthSession.from(noGrants, authorizer), READ, List.of(fabricTypeValue)));
+  }
+
   @Test
   public void testIsAPIAuthorizedUrns() {
     Authorizer mockAuthorizer =
