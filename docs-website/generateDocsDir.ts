@@ -325,6 +325,11 @@ This page is auto-generated from the underlying source code. To make changes, pl
 // history (older files would get the clone's boundary date), so it gets none.
 function load_last_update_dates(): Map<string, string> {
   const dates = new Map<string, string>();
+  // Only the production docs build (vercel-build.sh) turns this on; other
+  // builds skip the history pass.
+  if (process.env.DOCS_LAST_UPDATED !== "true") {
+    return dates;
+  }
   const shallow = execSync("git rev-parse --is-shallow-repository")
     .toString()
     .trim();
