@@ -20,6 +20,7 @@ import com.linkedin.view.DataHubViewInfo;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -72,6 +73,9 @@ public class AutoCompleteForMultipleResolver
 
     final List<String> requestedNames =
         graphQLEntityNames(context.getOperationContext(), input.getEntityTypeNames());
+    // Checked before the view narrows the names, so a name that can't be autocompleted is rejected
+    // whatever the view.
+    final Map<String, SearchableEntityType<?, ?>> namedTypes = namedTypes(requestedNames);
     // Names alone narrow the request, as in search: an omitted types list is not expanded to the
     // view's types.
     List<EntityType> types =
@@ -85,7 +89,8 @@ public class AutoCompleteForMultipleResolver
               ? SearchUtils.intersectEntityTypes(
                   requestedNames, maybeResolvedView.getDefinition().getEntityTypes())
               : requestedNames;
-      final List<SearchableEntityType<?, ?>> entities = namedTypes(names);
+      final List<SearchableEntityType<?, ?>> entities =
+          names.stream().map(namedTypes::get).collect(Collectors.toList());
       if (types != null) {
         types.stream().map(_typeToEntity::get).filter(Objects::nonNull).forEach(entities::add);
       }
@@ -111,17 +116,20 @@ public class AutoCompleteForMultipleResolver
   }
 
   /**
-   * The searchable types for validated registry names: the typed one when GraphQL has it, otherwise
-   * the generic one.
+   * The searchable type for each validated registry name: the typed one when GraphQL has it,
+   * otherwise the generic one. A name with an {@link EntityType} value but no searchable type is
+   * rejected, not dropped.
    */
-  private List<SearchableEntityType<?, ?>> namedTypes(@Nonnull final List<String> names) {
-    final List<SearchableEntityType<?, ?>> out = new ArrayList<>();
+  private Map<String, SearchableEntityType<?, ?>> namedTypes(@Nonnull final List<String> names) {
+    final Map<String, SearchableEntityType<?, ?>> out = new LinkedHashMap<>();
     for (final String name : names) {
       final EntityType type = EntityTypeMapper.getType(name);
       if (type == EntityType.OTHER) {
-        out.add(_genericEntityType.searchable(name));
+        out.put(name, _genericEntityType.searchable(name));
       } else if (_typeToEntity.containsKey(type)) {
-        out.add(_typeToEntity.get(type));
+        out.put(name, _typeToEntity.get(type));
+      } else {
+        throw new ValidationException("Entity type name does not support autocomplete: " + name);
       }
     }
     return out;

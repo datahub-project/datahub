@@ -271,6 +271,27 @@ public class AutoCompleteForMultipleResolverTest {
                 ImmutableList.of("inviteToken")));
   }
 
+  @Test
+  public static void testEntityTypeNamesRejectTypesWithoutAutocomplete() throws Exception {
+    // dataFlow has an EntityType value, but this resolver has no searchable type for it: the name
+    // is rejected rather than dropped, whatever the view.
+    for (final ViewService viewService :
+        ImmutableList.of(
+            initMockViewService(null, null), viewServiceFor(Constants.DATASET_ENTITY_NAME))) {
+      final EntityClient mockClient = Mockito.mock(EntityClient.class);
+      Assert.assertThrows(
+          ValidationException.class,
+          () ->
+              autoComplete(
+                  mockClient,
+                  viewService,
+                  pluginRegistryContext(),
+                  ImmutableList.of(
+                      Constants.DATASET_ENTITY_NAME, Constants.DATA_FLOW_ENTITY_NAME)));
+      Mockito.verifyNoInteractions(mockClient);
+    }
+  }
+
   private static void autoComplete(
       EntityClient mockClient,
       ViewService viewService,
@@ -295,7 +316,7 @@ public class AutoCompleteForMultipleResolverTest {
         TEST_VIEW_URN, createViewInfo(new StringArray(ImmutableList.of(entityName))));
   }
 
-  /** A registry with a plugin-defined type and an unmodelled stock type. */
+  /** A registry with a plugin-defined type, two modelled stock types and an unmodelled one. */
   private static QueryContext pluginRegistryContext() {
     final EntityRegistry registry = Mockito.mock(EntityRegistry.class);
     Mockito.when(registry.findEntitySpec(anyString())).thenReturn(Optional.empty());
@@ -305,6 +326,12 @@ public class AutoCompleteForMultipleResolverTest {
     final EntitySpec inviteTokenSpec = Mockito.mock(EntitySpec.class);
     Mockito.when(inviteTokenSpec.getName()).thenReturn("inviteToken");
     Mockito.when(registry.findEntitySpec("inviteToken")).thenReturn(Optional.of(inviteTokenSpec));
+    for (final String stock :
+        ImmutableList.of(Constants.DATASET_ENTITY_NAME, Constants.DATA_FLOW_ENTITY_NAME)) {
+      final EntitySpec stockSpec = Mockito.mock(EntitySpec.class);
+      Mockito.when(stockSpec.getName()).thenReturn(stock);
+      Mockito.when(registry.findEntitySpec(stock)).thenReturn(Optional.of(stockSpec));
+    }
     final OperationContext opContext = Mockito.mock(OperationContext.class);
     Mockito.when(opContext.getEntityRegistry()).thenReturn(registry);
     final QueryContext context = Mockito.mock(QueryContext.class);
