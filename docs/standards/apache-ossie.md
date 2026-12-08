@@ -259,6 +259,8 @@ Here, an ontology is a model of concepts and their relationships.
 
 Ossie exchanges definitions. A semantic layer also interprets them to generate or run queries ([specification layers](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/spec_layers.md)).
 
+For explanations, review history, and how to link them to a metric definition, see [OKF vs Apache Ossie](./okf-vs-apache-ossie.md).
+
 | Tool                     | Concrete integration                                                                                                                                                                                                                                                                                                                                              |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | LookML                   | [LookML](https://cloud.google.com/looker/docs/what-is-lookml) is Looker's language for dimensions, aggregates, and relationships. The BigQuery converter above exports Ossie to LookML.                                                                                                                                                                           |

@@ -99,6 +99,8 @@ An [attested computation](https://github.com/open-knowledge-format/open-knowledg
 
 OKF works without a cloud platform, catalog, or serving infrastructure. It packages knowledge for existing tools ([scope and non-goals](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#L5-L44)).
 
+For one metric expressed as a calculation and an explanation, see [OKF vs Apache Ossie](./okf-vs-apache-ossie.md).
+
 | Alongside OKF                                                                          | How they fit together                                            |
 | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | Catalog                                                                                | Discovers assets; OKF carries explanations and reviews.          |

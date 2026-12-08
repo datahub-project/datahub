@@ -375,6 +375,7 @@ module.exports = {
                 "docs/standards/okf",
                 "docs/standards/agent-skills",
                 "docs/standards/rdf",
+                "docs/standards/okf-vs-apache-ossie",
               ],
             },
             {
