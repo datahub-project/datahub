@@ -382,15 +382,15 @@ nothing changes, and no action is needed either way.
 
 **Kafka batch MCP consumer** (with entity tolerance on: `UNKNOWN_ENTITY_ASPECT_TOLERANCE_ENABLED`,
 which defaults to `UNKNOWN_DATA_TOLERANCE_ENABLED`). The consumer writes each poll in groups of
-`batchIngestSize` proposals (default 50), one transaction per group.
+`batchIngestSize` proposals (default 50), the versioned aspects of each group in one transaction.
 
 - A proposal that adds a reference to an entity type only the newer version knows now goes to the
   failure topic on its own, and the rest of its group is saved. Before, the whole group went to the
   failure topic.
 - After such a rejection, the rest of the group is written one proposal at a time. A proposal that
-  then fails, for any reason, also goes to the failure topic on its own. Ingestion run metrics are
-  recorded before each write, so they can count the rest of the group twice, and the rejected
-  proposal once although it was not saved.
+  then fails, for any reason, also goes to the failure topic on its own. MCP observers (such as
+  ingestion run metrics) run before each write, so they can see the rest of the group twice, and the
+  rejected proposal once although it was not saved.
 - A write with `If-Entity-Exists: true` to an entity that a timeseries write in the same group
   creates is dropped when the group is written, but saved when it is written on its own after such a
   rejection, because the entity then exists.
@@ -409,7 +409,9 @@ defines** (with enum tolerance on: `UNKNOWN_ENUM_TOLERANCE_ENABLED`, which defau
   removed.
   A warning naming the aspect is logged, at most once a minute per entity type and aspect.
 - If the previous value is invalid for another reason, post-commit side effects of an upsert still
-  run without it, and the omission is counted in `mcl_previous_from_newer_version_omitted`.
+  run without it, so they see what the save added but not what it removed. The omission is counted
+  in `mcl_previous_from_newer_version_omitted`, and a warning is logged at most once a minute per
+  entity type and aspect.
 - A patch, or an edit that reads the stored aspect and writes it back with a change, is still
   rejected and the stored value stays. This includes GraphQL edits such as adding an owner.
 
