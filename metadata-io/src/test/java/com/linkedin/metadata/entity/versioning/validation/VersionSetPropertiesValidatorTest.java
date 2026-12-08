@@ -3,6 +3,8 @@ package com.linkedin.metadata.entity.versioning.validation;
 import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -10,7 +12,11 @@ import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
+import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.mxe.SystemMetadata;
@@ -150,27 +156,41 @@ public class VersionSetPropertiesValidatorTest {
             .isPresent());
   }
 
+  /** A caller's proposal may not move latest of a set with a HEAD; the snapshot service may. */
   @Test
-  public void testLatestIsServerManagedOnceTheSetHasAHead() {
-    VersionSetProperties stored =
-        set()
-            .setHead(HEAD_URN)
-            .setUrnKeyField("name")
-            .setLatest(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,s2,PROD)"));
-    VersionSetProperties proposed =
+  public void testLatestOfASetWithAHeadIsRejectedOnTheProposal() {
+    Urn setUrn = UrnUtils.getUrn("urn:li:versionSet:(snapshots,dataset)");
+    Urn s2 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,s2,PROD)");
+    VersionSetProperties stored = set().setHead(HEAD_URN).setUrnKeyField("name").setLatest(s2);
+    VersionSetProperties moved =
         set()
             .setHead(HEAD_URN)
             .setUrnKeyField("name")
             .setLatest(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,x,PROD)"));
+    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    when(aspectRetriever.getLatestAspectObject(
+            any(), eq(setUrn), eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(stored.data()));
+    RetrieverContext retrieverContext = mock(RetrieverContext.class);
+    when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    BatchItem proposal = mock(BatchItem.class);
+    when(proposal.getUrn()).thenReturn(setUrn);
+    when(proposal.getAspect(VersionSetProperties.class)).thenReturn(moved);
+    OperationFingerprint exempt =
+        VersionSnapshotWriters.markExempt(
+            TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
 
-    Assert.assertTrue(validate(OperationFingerprint.EMPTY, stored, proposed).findAny().isPresent());
-  }
-
-  @Test
-  public void testSystemActorMayIntroduceAHead() {
-    OperationFingerprint system = mock(OperationFingerprint.class);
-    when(system.isSystemAuth()).thenReturn(true);
-
-    Assert.assertTrue(validate(system, set(), set().setHead(HEAD_URN)).findAny().isEmpty());
+    Assert.assertTrue(
+        VersionSetPropertiesValidator.validateLatestProposals(
+                OperationFingerprint.EMPTY, List.of(proposal), retrieverContext)
+            .findAny()
+            .isPresent());
+    Assert.assertTrue(
+        VersionSetPropertiesValidator.validateLatestProposals(
+                exempt, List.of(proposal), retrieverContext)
+            .findAny()
+            .isEmpty());
+    // Before commit the same change passes: there it comes from the versioning side effects.
+    Assert.assertTrue(validate(OperationFingerprint.EMPTY, stored, moved).findAny().isEmpty());
   }
 }
