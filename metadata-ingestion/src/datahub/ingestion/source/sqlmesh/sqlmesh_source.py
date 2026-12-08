@@ -617,11 +617,13 @@ class SqlmeshSource(
         # Also findable by its unrendered name, unless several models share it
         # (the same external declared per gateway). A sharer that wasn't
         # rendered is found by its unique model key, and by its FQN unless that
-        # spells the shared name itself.
+        # is just the shared name normalized (a catalog-less gateway).
         if raw_name not in self._shared_raw_names:
             names.append(raw_name)
         elif rendered_name == raw_name:
-            names = [model_key] + ([fqn] if fqn != raw_name else [])
+            names = [model_key]
+            if fqn != self._normalize_name(raw_name, effective):
+                names.append(fqn)
         for key in names:
             if key:
                 self._sqlmesh_urn_by_model_key[key] = sqlmesh_urn

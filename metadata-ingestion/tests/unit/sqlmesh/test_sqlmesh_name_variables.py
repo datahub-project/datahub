@@ -613,6 +613,24 @@ def test_unrendered_sharer_resolves_by_its_qualified_name(tmp_path: Path) -> Non
     assert _audit(source, tmp_path, "cat_b.my_schema.@{t}")
 
 
+def test_unrendered_sharer_on_a_catalog_less_gateway_stays_ambiguous(
+    tmp_path: Path,
+) -> None:
+    # Its FQN is just the shared name normalized, so it must not be
+    # registered: the audit result can't tell the two gateways apart.
+    models = {
+        (f'"{catalog}".' if catalog else "") + '"my_schema"."@{t}"': _on(
+            _model('"my_schema"."@{t}"', kind="EXTERNAL"), gateway, catalog
+        )
+        for gateway, catalog in (("ga", "cat_a"), ("gb", ""))
+    }
+    source, _ = _run_gateways(models, {"ga": {"t": "events"}, "gb": {}})
+
+    assert _audit(source, tmp_path, "my_schema.@{t}") == []
+    titles = [w.title for w in source.report.warnings]
+    assert "Audit result names a model declared on several gateways" in titles
+
+
 def test_each_repo_uses_its_own_variables(tmp_path: Path) -> None:
     # Context(paths=[a, b]) applies each repo's config to the models loaded
     # from it (sqlmesh 0.236.1); ctx.config is only the first repo's. A
