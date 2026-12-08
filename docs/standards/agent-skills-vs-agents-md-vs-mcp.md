@@ -135,7 +135,9 @@ Yes: prompt templates are part of [core MCP](https://github.com/modelcontextprot
 
 ## Versions at a glance
 
-Last checked: **December 8, 2026**. See the [Agent Skills history](./agent-skills.md#how-has-the-specification-changed), [AGENTS.md guide](https://agents.md/), [MCP version policy](https://modelcontextprotocol.io/specification/versioning), and [standards catalog](./overview.md#how-context-reaches-agents).
+Last checked: **December 8, 2026**. Version details: the [AGENTS.md guide](https://agents.md/) and the [MCP version policy](https://modelcontextprotocol.io/specification/versioning).
+
+See also the [Agent Skills history](./agent-skills.md#how-has-the-specification-changed) and the [standards catalog](./overview.md#how-context-reaches-agents).
 
 ## Who maintains them
 
