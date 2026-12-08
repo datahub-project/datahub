@@ -257,6 +257,10 @@ public class VersionSnapshotWriteValidatorTest {
         proposed(context(false, "snapshotCreate"), item(SNAPSHOT, DATASET_KEY, marked)).isEmpty());
     // A system write carrying a marker for another URN is not a snapshot write.
     assertEquals(proposed(context(true, null), item(HEAD, "status", marked)).size(), 1);
+    // The HEAD pointer alone is server-only as well.
+    SystemMetadata headOnly = new SystemMetadata();
+    headOnly.setProperties(new StringMap(Map.of(VersionSnapshotMarker.HEAD_KEY, HEAD.toString())));
+    assertEquals(proposed(context(false, null), item(HEAD, "globalTags", headOnly)).size(), 1);
   }
 
   @Test
@@ -279,18 +283,6 @@ public class VersionSnapshotWriteValidatorTest {
     assertTrue(proposed(user, delete(COLUMN_COPY, SCHEMA_FIELD_KEY)).isEmpty());
     assertEquals(proposed(user, delete(COLUMN_COPY, "schemaFieldInfo")).size(), 1);
     assertTrue(proposed(context(true, "snapshotDelete"), delete(SNAPSHOT, "globalTags")).isEmpty());
-  }
-
-  @Test
-  public void testForgedMarkerOrHeadPointerFromUserIsRejectedOnAnyAspect() {
-    OperationContext user = context(false, null);
-    SystemMetadata forged = VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT);
-    SystemMetadata headOnly = new SystemMetadata();
-    headOnly.setProperties(new StringMap(Map.of(VersionSnapshotMarker.HEAD_KEY, HEAD.toString())));
-
-    assertEquals(proposed(user, item(SNAPSHOT, "globalTags", forged)).size(), 1);
-    assertEquals(proposed(user, item(HEAD, "globalTags", headOnly)).size(), 1);
-    assertTrue(proposed(context(true, null), item(SNAPSHOT, DATASET_KEY, forged)).isEmpty());
   }
 
   @Test

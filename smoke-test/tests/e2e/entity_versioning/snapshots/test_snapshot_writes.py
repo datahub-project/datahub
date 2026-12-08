@@ -1,22 +1,17 @@
 """
 Smoke tests for write protection around version snapshots.
 
-Snapshots and their column copies are immutable; HEAD stays writable; a
-snapshot's status can still change (soft delete); and the server-managed
-fields of a version set cannot be changed by callers.
+Snapshots and their column copies are immutable; HEAD stays writable; and a
+snapshot's status can still change (soft delete).
 """
 
 from __future__ import annotations
-
-import logging
 
 import pytest
 
 from tests.e2e.entity_versioning.snapshots import snapshot_helpers as sh
 from tests.e2e.utils import TestSessionWrapper
 from utilities.domains import Domain
-
-logger = logging.getLogger(__name__)
 
 pytestmark = pytest.mark.domain(Domain.CATALOG)
 
