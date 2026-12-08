@@ -41,6 +41,14 @@ idea {
 // Need to compile backing java parameterDefinitions with the data template.
 sourceSets.mainGeneratedDataTemplate.java.srcDirs('src/main/javaPegasus/')
 
+// The connection-key platform data, owned by metadata-ingestion: the Python normalizer reads it
+// from its package and ConnectionKeys from this classpath, so both apply the same rules.
+processResources {
+    from("${rootDir}/metadata-ingestion/src/datahub/ingestion/connection_registry/connection_platforms.json") {
+        into 'com/linkedin/metadata/connectionregistry'
+    }
+}
+
 tasks.withType(Test).configureEach {
     // The connection-key normalizer spec and platform data, owned by metadata-ingestion and
     // read by ConnectionKeysTest: a change to either must rerun the tests.

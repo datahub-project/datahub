@@ -1,10 +1,17 @@
 package com.linkedin.metadata.connectionregistry;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -24,66 +31,17 @@ import javax.annotation.Nullable;
 public final class ConnectionKeys {
 
   /**
-   * Version of the namespace normalization rules. A client whose normalizer reports another version
-   * warns, because its keys may silently stop matching. Equals {@code normalizerVersion} in
-   * metadata-ingestion's {@code connection_platforms.json}, which holds the per-platform data.
+   * The per-platform facts (scheme aliases, default ports, host-only and no-key platforms), read
+   * from metadata-ingestion's {@code connection_platforms.json}, which the Python normalizer reads
+   * too. li-utils copies it onto its classpath at build time. Only the algorithms are code.
    */
-  public static final int NORMALIZER_VERSION = 1;
+  private static final PlatformData PLATFORMS = PlatformData.load();
 
-  private static final Map<String, String> SCHEME_TO_PLATFORM =
-      Map.ofEntries(
-          Map.entry("awsathena", "athena"),
-          Map.entry("sqlserver", "mssql"),
-          Map.entry("postgresql", "postgres"),
-          Map.entry("unitycatalog", "databricks"),
-          Map.entry("gs", "gcs"),
-          Map.entry("s3a", "s3"),
-          Map.entry("s3n", "s3"),
-          Map.entry("mariadb", "mysql"),
-          Map.entry("abfs", "abs"),
-          Map.entry("abfss", "abs"),
-          Map.entry("wasb", "abs"),
-          Map.entry("wasbs", "abs"));
-
-  // Schemes that say how to reach a host but not what platform it is; the caller's platform
-  // decides.
-  private static final Set<String> TRANSPORT_SCHEMES = Set.of("http", "https", "tcp", "jdbc");
-
-  private static final Map<String, Integer> DEFAULT_PORTS =
-      Map.ofEntries(
-          Map.entry("postgres", 5432),
-          Map.entry("mysql", 3306),
-          Map.entry("oracle", 1521),
-          Map.entry("mssql", 1433),
-          Map.entry("redshift", 5439),
-          Map.entry("kafka", 9092),
-          Map.entry("hive", 10000),
-          Map.entry("trino", 8080),
-          Map.entry("presto", 8080),
-          Map.entry("clickhouse", 8123),
-          Map.entry("teradata", 1025),
-          Map.entry("vertica", 5433),
-          Map.entry("db2", 50000),
-          Map.entry("cassandra", 9042),
-          Map.entry("milvus", 19530),
-          Map.entry("oceanbase", 2881),
-          Map.entry("hdfs", 8020),
-          Map.entry("fabric-warehouse", 1433),
-          Map.entry("cockroachdb", 26257),
-          Map.entry("timescaledb", 5432),
-          Map.entry("tidb", 4000),
-          Map.entry("starrocks", 9030),
-          Map.entry("doris", 9030),
-          Map.entry("druid", 8082),
-          Map.entry("crate", 4200));
-
-  // BigQuery and Pub/Sub put the project in the dataset name and in-memory datasets have no
-  // connection. Box, FileNet and SharePoint name the tenant in the path of a shared host.
-  private static final Set<String> NO_KEY_PLATFORMS =
-      Set.of("bigquery", "pubsub", "inmemory", "box", "filenet", "mssharepoint");
-
-  private static final Set<String> HOST_ONLY_PLATFORMS =
-      Set.of("snowflake", "databricks", "athena", "s3", "gcs");
+  /**
+   * Version of the namespace normalization rules, from {@code connection_platforms.json}. A client
+   * whose normalizer reports another version warns, because its keys may silently stop matching.
+   */
+  public static final int NORMALIZER_VERSION = PLATFORMS.normalizerVersion();
 
   private static final Set<String> SNOWFLAKE_CLOUDS = Set.of("aws", "gcp", "azure");
 
@@ -219,13 +177,13 @@ public final class ConnectionKeys {
     if (separator >= 0) {
       String scheme = raw.substring(0, separator).toLowerCase(Locale.ROOT);
       rest = raw.substring(separator + 3);
-      if (!TRANSPORT_SCHEMES.contains(scheme)) {
+      if (!PLATFORMS.transportSchemes().contains(scheme)) {
         schemePlatform = platformId(scheme);
       }
     }
 
     String resolved = hint != null ? hint : schemePlatform;
-    if (resolved == null || NO_KEY_PLATFORMS.contains(resolved)) {
+    if (resolved == null || PLATFORMS.noKeyPlatforms().contains(resolved)) {
       return null;
     }
 
@@ -333,7 +291,7 @@ public final class ConnectionKeys {
     if (name.startsWith("urn:li:dataplatform:")) {
       name = name.substring("urn:li:dataplatform:".length());
     }
-    return SCHEME_TO_PLATFORM.getOrDefault(name, name);
+    return PLATFORMS.schemeAliases().getOrDefault(name, name);
   }
 
   private static String normalizeAuthority(String platform, String authority) {
@@ -373,12 +331,12 @@ public final class ConnectionKeys {
       }
     }
 
-    if (HOST_ONLY_PLATFORMS.contains(platform)) {
+    if (PLATFORMS.hostOnlyPlatforms().contains(platform)) {
       return host;
     }
 
     if (port == null) {
-      port = DEFAULT_PORTS.get(platform);
+      port = PLATFORMS.defaultPorts().get(platform);
     }
     return port != null ? host + ":" + port : host;
   }
@@ -439,5 +397,52 @@ public final class ConnectionKeys {
       end--;
     }
     return value.substring(0, end);
+  }
+
+  private record PlatformData(
+      int normalizerVersion,
+      Map<String, String> schemeAliases,
+      Set<String> transportSchemes,
+      Map<String, Integer> defaultPorts,
+      Set<String> hostOnlyPlatforms,
+      Set<String> noKeyPlatforms) {
+
+    private static final String RESOURCE = "connection_platforms.json";
+
+    static PlatformData load() {
+      try (InputStream in = ConnectionKeys.class.getResourceAsStream(RESOURCE)) {
+        if (in == null) {
+          throw new IllegalStateException(RESOURCE + " is missing from the classpath");
+        }
+        JsonNode root = new ObjectMapper().readTree(in);
+        Map<String, String> aliases = new HashMap<>();
+        values(root, "schemeAliases")
+            .fields()
+            .forEachRemaining(e -> aliases.put(e.getKey(), e.getValue().asText()));
+        Map<String, Integer> ports = new HashMap<>();
+        values(root, "defaultPorts")
+            .fields()
+            .forEachRemaining(e -> ports.put(e.getKey(), e.getValue().asInt()));
+        return new PlatformData(
+            root.get("normalizerVersion").asInt(),
+            Map.copyOf(aliases),
+            textSet(root, "transportSchemes"),
+            Map.copyOf(ports),
+            textSet(root, "hostOnlyPlatforms"),
+            textSet(root, "noKeyPlatforms"));
+      } catch (IOException e) {
+        throw new UncheckedIOException("Cannot read " + RESOURCE, e);
+      }
+    }
+
+    private static JsonNode values(JsonNode root, String section) {
+      return root.get(section).get("values");
+    }
+
+    private static Set<String> textSet(JsonNode root, String section) {
+      Set<String> result = new HashSet<>();
+      values(root, section).forEach(value -> result.add(value.asText()));
+      return Set.copyOf(result);
+    }
   }
 }
