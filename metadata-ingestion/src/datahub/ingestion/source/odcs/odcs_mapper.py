@@ -1791,6 +1791,9 @@ class _RuleContext:
     # For a rule without an `id` on a physically bound entry: what it checks,
     # so the urn survives a rename or reorder (see `rule_content_key`).
     content_key: Optional[str] = None
+    # The 2nd, 3rd... rule in the entry with the same content key, so identical
+    # checks keep separate urns. 1 for the first, which leaves its urn unchanged.
+    content_occurrence: int = 1
     # The contract's own column path. Rules without an id are keyed on it, so
     # the urn doesn't move when the table's column casing is read or not.
     logical_column: Optional[str] = None
@@ -1939,6 +1942,8 @@ def _stable_assertion_urn(ctx: _RuleContext, rule_kind: str) -> str:
             "rule_content": ctx.content_key,
             "dataset": ctx.entity_urn,
         }
+        if ctx.content_occurrence > 1:
+            guid_dict["occurrence"] = str(ctx.content_occurrence)
     else:
         guid_dict = {
             "contract": ctx.contract_id,
@@ -2334,6 +2339,8 @@ class AssertionRoutingTrace:
     skipped_no_column: List[str] = field(default_factory=list)
     routed_to_custom: List[str] = field(default_factory=list)
     deprecated_rule_key: List[str] = field(default_factory=list)
+    # Id-less rules that check the same thing as an earlier rule in the entry.
+    repeated_rule_checks: List[str] = field(default_factory=list)
 
 
 def _custom_or_skip(
@@ -2533,6 +2540,8 @@ def odcs_to_assertion_mcps(
     mcps: List[MetadataChangeProposalWrapper] = []
     trace = AssertionRoutingTrace()
     api_version = (contract.apiVersion or "").lstrip("v")
+    # Content key -> (rules seen with it, the first one's label).
+    seen_checks: Dict[str, Tuple[int, str]] = {}
 
     for index, (rule, column, scope) in enumerate(iter_schema_rules(schema_entry)):
         # Keyed before the table is substituted into the query, so the key
@@ -2562,6 +2571,12 @@ def odcs_to_assertion_mcps(
             content_key=content_key,
             logical_column=column,
         )
+        if content_key is not None:
+            count, first_label = seen_checks.get(content_key, (0, ctx.label))
+            seen_checks[content_key] = (count + 1, first_label)
+            if count:
+                ctx.content_occurrence = count + 1
+                trace.repeated_rule_checks.append(f"{ctx.label} (as {first_label})")
         built = _route_and_build(ctx, trace, api_version)
         if built is None:
             continue

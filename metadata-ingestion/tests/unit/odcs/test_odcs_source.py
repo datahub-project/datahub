@@ -5594,6 +5594,42 @@ def test_bound_rules_without_id_keep_their_urns_when_reordered(
     assert forward == reversed_
 
 
+def test_bound_rules_without_id_that_repeat_a_check_keep_separate_urns(
+    tmp_path: pathlib.Path,
+) -> None:
+    single = _bound_assertion_urns(
+        tmp_path / "a", "          - name: id not null (warn)\n" + _NO_NULLS
+    )
+    rules = (
+        "          - name: id not null (warn)\n            severity: warning\n"
+        + _NO_NULLS
+        + "          - name: id not null (block)\n            severity: error\n"
+        + _NO_NULLS
+    )
+    body = _VALID_CONTRACT_BODY.replace(
+        "          - id: t_id_no_nulls\n            metric: nullValues\n            mustBe: 0\n",
+        rules,
+    )
+    src = _physical_first_source(tmp_path / "b", body)
+    urns = {
+        _mcp(wu).entityUrn or ""
+        for wu in src.get_workunits_internal()
+        if isinstance(info := _mcp(wu).aspect, AssertionInfoClass)
+        and (info.fieldAssertion is not None or info.customAssertion is not None)
+    }
+
+    # Neither replaces the other, and the first keeps the urn it has alone.
+    assert len(urns) == 2
+    assert single < urns
+    warnings = [
+        w
+        for w in src.report.warnings
+        if w.title == "ODCS quality rules without an id that repeat a check"
+    ]
+    assert len(warnings) == 1
+    assert any("id not null (block)" in c for c in warnings[0].context)
+
+
 def test_bound_rule_key_ignores_annotations_and_equivalent_spellings(
     tmp_path: pathlib.Path,
 ) -> None:

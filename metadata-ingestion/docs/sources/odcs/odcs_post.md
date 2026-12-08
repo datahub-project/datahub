@@ -65,6 +65,8 @@ are the one addition (see [Glossary terms](#glossary-terms)).
 - A rule without an `id` is keyed on the table and what it checks (its schema entry, column
   and check, without its name, description or annotations), so renaming or reordering it keeps
   its history, but changing the check starts a new one. A text rule's description is its check.
+  Rules in one schema entry that check the same thing are numbered in order, so each keeps its
+  own assertion, and a warning names them.
   These rules are reported; give each an `id` to keep one history through any edit.
 - `bind_to_physical_dataset` requires `data_contract_urn: id`, so the contract can't replace a
   hand-written one on the table, and `emit_logical_parent`, the switch for writing onto
