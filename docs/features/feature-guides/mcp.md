@@ -29,7 +29,7 @@ Trace data flow at table and column level, upstream or downstream, across multip
 Surface real SQL queries that reference a dataset — see join patterns, common filters, and aggregation behavior — then generate new queries grounded in actual usage.
 
 **Works Where You Work** <br />
-Works with Claude, ChatGPT, Codex, Cursor, Windsurf, and any other MCP-compatible client. Claude, ChatGPT, and Codex also have one-click [DataHub Cloud plugins](../../dev-guides/agent-context/plugins.md) ([source](https://github.com/datahub-project/datahub-cloud-ai-plugins)).
+Works with Claude, ChatGPT, Codex, Cursor, Windsurf, and any other MCP-compatible client. Claude, ChatGPT, and Codex also have [DataHub Cloud plugins](../../dev-guides/agent-context/plugins.md) ([source](https://github.com/datahub-project/datahub-cloud-ai-plugins)).
 
 **What You Can Ask** <br />
 Once connected, try questions like:
@@ -280,7 +280,16 @@ The quickest option is the [DataHub Cloud plugin](../../dev-guides/agent-context
 <details>
   <summary>Codex</summary>
 
-Install the [DataHub Cloud plugin](../../dev-guides/agent-context/plugins.md#codex), which includes the MCP server and skills. The first time Codex uses DataHub, it asks you to sign in.
+The quickest option is the [DataHub Cloud plugin](../../dev-guides/agent-context/plugins.md#codex), which includes the MCP server and skills. To connect a scoped server instead, add it directly. Codex supports OAuth-based remote MCP servers:
+
+```bash
+codex mcp add datahub --url https://mcp.datahub.com/mcp
+codex mcp login datahub
+```
+
+`codex mcp login` opens a browser for the DataHub OAuth flow. Enter your DataHub domain when prompted and sign in.
+
+To use your tenant URL directly, swap the URL for `https://<tenant>.acryl.io/mcp`.
 
 </details>
 
