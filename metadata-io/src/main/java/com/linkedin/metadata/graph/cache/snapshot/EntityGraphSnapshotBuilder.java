@@ -1,6 +1,9 @@
 package com.linkedin.metadata.graph.cache.snapshot;
 
 import com.datahub.util.RecordUtils;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
@@ -34,6 +37,7 @@ import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.query.filter.SortOrder;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MappingConstants;
 import com.linkedin.metadata.search.utils.QueryUtils;
 import com.linkedin.metadata.utils.CriterionUtils;
 import io.datahubproject.metadata.context.OperationContext;
@@ -52,6 +56,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.Builder;
@@ -62,6 +67,7 @@ import lombok.extern.slf4j.Slf4j;
 public class EntityGraphSnapshotBuilder {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
   private static final SortCriterion URN_SORT =
       new SortCriterion().setField("urn").setOrder(SortOrder.ASCENDING);
 
@@ -541,7 +547,7 @@ public class EntityGraphSnapshotBuilder {
               edgesBySourceType.getOrDefault(
                   UrnUtils.getUrn(sourceUrn).getEntityType().toLowerCase(Locale.ROOT), List.of());
           for (ResolvedGraphEdge resolved : applicable) {
-            String destUrn = extractRelatedUrn(entity, resolved.getSearchField());
+            String destUrn = relatedUrn(entity, resolved);
             if (destUrn != null && !destUrn.isBlank()) {
               accumulator.addEdge(
                   sourceUrn,
@@ -653,7 +659,7 @@ public class EntityGraphSnapshotBuilder {
               edgesBySourceType.getOrDefault(
                   UrnUtils.getUrn(sourceUrn).getEntityType().toLowerCase(Locale.ROOT), List.of());
           for (ResolvedGraphEdge resolved : applicable) {
-            String destUrn = extractRelatedUrn(entity, resolved.getSearchField());
+            String destUrn = relatedUrn(entity, resolved);
             if (destUrn != null && !destUrn.isBlank()) {
               accumulator.addEdge(
                   sourceUrn,
@@ -781,7 +787,7 @@ public class EntityGraphSnapshotBuilder {
     List<String> extraFields =
         resolvedEdges.stream()
             .filter(ResolvedGraphEdge::isSearchable)
-            .map(ResolvedGraphEdge::getSearchField)
+            .flatMap(edge -> Stream.of(edge.getSearchField(), storedFieldPath(edge)))
             .filter(field -> field != null && !field.isBlank())
             .distinct()
             .collect(Collectors.toList());
@@ -789,6 +795,65 @@ public class EntityGraphSnapshotBuilder {
       flags.setFetchExtraFields(new StringArray(extraFields));
     }
     return flags;
+  }
+
+  /**
+   * The URN a search hit holds for {@code resolved}: the search field, else the copy Search V3
+   * keeps under {@code _aspects}.
+   */
+  @Nullable
+  static String relatedUrn(@Nonnull SearchEntity entity, @Nonnull ResolvedGraphEdge resolved) {
+    String direct = extractRelatedUrn(entity, resolved.getSearchField());
+    if (direct != null) {
+      return direct;
+    }
+    return extractStoredRelatedUrn(entity, resolved);
+  }
+
+  /**
+   * {@code _aspects.<aspect>.<field>}, where Search V3 stores the value of a field whose {@code
+   * _source} root it leaves null: a relabeled field such as {@code parentDomain} (label {@code
+   * parent}), or a URN label such as {@code domains}. A V2 document has no {@code _aspects}, so
+   * fetching this path there returns nothing.
+   */
+  @Nullable
+  static String storedFieldPath(@Nonnull ResolvedGraphEdge resolved) {
+    String aspectName = resolved.getAspectName();
+    String searchField = resolved.getSearchField();
+    if (aspectName == null
+        || aspectName.isBlank()
+        || searchField == null
+        || searchField.isBlank()) {
+      return null;
+    }
+    return String.join(".", MappingConstants.ASPECTS_FIELD_NAME, aspectName, searchField);
+  }
+
+  /**
+   * Reads {@code <aspect>.<field>} from the {@code _aspects} extra field, which a search hit
+   * carries as the JSON of the fetched {@code _aspects} subtree.
+   */
+  @Nullable
+  static String extractStoredRelatedUrn(
+      @Nonnull SearchEntity entity, @Nonnull ResolvedGraphEdge resolved) {
+    if (storedFieldPath(resolved) == null || entity.getExtraFields() == null) {
+      return null;
+    }
+    String aspects = entity.getExtraFields().get(MappingConstants.ASPECTS_FIELD_NAME);
+    if (aspects == null || aspects.isBlank()) {
+      return null;
+    }
+    try {
+      JsonNode value =
+          OBJECT_MAPPER
+              .readTree(aspects)
+              .path(resolved.getAspectName())
+              .path(resolved.getSearchField());
+      return value.isTextual() ? EntityGraphEndpoints.parse(value.asText()) : null;
+    } catch (JsonProcessingException e) {
+      log.debug("Skipping unparsable _aspects extra field on {}", entity.getEntity(), e);
+      return null;
+    }
   }
 
   @Nullable

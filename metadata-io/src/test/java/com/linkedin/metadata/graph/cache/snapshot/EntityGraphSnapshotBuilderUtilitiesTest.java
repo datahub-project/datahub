@@ -6,6 +6,9 @@ import static org.testng.Assert.assertNull;
 
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
+import com.linkedin.metadata.graph.cache.config.EntityGraphModel.GraphEdgeTriplet;
+import com.linkedin.metadata.graph.cache.config.EntityGraphModel.ResolvedGraphEdge;
+import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.search.SearchEntity;
 import java.util.List;
 import org.testng.annotations.Test;
@@ -74,6 +77,86 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
             .setExtraFields(new StringMap(java.util.Map.of("related", "urn:li:foo:b")));
 
     assertEquals(EntityGraphSnapshotBuilder.extractRelatedUrn(entity, "related"), "urn:li:foo:b");
+  }
+
+  @Test
+  public void relatedUrnReadsTheV3AspectCopyWhenTheRootIsNull() {
+    SearchEntity entity =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:domain:child"))
+            .setExtraFields(
+                new StringMap(
+                    java.util.Map.of(
+                        "parentDomain",
+                        "null",
+                        "_aspects",
+                        "{\"domainProperties\":{\"parentDomain\":\"urn:li:domain:root\"}}")));
+
+    assertEquals(
+        EntityGraphSnapshotBuilder.relatedUrn(entity, parentDomainEdge()), "urn:li:domain:root");
+  }
+
+  @Test
+  public void relatedUrnPrefersTheRootValue() {
+    SearchEntity entity =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:domain:child"))
+            .setExtraFields(
+                new StringMap(
+                    java.util.Map.of(
+                        "parentDomain",
+                        "\"urn:li:domain:root\"",
+                        "_aspects",
+                        "{\"domainProperties\":{\"parentDomain\":\"urn:li:domain:other\"}}")));
+
+    assertEquals(
+        EntityGraphSnapshotBuilder.relatedUrn(entity, parentDomainEdge()), "urn:li:domain:root");
+  }
+
+  @Test
+  public void relatedUrnIgnoresAnotherAspectsCopyAndUnparsableAspects() {
+    SearchEntity otherAspect =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:domain:child"))
+            .setExtraFields(
+                new StringMap(
+                    java.util.Map.of(
+                        "_aspects",
+                        "{\"glossaryNodeInfo\":{\"parentDomain\":\"urn:li:domain:root\"}}")));
+    SearchEntity garbage =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:domain:child"))
+            .setExtraFields(new StringMap(java.util.Map.of("_aspects", "{not json")));
+
+    assertNull(EntityGraphSnapshotBuilder.relatedUrn(otherAspect, parentDomainEdge()));
+    assertNull(EntityGraphSnapshotBuilder.relatedUrn(garbage, parentDomainEdge()));
+  }
+
+  @Test
+  public void storedFieldPathNamesTheAspectCopy() {
+    assertEquals(
+        EntityGraphSnapshotBuilder.storedFieldPath(parentDomainEdge()),
+        "_aspects.domainProperties.parentDomain");
+    assertNull(EntityGraphSnapshotBuilder.storedFieldPath(parentDomainEdge("")));
+  }
+
+  private static ResolvedGraphEdge parentDomainEdge() {
+    return parentDomainEdge("domainProperties");
+  }
+
+  private static ResolvedGraphEdge parentDomainEdge(String aspectName) {
+    return ResolvedGraphEdge.builder()
+        .triplet(
+            GraphEdgeTriplet.builder()
+                .sourceEntityType("domain")
+                .destinationEntityType("domain")
+                .relationshipType("IsPartOf")
+                .build())
+        .aspectName(aspectName)
+        .searchField("parentDomain")
+        .searchable(true)
+        .graphDirection(RelationshipDirection.OUTGOING)
+        .build();
   }
 
   @Test
