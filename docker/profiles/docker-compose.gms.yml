@@ -134,7 +134,7 @@ x-datahub-system-update-service: &datahub-system-update-service
     - -u
     - SystemUpdate
   env_file:
-    - datahub-upgrade/env/docker.env
+    - ../../env/docker/system-update.env
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
   environment: &datahub-system-update-env
@@ -199,7 +199,7 @@ x-datahub-gms-service: &datahub-gms-service
   expose:
     - 4319
   env_file:
-    - datahub-gms/env/docker.env
+    - ../../env/docker/gms.env
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
   environment: &datahub-gms-env
@@ -247,7 +247,7 @@ x-datahub-gms-service-dev: &datahub-gms-service-dev
     - ${DATAHUB_MAPPED_GMS_PORT:-8080}:8080
     - ${DATAHUB_MAPPED_GMS_MANAGEMENT_PORT:-4319}:4319
   env_file:
-    - datahub-gms/env/docker.env
+    - ../../env/docker/gms.env
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
   environment: &datahub-gms-dev-env
@@ -293,7 +293,7 @@ x-datahub-mae-consumer-service: &datahub-mae-consumer-service
   expose:
     - 4319
   env_file:
-    - datahub-mae-consumer/env/docker.env
+    - ../../env/docker/mae-consumer.env
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_MAE_ENV:-empty2.env}
   environment: &datahub-mae-consumer-env
@@ -333,7 +333,7 @@ x-datahub-mce-consumer-service: &datahub-mce-consumer-service
   expose:
     - 4319
   env_file:
-    - datahub-mce-consumer/env/docker.env
+    - ../../env/docker/mce-consumer.env
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_MCE_ENV:-empty2.env}
   environment: &datahub-mce-consumer-env
@@ -426,7 +426,7 @@ services:
       - quickstart-cassandra
     environment:
       <<: [*primary-datastore-cassandra-env, *graph-datastore-neo4j-env, *datahub-system-update-env]
-      # docker/datahub-upgrade/env/docker.env sets ZDU_STAGE_20=true for MySQL and Postgres. Cassandra
+      # env/docker/system-update.env sets ZDU_STAGE_20=true for MySQL and Postgres. Cassandra
       # does not stream aspects, so incremental reindex cannot fill Search V3 here. SqlSetup only
       # supports MySQL and Postgres.
       ZDU_STAGE_20: 'false'
@@ -637,7 +637,7 @@ services:
       - debug-cassandra
     environment:
       <<: [*primary-datastore-cassandra-env, *datahub-system-update-dev-env]
-      # docker/datahub-upgrade/env/docker.env sets ZDU_STAGE_20=true. Cassandra does not stream
+      # env/docker/system-update.env sets ZDU_STAGE_20=true. Cassandra does not stream
       # aspects, so incremental reindex cannot fill Search V3 here. SqlSetup only supports MySQL
       # and Postgres.
       ZDU_STAGE_20: 'false'

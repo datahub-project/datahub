@@ -1,14 +1,17 @@
 # Service environment files
 
-Env files for GMS, system-update and optional services in DataHub's local stacks. Today only the Docker-free stack
+Env files for GMS, system-update and optional services in DataHub's local stacks. The Docker-free stack
 (`metadata-service/gms-lite/bin/gms-lite-stack.py`, started by `scripts/dev/datahub-dev.sh start --local`)
-reads them. The Docker quickstart still uses `docker/profiles/*` and `smoke-test/smoke.*.env`.
+reads `common/` and `docker-free/`. The Docker compose profiles read the base service files in `docker/`;
+the rest of their env still lives in `docker/profiles/*` and `smoke-test/smoke.*.env`.
 
 ## Layout
 
 ```
 env/
   common/        values that are the same on every stack and job
+  docker/        base env of the Docker services (`gms`, `system-update`, `frontend`, `actions`,
+                 `mae-consumer`, `mce-consumer`), read by compose only
   docker-free/   values for the Docker-free stack (H2, pgqueue, embedded OpenSearch, ports)
   extensions/<name>/   one launcher extension's values, with the same common/ and docker-free/
                        folders, plus any conditional folders the extension adds
