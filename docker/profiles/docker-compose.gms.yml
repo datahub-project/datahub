@@ -228,7 +228,6 @@ x-datahub-gms-service: &datahub-gms-service
     <<: [*kafka-env, *datahub-common-env, *datahub-authentication-env]
     # The server type stays here: a later env file's ${KEY:-default} sees the value an earlier file set.
     DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
-    METADATA_SERVICE_AUTH_ENABLED: ${METADATA_SERVICE_AUTH_ENABLED:-true}
     DATAHUB_OBJECT_STORAGE_URI: ${DATAHUB_OBJECT_STORAGE_URI:-file:///tmp/datahub-object-storage}
     MCP_CONSUMER_BATCH_ENABLED: ${MCP_CONSUMER_BATCH_ENABLED:-true}
     # Same value as system-update, which writes it onto the index. Unset, it stays at 3s instead of
