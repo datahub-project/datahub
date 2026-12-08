@@ -172,7 +172,9 @@ class BoomiClient:
                 yield model.model_validate(record)
             except ValidationError as e:
                 self.report.invalid_records += 1
-                self.report.warning(
+                # A failure, not a warning: the listing is now partial, and only
+                # failures stop stale entity removal deleting the skipped record.
+                self.report.failure(
                     title="Invalid Boomi API record",
                     message="Skipped a record that did not match the expected shape.",
                     context=f"object={object_type}, record={str(record)[:200]}",

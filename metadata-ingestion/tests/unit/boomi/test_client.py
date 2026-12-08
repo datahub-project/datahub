@@ -91,7 +91,7 @@ def test_process_query_sends_branch_filter() -> None:
     )
 
 
-def test_invalid_record_is_skipped_with_warning() -> None:
+def test_invalid_record_is_skipped_as_a_failure() -> None:
     client = _client()
     with requests_mock.Mocker() as mock:
         mock.post(
@@ -102,7 +102,8 @@ def test_invalid_record_is_skipped_with_warning() -> None:
 
     assert folders == ["a"]
     assert client.report.invalid_records == 1
-    assert len(client.report.warnings) == 1
+    # A failure keeps stale entity removal from deleting the skipped record.
+    assert len(client.report.failures) == 1
 
 
 def test_http_error_carries_status_code() -> None:

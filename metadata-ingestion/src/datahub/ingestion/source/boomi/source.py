@@ -370,7 +370,8 @@ class BoomiSource(StatefulIngestionSourceBase, TestableSource):
                 )
                 self.report.processes_emitted += 1
             except Exception as e:
-                self.report.warning(
+                # A failure so stale entity removal keeps the skipped process.
+                self.report.failure(
                     title="Failed to process Boomi process",
                     message="The process was skipped.",
                     context=f"componentId={process.component_id}, name={process.name}",

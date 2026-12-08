@@ -489,6 +489,24 @@ def test_process_listing_failure_is_reported() -> None:
     ]
 
 
+def test_process_build_error_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _source(include_undeployed_processes=True)
+
+    def _raise(*args: object, **kwargs: object) -> List[DataFlow]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(source, "_make_process_entities", _raise)
+    with requests_mock.Mocker() as mock:
+        _register(mock, [_process_record("p1", "Orders Sync")])
+        mock.get(f"{BASE_URL}/Component/p1", text="<Component/>")
+        assert _flows(source) == []
+
+    # A failure, so stale entity removal does not delete the skipped process.
+    assert [f.title for f in source.get_report().failures] == [
+        "Failed to process Boomi process"
+    ]
+
+
 def test_filtered_environment_deployments_do_not_count() -> None:
     source = _source(environment_pattern={"deny": ["^Production$"]})
     with requests_mock.Mocker() as mock:
