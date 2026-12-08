@@ -94,11 +94,12 @@ def _claim(
     instance: Optional[str],
     fingerprints: Tuple[str, ...] = (),
     host: str = "acme-prod.snowflakecomputing.com",
+    env: str = "PROD",
 ) -> ConnectionClaim:
     key = make_connection_key(host, platform="snowflake")
     assert key is not None
     return ConnectionClaim(
-        key=key, instance=instance, env="PROD", fingerprints=fingerprints
+        key=key, instance=instance, env=env, fingerprints=fingerprints
     )
 
 
@@ -149,6 +150,30 @@ def test_second_pipeline_joins_claimed_by() -> None:
     _run(graph, claim, pipeline="sf-prod-usage")
 
     assert graph.store[claim.key.urn][0].claimedBy == ["sf-prod", "sf-prod-usage"]
+
+
+def test_recipes_that_disagree_on_env_do_not_rewrite_each_other() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", env="PROD"), pipeline="sf-prod")
+
+    report = _run(graph, _claim("prod_a", env="DEV"), pipeline="sf-dev")
+    again = _run(graph, _claim("prod_a", env="PROD"), pipeline="sf-prod")
+
+    assert graph.store[_claim("prod_a").key.urn][0].env == "PROD"
+    assert len(report.claims_env_conflicts) == 1
+    # The second recipe joined the claim once; after that nothing changes on either run.
+    assert again.claims_unchanged == 1
+    assert len(graph.writes) == 2
+
+
+def test_only_claimant_can_change_the_env() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", env="PROD"))
+
+    report = _run(graph, _claim("prod_a", env="DEV"))
+
+    assert graph.store[_claim("prod_a").key.urn][0].env == "DEV"
+    assert list(report.claims_env_conflicts) == []
 
 
 def test_conflicting_claim_of_equal_precedence_is_rejected() -> None:
@@ -271,6 +296,24 @@ def test_retired_alias_is_taken_over_by_an_active_claim() -> None:
     assert info.state == DataPlatformConnectionClaimStateClass.ACTIVE
     assert info.claimedBy == ["other"]
     assert info.instance is not None and info.instance.endswith(",prod_b)")
+
+
+def test_retired_claim_of_higher_precedence_is_not_taken_over() -> None:
+    graph = _FakeGraph()
+    claim_connections(
+        graph,
+        [_claim("prod_a")],
+        ConnectionClaimReport(),
+        pipeline_name=None,
+        origin=DataPlatformConnectionClaimOriginClass.OPERATOR,
+    )
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    stored.state = DataPlatformConnectionClaimStateClass.RETIRED
+
+    report = _run(graph, _claim("prod_b"), pipeline="other")
+
+    assert len(report.claims_rejected) == 1
+    assert graph.store[_claim("prod_a").key.urn][0].instance == stored.instance
 
 
 def test_operator_claim_stays_active_when_its_connector_moves_on() -> None:
