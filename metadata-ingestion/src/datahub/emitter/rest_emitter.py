@@ -10,7 +10,7 @@ import time
 import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import auto
 from json.decoder import JSONDecodeError
 from typing import (
@@ -524,9 +524,9 @@ def _is_search_visibility_lag(aspect_status: Mapping[str, object]) -> bool:
 
 
 def _trace_write_time(trace: TraceData, now: datetime) -> Optional[datetime]:
-    """When the server accepted the write, in local time, if the trace id says so."""
+    """When the server accepted the write, in UTC, if the trace id says so."""
     try:
-        write_time = trace.extract_timestamp().astimezone().replace(tzinfo=None)
+        write_time = trace.extract_timestamp().astimezone(timezone.utc)
     except (ValueError, OverflowError, OSError):
         return None
     if write_time < now - _TRACE_WRITE_TIME_MAX_AGE:
@@ -539,15 +539,18 @@ def _search_lag_deadline(
     key: Tuple[str, str],
     now: datetime,
     write_time: Optional[datetime],
+    await_start: datetime,
 ) -> datetime:
     """When the search-visibility grace for an aspect runs out.
 
-    Like the server, the grace counts from the write; it never runs past the grace
+    Like the server, the grace counts from the write. It never runs past the grace
     from when the lag was first seen, so a server clock ahead of this one can't
-    stretch it.
+    stretch it, and never starts before this client began waiting, so a server
+    clock behind this one can't use it up before the first poll.
     """
     if key not in deadlines:
         start = now if write_time is None else min(now, write_time)
+        start = max(start, await_start)
         deadlines[key] = start + TRACE_SEARCH_VISIBILITY_GRACE
         logger.debug(
             "search index not showing %s %s yet; waiting up to %.0fs",
@@ -1362,7 +1365,7 @@ class DataHubRestEmitter(Closeable, Emitter):
                 logger.debug("No trace data to verify")
                 return
 
-            start_time = datetime.now()
+            start_time = datetime.now(timezone.utc)
 
             for trace in trace_data:
                 logger.debug(
@@ -1373,10 +1376,10 @@ class DataHubRestEmitter(Closeable, Emitter):
                 current_backoff = TRACE_INITIAL_BACKOFF
                 # (urn, aspect) -> when its search-visibility grace runs out
                 search_lag_deadlines: Dict[Tuple[str, str], datetime] = {}
-                write_time = _trace_write_time(trace, datetime.now())
+                write_time = _trace_write_time(trace, datetime.now(timezone.utc))
 
                 while trace.data:
-                    if datetime.now() - start_time > wait_timeout:
+                    if datetime.now(timezone.utc) - start_time > wait_timeout:
                         raise TraceTimeoutError(
                             f"Timeout waiting for async write completion after {wait_timeout.total_seconds()} seconds"
                         )
@@ -1394,12 +1397,13 @@ class DataHubRestEmitter(Closeable, Emitter):
                             if not aspect_status[
                                 "success"
                             ] and _is_search_visibility_lag(aspect_status):
-                                now = datetime.now()
+                                now = datetime.now(timezone.utc)
                                 deadline = _search_lag_deadline(
                                     search_lag_deadlines,
                                     (urn, aspect_name),
                                     now,
                                     write_time,
+                                    start_time,
                                 )
                                 if now < deadline:
                                     lagging_deadlines.append(deadline)
@@ -1449,7 +1453,7 @@ class DataHubRestEmitter(Closeable, Emitter):
                         # grace to the next power of two, e.g. 30s to 60s.
                         if lagging_deadlines:
                             grace_left = (
-                                min(lagging_deadlines) - datetime.now()
+                                min(lagging_deadlines) - datetime.now(timezone.utc)
                             ).total_seconds()
                             sleep_seconds = min(current_backoff, max(grace_left, 0.0))
                         logger.debug(

@@ -112,7 +112,7 @@ class _FakeClock:
     """Stands in for rest_emitter.datetime; the patched time.sleep advances it."""
 
     def __init__(self) -> None:
-        self.current = datetime(2026, 1, 1, 12, 0, 0)
+        self.current = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
         self.sleeps: List[float] = []
         self.calls = 0
 
@@ -124,9 +124,9 @@ class _FakeClock:
         self.current += timedelta(seconds=seconds)
 
 
-def _trace_id_at(local_time: datetime) -> str:
-    """A trace id whose embedded write time is `local_time`."""
-    micros = int(local_time.astimezone().timestamp() * 1_000_000)
+def _trace_id_at(write_time: datetime) -> str:
+    """A trace id whose embedded write time is `write_time`."""
+    micros = int(write_time.timestamp() * 1_000_000)
     return f"{micros:016x}{0:016x}"
 
 
@@ -1113,20 +1113,35 @@ class TestDataHubRestEmitter:
         assert clock.calls == 2
         assert clock.sleeps == [1.5]
 
-    def test_await_status_search_visibility_grace_counts_from_the_write(
+    def test_await_status_search_visibility_grace_counts_from_the_wait(
         self, openapi_emitter
     ):
-        """Like the server, the grace starts at the write, not at the first poll."""
+        """The grace starts when the wait began, not when lag is first seen."""
         clock = _FakeClock()
-        with pytest.raises(TraceValidationError):
+        with pytest.raises(TraceValidationError, match="still lagging after 30s"):
             self._run_trace(
                 openapi_emitter,
                 clock,
-                [{"status": self._search_lag_status()}] * 5,
+                [{"status": _TRACE_PENDING}] * 3
+                + [{"status": self._search_lag_status()}] * 5,
                 grace=timedelta(seconds=30),
-                written_ago=timedelta(seconds=29),
             )
-        assert clock.sleeps == [1.0]
+        # Lag first shows at 14s, after pending sleeps of 2, 4 and 8s, so 16s are left.
+        assert clock.sleeps == [2.0, 4.0, 8.0, 16.0]
+
+    def test_await_status_search_visibility_grace_survives_a_server_clock_behind(
+        self, openapi_emitter
+    ):
+        """A write time from before the wait began can't use up the grace early."""
+        clock = _FakeClock()
+        trace = self._run_trace(
+            openapi_emitter,
+            clock,
+            [{"status": self._search_lag_status()}, {"status": _TRACE_DONE}],
+            written_ago=timedelta(seconds=120),
+        )
+        assert not trace.data
+        assert clock.sleeps == [1.5]
 
     @pytest.mark.parametrize(
         "written_ago", [timedelta(days=2), timedelta(days=365 * 50)]
@@ -3595,7 +3610,11 @@ def test_is_search_visibility_lag(
 
 
 def test_search_lag_message_matches_the_server() -> None:
-    """A server rewording must fail here instead of silently turning the grace off."""
+    """A server rewording must fail here instead of silently turning the grace off.
+
+    Best-effort on purpose: it reads the server's Java source, so it only runs
+    from a full repository checkout and skips in packaged or sdist test runs.
+    """
     messages = (
         Path(__file__).parents[4]
         / "metadata-io/src/main/java/com/linkedin/metadata/trace/TraceOffsetMessages.java"
