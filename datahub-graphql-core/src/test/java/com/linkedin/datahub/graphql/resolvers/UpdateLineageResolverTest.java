@@ -268,6 +268,17 @@ public class UpdateLineageResolverTest {
         .thenAnswer(args -> args.getArgument(1));
 
     assertTrue(resolver.get(_mockEnv).get());
+    Mockito.verify(_lineageService)
+        .updateMlModelGroupLineage(
+            any(),
+            eq(urn(ML_MODEL_GROUP_URN)),
+            eq(Arrays.asList(urn(DATAJOB_URN_1))),
+            eq(Collections.emptyList()),
+            eq(Arrays.asList(urn(DATA_PROCESS_INSTANCE_URN))),
+            eq(Collections.emptyList()),
+            any());
+    Mockito.verify(_lineageService, Mockito.never())
+        .updateMlModelLineage(any(), any(), any(), any(), any(), any(), any());
   }
 
   // DataJob -> ML model edges in both directions, through a real LineageService: both are
@@ -336,6 +347,29 @@ public class UpdateLineageResolverTest {
         .updateDataJobUpstreamLineage(any(), any(), any(), any(), any());
   }
 
+  // The job -> model edge is stored only on the model, so removing it after the model is
+  // hard-deleted has nothing to write.
+  @Test
+  public void testRemoveJobEdgeToDeletedModelSucceeds() throws Exception {
+    List<LineageEdge> edgesToRemove =
+        Arrays.asList(
+            createLineageEdge(ML_MODEL_URN, DATAJOB_URN_1),
+            createLineageEdge(ML_MODEL_GROUP_URN, DATA_PROCESS_INSTANCE_URN));
+    mockInputAndContext(new ArrayList<>(), edgesToRemove);
+    UpdateLineageResolver resolver = new UpdateLineageResolver(_mockService, _lineageService);
+
+    Mockito.when(_mockService.exists(any(), any(Collection.class), eq(true)))
+        .thenAnswer(
+            args ->
+                ((Collection<Urn>) args.getArgument(1))
+                    .stream()
+                        .filter(urn -> !urn.toString().startsWith("urn:li:mlModel"))
+                        .collect(java.util.stream.Collectors.toSet()));
+
+    assertTrue(resolver.get(_mockEnv).get());
+    Mockito.verifyNoInteractions(_lineageService);
+  }
+
   // A deleted job still can't be written to when one of its non-model edges changes.
   @Test
   public void testDeletedJobWithDatasetEdgeFails() throws Exception {
@@ -364,6 +398,19 @@ public class UpdateLineageResolverTest {
         Arrays.asList(
             createLineageEdge(DATASET_URN_1, DATASET_URN_2),
             createLineageEdge(ML_MODEL_URN, DATASET_URN_3));
+    mockInputAndContext(edgesToAdd, new ArrayList<>());
+    UpdateLineageResolver resolver = new UpdateLineageResolver(_mockService, _lineageService);
+
+    assertThrows(IllegalArgumentException.class, () -> resolver.get(_mockEnv));
+    Mockito.verifyNoInteractions(_lineageService);
+  }
+
+  @Test
+  public void testDataProcessInstanceWithoutModelFailsBeforeAnyWrite() throws Exception {
+    List<LineageEdge> edgesToAdd =
+        Arrays.asList(
+            createLineageEdge(DATASET_URN_1, DATASET_URN_2),
+            createLineageEdge(DATASET_URN_3, DATA_PROCESS_INSTANCE_URN));
     mockInputAndContext(edgesToAdd, new ArrayList<>());
     UpdateLineageResolver resolver = new UpdateLineageResolver(_mockService, _lineageService);
 

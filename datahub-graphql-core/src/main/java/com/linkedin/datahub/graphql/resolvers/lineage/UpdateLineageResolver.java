@@ -110,8 +110,8 @@ public class UpdateLineageResolver implements DataFetcher<CompletableFuture<Bool
 
           for (Urn downstreamUrn : downstreamUrns) {
             if (!existingDownstreamUrns.contains(downstreamUrn)) {
-              // A hard-deleted job whose ML model upstreams are only being removed: those edges
-              // are removed from the model below.
+              // Only model edges are being removed: a deleted model has nothing left to update,
+              // and a deleted job's edges are removed from the model below.
               continue;
             }
             final List<Urn> upstreamUrnsToAdd =
@@ -287,16 +287,19 @@ public class UpdateLineageResolver implements DataFetcher<CompletableFuture<Bool
   }
 
   /**
-   * Whether a downstream's only edges in this request are removals of ML model upstreams. Those
-   * edges are stored on the model, as its downstreamJobEdges, so they can still be removed after
-   * the downstream job has been hard-deleted.
+   * Whether a missing downstream's edges in this request are all removals stored on an ML model.
+   * Edges between a model and a job live only on the model, so removing them needs no write when
+   * the model was hard-deleted, and only a write on the model when the job was.
    */
   private static boolean isOnlyRemovedFromMlModels(
       @Nonnull final Urn downstreamUrn,
       @Nonnull final Map<Urn, List<Urn>> downstreamToUpstreamsToAdd,
       @Nonnull final Map<Urn, List<Urn>> downstreamToUpstreamsToRemove) {
-    return !downstreamToUpstreamsToAdd.containsKey(downstreamUrn)
-        && downstreamToUpstreamsToRemove.getOrDefault(downstreamUrn, List.of()).stream()
+    if (downstreamToUpstreamsToAdd.containsKey(downstreamUrn)) {
+      return false;
+    }
+    return ML_MODEL_ENTITY_TYPES.contains(downstreamUrn.getEntityType())
+        || downstreamToUpstreamsToRemove.getOrDefault(downstreamUrn, List.of()).stream()
             .allMatch(upstream -> ML_MODEL_ENTITY_TYPES.contains(upstream.getEntityType()));
   }
 
@@ -317,7 +320,7 @@ public class UpdateLineageResolver implements DataFetcher<CompletableFuture<Bool
   /**
    * The resolver writes one aspect per entity with no rollback, so unsupported ML model edges are
    * rejected before any write. The other end of an ML model edge must be a dataJob or
-   * dataProcessInstance, and a dataProcessInstance downstream is only editable from an ML model.
+   * dataProcessInstance, and a dataProcessInstance is only editable from an ML model.
    */
   private static void validateMlModelEdges(@Nonnull final List<LineageEdge> edges) {
     for (LineageEdge edge : edges) {
@@ -328,7 +331,8 @@ public class UpdateLineageResolver implements DataFetcher<CompletableFuture<Bool
       final boolean valid =
           upstreamIsModel || downstreamIsModel
               ? ML_MODEL_JOB_ENTITY_TYPES.contains(upstreamIsModel ? downstreamType : upstreamType)
-              : !Constants.DATA_PROCESS_INSTANCE_ENTITY_NAME.equals(downstreamType);
+              : !Constants.DATA_PROCESS_INSTANCE_ENTITY_NAME.equals(upstreamType)
+                  && !Constants.DATA_PROCESS_INSTANCE_ENTITY_NAME.equals(downstreamType);
       if (!valid) {
         throw new IllegalArgumentException(
             String.format(

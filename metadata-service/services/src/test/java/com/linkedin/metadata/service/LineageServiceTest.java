@@ -47,6 +47,7 @@ import java.util.List;
 import javax.annotation.Nonnull;
 import org.joda.time.DateTimeUtils;
 import org.mockito.Mockito;
+import org.mockito.stubbing.OngoingStubbing;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -326,59 +327,24 @@ public class LineageServiceTest {
     Mockito.when(_mockClient.exists(any(OperationContext.class), eq(datasetUrn1))).thenReturn(true);
     Mockito.when(_mockClient.exists(any(OperationContext.class), eq(datasetUrn2))).thenReturn(true);
 
-    // Create chart with deprecated inputs field populated (simulating data from ingestion)
     ChartInfo chartInfo = new ChartInfo();
-    com.linkedin.chart.ChartDataSourceTypeArray inputs =
-        new com.linkedin.chart.ChartDataSourceTypeArray();
-    inputs.add(
-        com.linkedin.chart.ChartDataSourceType.create(
-            com.linkedin.common.urn.DatasetUrn.createFromUrn(datasetUrn1)));
-    chartInfo.setInputs(inputs, com.linkedin.data.template.SetMode.IGNORE_NULL);
+    chartInfo.setInputs(chartInputs(datasetUrn1));
     chartInfo.setInputEdges(new EdgeArray());
+    mockAspect(chartUrn1, Constants.CHART_ENTITY_NAME, Constants.CHART_INFO_ASPECT_NAME, chartInfo);
 
-    Mockito.when(
-            _mockClient.getV2(
-                any(OperationContext.class),
-                eq(Constants.CHART_ENTITY_NAME),
-                eq(chartUrn1),
-                eq(ImmutableSet.of(Constants.CHART_INFO_ASPECT_NAME))))
-        .thenReturn(
-            new EntityResponse()
-                .setUrn(chartUrn1)
-                .setEntityName(Constants.CHART_ENTITY_NAME)
-                .setAspects(
-                    new EnvelopedAspectMap(
-                        ImmutableMap.of(
-                            Constants.CHART_INFO_ASPECT_NAME,
-                            new EnvelopedAspect().setValue(new Aspect(chartInfo.data()))))));
-
-    // Try to add datasetUrn1 again (which already exists in deprecated inputs)
-    final List<Urn> upstreamUrnsToAdd = Arrays.asList(datasetUrn1, datasetUrn2);
-    final List<Urn> upstreamUrnsToRemove = Collections.emptyList();
     _lineageService.updateChartLineage(
-        opContext, chartUrn1, upstreamUrnsToAdd, upstreamUrnsToRemove, actorUrn);
+        opContext,
+        chartUrn1,
+        Arrays.asList(datasetUrn1, datasetUrn2),
+        Collections.emptyList(),
+        actorUrn);
 
-    // Expected: Only datasetUrn2 should be added to inputEdges (datasetUrn1 is already in inputs)
-    ChartInfo updatedChartInfo = new ChartInfo();
-    com.linkedin.chart.ChartDataSourceTypeArray expectedInputs =
-        new com.linkedin.chart.ChartDataSourceTypeArray();
-    expectedInputs.add(
-        com.linkedin.chart.ChartDataSourceType.create(
-            com.linkedin.common.urn.DatasetUrn.createFromUrn(datasetUrn1)));
-    updatedChartInfo.setInputs(expectedInputs, com.linkedin.data.template.SetMode.IGNORE_NULL);
-
-    EdgeArray expectedEdges = new EdgeArray();
-    addNewEdge(datasetUrn2, chartUrn1, expectedEdges);
-    updatedChartInfo.setInputEdges(expectedEdges);
-
-    final MetadataChangeProposal proposal = new MetadataChangeProposal();
-    proposal.setEntityUrn(chartUrn1);
-    proposal.setEntityType(Constants.CHART_ENTITY_NAME);
-    proposal.setAspectName(Constants.CHART_INFO_ASPECT_NAME);
-    proposal.setAspect(GenericRecordUtils.serializeAspect(updatedChartInfo));
-    proposal.setChangeType(ChangeType.UPSERT);
-    Mockito.verify(_mockClient, Mockito.times(1))
-        .ingestProposal(any(OperationContext.class), eq(proposal), eq(false));
+    // datasetUrn1 is already in the deprecated inputs, so only datasetUrn2 becomes an edge
+    ChartInfo expected = new ChartInfo();
+    expected.setInputs(chartInputs(datasetUrn1));
+    expected.setInputEdges(createEdges(chartUrn1, datasetUrn2));
+    verifyProposal(
+        chartUrn1, Constants.CHART_ENTITY_NAME, Constants.CHART_INFO_ASPECT_NAME, expected);
   }
 
   @Test
@@ -387,53 +353,23 @@ public class LineageServiceTest {
     Mockito.when(_mockClient.exists(any(OperationContext.class), eq(chartUrn1))).thenReturn(true);
     Mockito.when(_mockClient.exists(any(OperationContext.class), eq(datasetUrn1))).thenReturn(true);
 
-    // Chart has datasetUrn1 in deprecated inputs field (from ingestion)
     ChartInfo chartInfo = new ChartInfo();
-    com.linkedin.chart.ChartDataSourceTypeArray inputs =
-        new com.linkedin.chart.ChartDataSourceTypeArray();
-    inputs.add(
-        com.linkedin.chart.ChartDataSourceType.create(
-            com.linkedin.common.urn.DatasetUrn.createFromUrn(datasetUrn1)));
-    chartInfo.setInputs(inputs, com.linkedin.data.template.SetMode.IGNORE_NULL);
+    chartInfo.setInputs(chartInputs(datasetUrn1));
     chartInfo.setInputEdges(new EdgeArray());
+    mockAspect(chartUrn1, Constants.CHART_ENTITY_NAME, Constants.CHART_INFO_ASPECT_NAME, chartInfo);
 
-    Mockito.when(
-            _mockClient.getV2(
-                any(OperationContext.class),
-                eq(Constants.CHART_ENTITY_NAME),
-                eq(chartUrn1),
-                eq(ImmutableSet.of(Constants.CHART_INFO_ASPECT_NAME))))
-        .thenReturn(
-            new EntityResponse()
-                .setUrn(chartUrn1)
-                .setEntityName(Constants.CHART_ENTITY_NAME)
-                .setAspects(
-                    new EnvelopedAspectMap(
-                        ImmutableMap.of(
-                            Constants.CHART_INFO_ASPECT_NAME,
-                            new EnvelopedAspect().setValue(new Aspect(chartInfo.data()))))));
-
-    // Remove the entry that lives in the deprecated inputs field
-    final List<Urn> upstreamUrnsToAdd = Collections.emptyList();
-    final List<Urn> upstreamUrnsToRemove = Collections.singletonList(datasetUrn1);
     _lineageService.updateChartLineage(
-        opContext, chartUrn1, upstreamUrnsToAdd, upstreamUrnsToRemove, actorUrn);
+        opContext,
+        chartUrn1,
+        Collections.emptyList(),
+        Collections.singletonList(datasetUrn1),
+        actorUrn);
 
-    // Expected: deprecated inputs field should be empty and inputEdges should also be empty
-    ChartInfo updatedChartInfo = new ChartInfo();
-    updatedChartInfo.setInputs(
-        new com.linkedin.chart.ChartDataSourceTypeArray(),
-        com.linkedin.data.template.SetMode.IGNORE_NULL);
-    updatedChartInfo.setInputEdges(new EdgeArray());
-
-    final MetadataChangeProposal proposal = new MetadataChangeProposal();
-    proposal.setEntityUrn(chartUrn1);
-    proposal.setEntityType(Constants.CHART_ENTITY_NAME);
-    proposal.setAspectName(Constants.CHART_INFO_ASPECT_NAME);
-    proposal.setAspect(GenericRecordUtils.serializeAspect(updatedChartInfo));
-    proposal.setChangeType(ChangeType.UPSERT);
-    Mockito.verify(_mockClient, Mockito.times(1))
-        .ingestProposal(any(OperationContext.class), eq(proposal), eq(false));
+    ChartInfo expected = new ChartInfo();
+    expected.setInputs(chartInputs());
+    expected.setInputEdges(new EdgeArray());
+    verifyProposal(
+        chartUrn1, Constants.CHART_ENTITY_NAME, Constants.CHART_INFO_ASPECT_NAME, expected);
   }
 
   @Test
@@ -444,54 +380,34 @@ public class LineageServiceTest {
     Mockito.when(_mockClient.exists(any(OperationContext.class), eq(chartUrn1))).thenReturn(true);
     Mockito.when(_mockClient.exists(any(OperationContext.class), eq(datasetUrn1))).thenReturn(true);
 
-    // Dashboard has chartUrn1 in deprecated charts and datasetUrn1 in deprecated datasets
-    // (ingestion)
     DashboardInfo dashboardInfo = new DashboardInfo();
-    com.linkedin.common.ChartUrnArray charts = new com.linkedin.common.ChartUrnArray();
-    charts.add(com.linkedin.common.urn.ChartUrn.createFromUrn(chartUrn1));
-    dashboardInfo.setCharts(charts);
+    dashboardInfo.setCharts(chartUrns(chartUrn1));
     dashboardInfo.setChartEdges(new EdgeArray());
-    UrnArray datasets = new UrnArray();
-    datasets.add(datasetUrn1);
-    dashboardInfo.setDatasets(datasets);
+    dashboardInfo.setDatasets(new UrnArray(datasetUrn1));
     dashboardInfo.setDatasetEdges(new EdgeArray());
+    mockAspect(
+        dashboardUrn1,
+        Constants.DASHBOARD_ENTITY_NAME,
+        Constants.DASHBOARD_INFO_ASPECT_NAME,
+        dashboardInfo);
 
-    Mockito.when(
-            _mockClient.getV2(
-                any(OperationContext.class),
-                eq(Constants.DASHBOARD_ENTITY_NAME),
-                eq(dashboardUrn1),
-                eq(ImmutableSet.of(Constants.DASHBOARD_INFO_ASPECT_NAME))))
-        .thenReturn(
-            new EntityResponse()
-                .setUrn(dashboardUrn1)
-                .setEntityName(Constants.DASHBOARD_ENTITY_NAME)
-                .setAspects(
-                    new EnvelopedAspectMap(
-                        ImmutableMap.of(
-                            Constants.DASHBOARD_INFO_ASPECT_NAME,
-                            new EnvelopedAspect().setValue(new Aspect(dashboardInfo.data()))))));
-
-    // Remove entries that live in the deprecated fields
-    final List<Urn> upstreamUrnsToRemove = Arrays.asList(chartUrn1, datasetUrn1);
     _lineageService.updateDashboardLineage(
-        opContext, dashboardUrn1, Collections.emptyList(), upstreamUrnsToRemove, actorUrn);
+        opContext,
+        dashboardUrn1,
+        Collections.emptyList(),
+        Arrays.asList(chartUrn1, datasetUrn1),
+        actorUrn);
 
-    // Expected: deprecated charts and datasets should be empty, edges should also be empty
-    DashboardInfo updatedDashboardInfo = new DashboardInfo();
-    updatedDashboardInfo.setCharts(new com.linkedin.common.ChartUrnArray());
-    updatedDashboardInfo.setChartEdges(new EdgeArray());
-    updatedDashboardInfo.setDatasets(new UrnArray());
-    updatedDashboardInfo.setDatasetEdges(new EdgeArray());
-
-    final MetadataChangeProposal proposal = new MetadataChangeProposal();
-    proposal.setEntityUrn(dashboardUrn1);
-    proposal.setEntityType(Constants.DASHBOARD_ENTITY_NAME);
-    proposal.setAspectName(Constants.DASHBOARD_INFO_ASPECT_NAME);
-    proposal.setAspect(GenericRecordUtils.serializeAspect(updatedDashboardInfo));
-    proposal.setChangeType(ChangeType.UPSERT);
-    Mockito.verify(_mockClient, Mockito.times(1))
-        .ingestProposal(any(OperationContext.class), eq(proposal), eq(false));
+    DashboardInfo expected = new DashboardInfo();
+    expected.setCharts(chartUrns());
+    expected.setChartEdges(new EdgeArray());
+    expected.setDatasets(new UrnArray());
+    expected.setDatasetEdges(new EdgeArray());
+    verifyProposal(
+        dashboardUrn1,
+        Constants.DASHBOARD_ENTITY_NAME,
+        Constants.DASHBOARD_INFO_ASPECT_NAME,
+        expected);
   }
 
   @Test
@@ -501,58 +417,16 @@ public class LineageServiceTest {
     Mockito.when(_mockClient.exists(opContext, datasetUrn1)).thenReturn(true);
     Mockito.when(_mockClient.exists(opContext, datasetUrn2)).thenReturn(true);
 
-    // DataJob has deprecated fields populated (from ingestion): inputDatasets, inputDatajobs,
-    // outputDatasets
-    DataJobInputOutput dataJobInputOutput = new DataJobInputOutput();
-    com.linkedin.common.DatasetUrnArray inputDatasets = new com.linkedin.common.DatasetUrnArray();
-    inputDatasets.add(com.linkedin.common.urn.DatasetUrn.createFromUrn(datasetUrn1));
-    dataJobInputOutput.setInputDatasets(
-        inputDatasets, com.linkedin.data.template.SetMode.IGNORE_NULL);
-    dataJobInputOutput.setInputDatasetEdges(new EdgeArray());
+    DataJobInputOutput dataJobInputOutput =
+        deprecatedDataJobInputOutput(datasetUrn1, datajobUrn1, datasetUrn2);
+    // Separate copies, so the upstream write does not change what the downstream write reads
+    mockAspect(
+        datajobUrn1,
+        Constants.DATA_JOB_ENTITY_NAME,
+        Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME,
+        dataJobInputOutput.copy(),
+        dataJobInputOutput.copy());
 
-    com.linkedin.common.DataJobUrnArray inputDatajobs = new com.linkedin.common.DataJobUrnArray();
-    inputDatajobs.add(com.linkedin.common.urn.DataJobUrn.createFromUrn(datajobUrn1));
-    dataJobInputOutput.setInputDatajobs(
-        inputDatajobs, com.linkedin.data.template.SetMode.IGNORE_NULL);
-    dataJobInputOutput.setInputDatajobEdges(new EdgeArray());
-
-    com.linkedin.common.DatasetUrnArray outputDatasets = new com.linkedin.common.DatasetUrnArray();
-    outputDatasets.add(com.linkedin.common.urn.DatasetUrn.createFromUrn(datasetUrn2));
-    dataJobInputOutput.setOutputDatasets(
-        outputDatasets, com.linkedin.data.template.SetMode.IGNORE_NULL);
-    dataJobInputOutput.setOutputDatasetEdges(new EdgeArray());
-
-    // Build a separate snapshot for the downstream mock response to avoid shared DataMap mutation
-    DataJobInputOutput dataJobInputOutputForDownstream =
-        new DataJobInputOutput(dataJobInputOutput.data().copy());
-
-    Mockito.when(
-            _mockClient.getV2(
-                any(OperationContext.class),
-                eq(Constants.DATA_JOB_ENTITY_NAME),
-                eq(datajobUrn1),
-                eq(ImmutableSet.of(Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME))))
-        .thenReturn(
-            new EntityResponse()
-                .setUrn(datajobUrn1)
-                .setEntityName(Constants.DATA_JOB_ENTITY_NAME)
-                .setAspects(
-                    new EnvelopedAspectMap(
-                        ImmutableMap.of(
-                            Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME,
-                            new EnvelopedAspect()
-                                .setValue(new Aspect(dataJobInputOutput.data()))))),
-            new EntityResponse()
-                .setUrn(datajobUrn1)
-                .setEntityName(Constants.DATA_JOB_ENTITY_NAME)
-                .setAspects(
-                    new EnvelopedAspectMap(
-                        ImmutableMap.of(
-                            Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME,
-                            new EnvelopedAspect()
-                                .setValue(new Aspect(dataJobInputOutputForDownstream.data()))))));
-
-    // Remove entries that live in the deprecated fields
     _lineageService.updateDataJobUpstreamLineage(
         opContext,
         datajobUrn1,
@@ -566,56 +440,22 @@ public class LineageServiceTest {
         Collections.singletonList(datasetUrn2),
         actorUrn);
 
-    // Verify upstream proposal: deprecated inputDatasets and inputDatajobs should be empty
-    Mockito.verify(_mockClient, Mockito.times(1))
-        .ingestProposal(
-            any(OperationContext.class),
-            argThat(
-                proposal -> {
-                  if (!proposal.getEntityUrn().equals(datajobUrn1)) return false;
-                  if (!proposal.getAspectName().equals(Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME))
-                    return false;
-                  try {
-                    DataJobInputOutput aspect =
-                        GenericRecordUtils.deserializeAspect(
-                            proposal.getAspect().getValue(),
-                            proposal.getAspect().getContentType(),
-                            DataJobInputOutput.class);
-                    return aspect.hasInputDatasets()
-                        && aspect.getInputDatasets().isEmpty()
-                        && aspect.hasInputDatajobs()
-                        && aspect.getInputDatajobs().isEmpty()
-                        && aspect.getInputDatasetEdges().isEmpty()
-                        && aspect.getInputDatajobEdges().isEmpty();
-                  } catch (Exception e) {
-                    return false;
-                  }
-                }),
-            eq(false));
+    DataJobInputOutput expectedUpstream = dataJobInputOutput.copy();
+    expectedUpstream.setInputDatasets(new com.linkedin.common.DatasetUrnArray());
+    expectedUpstream.setInputDatajobs(new com.linkedin.common.DataJobUrnArray());
+    verifyProposal(
+        datajobUrn1,
+        Constants.DATA_JOB_ENTITY_NAME,
+        Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME,
+        expectedUpstream);
 
-    // Verify downstream proposal: deprecated outputDatasets should be empty
-    Mockito.verify(_mockClient, Mockito.times(1))
-        .ingestProposal(
-            any(OperationContext.class),
-            argThat(
-                proposal -> {
-                  if (!proposal.getEntityUrn().equals(datajobUrn1)) return false;
-                  if (!proposal.getAspectName().equals(Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME))
-                    return false;
-                  try {
-                    DataJobInputOutput aspect =
-                        GenericRecordUtils.deserializeAspect(
-                            proposal.getAspect().getValue(),
-                            proposal.getAspect().getContentType(),
-                            DataJobInputOutput.class);
-                    return aspect.hasOutputDatasets()
-                        && aspect.getOutputDatasets().isEmpty()
-                        && aspect.getOutputDatasetEdges().isEmpty();
-                  } catch (Exception e) {
-                    return false;
-                  }
-                }),
-            eq(false));
+    DataJobInputOutput expectedDownstream = dataJobInputOutput.copy();
+    expectedDownstream.setOutputDatasets(new com.linkedin.common.DatasetUrnArray());
+    verifyProposal(
+        datajobUrn1,
+        Constants.DATA_JOB_ENTITY_NAME,
+        Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME,
+        expectedDownstream);
   }
 
   // Adds upstreams for dashboard to dataset2 and chart2 and removes edge to dataset1 and chart1
@@ -878,109 +718,40 @@ public class LineageServiceTest {
     Mockito.when(_mockClient.exists(opContext, datasetUrn2)).thenReturn(true);
     Mockito.when(_mockClient.exists(opContext, datasetUrn3)).thenReturn(true);
 
-    // Create DataJobInputOutput with deprecated fields populated (simulating data from ingestion)
-    DataJobInputOutput dataJobInputOutput = new DataJobInputOutput();
+    // Shared instance: the upstream write changes it in place and the downstream write reads that,
+    // so the downstream proposal also shows whether the upstream write added duplicates.
+    DataJobInputOutput dataJobInputOutput =
+        deprecatedDataJobInputOutput(datasetUrn1, datajobUrn1, datasetUrn2);
+    mockAspect(
+        datajobUrn2,
+        Constants.DATA_JOB_ENTITY_NAME,
+        Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME,
+        dataJobInputOutput,
+        dataJobInputOutput);
 
-    com.linkedin.common.DatasetUrnArray inputDatasets = new com.linkedin.common.DatasetUrnArray();
-    inputDatasets.add(com.linkedin.common.urn.DatasetUrn.createFromUrn(datasetUrn1));
-    dataJobInputOutput.setInputDatasets(
-        inputDatasets, com.linkedin.data.template.SetMode.IGNORE_NULL);
-    dataJobInputOutput.setInputDatasetEdges(new EdgeArray());
-
-    com.linkedin.common.DataJobUrnArray inputDatajobs = new com.linkedin.common.DataJobUrnArray();
-    inputDatajobs.add(com.linkedin.common.urn.DataJobUrn.createFromUrn(datajobUrn1));
-    dataJobInputOutput.setInputDatajobs(
-        inputDatajobs, com.linkedin.data.template.SetMode.IGNORE_NULL);
-    dataJobInputOutput.setInputDatajobEdges(new EdgeArray());
-
-    com.linkedin.common.DatasetUrnArray outputDatasets = new com.linkedin.common.DatasetUrnArray();
-    outputDatasets.add(com.linkedin.common.urn.DatasetUrn.createFromUrn(datasetUrn2));
-    dataJobInputOutput.setOutputDatasets(
-        outputDatasets, com.linkedin.data.template.SetMode.IGNORE_NULL);
-    dataJobInputOutput.setOutputDatasetEdges(new EdgeArray());
-
-    Mockito.when(
-            _mockClient.getV2(
-                any(OperationContext.class),
-                eq(Constants.DATA_JOB_ENTITY_NAME),
-                eq(datajobUrn2),
-                eq(ImmutableSet.of(Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME))))
-        // Shared DataMap: upstream call mutates it in-place, downstream call reads the result.
-        // The downstream proposal captures the full state, so eq(proposal) also verifies upstream
-        // deduplication implicitly (any upstream duplicates would cause a mismatch).
-        .thenReturn(
-            new EntityResponse()
-                .setUrn(datajobUrn2)
-                .setEntityName(Constants.DATA_JOB_ENTITY_NAME)
-                .setAspects(
-                    new EnvelopedAspectMap(
-                        ImmutableMap.of(
-                            Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME,
-                            new EnvelopedAspect()
-                                .setValue(new Aspect(dataJobInputOutput.data()))))),
-            new EntityResponse()
-                .setUrn(datajobUrn2)
-                .setEntityName(Constants.DATA_JOB_ENTITY_NAME)
-                .setAspects(
-                    new EnvelopedAspectMap(
-                        ImmutableMap.of(
-                            Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME,
-                            new EnvelopedAspect()
-                                .setValue(new Aspect(dataJobInputOutput.data()))))));
-
-    // Try to add urns that already exist in deprecated fields
-    final List<Urn> upstreamUrnsToAdd =
-        Arrays.asList(datajobUrn1, datajobUrn3, datasetUrn1, datasetUrn3);
-    final List<Urn> upstreamUrnsToRemove = Collections.emptyList();
     _lineageService.updateDataJobUpstreamLineage(
-        opContext, datajobUrn2, upstreamUrnsToAdd, upstreamUrnsToRemove, actorUrn);
-
-    final List<Urn> downstreamUrnsToAdd = Arrays.asList(datasetUrn2, datasetUrn3);
-    final List<Urn> downstreamUrnsToRemove = Collections.emptyList();
+        opContext,
+        datajobUrn2,
+        Arrays.asList(datajobUrn1, datajobUrn3, datasetUrn1, datasetUrn3),
+        Collections.emptyList(),
+        actorUrn);
     _lineageService.updateDataJobDownstreamLineage(
-        opContext, datajobUrn2, downstreamUrnsToAdd, downstreamUrnsToRemove, actorUrn);
+        opContext,
+        datajobUrn2,
+        Arrays.asList(datasetUrn2, datasetUrn3),
+        Collections.emptyList(),
+        actorUrn);
 
-    // Expected: Only new urns should be added to edge fields
-    DataJobInputOutput updatedDataJobInputOutput = new DataJobInputOutput();
-
-    com.linkedin.common.DatasetUrnArray expectedInputDatasets =
-        new com.linkedin.common.DatasetUrnArray();
-    expectedInputDatasets.add(com.linkedin.common.urn.DatasetUrn.createFromUrn(datasetUrn1));
-    updatedDataJobInputOutput.setInputDatasets(
-        expectedInputDatasets, com.linkedin.data.template.SetMode.IGNORE_NULL);
-
-    EdgeArray expectedInputDatasetEdges = new EdgeArray();
-    addNewEdge(datasetUrn3, datajobUrn2, expectedInputDatasetEdges);
-    updatedDataJobInputOutput.setInputDatasetEdges(expectedInputDatasetEdges);
-
-    com.linkedin.common.DataJobUrnArray expectedInputDatajobs =
-        new com.linkedin.common.DataJobUrnArray();
-    expectedInputDatajobs.add(com.linkedin.common.urn.DataJobUrn.createFromUrn(datajobUrn1));
-    updatedDataJobInputOutput.setInputDatajobs(
-        expectedInputDatajobs, com.linkedin.data.template.SetMode.IGNORE_NULL);
-
-    EdgeArray expectedInputDatajobEdges = new EdgeArray();
-    addNewEdge(datajobUrn3, datajobUrn2, expectedInputDatajobEdges);
-    updatedDataJobInputOutput.setInputDatajobEdges(expectedInputDatajobEdges);
-
-    com.linkedin.common.DatasetUrnArray expectedOutputDatasets =
-        new com.linkedin.common.DatasetUrnArray();
-    expectedOutputDatasets.add(com.linkedin.common.urn.DatasetUrn.createFromUrn(datasetUrn2));
-    updatedDataJobInputOutput.setOutputDatasets(
-        expectedOutputDatasets, com.linkedin.data.template.SetMode.IGNORE_NULL);
-
-    EdgeArray expectedOutputDatasetEdges = new EdgeArray();
-    addNewEdge(datasetUrn3, datajobUrn2, expectedOutputDatasetEdges);
-    updatedDataJobInputOutput.setOutputDatasetEdges(expectedOutputDatasetEdges);
-
-    final MetadataChangeProposal proposal = new MetadataChangeProposal();
-    proposal.setEntityUrn(datajobUrn2);
-    proposal.setEntityType(Constants.DATA_JOB_ENTITY_NAME);
-    proposal.setAspectName(Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME);
-    proposal.setAspect(GenericRecordUtils.serializeAspect(updatedDataJobInputOutput));
-    proposal.setChangeType(ChangeType.UPSERT);
-    Mockito.verify(_mockClient, Mockito.times(1))
-        .ingestProposal(any(OperationContext.class), eq(proposal), eq(false));
+    DataJobInputOutput expected =
+        deprecatedDataJobInputOutput(datasetUrn1, datajobUrn1, datasetUrn2);
+    expected.setInputDatasetEdges(createEdges(datajobUrn2, datasetUrn3));
+    expected.setInputDatajobEdges(createEdges(datajobUrn2, datajobUrn3));
+    expected.setOutputDatasetEdges(createEdges(datajobUrn2, datasetUrn3));
+    verifyProposal(
+        datajobUrn2,
+        Constants.DATA_JOB_ENTITY_NAME,
+        Constants.DATA_JOB_INPUT_OUTPUT_ASPECT_NAME,
+        expected);
   }
 
   @Test
@@ -1676,22 +1447,75 @@ public class LineageServiceTest {
   }
 
   private void mockMlModelProperties(MLModelProperties mlModelProperties) throws Exception {
-    Mockito.when(
+    mockAspect(
+        mlModelUrn1,
+        Constants.ML_MODEL_ENTITY_NAME,
+        Constants.ML_MODEL_PROPERTIES_ASPECT_NAME,
+        mlModelProperties);
+  }
+
+  private void mockAspect(
+      Urn entityUrn, String entityType, String aspectName, RecordTemplate... aspects)
+      throws Exception {
+    OngoingStubbing<EntityResponse> stubbing =
+        Mockito.when(
             _mockClient.getV2(
                 any(OperationContext.class),
-                eq(Constants.ML_MODEL_ENTITY_NAME),
-                eq(mlModelUrn1),
-                eq(ImmutableSet.of(Constants.ML_MODEL_PROPERTIES_ASPECT_NAME))))
-        .thenReturn(
-            new EntityResponse()
-                .setUrn(mlModelUrn1)
-                .setEntityName(Constants.ML_MODEL_ENTITY_NAME)
-                .setAspects(
-                    new EnvelopedAspectMap(
-                        ImmutableMap.of(
-                            Constants.ML_MODEL_PROPERTIES_ASPECT_NAME,
-                            new EnvelopedAspect()
-                                .setValue(new Aspect(mlModelProperties.data()))))));
+                eq(entityType),
+                eq(entityUrn),
+                eq(ImmutableSet.of(aspectName))));
+    for (RecordTemplate aspect : aspects) {
+      stubbing =
+          stubbing.thenReturn(
+              new EntityResponse()
+                  .setUrn(entityUrn)
+                  .setEntityName(entityType)
+                  .setAspects(
+                      new EnvelopedAspectMap(
+                          ImmutableMap.of(
+                              aspectName,
+                              new EnvelopedAspect().setValue(new Aspect(aspect.data()))))));
+    }
+  }
+
+  private static com.linkedin.chart.ChartDataSourceTypeArray chartInputs(Urn... datasetUrns)
+      throws Exception {
+    final com.linkedin.chart.ChartDataSourceTypeArray inputs =
+        new com.linkedin.chart.ChartDataSourceTypeArray();
+    for (Urn datasetUrn : datasetUrns) {
+      inputs.add(
+          com.linkedin.chart.ChartDataSourceType.create(
+              com.linkedin.common.urn.DatasetUrn.createFromUrn(datasetUrn)));
+    }
+    return inputs;
+  }
+
+  private static com.linkedin.common.ChartUrnArray chartUrns(Urn... chartUrns) throws Exception {
+    final com.linkedin.common.ChartUrnArray charts = new com.linkedin.common.ChartUrnArray();
+    for (Urn chartUrn : chartUrns) {
+      charts.add(com.linkedin.common.urn.ChartUrn.createFromUrn(chartUrn));
+    }
+    return charts;
+  }
+
+  /** A dataJobInputOutput as ingestion writes it: only the deprecated URN lists are populated. */
+  @SuppressWarnings("deprecation")
+  private static DataJobInputOutput deprecatedDataJobInputOutput(
+      Urn inputDataset, Urn inputDataJob, Urn outputDataset) throws Exception {
+    final DataJobInputOutput dataJobInputOutput = new DataJobInputOutput();
+    dataJobInputOutput.setInputDatasets(
+        new com.linkedin.common.DatasetUrnArray(
+            com.linkedin.common.urn.DatasetUrn.createFromUrn(inputDataset)));
+    dataJobInputOutput.setInputDatasetEdges(new EdgeArray());
+    dataJobInputOutput.setInputDatajobs(
+        new com.linkedin.common.DataJobUrnArray(
+            com.linkedin.common.urn.DataJobUrn.createFromUrn(inputDataJob)));
+    dataJobInputOutput.setInputDatajobEdges(new EdgeArray());
+    dataJobInputOutput.setOutputDatasets(
+        new com.linkedin.common.DatasetUrnArray(
+            com.linkedin.common.urn.DatasetUrn.createFromUrn(outputDataset)));
+    dataJobInputOutput.setOutputDatasetEdges(new EdgeArray());
+    return dataJobInputOutput;
   }
 
   private EdgeArray createEdges(Urn sourceUrn, Urn... destinationUrns) {
