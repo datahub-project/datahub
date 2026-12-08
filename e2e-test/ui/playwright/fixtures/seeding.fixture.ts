@@ -51,6 +51,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { test as base, request, type Browser } from '@playwright/test';
 import { dropExpiringGmsToken, readGmsToken, gmsTokenPath } from './login';
+import { apiLoginEnabled, writeApiGmsToken } from './api-login';
 import type { UserCredentials } from '../data/users';
 import { LoginPage } from '../pages/login.page';
 import { DATAHUB_GRAPHQL_PATH, gmsUrl } from '../utils/constants';
@@ -75,6 +76,7 @@ import { createLogger, type DataHubLogger } from '../utils/logger';
 async function bootstrapGmsToken(browser: Browser, user: UserCredentials): Promise<string> {
   const tokenFile = gmsTokenPath(user.username);
   const baseURL = process.env.BASE_URL ?? 'http://localhost:9002';
+  if (apiLoginEnabled()) return writeApiGmsToken(request, baseURL, user, tokenFile);
 
   const ctx = await browser.newContext({ baseURL });
   const page = await ctx.newPage();
