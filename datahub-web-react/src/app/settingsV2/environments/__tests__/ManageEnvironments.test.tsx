@@ -80,6 +80,11 @@ describe('ManageEnvironments', () => {
         settings.environments = DEFAULT_ENVIRONMENTS;
         settings.loadFails = false;
         refetch.mockReset();
+        refetch.mockResolvedValue({});
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
     });
 
     it('explains that custom environments are off, with nothing to manage', () => {
@@ -120,7 +125,7 @@ describe('ManageEnvironments', () => {
             deprecation: null,
         });
         settings.environments = Array.from({ length: 11 }, (_, i) => environment(`ENV_${i}`));
-        window.scrollTo = vi.fn();
+        vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
         const { rerender } = renderPage();
         fireEvent.click(screen.getByTitle('2'));
         expect(screen.getByText('ENV_10')).toBeInTheDocument();

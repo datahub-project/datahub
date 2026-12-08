@@ -70,7 +70,13 @@ export const EnvironmentList = ({ showBuilder, setShowBuilder, canManage }: Prop
                 <EmptyState
                     title={t('loadError')}
                     icon={Stack}
-                    action={{ label: tc('retry'), onClick: () => refetch() }}
+                    action={{
+                        label: tc('retry'),
+                        onClick: () => {
+                            // A failed retry is already reported by the error toast; don't leave it unhandled.
+                            refetch().catch(() => undefined);
+                        },
+                    }}
                     style={{ flex: 1, justifyContent: 'center' }}
                 />
             );
