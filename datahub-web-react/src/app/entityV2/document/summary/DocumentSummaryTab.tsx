@@ -11,6 +11,7 @@ import { useModalContext } from '@components/components/Modal/ModalContext';
 import { DocumentTreeNode } from '@app/document/DocumentTreeContext';
 import { useDocumentPermissions } from '@app/document/hooks/useDocumentPermissions';
 import { DocumentChangeHistoryDrawer } from '@app/entityV2/document/changeHistory/DocumentChangeHistoryDrawer';
+import LazyOkfFrontmatterCard from '@app/entityV2/document/okf/LazyOkfFrontmatterCard';
 import { EditableContent } from '@app/entityV2/document/summary/EditableContent';
 import { EditableTitle } from '@app/entityV2/document/summary/EditableTitle';
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
@@ -208,6 +209,8 @@ export const DocumentSummaryTab: React.FC<DocumentSummaryTabProps> = ({ onDelete
 
                 {/* Properties list - reuses SummaryTab component */}
                 <PropertiesHeader />
+
+                <LazyOkfFrontmatterCard key={`okf-${urn}`} okfProperties={document?.okfProperties} />
 
                 {/* Document Contents */}
                 <EditableContent

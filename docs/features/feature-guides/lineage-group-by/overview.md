@@ -7,10 +7,10 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Grouping Lineage by Lens
 
-<FeatureAvailability saasOnly stage="public-beta"/>
+<FeatureAvailability saasOnly />
 
-:::caution Public Beta
-Group by is in Public Beta. Lineage filters are in Private Beta. Features, UI, and configuration options are subject to change.
+:::note
+[Lineage filters](filtering-grouped-lineage.md) are in Public Beta. Their features, UI, and configuration options are subject to change.
 :::
 
 Lineage graphs with many assets can be difficult to navigate. Often you want a high-level view of how data flows, e.g. which platforms it passes through, which domains consume it, or where Gold-tier data comes from.
@@ -42,30 +42,38 @@ Groups are computed on the server one hop at a time, so Group by supports lineag
 
 ## Enabling This Feature
 
-Contact your DataHub representative to enable this feature for your instance.
+### Group By
 
-For self-managed deployments, set the following environment variables on GMS and restart it:
+Group by is on by default. For self-managed deployments, turn it off by setting `LINEAGE_GROUP_BY_ENABLED=false` on GMS and the integrations service and restarting them, or via Helm:
+
+```yaml
+global:
+  datahub:
+    lineageGroupByEnabled: false
+```
+
+`global.datahub.lineageGroupByEnabled` also controls the `get_lineage_groups`, `get_lineage_group_members`, and `list_lineage_lenses` tools on DataHub's MCP server, which allow AI agents, e.g. Ask DataHub, to summarize lineage using groups.
+
+When Group by is off, the **Group by** section is hidden from the lineage graph, and shared links that specify a lens open the ungrouped graph.
+
+### Lineage Filters
+
+[Lineage filters](filtering-grouped-lineage.md) are in Public Beta. They are on by default for DataHub Cloud instances on v2.5.0 or later.
+
+Self-managed deployments have them off by default. To turn them on, set the following environment variable on GMS and restart it:
 
 ```bash
-# Group by on the lineage graph
-LINEAGE_GROUP_BY_ENABLED=true
-# Filters on grouped lineage (Private Beta); requires LINEAGE_GROUP_BY_ENABLED
 LINEAGE_FILTERS_ENABLED=true
 ```
 
 Or via Helm:
 
 ```yaml
-global:
-  datahub:
-    lineageGroupByEnabled: true
 datahub-gms:
   lineageFiltersEnabled: true
 ```
 
-Setting `global.datahub.lineageGroupByEnabled` also enables the `get_lineage_groups`, `get_lineage_group_members`, and `list_lineage_lenses` tools on DataHub's MCP server, which allow AI agents, e.g. Ask DataHub, to summarize lineage using groups. If you set the environment variable instead, set `LINEAGE_GROUP_BY_ENABLED` to the same value on both GMS and the integrations service.
-
-When Group by is disabled, the **Group by** section is hidden from the lineage graph, and shared links that specify a lens open the ungrouped graph.
+Filters only work while Group by is on. If you turned Group by off, turn it back on as well: remove `LINEAGE_GROUP_BY_ENABLED=false` from GMS and the integrations service, or set `global.datahub.lineageGroupByEnabled: true` in Helm.
 
 ## Related Reading
 

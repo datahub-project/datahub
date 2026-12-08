@@ -324,7 +324,7 @@ python3 smoke-test/check_env_parity.py
 ```
 
 It fails on a difference not listed in `env-parity-allowlist.txt`, and on an allowlist line that
-no longer matches a difference. CI runs it in report-only mode in the GMS-lite Local Stack workflow.
+no longer matches a difference. A failing check blocks the GMS-lite Local Stack workflow.
 
 ### The Docker-free pytest lane in CI
 
