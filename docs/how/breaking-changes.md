@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Lineage graph controls move to a toolbar
+### Lineage graph controls move to a toolbar ([#22057](https://github.com/datahub-project/datahub/pull/22057))
 
 **Affected:** everyone who uses the lineage graph.
 
