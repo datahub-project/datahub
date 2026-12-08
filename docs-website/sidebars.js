@@ -376,6 +376,9 @@ module.exports = {
                 "docs/standards/agent-skills",
                 "docs/standards/rdf",
                 "docs/standards/odcs",
+                "docs/standards/okf-vs-apache-ossie",
+                "docs/standards/agent-skills-vs-agents-md-vs-mcp",
+                "docs/standards/apache-ossie-vs-metricflow-lookml-cube",
               ],
             },
             {

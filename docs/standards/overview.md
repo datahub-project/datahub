@@ -79,6 +79,8 @@ Versions below identify the spec, rather than a tool or library release.
 
 AGENTS.md is a predictable entry point that also holds project instructions.
 
+See [Agent Skills vs AGENTS.md vs MCP](./agent-skills-vs-agents-md-vs-mcp.md) to choose where project rules, reusable procedures, and runtime connections belong.
+
 ## How do these fit together?
 
 One context repository can use several formats, with a distinct job for each file.
