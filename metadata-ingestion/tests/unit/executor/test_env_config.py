@@ -86,7 +86,9 @@ def test_env_to_int_falls_back_quietly_when_unset_or_empty(
     assert not caplog.records
 
 
-@pytest.mark.parametrize("raw", ["-1", "+5", "5_000", "abc", "5.0", "1e3", "²", "٥"])
+@pytest.mark.parametrize(
+    "raw", ["-1", "+5", "5_000", "abc", "5.0", "1e3", "²", "٥", "9" * 5000]
+)
 def test_env_to_int_warns_and_falls_back_on_other_values(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str
 ) -> None:

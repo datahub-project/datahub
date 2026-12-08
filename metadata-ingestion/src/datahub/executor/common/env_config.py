@@ -60,7 +60,10 @@ def env_to_int(varname: str, default_val: int) -> int:
         return default_val
     digits = val.strip()
     if digits.isascii() and digits.isdigit():
-        return int(digits)
+        try:
+            return int(digits)
+        except ValueError:
+            pass
     _warn_invalid(varname, val, default_val)
     return default_val
 
