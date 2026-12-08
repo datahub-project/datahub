@@ -67,7 +67,7 @@ where the running DataHub containers reside.
 
 Below details the required configurations. By default, these configs are provided for local docker-compose deployments of
 DataHub within `env/docker/system-update.env`. They assume that there is a Docker network called datahub_network
-where the DataHub containers can be found.
+where the DataHub containers can be found. Lines with `${...}` in that file are resolved only by Docker Compose; `datahub-upgrade.sh` skips them, so leave them out when you pass the file to `docker run --env-file` yourself.
 
 These are also the variables used when the provided `datahub-upgrade.sh` script is executed. To run the upgrade CLI for non-local deployments,
 follow these steps:
@@ -142,7 +142,7 @@ For example, to run the migration named "NoCodeDataMigration", you would do exec
 OR, from `docker/datahub-upgrade/` (the path is relative to that folder):
 
 ```aidl
-docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file ../../env/docker/system-update.env acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration
+docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file <(grep -v '${' ../../env/docker/system-update.env) acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration
 ```
 
 ### Provided Arguments for a Given Upgrade Job
@@ -160,5 +160,5 @@ To specify these, you can use a combination of `-a` arguments and of the form _a
 OR, from `docker/datahub-upgrade/` (the path is relative to that folder):
 
 ```aidl
-docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file ../../env/docker/system-update.env acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000
+docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file <(grep -v '${' ../../env/docker/system-update.env) acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000
 ```

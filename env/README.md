@@ -49,7 +49,9 @@ Each DataHub service in `docker/profiles/` lists these `env_file` entries, lowes
 names are `gms`, `system-update`, `mae-consumer`, `mce-consumer`, `frontend`, `actions`, `ai-service`.
 
 1. `env/docker/all.env`, `env/docker/<service>.env`, then the same names in
-   `env/docker/${DATAHUB_ENV_MODE:-local}/`.
+   `env/docker/${DATAHUB_ENV_MODE:-local}/`, then `env/docker/variants/<name>/<service>.env` for the
+   variants the service belongs to (today `debug`, read by the debug system-update and mae-consumer
+   services).
 2. Extension: `${DATAHUB_ENV_EXTENSION_DIR}/docker/{all,<service>}.env`.
 3. Job: `${DATAHUB_ENV_JOB_DIR}/{all,<service>}.env`, then the same names in its
    `${DATAHUB_ENV_MODE}/` subfolder, then in its `docker/` subfolder (values only compose reads).
@@ -60,6 +62,9 @@ the ad-hoc slots is optional and skipped when the file is missing. An unset dire
 resolves to `.unset`, a folder that does not exist under `docker/profiles/`, so its entries are
 skipped. Set the directory variables to absolute paths: a relative path is resolved from
 `docker/profiles/`. Needs Docker Compose 2.24.0 or later.
+
+Compose resolves `${KEY:-default}` in a later file against the values earlier files set, so a later
+file cannot give an opt-in key a different default: the earlier value wins unless the shell sets it.
 
 ## Values
 
