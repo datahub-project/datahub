@@ -102,12 +102,6 @@ public class GenericEntityTest {
                 .viewAuthorizationConfiguration(
                     ViewAuthorizationConfiguration.builder().enabled(false).build())
                 .build());
-    when(opContext.getOperationContextConfig())
-        .thenReturn(
-            OperationContextConfig.builder()
-                .viewAuthorizationConfiguration(
-                    ViewAuthorizationConfiguration.builder().enabled(false).build())
-                .build());
     context = mock(QueryContext.class);
     when(context.getOperationContext()).thenReturn(opContext);
     entityClient = mock(EntityClient.class);
