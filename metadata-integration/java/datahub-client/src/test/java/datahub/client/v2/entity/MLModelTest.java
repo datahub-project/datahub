@@ -646,6 +646,10 @@ public class MLModelTest {
             .setTrainingJobEdges(
                 new EdgeArray(new Edge().setDestinationUrn(Urn.createFromString(uiJob))));
     model.cache.put("mlModelProperties", serverProps, AspectSource.SERVER, false);
+    model.clearDirty();
+
+    model.removeTrainingJob(downstreamJob);
+    assertFalse(model.isDirty());
 
     model.removeTrainingJob(uiJob);
     model.addDownstreamJob(downstreamJob);

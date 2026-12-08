@@ -391,9 +391,8 @@ public class MLModelGroup extends Entity
       Urn jobUrn = Urn.createFromString(trainingJobUrn);
 
       MLModelGroupProperties props = getAspectLazy(MLModelGroupProperties.class);
-      if (props != null && (props.hasTrainingJobs() || props.hasTrainingJobEdges())) {
-        MLModelJobs.remove(props.getTrainingJobs(), props.getTrainingJobEdges(), jobUrn);
-
+      if (props != null
+          && MLModelJobs.remove(props.getTrainingJobs(), props.getTrainingJobEdges(), jobUrn)) {
         String aspectName = getAspectName(MLModelGroupProperties.class);
         cache.put(aspectName, props, AspectSource.LOCAL, true);
         log.debug("Removed training job: {}", trainingJobUrn);
@@ -492,9 +491,8 @@ public class MLModelGroup extends Entity
       Urn jobUrn = Urn.createFromString(downstreamJobUrn);
 
       MLModelGroupProperties props = getAspectLazy(MLModelGroupProperties.class);
-      if (props != null && (props.hasDownstreamJobs() || props.hasDownstreamJobEdges())) {
-        MLModelJobs.remove(props.getDownstreamJobs(), props.getDownstreamJobEdges(), jobUrn);
-
+      if (props != null
+          && MLModelJobs.remove(props.getDownstreamJobs(), props.getDownstreamJobEdges(), jobUrn)) {
         String aspectName = getAspectName(MLModelGroupProperties.class);
         cache.put(aspectName, props, AspectSource.LOCAL, true);
         log.debug("Removed downstream job: {}", downstreamJobUrn);

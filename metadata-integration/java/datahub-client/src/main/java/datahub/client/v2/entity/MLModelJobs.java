@@ -42,14 +42,11 @@ final class MLModelJobs {
         || (edges != null && edges.stream().map(Edge::getDestinationUrn).anyMatch(job::equals));
   }
 
-  /** Removes the job from both lists, in place. */
-  static void remove(@Nullable UrnArray urns, @Nullable EdgeArray edges, @Nonnull Urn job) {
-    if (urns != null) {
-      urns.removeIf(job::equals);
-    }
-    if (edges != null) {
-      edges.removeIf(edge -> job.equals(edge.getDestinationUrn()));
-    }
+  /** Removes the job from both lists, in place, and returns whether either list changed. */
+  static boolean remove(@Nullable UrnArray urns, @Nullable EdgeArray edges, @Nonnull Urn job) {
+    boolean removed = urns != null && urns.removeIf(job::equals);
+    return (edges != null && edges.removeIf(edge -> job.equals(edge.getDestinationUrn())))
+        || removed;
   }
 
   /** Drops edges to jobs outside {@code jobs}, in place, so a replaced job list stays replaced. */

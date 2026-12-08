@@ -371,8 +371,8 @@ public class MLModel extends Entity
     try {
       Urn job = Urn.createFromString(jobUrn);
       MLModelProperties props = getAspectLazy(MLModelProperties.class);
-      if (props != null) {
-        MLModelJobs.remove(props.getTrainingJobs(), props.getTrainingJobEdges(), job);
+      if (props != null
+          && MLModelJobs.remove(props.getTrainingJobs(), props.getTrainingJobEdges(), job)) {
         markAspectDirty(MLModelProperties.class);
         log.debug("Removed training job: {}", jobUrn);
       }
@@ -435,8 +435,8 @@ public class MLModel extends Entity
     try {
       Urn job = Urn.createFromString(jobUrn);
       MLModelProperties props = getAspectLazy(MLModelProperties.class);
-      if (props != null) {
-        MLModelJobs.remove(props.getDownstreamJobs(), props.getDownstreamJobEdges(), job);
+      if (props != null
+          && MLModelJobs.remove(props.getDownstreamJobs(), props.getDownstreamJobEdges(), job)) {
         markAspectDirty(MLModelProperties.class);
         log.debug("Removed downstream job: {}", jobUrn);
       }
