@@ -219,10 +219,11 @@ def _without_userinfo(url: str) -> str:
 def _public_url(url: str) -> str:
     """A URL safe to store and show: without userinfo, query or fragment, where
     tokens and presigned signatures live. Non-URL values pass through."""
-    parts = urlsplit(_without_userinfo(url))
+    parts = urlsplit(url)
     if not parts.scheme or not parts.netloc:
         return url
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
 def _has_ambiguous_userinfo(url: str) -> bool:
@@ -263,10 +264,10 @@ def _masked_url(url: str) -> str:
 
 
 def _reportable_url(url: str) -> str:
-    """A URL for reports and `files_skipped`: without credentials or query, and
-    masked up to its last `@` when an `@` after the host leaves its
-    credentials unclear, as a raw `/` in a password does."""
-    if "@" in urlsplit(url).netloc or "@" not in url.partition("://")[2]:
+    """A URL for reports and `files_skipped`: without credentials or query.
+    With any `@` it is masked up to the last one, since a raw `/` or `@` in a
+    password moves part of it past where a parser ends the userinfo."""
+    if "@" not in url.partition("://")[2]:
         return _public_url(url)
     return _masked_url(url)
 

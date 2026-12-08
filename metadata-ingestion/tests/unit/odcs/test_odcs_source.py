@@ -37,6 +37,8 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
+from datahub.masking.masking_filter import SecretMaskingFilter
+from datahub.masking.secret_registry import SecretRegistry
 from datahub.metadata.schema_classes import (
     AiContextClass,
     AssertionInfoClass,
@@ -6079,12 +6081,21 @@ def test_server_checks_need_no_introspection(tmp_path: pathlib.Path) -> None:
     "uri, shown",
     [
         (
+            # The parser ends the userinfo at the first `@`; the rest stays masked.
+            "https://user:p@ss/w@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
             # No port, so it is fetched: from host `tok`, which fails.
             "https://tok/en@contracts.example.com/c.odcs.yaml",
             "https://<redacted>@contracts.example.com/c.odcs.yaml",
         ),
         (
             "https://token@contracts.example.com/c.odcs.yaml?sig=abc",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://contracts.example.com/c.odcs.yaml?sig=abc",
             "https://contracts.example.com/c.odcs.yaml",
         ),
     ],
@@ -6104,6 +6115,40 @@ def test_failed_remote_reads_report_no_credentials(
     ]
     assert [c.split(" ")[0] for c in warning.context] == [shown]
     assert src.report.files_skipped == [shown]
+
+
+_URL_PASSWORD = "s3cret-pass-0123"
+_URL_SIGNATURE = "sig-abcdef0123456789"
+
+
+def test_url_credentials_are_registered_for_masking(tmp_path: pathlib.Path) -> None:
+    """Credentials in a contract URL or the git repo reach strings this source
+    doesn't build, such as an HTTP library's error, so the config registers
+    them and the masking layer hides them wherever they surface."""
+    url = (
+        f"https://reader:{_URL_PASSWORD}@contracts.example.com/c.odcs.yaml"
+        f"?X-Amz-Signature={_URL_SIGNATURE}"
+    )
+    _make_source(
+        tmp_path,
+        path=[url],
+        git_info={
+            "repo": f"https://bot:{_URL_PASSWORD}-repo@github.com/acme/contracts",
+            "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            "repo_ssh_locator": "git@github.com:acme/contracts.git",
+            "deploy_key": "k",
+        },
+    )
+    library_error = (
+        f"404 Client Error: Not Found for url: {url}; "
+        f"repo https://bot:{_URL_PASSWORD}-repo@github.com/acme/contracts"
+    )
+
+    masked = SecretMaskingFilter(SecretRegistry.get_instance()).mask_text(library_error)
+
+    assert "contracts.example.com/c.odcs.yaml" in masked
+    assert _URL_PASSWORD not in masked
+    assert _URL_SIGNATURE not in masked
 
 
 @pytest.mark.parametrize(
@@ -6418,6 +6463,8 @@ def test_bound_table_without_a_description_clears_the_contracts_entry(
             "https://bucket.s3.amazonaws.com/c.odcs.yaml?X-Amz-Signature=abc#top",
             "https://bucket.s3.amazonaws.com/c.odcs.yaml",
         ),
+        # Credentials with no host after them never come back.
+        ("https://user:pw@/c.odcs.yaml", "https:///c.odcs.yaml"),
         # An `@` in a query is not userinfo: the host stays.
         ("https://host.example.com?x=@evil.example", "https://host.example.com"),
         ("acme/contracts", "acme/contracts"),
