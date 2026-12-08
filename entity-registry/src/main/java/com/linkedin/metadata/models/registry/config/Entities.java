@@ -15,4 +15,7 @@ public class Entities {
   List<Entity> entities;
   List<Event> events;
   PluginConfiguration plugins;
+
+  /** URN fields of existing aspects whose accepted entity types this registry extends. */
+  List<FieldExtension> fieldExtensions;
 }

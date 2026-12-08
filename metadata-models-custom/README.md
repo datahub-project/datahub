@@ -39,6 +39,43 @@ The entity registry has a few important fields to pay attention to:
 - id: The name of your registry. This drives naming, artifact generation, so make sure you pick a unique name that will not conflict with other names you might create for other registries.
 - entities: A list of entities with aspects attached to them that you are creating additional aspects for as well as any new entities you wish to define. In this example, we are adding the aspect `customDataQualityRules` to the `dataset` entity.
   A new entity can also list core aspects such as `status`, `ownership` or `globalTags` next to its own aspects.
+- fieldExtensions (optional): URN fields of existing aspects that should also accept entity types the registry knows,
+  typically ones your registry defines. See [Referencing your entities from standard aspects](#referencing-your-entities-from-standard-aspects).
+
+### Referencing your entities from standard aspects
+
+A URN field of a standard aspect accepts only the entity types its model lists in `@Relationship` and
+`@UrnValidation`. To let such a field reference an entity type your registry defines, list it under `fieldExtensions`:
+
+```yaml
+id: mycompany-model
+entities:
+  - name: myPluginEntity
+    keyAspect: myPluginEntityKey
+    aspects:
+      - myPluginEntityKey
+fieldExtensions:
+  - aspect: assertionInfo
+    path: /customAssertion/entity
+    entityTypes:
+      - myPluginEntity
+  - aspect: dataProductProperties
+    path: /assets/*/destinationUrn
+    entityTypes:
+      - myPluginEntity
+```
+
+- `aspect`: the name of an aspect in the registry your plugin is loaded into.
+- `path`: the field's path in that aspect, as the aspect's `@Relationship` or `@UrnValidation` annotation names it.
+  An array element is `*`.
+- `entityTypes`: entity types to accept in addition to the declared ones. Each must be in the registry when the
+  plugin is loaded: a core type, one your registry defines, or one from a plugin loaded earlier.
+
+The types are added to the field's relationship destinations and URN validation everywhere the aspect is used, so
+writes are accepted, graph edges are kept for them and cleaned up when the target is deleted, and nothing is
+removed from the declared types. A declaration that names an unknown aspect, path or entity type fails the plugin's
+load. A field whose model accepts any entity type is left as it is. Other parts of DataHub that expect the declared
+types, such as UI pages or GraphQL fields typed to a specific entity, are not changed.
 
 ## Build your new model
 

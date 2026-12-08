@@ -12,6 +12,7 @@ import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.DefaultEntitySpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.EventSpec;
+import com.linkedin.metadata.models.registry.config.FieldExtension;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -187,6 +188,15 @@ public interface EntityRegistry {
   default BiFunction<PluginConfiguration, List<ClassLoader>, PluginFactory>
       getPluginFactoryProvider() {
     return null;
+  }
+
+  /**
+   * URN fields of existing aspects whose accepted entity types this registry extends, applied when
+   * it is merged into another registry ({@link MergedEntityRegistry#apply}).
+   */
+  @Nonnull
+  default List<FieldExtension> getFieldExtensions() {
+    return List.of();
   }
 
   /**

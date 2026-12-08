@@ -1,0 +1,16 @@
+# A plugin registry that defines an entity type and lets standard URN fields reference it
+id: mycompany-field-extensions
+entities:
+  - name: myPluginEntity
+    keyAspect: testDataQualityRules
+    aspects:
+      - testDataQualityRules
+fieldExtensions:
+  - aspect: assertionInfo
+    path: /customAssertion/entity
+    entityTypes:
+      - myPluginEntity
+  - aspect: dataProductProperties
+    path: /assets/*/destinationUrn
+    entityTypes:
+      - myPluginEntity

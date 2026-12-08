@@ -23,6 +23,7 @@ import com.linkedin.metadata.models.annotation.SearchableAnnotationValidator;
 import com.linkedin.metadata.models.registry.config.Entities;
 import com.linkedin.metadata.models.registry.config.Entity;
 import com.linkedin.metadata.models.registry.config.Event;
+import com.linkedin.metadata.models.registry.config.FieldExtension;
 import com.linkedin.util.Pair;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -65,6 +66,7 @@ public class PatchEntityRegistry implements EntityRegistry {
   private final Map<String, EventSpec> eventNameToSpec;
   private final Map<String, AspectSpec> _aspectNameToSpec;
   private final Set<String> coreAspectNames = new HashSet<>();
+  @Getter @Nonnull private final List<FieldExtension> fieldExtensions;
 
   private final String registryName;
   private final ComparableVersion registryVersion;
@@ -214,6 +216,8 @@ public class PatchEntityRegistry implements EntityRegistry {
               "Error while reading config file in path %s: %s", configFileStream, e.getMessage()));
     }
     verifyPluginsLoaded(this.pluginFactory);
+    fieldExtensions =
+        entities.getFieldExtensions() != null ? entities.getFieldExtensions() : List.of();
     if (entities.getId() != null) {
       identifier = entities.getId();
     } else {

@@ -12,11 +12,14 @@ import com.linkedin.metadata.models.DefaultEntitySpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.EventSpec;
 import com.linkedin.metadata.models.ModelValidationException;
+import com.linkedin.metadata.models.PartialEntitySpec;
 import com.linkedin.metadata.models.RelationshipEdgeUniquenessValidator;
 import com.linkedin.metadata.models.annotation.EntityAnnotation;
 import com.linkedin.metadata.models.annotation.SearchableAnnotationValidator;
+import com.linkedin.metadata.models.registry.config.FieldExtension;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -111,14 +114,20 @@ public class MergedEntityRegistry implements EntityRegistry {
 
     Map<String, EntitySpec> mergedEntitySpecs = new HashMap<>(entityNameToSpec);
     mergedEntitySpecs.putAll(pendingEntitySpecs);
+
+    Map<String, AspectSpec> mergedAspectSpecs = new HashMap<>(_aspectNameToSpec);
+    mergedAspectSpecs.putAll(patchEntityRegistry.getAspectSpecs());
+    applyFieldExtensions(
+        patchEntityRegistry.getFieldExtensions(),
+        mergedEntitySpecs,
+        mergedAspectSpecs,
+        pendingEntitySpecs);
     SearchableAnnotationValidator.validateSharedLabels(mergedEntitySpecs.values());
 
     // Merge Aspect Specs
     // (Fixed issue where custom defined aspects are not included in the API specification.)
     //
-    if (!patchEntityRegistry.getAspectSpecs().isEmpty()) {
-      _aspectNameToSpec.putAll(patchEntityRegistry.getAspectSpecs());
-    }
+    _aspectNameToSpec.putAll(mergedAspectSpecs);
 
     entityNameToSpec.putAll(pendingEntitySpecs);
 
@@ -133,6 +142,102 @@ public class MergedEntityRegistry implements EntityRegistry {
             this.pluginFactory, patchEntityRegistry.getPluginFactory(), this.pluginFactoryProvider);
 
     return this;
+  }
+
+  /**
+   * Adds each extension's entity types to the URN field it names, in every entity spec that carries
+   * the aspect and in the aspect map. The specs it changes are added to {@code pendingEntitySpecs}
+   * and checked for relationship uniqueness; nothing is applied to this registry here, so a failure
+   * leaves it unchanged. Types only ever accumulate, so applying a registry again changes nothing.
+   */
+  private static void applyFieldExtensions(
+      @Nonnull List<FieldExtension> extensions,
+      @Nonnull Map<String, EntitySpec> mergedEntitySpecs,
+      @Nonnull Map<String, AspectSpec> mergedAspectSpecs,
+      @Nonnull Map<String, EntitySpec> pendingEntitySpecs)
+      throws EntityRegistryException {
+    for (FieldExtension extension : extensions) {
+      if (extension.getAspect() == null
+          || extension.getPath() == null
+          || extension.getEntityTypes() == null
+          || extension.getEntityTypes().isEmpty()) {
+        throw new EntityRegistryException(
+            String.format(
+                "Field extension %s needs an aspect, a path and at least one entity type",
+                extension));
+      }
+      // Each type as the registry names it, since URN validation compares names exactly.
+      List<String> entityTypes = new ArrayList<>();
+      for (String entityType : extension.getEntityTypes()) {
+        EntitySpec target = mergedEntitySpecs.get(entityType.toLowerCase());
+        if (target == null) {
+          throw new EntityRegistryException(
+              String.format(
+                  "Field extension of %s %s names entity type %s, which is not in the registry",
+                  extension.getAspect(), extension.getPath(), entityType));
+        }
+        entityTypes.add(target.getName());
+      }
+
+      // The same spec instance is usually shared by every entity carrying the aspect.
+      Map<AspectSpec, AspectSpec> extended = new IdentityHashMap<>();
+      for (Map.Entry<String, EntitySpec> entry : List.copyOf(mergedEntitySpecs.entrySet())) {
+        AspectSpec aspectSpec = entry.getValue().getAspectSpecMap().get(extension.getAspect());
+        if (aspectSpec == null) {
+          continue;
+        }
+        if (!extended.containsKey(aspectSpec)) {
+          extended.put(
+              aspectSpec, FieldExtensions.extend(aspectSpec, extension.getPath(), entityTypes));
+        }
+        EntitySpec candidate =
+            withAspectSpec(entry.getValue(), extended.get(aspectSpec), extension.getAspect());
+        try {
+          RelationshipEdgeUniquenessValidator.validate(candidate);
+        } catch (ModelValidationException e) {
+          throw new RelationshipEdgeUniquenessException(e.getMessage());
+        }
+        mergedEntitySpecs.put(entry.getKey(), candidate);
+        pendingEntitySpecs.put(entry.getKey(), candidate);
+      }
+      if (extended.isEmpty()) {
+        throw new EntityRegistryException(
+            String.format(
+                "Field extension names aspect %s, which no entity in the registry has",
+                extension.getAspect()));
+      }
+      AspectSpec registered = mergedAspectSpecs.get(extension.getAspect());
+      if (registered != null) {
+        mergedAspectSpecs.put(
+            extension.getAspect(),
+            extended.containsKey(registered)
+                ? extended.get(registered)
+                : FieldExtensions.extend(registered, extension.getPath(), entityTypes));
+      }
+    }
+  }
+
+  /** {@code entitySpec} with {@code aspectSpec} in place of its aspect of that name. */
+  private static EntitySpec withAspectSpec(
+      @Nonnull EntitySpec entitySpec, @Nonnull AspectSpec aspectSpec, @Nonnull String aspectName) {
+    Map<String, AspectSpec> aspectSpecMap = new HashMap<>(entitySpec.getAspectSpecMap());
+    aspectSpecMap.put(aspectName, aspectSpec);
+    if (entitySpec instanceof ConfigEntitySpec) {
+      return new ConfigEntitySpec(
+          entitySpec.getName(),
+          entitySpec.getKeyAspectName(),
+          aspectSpecMap.values(),
+          entitySpec.getSearchGroup(),
+          entitySpec.isViewUnrestricted());
+    }
+    if (entitySpec instanceof DefaultEntitySpec) {
+      return new DefaultEntitySpec(
+          aspectSpecMap.values(),
+          entitySpec.getEntityAnnotation(),
+          entitySpec.getSnapshotSchema(),
+          entitySpec.getAspectTyperefSchema());
+    }
+    return new PartialEntitySpec(aspectSpecMap.values(), entitySpec.getEntityAnnotation());
   }
 
   private ValidationResult validatePatch(EntityRegistry patchEntityRegistry) {
