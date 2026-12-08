@@ -1715,6 +1715,7 @@ module.exports = {
           ],
         },
         "docs/how/backup-datahub",
+        "docs/how/zero-downtime-rollback",
         "docs/how/restore-indices",
         "docs/how/load-indices",
         "docs/advanced/db-retention",

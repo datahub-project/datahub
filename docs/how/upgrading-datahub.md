@@ -208,3 +208,6 @@ needs extra steps, because the compose file changed; see
 There is no automated rollback. Reverting means redeploying the previous version and, if the
 upgrade had already migrated or reindexed data, restoring from the backup taken beforehand. The
 restore procedures are in [Backup & Restore](backup-datahub.md).
+
+To roll a zero-downtime upgrade back to the previous version while keeping the data the newer
+version wrote, see [Rolling Back a Zero-Downtime Upgrade](zero-downtime-rollback.md).
