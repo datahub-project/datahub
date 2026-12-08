@@ -18,7 +18,6 @@ from datahub.metadata.urns import (
     MlModelUrn,
     Urn,
 )
-from datahub.sdk._ml_jobs import edges_within, edges_without, merge_jobs
 from datahub.sdk._shared import (
     DomainInputType,
     HasDomain,
@@ -40,8 +39,10 @@ from datahub.sdk._shared import (
     convert_hyper_params,
     convert_training_metrics,
     make_time_stamp,
+    merge_ml_jobs,
     parse_time_stamp,
 )
+from datahub.sdk._utils import edges_within, edges_without
 from datahub.sdk.entity import Entity, ExtraAspectsType
 
 
@@ -245,7 +246,7 @@ class MLModel(
     @property
     def training_jobs(self) -> Optional[List[str]]:
         props = self._ensure_model_props()
-        return merge_jobs(props.trainingJobs, props.trainingJobEdges)
+        return merge_ml_jobs(props.trainingJobs, props.trainingJobEdges)
 
     def set_training_jobs(self, training_jobs: MLTrainingJobInputType) -> None:
         props = self._ensure_model_props()
@@ -277,7 +278,7 @@ class MLModel(
     @property
     def downstream_jobs(self) -> Optional[List[str]]:
         props = self._ensure_model_props()
-        return merge_jobs(props.downstreamJobs, props.downstreamJobEdges)
+        return merge_ml_jobs(props.downstreamJobs, props.downstreamJobEdges)
 
     def set_downstream_jobs(
         self, downstream_jobs: Sequence[Union[str, DataProcessInstanceUrn]]

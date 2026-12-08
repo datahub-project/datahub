@@ -144,6 +144,18 @@ def convert_hyper_params(
     return params
 
 
+def merge_ml_jobs(
+    urns: Optional[List[str]], edges: Optional[List[models.EdgeClass]]
+) -> Optional[List[str]]:
+    """Ingestion writes an ML model's jobs to the deprecated URN lists and the UI writes
+    them as edges, so a reader needs both."""
+    if urns is None and edges is None:
+        return None
+    return list(
+        dict.fromkeys([*(urns or []), *(edge.destinationUrn for edge in edges or [])])
+    )
+
+
 def make_time_stamp(ts: Optional[datetime]) -> Optional[models.TimeStampClass]:
     if ts is None:
         return None

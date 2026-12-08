@@ -11,7 +11,6 @@ from datahub.metadata.schema_classes import (
     MLModelGroupPropertiesClass,
 )
 from datahub.metadata.urns import DataProcessInstanceUrn, MlModelGroupUrn, Urn
-from datahub.sdk._ml_jobs import edges_within, edges_without, merge_jobs
 from datahub.sdk._shared import (
     DomainInputType,
     HasDomain,
@@ -27,8 +26,10 @@ from datahub.sdk._shared import (
     TagsInputType,
     TermsInputType,
     make_time_stamp,
+    merge_ml_jobs,
     parse_time_stamp,
 )
+from datahub.sdk._utils import edges_within, edges_without
 from datahub.sdk.entity import Entity, ExtraAspectsType
 
 
@@ -187,7 +188,7 @@ class MLModelGroup(
     @property
     def training_jobs(self) -> Optional[List[str]]:
         props = self._ensure_model_group_props()
-        return merge_jobs(props.trainingJobs, props.trainingJobEdges)
+        return merge_ml_jobs(props.trainingJobs, props.trainingJobEdges)
 
     def set_training_jobs(
         self, training_jobs: Sequence[Union[str, DataProcessInstanceUrn]]
@@ -221,7 +222,7 @@ class MLModelGroup(
     @property
     def downstream_jobs(self) -> Optional[List[str]]:
         props = self._ensure_model_group_props()
-        return merge_jobs(props.downstreamJobs, props.downstreamJobEdges)
+        return merge_ml_jobs(props.downstreamJobs, props.downstreamJobEdges)
 
     def set_downstream_jobs(
         self, downstream_jobs: Sequence[Union[str, DataProcessInstanceUrn]]
