@@ -482,7 +482,7 @@ def test_reference_on_another_gateway_never_finds_a_rendered_model() -> None:
     assert len(on_b) == 1 and "dataPlatform:sqlmesh" not in on_b[0]
 
 
-def test_unreadable_gateway_counted_once_and_only_for_emitted_models() -> None:
+def test_unreadable_gateway_counted_once() -> None:
     models = {
         f'"main"."@{{s}}"."{t}"': _on(
             _model(f"main.@{{s}}.{t}", kind="EXTERNAL"), "gone"
@@ -498,11 +498,15 @@ def test_unreadable_gateway_counted_once_and_only_for_emitted_models() -> None:
     assert not source._models_by_rendered_name
     assert any("@{s}" in urn for urn in _sqlmesh_urns(workunits))
 
+    # Filtered-out models still warn, so a pattern written for the rendered
+    # name can't hide why a model was dropped.
     filtered, _ = _run_gateways(
         models, {"ga": {}}, {"model_name_pattern": {"deny": [".*"]}}
     )
-    assert filtered.report.num_gateway_variable_read_failures == 0
-    assert _titles(filtered) == []
+    assert filtered.report.num_gateway_variable_read_failures == 1
+    assert set(_titles(filtered)) == {
+        NameVariableIssue.GATEWAY_VARIABLES_UNREADABLE.value
+    }
 
 
 def test_issues_reported_only_for_the_model_emitted_under_an_fqn() -> None:
