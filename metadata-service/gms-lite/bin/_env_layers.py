@@ -26,9 +26,11 @@ SERVICE_FILES: dict[str, tuple[str, ...]] = {
     "restore-indices": ("gms",),
 }
 SCOPES = frozenset(name for names in SERVICE_FILES.values() for name in names)
-JOB_DIRS: dict[str, str] = {
-    "smoke-test": "smoke-test/env",
-    "playwright": "e2e-test/ui/playwright/env",
+# A job's folders, lowest precedence first. Playwright starts from the smoke-test layer because the
+# Docker quickstart boots both suites with the same smoke env files; its own folder only overrides.
+JOB_DIRS: dict[str, tuple[str, ...]] = {
+    "smoke-test": ("smoke-test/env",),
+    "playwright": ("smoke-test/env", "e2e-test/ui/playwright/env"),
 }
 MODES = ("local", "ci")
 
@@ -88,7 +90,7 @@ def layer_files(
     layers = [repo_root / "env/common", repo_root / "env/docker-free"]
     layers.extend(extra_layers)
     if job is not None:
-        layers.append(repo_root / JOB_DIRS[job])
+        layers.extend(repo_root / folder for folder in JOB_DIRS[job])
     names = ("all", *SERVICE_FILES.get(service, (service,)))
     return [
         folder / f"{name}.env"

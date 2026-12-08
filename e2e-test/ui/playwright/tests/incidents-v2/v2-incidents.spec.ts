@@ -16,7 +16,7 @@
 
 import { test, expect } from '../../fixtures/base-test';
 import { IncidentsPage } from '../../pages/incidents.page';
-import { DomainTag, TestTag } from '../../utils/test-tags';
+import { DomainTag, Requires, TestTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'incidents-v2' });
 
@@ -42,7 +42,7 @@ const sharedTimestamp = Date.now();
 const newIncidentName = `${NEW_INCIDENT_VALUES.NAME}-${sharedTimestamp}`;
 const editedIncidentName = `${newIncidentName}-edited`;
 
-test.describe('Incidents V2', { tag: [TestTag.P0] }, () => {
+test.describe('Incidents V2', { tag: [TestTag.P0, Requires.DockerFreeInvestigation] }, () => {
   // Tests 2 and 3 share the same incident name (create → update).
   // Serial mode ensures test 2 completes before test 3 starts.
   test.describe.configure({ mode: 'serial' });
