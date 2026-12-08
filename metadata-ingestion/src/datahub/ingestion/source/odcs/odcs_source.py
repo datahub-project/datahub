@@ -223,18 +223,6 @@ def _has_ambiguous_userinfo(url: str) -> bool:
     return "?" in before_at or "#" in before_at
 
 
-def _http_url_may_hide_credentials(url: str) -> bool:
-    """For a contract URL: a raw `/` in a password ends the authority at
-    `user:pass`, which reads as a host and port, and moves the rest of the
-    password and the real host into the path. An `@` in the path of a URL
-    with no port stays trusted."""
-    if _has_ambiguous_userinfo(url):
-        return True
-    authority = url.partition("://")[2].partition("/")[0]
-    host_and_port = re.sub(r"^\[[^\]]*\]", "", authority)
-    return "@" not in authority and ":" in host_and_port and "@" in urlsplit(url).path
-
-
 def _git_url_may_hide_credentials(url: str) -> bool:
     """For a git repo URL or url_template, which hold no `@` in their path: a
     raw `/` in a password also moves the rest of it into the path."""
@@ -1398,7 +1386,7 @@ class ODCSSource(StatefulIngestionSourceBase):
     def _process_uri(self, uri: str) -> Iterable[MetadataWorkUnit]:
         self.report.contracts_scanned += 1
         self.report.remote_files_scanned += 1
-        if is_http_uri(uri) and _http_url_may_hide_credentials(uri):
+        if is_http_uri(uri) and _has_ambiguous_userinfo(uri):
             # Not fetched: the host it would go to, and the link written for
             # it, could be part of the password.
             self.report.warning(
