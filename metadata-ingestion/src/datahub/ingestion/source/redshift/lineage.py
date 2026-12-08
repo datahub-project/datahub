@@ -1,4 +1,5 @@
 import logging
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -51,6 +52,18 @@ from datahub.utilities.file_backed_collections import FileBackedList
 from datahub.utilities.perf_timer import PerfTimer
 
 logger = logging.getLogger(__name__)
+
+# Redshift aborts a query with "Insufficient memory to run query" (error 1020) when the
+# cluster cannot spare the memory at that moment, typically under concurrent load. The
+# same query usually succeeds once the load drops, so the lineage queries are retried
+# before that lineage is reported missing.
+_OUT_OF_MEMORY_RETRY_BACKOFF_SECONDS = (30, 60)
+
+
+def _is_out_of_memory(e: Exception) -> bool:
+    return isinstance(
+        e, redshift_connector.error.ProgrammingError
+    ) and "Insufficient memory to run query" in str(e)
 
 
 class LineageDatasetPlatform(Enum):
@@ -748,12 +761,9 @@ class RedshiftSqlLineage(Closeable):
                 # aggregation, which Redshift can time out on large query
                 # histories. Draining first releases the cursor quickly, and the
                 # FileBackedList keeps memory bounded for large result sets.
-                with FileBackedList[LineageRow]() as lineage_rows:
-                    for lineage_row in RedshiftDataDictionary.get_lineage_rows(
-                        conn=connection, query=query
-                    ):
-                        lineage_rows.append(lineage_row)
-
+                with self._fetch_lineage_rows(
+                    query, lineage_type, connection
+                ) as lineage_rows:
                     for lineage_row in lineage_rows:
                         processor(lineage_row)
         except Exception as e:
@@ -764,6 +774,33 @@ class RedshiftSqlLineage(Closeable):
                 exc=e,
             )
             self.report_status(f"extract-{lineage_type.name}", False)
+
+    def _fetch_lineage_rows(
+        self,
+        query: str,
+        lineage_type: LineageCollectorType,
+        connection: redshift_connector.Connection,
+    ) -> FileBackedList[LineageRow]:
+        attempts = len(_OUT_OF_MEMORY_RETRY_BACKOFF_SECONDS) + 1
+        for attempt in range(1, attempts + 1):
+            lineage_rows = FileBackedList[LineageRow]()
+            try:
+                for lineage_row in RedshiftDataDictionary.get_lineage_rows(
+                    conn=connection, query=query
+                ):
+                    lineage_rows.append(lineage_row)
+                return lineage_rows
+            except Exception as e:
+                lineage_rows.close()
+                if attempt == attempts or not _is_out_of_memory(e):
+                    raise
+                delay = _OUT_OF_MEMORY_RETRY_BACKOFF_SECONDS[attempt - 1]
+                logger.warning(
+                    f"Redshift ran out of memory for the {lineage_type.name} lineage "
+                    f"query (attempt {attempt} of {attempts}); retrying in {delay}s"
+                )
+                time.sleep(delay)
+        raise AssertionError("unreachable")
 
     def _process_sql_parser_lineage(self, lineage_row: LineageRow) -> None:
         ddl = lineage_row.ddl
