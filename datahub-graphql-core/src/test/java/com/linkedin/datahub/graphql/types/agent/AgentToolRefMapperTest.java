@@ -1,12 +1,14 @@
 package com.linkedin.datahub.graphql.types.agent;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.agent.AIAgentToolRef;
 import com.linkedin.agent.AIAgentToolRefArray;
 import com.linkedin.data.DataMap;
 import com.linkedin.datahub.graphql.generated.AgentToolRef;
+import com.linkedin.datahub.graphql.generated.AgentToolRefInput;
 import com.linkedin.datahub.graphql.generated.ToolRefType;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +36,20 @@ public class AgentToolRefMapperTest {
     // The raw value of a type from a newer schema is kept as stored.
     assertEquals(kept.get(1).data().get("refType"), "FUTURE_TYPE");
     assertTrue(AgentToolRefMapper.unrepresentable(null).isEmpty());
+  }
+
+  @Test
+  public void testWriteTreatsMissingEnabledAsEnabled() {
+    final AgentToolRefInput omitted = new AgentToolRefInput();
+    omitted.setToolId("search");
+    final AgentToolRefInput disabled = new AgentToolRefInput();
+    disabled.setToolId("get_lineage");
+    disabled.setEnabled(false);
+
+    final AIAgentToolRefArray mapped = AgentToolRefMapper.toGms(List.of(omitted, disabled));
+
+    assertTrue(mapped.get(0).isEnabled());
+    assertFalse(mapped.get(1).isEnabled());
   }
 
   private static AIAgentToolRefArray storedRefs() {
