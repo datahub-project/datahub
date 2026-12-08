@@ -71,7 +71,9 @@ jobs:
       pull-requests: write
     timeout-minutes: 45
     needs: setup
-    if: ${{ needs.setup.outputs.frontend_change == 'true' && github.event.pull_request.head.repo.fork != 'true' }}
+    # head.repo.fork is a boolean, and null outside pull_request. Don't compare it with the string
+    # 'true': loose equality turns 'true' into NaN, so `!= 'true'` holds for fork PRs too.
+    if: ${{ needs.setup.outputs.frontend_change == 'true' && !github.event.pull_request.head.repo.fork }}
     steps:
       - name: Check out the repo
         uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
