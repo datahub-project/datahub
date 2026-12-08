@@ -30,8 +30,9 @@ export const EnvironmentBuilderModal = ({ isOpen, onClose, refetch, environment 
     const { t } = useTranslation('settings.environments');
     const { t: tc } = useTranslation('common.actions');
     const [state, setState] = useState<BuilderState>(EMPTY_STATE);
-    const [createCustomFabricType] = useCreateCustomFabricTypeMutation();
-    const [updateCustomFabricType] = useUpdateCustomFabricTypeMutation();
+    const [createCustomFabricType, { loading: creating }] = useCreateCustomFabricTypeMutation();
+    const [updateCustomFabricType, { loading: updating }] = useUpdateCustomFabricTypeMutation();
+    const saving = creating || updating;
 
     useEffect(() => {
         if (isOpen) {
@@ -100,7 +101,9 @@ export const EnvironmentBuilderModal = ({ isOpen, onClose, refetch, environment 
                     type: 'submit',
                     text: tc('save'),
                     onClick: environment ? onUpdate : onCreate,
-                    disabled: !environment && !idIsValid,
+                    // Saving guards a double click from sending the mutation twice.
+                    disabled: saving || (!environment && !idIsValid),
+                    isLoading: saving,
                     buttonDataTestId: 'environment-builder-save',
                 },
             ]}

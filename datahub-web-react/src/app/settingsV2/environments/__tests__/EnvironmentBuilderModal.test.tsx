@@ -8,14 +8,15 @@ import themes from '@conf/theme/themes';
 
 import { CustomFabricType, EntityType } from '@types';
 
-const { createCustomFabricType, updateCustomFabricType } = vi.hoisted(() => ({
+const { createCustomFabricType, updateCustomFabricType, mutationState } = vi.hoisted(() => ({
     createCustomFabricType: vi.fn(),
     updateCustomFabricType: vi.fn(),
+    mutationState: { loading: false },
 }));
 
 vi.mock('@graphql/customFabricType.generated', () => ({
-    useCreateCustomFabricTypeMutation: () => [createCustomFabricType],
-    useUpdateCustomFabricTypeMutation: () => [updateCustomFabricType],
+    useCreateCustomFabricTypeMutation: () => [createCustomFabricType, mutationState],
+    useUpdateCustomFabricTypeMutation: () => [updateCustomFabricType, mutationState],
 }));
 
 const environment: CustomFabricType = {
@@ -38,6 +39,7 @@ const renderModal = (props: Partial<React.ComponentProps<typeof EnvironmentBuild
 
 describe('EnvironmentBuilderModal', () => {
     beforeEach(() => {
+        mutationState.loading = false;
         createCustomFabricType.mockReset();
         updateCustomFabricType.mockReset();
         createCustomFabricType.mockResolvedValue({});
@@ -48,6 +50,13 @@ describe('EnvironmentBuilderModal', () => {
 
     afterEach(() => {
         vi.restoreAllMocks();
+    });
+
+    it('disables save while a save is in flight, so a double click sends one mutation', () => {
+        mutationState.loading = true;
+        renderModal({ environment });
+
+        expect(screen.getByTestId('environment-builder-save')).toBeDisabled();
     });
 
     it('keeps save disabled until the id is a valid environment name', () => {

@@ -24,6 +24,7 @@ type Props = {
 
 export const EnvironmentList = ({ showBuilder, setShowBuilder, canManage }: Props) => {
     const { t } = useTranslation('settings.environments');
+    const { t: tc } = useTranslation('common.actions');
     const [page, setPage] = useState(1);
     const [query, setQuery] = useState('');
     const [editing, setEditing] = useState<CustomFabricType | undefined>(undefined);
@@ -43,7 +44,9 @@ export const EnvironmentList = ({ showBuilder, setShowBuilder, canManage }: Prop
         () => filterEnvironments((data?.listCustomFabricTypes?.customFabricTypes || []) as CustomFabricType[], query),
         [data, query],
     );
-    const pageItems = environments.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    // Deleting the last row of the last page shrinks the list under the current page.
+    const currentPage = Math.min(page, Math.max(1, Math.ceil(environments.length / PAGE_SIZE)));
+    const pageItems = environments.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
     const onEdit = (environment: CustomFabricType) => {
         setEditing(environment);
@@ -58,6 +61,39 @@ export const EnvironmentList = ({ showBuilder, setShowBuilder, canManage }: Prop
     const onChangePage = (newPage: number) => {
         scrollToTop();
         setPage(newPage);
+    };
+
+    const renderEmptyState = () => {
+        // A failed first load has no list to show; it must not read as "no environments".
+        if (error && !data) {
+            return (
+                <EmptyState
+                    title={t('loadError')}
+                    icon={Stack}
+                    action={{ label: tc('retry'), onClick: () => refetch() }}
+                    style={{ flex: 1, justifyContent: 'center' }}
+                />
+            );
+        }
+        if (query) {
+            return (
+                <EmptyState
+                    title={t('noResultsTitle')}
+                    description={t('noResultsDescription')}
+                    icon={Stack}
+                    style={{ flex: 1, justifyContent: 'center' }}
+                />
+            );
+        }
+        return (
+            <EmptyState
+                title={t('emptyTitle')}
+                description={t('emptyDescription')}
+                icon={Stack}
+                action={canManage ? { label: t('createEnvironment'), onClick: () => setShowBuilder(true) } : undefined}
+                style={{ flex: 1, justifyContent: 'center' }}
+            />
+        );
     };
 
     return (
@@ -83,7 +119,7 @@ export const EnvironmentList = ({ showBuilder, setShowBuilder, canManage }: Prop
                     />
                     {environments.length > PAGE_SIZE && (
                         <Pagination
-                            currentPage={page}
+                            currentPage={currentPage}
                             itemsPerPage={PAGE_SIZE}
                             total={environments.length}
                             showLessItems
@@ -93,19 +129,7 @@ export const EnvironmentList = ({ showBuilder, setShowBuilder, canManage }: Prop
                     )}
                 </>
             ) : (
-                !loading && (
-                    <EmptyState
-                        title={t('emptyTitle')}
-                        description={t('emptyDescription')}
-                        icon={Stack}
-                        action={
-                            canManage
-                                ? { label: t('createEnvironment'), onClick: () => setShowBuilder(true) }
-                                : undefined
-                        }
-                        style={{ flex: 1, justifyContent: 'center' }}
-                    />
-                )
+                !loading && renderEmptyState()
             )}
             {canManage && (
                 <EnvironmentBuilderModal

@@ -23,6 +23,8 @@
     "menu.copyUrn": "Copy Urn",
     "menu.deprecate": "Deprecate",
     "menu.undeprecate": "Un-deprecate",
+    "noResultsDescription": "No environment matches your search.",
+    "noResultsTitle": "No matching environments",
     "pageSubTitle": "Register custom environments that assets can belong to, beyond the built-in ones such as PROD and DEV.",
     "pageTitle": "Environments",
     "searchPlaceholder": "Search environments...",
