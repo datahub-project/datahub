@@ -1,17 +1,41 @@
 """CLI commands for managing DataHub data packs."""
 
-import hashlib
 import importlib.resources
 import json
-import logging
 import pathlib
+import re
+import shlex
 import sys
 import time
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Optional, Sequence, Tuple
 
 import click
 
+from datahub.cli.datapack.exporter import (
+    EXCLUDED_BY_DEFAULT,
+    EXCLUDED_PREFIX,
+    INDEX_FILE,
+    REGISTRY_ENTRY_FILE,
+    SENSITIVE_ASPECTS,
+    ExportGraph,
+    ExportOptions,
+    ExportReport,
+    ExportResult,
+    SearchFilters,
+    VersionRequirement,
+    WrittenPack,
+    check_output_dir,
+    enumerate_urns,
+    export_entities,
+    read_urn_file,
+    resolve_entity_types,
+    source_version_requirement,
+    unmodeled_entity_types,
+    validate_min_version,
+    validate_pack_name,
+    write_pack,
+)
 from datahub.cli.datapack.loader import (
     check_trust,
     check_version_compatibility,
@@ -24,10 +48,9 @@ from datahub.cli.datapack.loader import (
 from datahub.cli.datapack.models import DataPackInfo, TrustTier
 from datahub.cli.datapack.registry import get_pack, list_packs
 from datahub.ingestion.graph.client import get_default_graph
-from datahub.ingestion.sink.file import write_metadata_file
 from datahub.telemetry import telemetry
 
-logger = logging.getLogger(__name__)
+_MAX_MISSING_REFS_SHOWN = 20
 
 _EXPERIMENTAL_NOTICE = (
     "Note: 'datahub datapack' is experimental. "
@@ -253,139 +276,347 @@ def unload(name: str, hard: bool, dry_run: bool) -> None:
     unload_pack(pack_name=name, hard=hard, dry_run=dry_run)
 
 
-# TODO: Add `publish` (or `export`/`create`) command in a future release.
-# This would connect to a running DataHub, query entities by filter,
-# and package them as a data pack (data.json + registry-entry.json).
-
-
-_publish_placeholder = None  # Removed for v1 to keep surface area small
-
-
 @datapack.command(hidden=True)
 @click.argument("name")
 @click.option(
     "--output-dir",
-    type=click.Path(),
+    type=click.Path(file_okay=False),
     default=None,
-    help="Output directory (default: ./<name>/).",
+    help="Output directory (default: ./<name>/). Must be empty unless --force.",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Write into a non-empty output directory, replacing this command's "
+    "files there (other files are kept).",
 )
 @click.option("--platform", default=None, help="Filter by data platform.")
 @click.option(
     "--entity-type",
     multiple=True,
-    help="Filter by entity type (can be specified multiple times).",
+    help="Entity type to enumerate (repeatable). Default: every type the server "
+    "registers except internal, sensitive and high-volume ones (see the docs).",
 )
 @click.option("--env", default=None, help="Filter by environment (e.g. PROD).")
-@click.option("--query", default=None, help="Elasticsearch query string for filtering.")
+@click.option(
+    "--query",
+    default=None,
+    help="Search query; matches indexed text, so it can miss entities.",
+)
+@click.option(
+    "--urn",
+    "urns",
+    multiple=True,
+    help="Export this URN (repeatable). Bypasses search.",
+)
+@click.option(
+    "--urn-file",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help="File with one URN per line to export. Bypasses search.",
+)
+@click.option(
+    "--urn-pattern",
+    default=None,
+    help="Regex; keep only URNs it matches (e.g. 'mypack\\.').",
+)
+@click.option(
+    "--include-timeseries",
+    is_flag=True,
+    help="Also export the latest timeseries aspects (profiles, operations, ...).",
+)
+@click.option(
+    "--timeseries-limit",
+    type=click.IntRange(min=1),
+    default=10,
+    show_default=True,
+    help="Max values exported per entity and timeseries aspect.",
+)
+@click.option(
+    "--pack-version",
+    default=None,
+    help="Version written to index.json (default: a hash of the data files).",
+)
 @click.option("--description", default=None, help="Pack description.")
 @click.option("--tags", default=None, help="Comma-separated tags.")
 @click.option(
     "--min-server-version",
     default=None,
-    help="Minimum DataHub server version for this pack.",
+    help="Minimum DataHub OSS version (MAJOR.MINOR.PATCH). If neither version "
+    "option is given, the source server's version is used for its kind.",
 )
-@telemetry.with_telemetry()
+@click.option(
+    "--min-cloud-version",
+    default=None,
+    help="Minimum DataHub Cloud version (MAJOR.MINOR.PATCH). If neither version "
+    "option is given, the source server's version is used for its kind.",
+)
+@click.option(
+    "--allow-partial",
+    is_flag=True,
+    help="Write the pack even if some entities could not be enumerated or "
+    "exported; index.json is marked partial.",
+)
+@click.option("--yes", "-y", is_flag=True, help="Skip the export-everything prompt.")
+@telemetry.with_telemetry(capture_kwargs=["include_timeseries", "allow_partial"])
 def publish(
     name: str,
     output_dir: Optional[str],
+    force: bool,
     platform: Optional[str],
-    entity_type: tuple,
+    entity_type: Tuple[str, ...],
     env: Optional[str],
     query: Optional[str],
+    urns: Tuple[str, ...],
+    urn_file: Optional[str],
+    urn_pattern: Optional[str],
+    include_timeseries: bool,
+    timeseries_limit: int,
+    pack_version: Optional[str],
     description: Optional[str],
     tags: Optional[str],
     min_server_version: Optional[str],
+    min_cloud_version: Optional[str],
+    allow_partial: bool,
+    yes: bool,
 ) -> None:
-    """Capture metadata from DataHub and package as a data pack."""
-    out_path = pathlib.Path(output_dir) if output_dir else pathlib.Path(f"./{name}")
-    out_path.mkdir(parents=True, exist_ok=True)
-    data_file = out_path / "data.json"
+    """Capture metadata from DataHub and package it as a data pack.
 
-    # Connect to DataHub
+    Entities are enumerated through search, one entity type at a time, with
+    the server's default search flags: entities in hidden lifecycle stages,
+    non-latest versions and restricted entities are not found. Name them with
+    --urn/--urn-file to export them.
+
+    Credentials, per-user settings and role grants are never exported.
+    """
+    try:
+        validate_pack_name(name)
+    except ValueError as e:
+        raise click.BadParameter(str(e), param_hint="NAME") from e
+    for value, hint in (
+        (min_server_version, "--min-server-version"),
+        (min_cloud_version, "--min-cloud-version"),
+    ):
+        if value:
+            try:
+                validate_min_version(value)
+            except ValueError as e:
+                raise click.BadParameter(str(e), param_hint=hint) from e
+
+    search = SearchFilters(
+        entity_types=list(entity_type), platform=platform, env=env, query=query
+    )
+    explicit_urns = _explicit_urns(urns, urn_file)
+    if explicit_urns and not search.is_empty():
+        raise click.UsageError(
+            "--urn/--urn-file cannot be combined with "
+            "--platform/--entity-type/--env/--query."
+        )
+    try:
+        pattern = re.compile(urn_pattern) if urn_pattern else None
+    except re.error as e:
+        raise click.BadParameter(str(e), param_hint="--urn-pattern") from e
+
+    out_path = pathlib.Path(output_dir) if output_dir else pathlib.Path(name)
+    try:
+        foreign_files = check_output_dir(out_path, force)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
+
     click.echo("Connecting to DataHub...")
     graph = get_default_graph()
 
-    # Get server version for min_server_version default
-    rest_config = graph.server_config
-    detected_version = rest_config.service_version
-    if not min_server_version and detected_version:
-        min_server_version = detected_version
+    unfiltered = not explicit_urns and search.is_empty() and pattern is None
+    if not explicit_urns:
+        search.entity_types = _entity_types_to_enumerate(graph, search)
 
-    # Enumerate entities
-    entity_types: Optional[List[str]] = list(entity_type) if entity_type else None
-
-    if not platform and not entity_types and not env and not query:
-        if not click.confirm(
-            "No filters specified. Export ALL entities?", default=False
-        ):
+    if unfiltered and not yes:
+        excluded = ", ".join(sorted(EXCLUDED_BY_DEFAULT))
+        click.echo(
+            f"No filters specified. This exports every entity of these types:\n"
+            f"  {', '.join(search.entity_types)}\n"
+            f"Excluded unless named with --entity-type: {excluded}, "
+            f"and every {EXCLUDED_PREFIX}* type.\n"
+            f"Users and groups are included; their "
+            f"{', '.join(sorted(SENSITIVE_ASPECTS))} aspects are never exported."
+        )
+        if not click.confirm("Export all of these entities?", default=False):
             click.echo("Aborted.")
             return
 
-    click.echo("Enumerating entities...")
-    urns = list(
-        graph.get_urns_by_filter(
-            entity_types=entity_types,
-            platform=platform,
-            env=env,
-            query=query,
-        )
+    options = ExportOptions(
+        search=search,
+        explicit_urns=explicit_urns,
+        urn_pattern=pattern,
+        include_timeseries=include_timeseries,
+        timeseries_limit=timeseries_limit,
     )
+    report = ExportReport()
+    if explicit_urns:
+        found_urns = enumerate_urns(graph, options, report)
+    else:
+        with click.progressbar(
+            length=len(search.entity_types),
+            label="Enumerating entity types",
+            file=sys.stderr,
+        ) as bar:
+            found_urns = enumerate_urns(
+                graph, options, report, on_type=lambda _t, _n: bar.update(1)
+            )
+    with click.progressbar(
+        length=len(found_urns), label="Exporting entities", file=sys.stderr
+    ) as bar:
+        result = export_entities(
+            graph, found_urns, options, report, on_entity=lambda _u: bar.update(1)
+        )
 
-    if not urns:
-        click.echo("No entities found matching the filters.")
+    for warning in report.warnings:
+        click.echo(f"Warning: {warning}", err=True)
+    if report.errors:
+        for error in report.errors:
+            click.echo(f"Error: {error}", err=True)
+        if not allow_partial:
+            raise click.ClickException(
+                f"The export is incomplete ({len(report.errors)} errors), so no "
+                "pack was written. Retry, narrow the selection, or pass "
+                "--allow-partial to write what was exported."
+            )
+    if not result.files:
+        _echo_nothing_exported(len(found_urns), report)
         return
 
-    click.echo(f"Found {len(urns)} entities. Exporting...")
+    if min_server_version or min_cloud_version:
+        versions = VersionRequirement(
+            min_server_version=min_server_version, min_cloud_version=min_cloud_version
+        )
+    else:
+        server_config = graph.server_config
+        versions = source_version_requirement(
+            server_config.service_version, server_config.is_datahub_cloud
+        )
 
-    # Fetch all aspects for each entity
-    all_mcps = []
-    with click.progressbar(urns, label="Exporting entities") as bar:
-        for urn in bar:
-            try:
-                mcps = graph.get_entity_as_mcps(urn)
-                all_mcps.extend(mcps)
-            except Exception:
-                logger.warning("Failed to export %s", urn, exc_info=True)
-
-    # Write to file
-    write_metadata_file(data_file, all_mcps)
-    click.echo(f"Wrote {len(all_mcps)} MCPs to {data_file}")
-
-    # Compute SHA256
-    sha256 = hashlib.sha256()
-    with open(data_file, "rb") as f:
-        for chunk in iter(lambda: f.read(8192), b""):
-            sha256.update(chunk)
-    sha256_hex = sha256.hexdigest()
-
-    # Generate registry entry
-    reference_timestamp = int(time.time() * 1000)
-    tag_list = [t.strip() for t in tags.split(",")] if tags else []
-
-    registry_entry = {
-        "name": name,
-        "description": description or f"Data pack '{name}' exported from DataHub",
-        "url": "<REPLACE_WITH_UPLOAD_URL>",
-        "sha256": sha256_hex,
-        "size_hint": f"~{data_file.stat().st_size / (1024 * 1024):.1f} MB",
-        "tags": tag_list,
-        "trust": "community",
-        "reference_timestamp": reference_timestamp,
-        "min_server_version": min_server_version,
-        "pack_format_version": "1",
-    }
-
-    registry_file = out_path / "registry-entry.json"
-    with open(registry_file, "w") as f:
-        json.dump(registry_entry, f, indent=2)
-
-    click.echo(f"Registry entry written to {registry_file}")
-    click.echo(
-        f"\nPack published to {out_path}/\n"
-        f"  data.json:           {len(all_mcps)} MCPs, {sha256_hex[:12]}...\n"
-        f"  registry-entry.json: Ready to merge into datapack-registry.json\n"
-        f"\nNext steps:\n"
-        f"  1. Upload data.json to a public URL (S3, HuggingFace, etc.)\n"
-        f"  2. Update the 'url' field in registry-entry.json\n"
-        f"  3. Submit a PR adding the entry to datapack-registry.json"
+    reference_timestamp = result.reference_timestamp or int(time.time() * 1000)
+    written = write_pack(
+        result,
+        out_path,
+        name=name,
+        pack_version=pack_version,
+        reference_timestamp=reference_timestamp,
+        description=description,
+        tags=[t.strip() for t in tags.split(",")] if tags else [],
+        versions=versions,
+        partial=bool(report.errors),
     )
+    _print_export_summary(result, out_path, written)
+    if foreign_files:
+        click.echo(
+            f"Warning: {out_path} also holds files this command did not write "
+            f"({', '.join(foreign_files)}); do not upload them with the pack.",
+            err=True,
+        )
+
+    index_url = (out_path.resolve() / INDEX_FILE).as_uri()
+    click.echo(
+        f"\nTest it on an empty instance:\n"
+        f"  datahub datapack load {name} --url {shlex.quote(index_url)}"
+        f" --trust-custom --no-cache\n"
+        f"\nTo publish:\n"
+        f"  1. Upload the files listed above to one public base URL\n"
+        f"  2. Set 'url' in {REGISTRY_ENTRY_FILE} to <base URL>/{INDEX_FILE}\n"
+        f"  3. Submit a PR adding the entry to "
+        f"metadata-ingestion/src/datahub/cli/datapack/resources/registry.json"
+    )
+
+
+def _entity_types_to_enumerate(graph: ExportGraph, search: SearchFilters) -> List[str]:
+    """The --entity-type list, or the server's types this CLI can export."""
+    default_types = not search.entity_types
+    try:
+        types = resolve_entity_types(graph, search)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
+    specs = graph.get_entity_aspect_specs() if default_types else None
+    unmodeled = unmodeled_entity_types(specs) if specs else []
+    if unmodeled:
+        click.echo(
+            "Not exported: types this CLI does not model "
+            f"({', '.join(unmodeled)}). Upgrade the CLI to export them."
+        )
+    return types
+
+
+def _explicit_urns(urns: Sequence[str], urn_file: Optional[str]) -> List[str]:
+    file_urns = read_urn_file(pathlib.Path(urn_file)) if urn_file else []
+    if urn_file and not file_urns and not urns:
+        # Falling through would export every entity instead of none.
+        raise click.BadParameter(f"{urn_file} lists no URNs.", param_hint="--urn-file")
+    return list(urns) + file_urns
+
+
+def _echo_nothing_exported(found: int, report: ExportReport) -> None:
+    if not report.skipped:
+        click.echo("No entities found matching the filters.")
+        return
+    click.echo(f"Found {found} matching entities, but none were exported:")
+    for reason, count in sorted(report.skipped.items()):
+        click.echo(f"  Skipped {count} entities: {reason}.")
+
+
+def _print_export_summary(
+    result: ExportResult, out_path: pathlib.Path, written: WrittenPack
+) -> None:
+    report = result.report
+    click.echo(f"\nPack written to {out_path}/ (version {written.version})")
+    click.echo("Entities by type:")
+    for type_name, count in result.entity_counts.items():
+        click.echo(f"  {type_name:<24} {count}")
+    click.echo("Files:")
+    for pack_file in result.files:
+        wait = "  [wait_for_completion]" if pack_file.wait_for_completion else ""
+        click.echo(f"  {pack_file.path:<24} {len(pack_file.records)} records{wait}")
+    if result.reference_timestamp is None:
+        click.echo("No timestamps in the exported data; reference time = export time.")
+    elif result.reference_timestamp > time.time() * 1000:
+        click.echo(
+            "Warning: the newest timestamp in the data is in the future, so a "
+            "time-shifted load moves everything back; pass --reference-timestamp "
+            "to load if that is wrong.",
+            err=True,
+        )
+    if report.auto_included:
+        click.echo(
+            f"Added {len(report.auto_included)} referenced custom platforms or "
+            "lifecycle stages the target needs first."
+        )
+    for reason, count in sorted(report.skipped.items()):
+        click.echo(f"Skipped {count} entities: {reason}.")
+    if report.dropped_aspects:
+        dropped = ", ".join(
+            f"{a} x{n}" for a, n in sorted(report.dropped_aspects.items())
+        )
+        click.echo(f"Dropped sensitive aspects: {dropped}.")
+    if report.pruned_memberships:
+        click.echo(
+            f"Dropped {report.pruned_memberships} group memberships pointing at "
+            "groups outside the pack."
+        )
+    if report.errors:
+        click.echo(
+            f"Warning: the pack is partial ({len(report.errors)} errors); "
+            'index.json is marked "partial": true.',
+            err=True,
+        )
+
+    missing = result.missing_refs
+    if missing:
+        click.echo(
+            f"\nWarning: {len(missing)} referenced URNs are not in the export "
+            "(load may fail or leave dangling references):",
+            err=True,
+        )
+        for ref in sorted(missing)[:_MAX_MISSING_REFS_SHOWN]:
+            click.echo(f"  {ref} (from {len(missing[ref])} entities)", err=True)
+        if len(missing) > _MAX_MISSING_REFS_SHOWN:
+            click.echo(
+                f"  ... and {len(missing) - _MAX_MISSING_REFS_SHOWN} more", err=True
+            )

@@ -1104,6 +1104,40 @@ class TestIndexFileResolution:
         assert len(entries) == 2
         assert all(e.path.exists() for e in entries)
 
+    @pytest.mark.parametrize("partial", [True, False])
+    def test_partial_pack_is_announced(
+        self,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+        partial: bool,
+    ) -> None:
+        from datahub.cli.datapack.loader import _resolve_index_file
+
+        (tmp_path / "data.json").write_text(json.dumps([{"entityType": "dataset"}]))
+        index = {"files": ["data.json"], **({"partial": True} if partial else {})}
+        index_file = tmp_path / "index.json"
+        index_file.write_text(json.dumps(index))
+
+        pack = DataPackInfo(name="test", description="t", url=f"file://{index_file}")
+        with patch("datahub.cli.datapack.loader.CACHE_DIR", str(tmp_path / "cache")):
+            _resolve_index_file(index_file, pack, no_cache=False)
+
+        assert ("--allow-partial" in capsys.readouterr().out) is partial
+
+    def test_partial_pack_with_no_files_is_announced(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from datahub.cli.datapack.loader import _resolve_index_file
+
+        index_file = tmp_path / "index.json"
+        index_file.write_text(json.dumps({"files": [], "partial": True}))
+
+        pack = DataPackInfo(name="test", description="t", url=f"file://{index_file}")
+        with patch("datahub.cli.datapack.loader.CACHE_DIR", str(tmp_path / "cache")):
+            _resolve_index_file(index_file, pack, no_cache=False)
+
+        assert "--allow-partial" in capsys.readouterr().out
+
     def test_index_with_wait_for_completion(self, tmp_path: pathlib.Path) -> None:
         from datahub.cli.datapack.loader import _resolve_index_file
 

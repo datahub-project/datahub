@@ -100,6 +100,7 @@ from datahub.metadata.urns import (
     MlModelGroupUrn,
     MlModelUrn,
     MlPrimaryKeyUrn,
+    OwnershipTypeUrn,
     Urn,
 )
 from datahub.specific.aspect_helpers.structured_properties import (
@@ -172,6 +173,7 @@ def entity_type_to_graphql(entity_type: str) -> str:
         MlFeatureTableUrn.ENTITY_TYPE: "MLFEATURE_TABLE",
         MlFeatureUrn.ENTITY_TYPE: "MLFEATURE",
         MlPrimaryKeyUrn.ENTITY_TYPE: "MLPRIMARY_KEY",
+        OwnershipTypeUrn.ENTITY_TYPE: "CUSTOM_OWNERSHIP_TYPE",
     }
     if entity_type in special_cases:
         return special_cases[entity_type]
@@ -1166,7 +1168,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         Note that specifying a platform filter will automatically exclude all entity types that do not have a platform.
         The same goes for the env filter.
 
-        :param entity_types: List of entity types to include. If None, all entity types will be returned.
+        :param entity_types: List of entity types to include. If None, the server's default
+            search entity types are used (elasticsearch.search.defaultEntityTypes), which omit
+            some registered types such as structuredProperty, assertion and ownershipType.
         :param platform: Platform to filter on. If None, all platforms will be returned.
         :param platform_instance: Platform instance to filter on. If None, all platform instances will be returned.
         :param env: Environment (e.g. PROD, DEV) to filter on. If None, all environments will be returned.
