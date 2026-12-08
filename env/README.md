@@ -2,8 +2,9 @@
 
 Env files for GMS, system-update and optional services in DataHub's local stacks. The Docker-free stack
 (`metadata-service/gms-lite/bin/gms-lite-stack.py`, started by `scripts/dev/datahub-dev.sh start --local`)
-reads `common/` and `docker-free/`. The Docker compose profiles read `common/` for GMS and the files in
-`docker/`; the rest of their env still lives in `docker/profiles/*` and `smoke-test/smoke.*.env`.
+reads `common/` and `docker-free/`. The Docker compose profiles read `common/` for GMS, the files in
+`docker/`, and the job folder that `DATAHUB_ENV_JOB_DIR` selects (`smoke-test/run-quickstart.sh`
+selects `smoke-test/env`); the rest of their env still lives in `docker/profiles/*`.
 
 ## Layout
 
@@ -16,6 +17,7 @@ env/
   extensions/<name>/   one launcher extension's values, with the same common/ and docker-free/
                        folders, plus any conditional folders the extension adds
 smoke-test/env/              job layer for the pytest smoke tests (--job smoke-test)
+smoke-test/env/gen-ai/       job layer for the AI embedding smoke leg (docker-unified.yml), compose only
 e2e-test/ui/playwright/env/  job layer for Playwright (--job playwright), applied on top of smoke-test/env
 ```
 
@@ -93,6 +95,11 @@ file cannot give an opt-in key a different default: the earlier value wins unles
 3. Check the result: `python3 metadata-service/gms-lite/bin/gms-lite-stack.py --print-env [--job smoke-test] [--mode ci]`
    prints every service's final values and the file each came from (secrets redacted). Each
    start writes the same report to `<data-dir>/resolved-env.json`.
+4. For a smoke value, run `python3 smoke-test/check_env_parity.py`. Both stacks read
+   `smoke-test/env`, so it no longer catches two copies drifting apart. It catches a GMS value
+   that differs between the stacks without a line in `smoke-test/env-parity-allowlist.txt`, for
+   example a key only `smoke-test/env/docker/` sets or one compose still pins in `environment:`,
+   and a job key the launcher pins.
 
 ## Isolation and extensions
 

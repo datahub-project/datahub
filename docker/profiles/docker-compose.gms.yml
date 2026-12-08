@@ -119,9 +119,8 @@ x-datahub-system-update-service: &datahub-system-update-service
     SPRING_KAFKA_PROPERTIES_AUTO_REGISTER_SCHEMAS: ${SPRING_KAFKA_PROPERTIES_AUTO_REGISTER_SCHEMAS:-true}
     SPRING_KAFKA_PROPERTIES_USE_LATEST_VERSION: ${SPRING_KAFKA_PROPERTIES_USE_LATEST_VERSION:-true}
     ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
-    ELASTICSEARCH_INDEX_BUILDER_REFRESH_INTERVAL_SECONDS: ${ELASTICSEARCH_INDEX_BUILDER_REFRESH_INTERVAL_SECONDS:-3}
-    # Quickstart and CI keep timeseries and usage at 3s; the product default inside the image is 60s.
-    ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS:-3}
+    # Quickstart and CI keep usage at 3s; the product default inside the image is 60s. The index
+    # builder and timeseries refresh intervals are in env/docker/system-update.env.
     ELASTICSEARCH_INDEX_REFRESH_INTERVAL_USAGE_SECONDS: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_USAGE_SECONDS:-3}
     DATAHUB_PRECREATE_TOPICS: ${DATAHUB_PRECREATE_TOPICS:-true}
     USE_CONFLUENT_SCHEMA_REGISTRY: false
@@ -230,14 +229,10 @@ x-datahub-gms-service: &datahub-gms-service
     # The server type stays here: a later env file's ${KEY:-default} sees the value an earlier file set.
     DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
     METADATA_SERVICE_AUTH_ENABLED: ${METADATA_SERVICE_AUTH_ENABLED:-true}
-    # DataHub's built-in MCP server (/mcp, settings page, home module); off until released.
-    MCP_SERVER_ENABLED: ${MCP_SERVER_ENABLED:-false}
-    POLICY_CACHE_REFRESH_INTERVAL_SECONDS: ${POLICY_CACHE_REFRESH_INTERVAL_SECONDS:-120}
     DATAHUB_OBJECT_STORAGE_URI: ${DATAHUB_OBJECT_STORAGE_URI:-file:///tmp/datahub-object-storage}
     MCP_CONSUMER_BATCH_ENABLED: ${MCP_CONSUMER_BATCH_ENABLED:-true}
-    # Same values as system-update, which writes them onto the index. Unset, these stay at 3s
-    # instead of the image default of 60s.
-    ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS:-3}
+    # Same value as system-update, which writes it onto the index. Unset, it stays at 3s instead of
+    # the image default of 60s. The timeseries interval is in env/docker/gms.env.
     ELASTICSEARCH_INDEX_REFRESH_INTERVAL_USAGE_SECONDS: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_USAGE_SECONDS:-3}
     # Optional log shipping to a Loki-push-compatible aggregator (dormant when empty)
     LOG_AGGREGATOR_ENDPOINT: ${LOG_AGGREGATOR_ENDPOINT:-}
