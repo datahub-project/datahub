@@ -77,9 +77,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       # Stdlib only: reads the Docker quickstart config and the launcher's env, not a running stack.
-      - name: Env parity with the Docker quickstart (report only)
-        # Report only until the allowlist has held on master; the step summary shows the result.
-        continue-on-error: true
+      - name: Env parity with the Docker quickstart
         run: |
           mkdir -p build
           status=0

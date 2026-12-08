@@ -21,6 +21,7 @@ import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.query.QueryProperties;
 import com.linkedin.query.QuerySubjects;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -30,6 +31,10 @@ import lombok.extern.slf4j.Slf4j;
 public class QueryMapper implements ModelMapper<EntityResponse, QueryEntity> {
 
   public static final QueryMapper INSTANCE = new QueryMapper();
+
+  /** Aspects a query mutation response cannot be built without. */
+  public static final Set<String> REQUIRED_ASPECTS =
+      Set.of(QUERY_PROPERTIES_ASPECT_NAME, QUERY_SUBJECTS_ASPECT_NAME);
 
   public static QueryEntity map(
       @Nullable final QueryContext context, @Nonnull final EntityResponse entityResponse) {
