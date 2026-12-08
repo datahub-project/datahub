@@ -15,6 +15,7 @@ import jsonschema
 import yaml
 from pydantic import BaseModel, ValidationError
 
+from datahub.configuration.common import GraphError
 from datahub.configuration.git import GitInfo
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -215,14 +216,13 @@ def _without_userinfo(url: str) -> str:
     return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
 
 
-def _locator_url(url: str) -> str:
-    """A URL as stored in a locator: without userinfo, query or fragment, where
+def _public_url(url: str) -> str:
+    """A URL safe to store and show: without userinfo, query or fragment, where
     tokens and presigned signatures live. Non-URL values pass through."""
-    parts = urlsplit(url)
+    parts = urlsplit(_without_userinfo(url))
     if not parts.scheme or not parts.netloc:
         return url
-    host = parts.netloc.rpartition("@")[2]
-    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
 def _has_ambiguous_userinfo(url: str) -> bool:
@@ -247,7 +247,54 @@ def _masked_url(url: str) -> str:
     if not sep:
         return url
     match = re.match(r"[\w.~%/:-]*", rest.rpartition("@")[2])
-    return f"{scheme}://***@{match.group() if match else ''}"
+    return f"{scheme}://<redacted>@{match.group() if match else ''}"
+
+
+def _reportable_url(url: str) -> str:
+    """A URL for reports and `files_skipped`: without credentials or query, and
+    masked up to its last `@` when an `@` after the host leaves its
+    credentials unclear, as a raw `/` in a password does."""
+    if "@" in urlsplit(url).netloc or "@" not in url.partition("://")[2]:
+        return _public_url(url)
+    return _masked_url(url)
+
+
+def _checkout_branch(checkout_dir: pathlib.Path) -> Optional[str]:
+    """The branch a clone checked out, from its HEAD. None when HEAD is
+    detached or can't be read."""
+    try:
+        head = (checkout_dir / ".git" / "HEAD").read_text().strip()
+    except OSError:
+        return None
+    prefix = "ref: refs/heads/"
+    return head[len(prefix) :] if head.startswith(prefix) else None
+
+
+_CONTRACT_URL_PROBE = (
+    '{ entity(urn: "urn:li:dataContract:probe") @skip(if: true) '
+    "{ ... on DataContract { properties { externalUrl } } } }"
+)
+
+
+def _is_unknown_field(error: Exception) -> bool:
+    """Whether a GraphQL error is the server's schema lacking a field or type.
+    Unlike introspection, this works on servers that turn introspection off."""
+    return isinstance(error, GraphError) and (
+        "FieldUndefined" in str(error) or "UnknownType" in str(error)
+    )
+
+
+def _schema_has(graph: DataHubGraph, query: str) -> bool:
+    """Whether the server's GraphQL schema has every field `query` names. The
+    query's fields sit under `@skip(if: true)`, so the server validates them
+    but runs nothing. Errors other than an unknown field or type are raised."""
+    try:
+        graph.execute_graphql(query)
+    except Exception as e:
+        if _is_unknown_field(e):
+            return False
+        raise
+    return True
 
 
 _AMBIGUOUS_URL_MESSAGE = (
@@ -979,7 +1026,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.warning(
                 title="Glob patterns not supported for HTTP(S) URIs",
                 message="Provide an explicit http(s) URL to a single ODCS file.",
-                context=raw,
+                context=_reportable_url(raw),
             )
             return []
         if is_s3_uri(raw):
@@ -1130,19 +1177,19 @@ class ODCSSource(StatefulIngestionSourceBase):
                     "Remote file exceeds the configured limit; "
                     "skipping. Raise max_input_file_bytes to ingest larger files."
                 ),
-                context=f"{uri} (limit={self.config.max_input_file_bytes})",
+                context=f"{_reportable_url(uri)} (limit={self.config.max_input_file_bytes})",
                 exc=e,
             )
-            self.report.files_skipped.append(uri)
+            self.report.files_skipped.append(_reportable_url(uri))
             return None
         except Exception as e:
             self.report.warning(
                 title="Failed to read remote ODCS file",
                 message="Could not fetch file from the object store / URL; skipping",
-                context=uri,
+                context=_reportable_url(uri),
                 exc=e,
             )
-            self.report.files_skipped.append(uri)
+            self.report.files_skipped.append(_reportable_url(uri))
             return None
         try:
             raw_text = raw_bytes.decode("utf-8")
@@ -1151,18 +1198,18 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.warning(
                 title="Failed to read ODCS file",
                 message="Could not parse YAML; skipping",
-                context=uri,
+                context=_reportable_url(uri),
                 exc=e,
             )
-            self.report.files_skipped.append(uri)
+            self.report.files_skipped.append(_reportable_url(uri))
             return None
         if not isinstance(raw_dict, dict):
             self.report.warning(
                 title="ODCS file is not a YAML object",
                 message="Top-level YAML must be a mapping; skipping",
-                context=uri,
+                context=_reportable_url(uri),
             )
-            self.report.files_skipped.append(uri)
+            self.report.files_skipped.append(_reportable_url(uri))
             return None
         return raw_text, raw_dict
 
@@ -1399,7 +1446,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             raw_text,
             source_uri=str(file_path),
             source_file=file_path.name,
-            locator_file=self._locator_file(file_path),
+            odcs_file=self._odcs_file(file_path),
             from_checkout=self._in_checkout(file_path),
         )
 
@@ -1427,7 +1474,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             raw_text,
             source_uri=uri,
             source_file=_uri_basename(uri),
-            locator_file=_locator_url(uri),
+            odcs_file=_public_url(uri),
             from_checkout=False,
         )
 
@@ -1436,7 +1483,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             self._checkout_dir
         )
 
-    def _locator_file(self, file_path: pathlib.Path) -> str:
+    def _odcs_file(self, file_path: pathlib.Path) -> str:
         """The contract file as people know it: relative to the repository for a
         file in the git checkout, else to the configured path it was found
         under, never an absolute path on the machine that ran ingestion."""
@@ -1458,10 +1505,14 @@ class ODCSSource(StatefulIngestionSourceBase):
         git_info = self.config.git_info
         if git_info is None:
             return None
+        # url_subdir is cleared: the file path is already relative to the
+        # repository, so a subdir copied from a dbt or LookML recipe would
+        # appear twice.
         link_ref = git_info.model_copy(
             update={
-                "repo": _locator_url(git_info.repo),
+                "repo": _public_url(git_info.repo),
                 "branch": quote(git_info.branch, safe="/"),
+                "url_subdir": None,
             }
         )
         for setting, url in (
@@ -1476,6 +1527,30 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
                 return None
         return link_ref
+
+    def _link_to_checkout_branch(self, checkout_dir: pathlib.Path) -> None:
+        """Without `git_info.branch`, the clone checks out the repository's
+        default branch, which may not be `main`: links then use that branch."""
+        git_info = self.config.git_info
+        if (
+            self._git_link_ref is None
+            or git_info is None
+            or git_info.branch_for_clone is not None
+        ):
+            return
+        branch = _checkout_branch(checkout_dir)
+        if branch is None:
+            self.report.warning(
+                title="ODCS contract links may point at the wrong branch",
+                message="git_info.branch isn't set and the checkout's branch "
+                f"couldn't be read, so links use `{git_info.branch}`. Set "
+                "git_info.branch to the branch the contracts live on.",
+                context=_reportable_url(git_info.repo),
+            )
+            return
+        self._git_link_ref = self._git_link_ref.model_copy(
+            update={"branch": quote(branch, safe="/")}
+        )
 
     def _contract_source_link(
         self, file: str, source_uri: str, from_checkout: bool
@@ -1492,7 +1567,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 self._git_link_ref.get_url_for_file_path(quote(file, safe="/"))
             )
         if is_http_uri(source_uri):
-            return _locator_url(source_uri)
+            return _public_url(source_uri)
         return None
 
     def _contract_source_detail(
@@ -1541,14 +1616,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             graph = self.ctx.graph
             if graph is not None:
                 try:
-                    result = graph.execute_graphql(
-                        '{ __type(name: "DataContractProperties") { fields { name } } }'
-                    )
-                    names = {
-                        entry.get("name")
-                        for entry in ((result.get("__type") or {}).get("fields") or [])
-                    }
-                    supported = "externalUrl" in names
+                    supported = _schema_has(graph, _CONTRACT_URL_PROBE)
                 except Exception as e:
                     self.report.warning(
                         title="Could not read DataHub's data contract fields",
@@ -1559,9 +1627,9 @@ class ODCSSource(StatefulIngestionSourceBase):
             if not supported:
                 self.report.info(
                     title="ODCS data contracts written without a link to their file",
-                    message="The DataHub server (or a run without one) does not "
-                    "advertise a data contract's externalUrl, so it is left out; the "
-                    "contract's assertions still link to the file.",
+                    message="The DataHub server (or a run without one) has no data "
+                    "contract externalUrl, so it is left out; the contract's "
+                    "assertions still link to the file.",
                 )
             self._contract_url_supported = supported
         return self._contract_url_supported
@@ -1576,25 +1644,24 @@ class ODCSSource(StatefulIngestionSourceBase):
             graph = self.ctx.graph
             if graph is not None:
                 try:
-                    probe = graph.execute_graphql(
-                        '{ __type(name: "LifecycleStageType") { name } }'
+                    result = graph.execute_graphql(
+                        "{ listLifecycleStages { urn entityTypes } }"
                     )
-                    if isinstance(probe, dict) and probe.get("__type"):
-                        result = graph.execute_graphql(
-                            "{ listLifecycleStages { urn entityTypes } }"
-                        )
-                        for stage in (result or {}).get("listLifecycleStages") or []:
-                            types = stage.get("entityTypes")
-                            if types is None or "dataContract" in types:
-                                stages.add(stage.get("urn"))
+                    for stage in (result or {}).get("listLifecycleStages") or []:
+                        types = stage.get("entityTypes")
+                        if types is None or "dataContract" in types:
+                            stages.add(stage.get("urn"))
                 except Exception as e:
-                    self.report.warning(
-                        title="Could not read DataHub's lifecycle stages",
-                        message="ODCS contract statuses get no lifecycle stage this "
-                        "run: deprecated, draft and proposed contracts get only "
-                        "their contract state, and retired ones are soft-deleted.",
-                        exc=e,
-                    )
+                    # A server without lifecycle stages has no such query.
+                    if not _is_unknown_field(e):
+                        self.report.warning(
+                            title="Could not read DataHub's lifecycle stages",
+                            message="ODCS contract statuses get no lifecycle stage "
+                            "this run: deprecated, draft and proposed contracts get "
+                            "only their contract state, and retired ones are "
+                            "soft-deleted.",
+                            exc=e,
+                        )
             self._contract_stages = stages
         return self._contract_stages
 
@@ -1637,7 +1704,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         *,
         source_uri: str,
         source_file: str,
-        locator_file: str,
+        odcs_file: str,
         from_checkout: bool,
     ) -> Iterable[MetadataWorkUnit]:
         # Recorded before validation, so a skipped contract's server_overrides
@@ -1716,10 +1783,10 @@ class ODCSSource(StatefulIngestionSourceBase):
 
         self.report.contracts_parsed += 1
         self._source_link = self._contract_source_link(
-            locator_file, source_uri, from_checkout
+            odcs_file, source_uri, from_checkout
         )
         self._source_detail = self._contract_source_detail(
-            contract, locator_file, self._source_link
+            contract, odcs_file, self._source_link
         )
         for wu in self._emit_bindings(
             contract, bindings, raw_text, source_uri, source_file
@@ -4661,6 +4728,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 checkout_dir = self.config.git_info.clone(tmp_path=tmp_dir)
                 self.report.git_checkout = str(checkout_dir)
                 self._checkout_dir = checkout_dir
+                self._link_to_checkout_branch(checkout_dir)
 
             for file_path in self._resolve_paths(checkout_dir):
                 try:
@@ -4684,10 +4752,10 @@ class ODCSSource(StatefulIngestionSourceBase):
                 self.report.warning(
                     title="Unhandled error processing ODCS file",
                     message="Skipping file due to unexpected error",
-                    context=uri,
+                    context=_reportable_url(uri),
                     exc=e,
                 )
-                self.report.files_skipped.append(uri)
+                self.report.files_skipped.append(_reportable_url(uri))
                 self.report.contracts_skipped += 1
 
         yield from self._finish_held_contracts()

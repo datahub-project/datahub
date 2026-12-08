@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
+from datahub.configuration.common import GraphError
 from datahub.configuration.git import GitInfo
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -916,6 +917,14 @@ _CONTRACT_STAGES: Dict[str, Optional[List[str]]] = {
 }
 
 
+def _field_undefined(query: str) -> GraphError:
+    """The error a server raises for a field its schema doesn't have."""
+    return GraphError(
+        "Error executing graphql query: [{'message': 'Validation error "
+        f"(FieldUndefined@[{query[:20]}]) : Field is undefined'}}]"
+    )
+
+
 def _answer_lifecycle_stages(
     graph: MagicMock, stages: Optional[Dict[str, Optional[List[str]]]]
 ) -> MagicMock:
@@ -924,16 +933,13 @@ def _answer_lifecycle_stages(
     lifecycle stages."""
 
     def answer(query: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
-        if "listLifecycleStages" in query:
+        if "listLifecycleStages" in query and stages is not None:
             return {
                 "listLifecycleStages": [
-                    {"urn": urn, "entityTypes": types}
-                    for urn, types in (stages or {}).items()
+                    {"urn": urn, "entityTypes": types} for urn, types in stages.items()
                 ]
             }
-        if '"LifecycleStageType"' in query and stages is not None:
-            return {"__type": {"name": "LifecycleStageType"}}
-        return {"__type": None}
+        raise _field_undefined(query)
 
     graph.execute_graphql.side_effect = answer
     return graph
@@ -5794,8 +5800,13 @@ def _external_urls(workunits: List) -> Dict[str, Set[Optional[str]]]:
 
 def _graph_storing_contract_urls(stores: bool = True) -> Any:
     graph = _graph_with_table_contracts({})
-    fields = [{"name": "entityUrn"}] + ([{"name": "externalUrl"}] if stores else [])
-    graph.execute_graphql.return_value = {"__type": {"fields": fields}}
+
+    def answer(query: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        if "externalUrl" in query and not stores:
+            raise _field_undefined(query)
+        return {}
+
+    graph.execute_graphql.side_effect = answer
     return graph
 
 
@@ -5822,6 +5833,7 @@ def _git_run(
     tmp_path: pathlib.Path,
     repo_dir: pathlib.Path,
     graph: Optional[Any] = None,
+    branch: Optional[str] = None,
     **overrides: Any,
 ) -> Tuple[ODCSSource, List]:
     """Runs the source with `git_info`, the clone returning `repo_dir`."""
@@ -5833,6 +5845,7 @@ def _git_run(
             "url_template": "{repo_url}/blob/{branch}/{file_path}",
             "repo_ssh_locator": "git@github.com:acme/contracts.git",
             "deploy_key": "k",
+            **({"branch": branch} if branch else {}),
         },
         **overrides,
     )
@@ -6023,6 +6036,76 @@ def test_bound_rules_without_id_differ_per_table(tmp_path: pathlib.Path) -> None
 
 
 @pytest.mark.parametrize(
+    "head, branch, link_branch",
+    [
+        pytest.param("ref: refs/heads/master\n", None, "master", id="checkout-branch"),
+        pytest.param("ref: refs/heads/master\n", "release", "release", id="set-branch"),
+        pytest.param("3f2a9c0\n", None, "main", id="detached-head"),
+    ],
+)
+def test_git_links_use_the_branch_the_checkout_used(
+    tmp_path: pathlib.Path, head: str, branch: Optional[str], link_branch: str
+) -> None:
+    """Without `branch`, the clone checks out the repository's default branch,
+    which may not be `main`."""
+    repo = tmp_path / "repo"
+    _write(repo / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(repo / ".git" / "HEAD", head)
+
+    src, workunits = _git_run(tmp_path, repo, branch=branch, path="contracts/")
+
+    assert _external_urls(workunits)["AssertionInfoClass"] == {
+        f"https://github.com/acme/contracts/blob/{link_branch}/contracts/c.odcs.yaml"
+    }
+    assert any(
+        w.title == "ODCS contract links may point at the wrong branch"
+        for w in src.report.warnings
+    ) is (head.startswith("3f2a"))
+
+
+def test_server_checks_need_no_introspection(tmp_path: pathlib.Path) -> None:
+    """Servers can turn introspection off; the checks ask for the fields."""
+    _write(tmp_path / "repo" / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph = _graph_storing_contract_urls()
+
+    _git_run(tmp_path, tmp_path / "repo", graph=graph, path="contracts/")
+
+    queries = [c.args[0] for c in graph.execute_graphql.call_args_list]
+    assert any("externalUrl" in q and "@skip(if: true)" in q for q in queries)
+    assert not any("__type" in q or "__schema" in q for q in queries)
+
+
+@pytest.mark.parametrize(
+    "uri, shown",
+    [
+        (
+            "https://user:p/w@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://token@contracts.example.com/c.odcs.yaml?sig=abc",
+            "https://contracts.example.com/c.odcs.yaml",
+        ),
+    ],
+)
+def test_failed_remote_reads_report_no_credentials(
+    tmp_path: pathlib.Path, uri: str, shown: str
+) -> None:
+    src = _make_source(tmp_path)
+
+    with patch.object(
+        odcs_source, "read_file_as_bytes", side_effect=OSError("offline")
+    ):
+        list(src._process_uri(uri))
+
+    [warning] = [
+        w for w in src.report.warnings if w.title == "Failed to read remote ODCS file"
+    ]
+    assert [c.split(" ")[0] for c in warning.context] == [shown]
+    assert src.report.files_skipped == [shown]
+
+
+@pytest.mark.parametrize(
     "graph_kind", ["none", "without-field", "error"], ids=lambda kind: kind
 )
 def test_contract_link_is_only_sent_to_a_server_that_stores_it(
@@ -6111,8 +6194,8 @@ _LINK = "https://git.example.com/acme/contracts/blob/main/contracts/c%20d.odcs.y
                 "url_template": "{repo_url}/blob/{branch}/{file_path}",
                 "url_subdir": "@types",
             },
-            "https://git.example.com/acme/contracts/blob/main/@types/contracts/c%20d.odcs.yaml",
-            id="at-in-url-subdir-kept",
+            _LINK,
+            id="url-subdir-not-repeated",
         ),
         pytest.param(
             {
@@ -6169,15 +6252,15 @@ def test_git_links_carry_no_credentials_or_repo_query(
     [
         (
             "https://user:to#ken@contracts.example.com/c.odcs.yaml",
-            "https://***@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
         ),
         (
             "https://user:p?w@contracts.example.com/c.odcs.yaml?sig=s3cr3t",
-            "https://***@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
         ),
         (
             "https://contracts.example.com?x=@evil.example&tok=s3cr3t",
-            "https://***@evil.example",
+            "https://<redacted>@evil.example",
         ),
     ],
 )
@@ -6327,8 +6410,8 @@ def test_bound_table_without_a_description_clears_the_contracts_entry(
         ("acme/contracts", "acme/contracts"),
     ],
 )
-def test_locator_urls_drop_userinfo_query_and_fragment(url: str, expected: str) -> None:
-    assert odcs_source._locator_url(url) == expected
+def test_public_urls_drop_userinfo_query_and_fragment(url: str, expected: str) -> None:
+    assert odcs_source._public_url(url) == expected
 
 
 def test_checkpoint_from_before_descriptions_reads_as_term_targets() -> None:
