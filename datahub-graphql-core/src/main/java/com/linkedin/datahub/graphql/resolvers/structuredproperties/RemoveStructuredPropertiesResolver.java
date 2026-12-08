@@ -10,6 +10,7 @@ import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
 import com.linkedin.datahub.graphql.generated.RemoveStructuredPropertiesInput;
+import com.linkedin.datahub.graphql.resolvers.assertion.AssertionUtils;
 import com.linkedin.datahub.graphql.types.structuredproperty.StructuredPropertiesMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
@@ -54,7 +55,10 @@ public class RemoveStructuredPropertiesResolver
                 input.getStructuredPropertyUrns().stream()
                     .map(UrnUtils::getUrn)
                     .collect(Collectors.toList());
-            if (!AuthorizationUtils.canEditStructuredProperties(assetUrn, context, propertyUrns)) {
+            // An assertion is also editable through its assertee, as for the assertion mutations.
+            if (!AuthorizationUtils.canEditStructuredProperties(assetUrn, context, propertyUrns)
+                && !AssertionUtils.isAuthorizedToEditAssertionViaAssertee(
+                    context, assetUrn, _entityClient)) {
               throw new AuthorizationException(
                   String.format(
                       "Not authorized to update properties on the given urn %s", assetUrn));
