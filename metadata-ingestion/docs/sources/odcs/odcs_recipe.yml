@@ -100,8 +100,8 @@ source:
     # max_input_file_bytes: 5242880      # 5 MB; larger files are skipped with a warning
     #
     # Write contract-level owners and top-level tags to every logical dataset on
-    # each ingest. Set false to stop writing them, so edits made in DataHub stay.
+    # each ingest. Set false to stop writing them, so owners edited in DataHub stay.
+    # Schema-entry tags are always written and replace the dataset's tags.
     # replicate_contract_metadata: true
-
 # Default sink is datahub-rest and doesn't need to be configured.
 # See https://docs.datahub.com/docs/metadata-ingestion/sink_docs/datahub for customization.

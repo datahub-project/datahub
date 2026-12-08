@@ -7,11 +7,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Using Group By
 
-<FeatureAvailability saasOnly stage="public-beta"/>
-
-:::caution Public Beta
-Group by is in Public Beta. Features, UI, and configuration options are subject to change.
-:::
+<FeatureAvailability saasOnly />
 
 This guide explains how to group an asset's lineage, navigate the grouped graph, and view the assets in each group.
 
