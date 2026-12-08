@@ -1,0 +1,96 @@
+# Full-page manifests override entries with the same standard key.
+- standard: odps
+  name: Open Data Product Standard (ODPS)
+  spec_url: https://github.com/bitol-io/open-data-product-standard
+  context: Data products and the ports that expose them
+  group: format
+  steward: Bitol, LF AI & Data Foundation; graduated
+  version: 1.1.0
+  status: Released.
+  version_date: '2026-09-08'
+  sources:
+    - https://github.com/bitol-io/open-data-product-standard/releases/tag/v1.1.0
+    - https://bitol.io/
+  last_checked: '2026-12-08'
+- standard: dcat
+  name: Data Catalog Vocabulary (DCAT)
+  spec_url: https://www.w3.org/TR/vocab-dcat-3/
+  context: Catalog entries for datasets, services, data access, and publishers
+  group: format
+  steward: W3C Dataset Exchange Working Group; Recommendation
+  version: '3'
+  status: W3C Recommendation.
+  version_date: '2024-08-22'
+  sources:
+    - https://www.w3.org/TR/2024/REC-vocab-dcat-3-20240822/
+    - https://www.w3.org/standards/history/vocab-dcat-3/
+  last_checked: '2026-12-07'
+- standard: openlineage
+  name: OpenLineage
+  spec_url: https://openlineage.io/docs/spec/object-model
+  context: Pipeline runs, the data they read and write, and its origins
+  group: format
+  steward: LF AI & Data Foundation; graduated
+  version: Spec 2-0-2
+  status: Stable.
+  version_date: '2023-07-26'
+  sources:
+    - https://openlineage.io/spec/2-0-2/OpenLineage.json
+    - https://github.com/OpenLineage/OpenLineage/blob/c5c9b7bd3fe19a42ed99161f129c07cee17622a4/spec/Versioning.md
+    - https://lfaidata.foundation/projects/openlineage/
+  last_checked: '2026-12-07'
+- standard: agent-skills
+  name: Agent Skills
+  spec_url: https://agentskills.io/specification
+  context: Task instructions, scripts, and resources loaded when needed
+  group: format
+  steward: Agentic AI Foundation (AAIF), Linux Foundation
+  version: Unversioned
+  status: No release.
+  version_date: ''
+  sources:
+    - https://agentskills.io/specification
+    - https://github.com/agentskills/agentskills
+  last_checked: '2026-12-07'
+- standard: agents-md
+  name: AGENTS.md
+  spec_url: https://agents.md/
+  context: Project guidance for coding agents, including build, test, and review rules
+  group: delivery
+  steward: AAIF, Linux Foundation
+  version: Unversioned
+  status: Markdown convention.
+  version_date: ''
+  sources:
+    - https://agents.md/
+    - https://github.com/agentsmd/agents.md/blob/d001185d792eb6402a58e4cbef1c228b309ec25d/README.md
+    - https://www.linuxfoundation.org/press/linux-foundation-announces-the-formation-of-the-agentic-ai-foundation
+  last_checked: '2026-12-07'
+- standard: mcp
+  name: Model Context Protocol (MCP)
+  spec_url: https://modelcontextprotocol.io/specification/2026-07-28
+  context: Finding and calling tools, reading resources, and using prompts
+  group: delivery
+  steward: AAIF, Linux Foundation
+  version: '2026-07-28'
+  status: Current.
+  version_date: '2026-07-28'
+  sources:
+    - https://modelcontextprotocol.io/specification/2026-07-28
+    - https://modelcontextprotocol.io/specification/versioning
+    - https://github.com/modelcontextprotocol/modelcontextprotocol/blob/1df64b25288f208a4a5f82558f968197053e2cf2/GOVERNANCE.md
+  last_checked: '2026-12-07'
+- standard: llms-txt
+  name: llms.txt
+  spec_url: https://llmstxt.org/
+  context: A curated site index linking agents to readable documentation
+  group: delivery
+  steward: Jeremy Howard, Answer.AI
+  version: '2.1'
+  status: Proposal.
+  version_date: '2026-11-28'
+  sources:
+    - https://llmstxt.org/
+    - https://github.com/AnswerDotAI/llms-txt/blob/005066e8407ace48dc533f188e85133ae4623242/ship/index.md
+    - https://github.com/AnswerDotAI/llms-txt/blob/005066e8407ace48dc533f188e85133ae4623242/ship/changes.md
+  last_checked: '2026-12-07'
