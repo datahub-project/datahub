@@ -35,6 +35,8 @@ class AgentSkillsTest(unittest.TestCase):
                 ({"name": "données"}, "lowercase"),
                 ({"name": "other-name"}, "directory"),
                 ({"name": 123}, "name"),
+                ({"name": ["review-sql"]}, "name"),
+                ({"description": ["Review SQL."]}, "description"),
                 ({"description": " "}, "description"),
                 ({"description": "d" * 1025}, "1024"),
             ]
@@ -60,14 +62,27 @@ class AgentSkillsTest(unittest.TestCase):
             }
             for overrides in [
                 {}, {"compatibility": "c"}, {"compatibility": ""}, {"compatibility": "c" * 501},
-                {"license": None}, {"compatibility": ["Python"]}, {"allowed-tools": ["Read", "Bash"]},
-                {"metadata": {"version": 1}}, {"metadata": {"nested": {"key": "value"}}},
-                {"metadata": {"draft": False}}, {"metadata": {1: "value"}}, {"metadata": []},
+                {"license": []}, {"compatibility": ["Python"]}, {"allowed-tools": ["Read", "Bash"]},
+                {"metadata": {"nested": {"key": "value"}}}, {"metadata": []},
                 {"context": "fork"},
             ]:
                 with self.subTest(overrides=overrides):
                     (root / "SKILL.md").write_text("---\n" + yaml.safe_dump({**valid, **overrides}) + "---\n")
                     self.assertEqual(bool(check_skill(root, "2026-08-03").errors), overrides not in ({}, {"compatibility": "c"}))
+
+    def test_yaml_scalars_are_checked_as_text(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for scalar in ("yes", "no", "on", "off", "true", "0123", "1.0", "2026-08-03"):
+                with self.subTest(scalar=scalar):
+                    root = Path(directory) / ("review-sql" if scalar == "1.0" else scalar)
+                    root.mkdir()
+                    (root / "SKILL.md").write_text(
+                        f"---\nname: {root.name}\ndescription: {scalar}\n"
+                        f"license: {scalar}\ncompatibility: {scalar}\nallowed-tools: {scalar}\n"
+                        f"metadata: {{{scalar}: {scalar}}}\n---\n",
+                        encoding="utf-8",
+                    )
+                    self.assertFalse(check_skill(root, "2026-08-03").errors)
 
     def test_frontmatter_errors_and_recommendations_are_not_hard_limits(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -113,6 +128,44 @@ class AgentSkillsTest(unittest.TestCase):
                 skill.write_text(skill.read_text().replace("name: review-sql", "name: wrong"))
                 with self.assertRaises(ValueError):
                     generate.generate("agent-skills", check=True)
+
+    def test_generation_lists_binary_assets_and_embeds_utf8_text(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "review-sql"
+            shutil.copytree(generate.ROOT / "examples/agent-skills/review-sql", root)
+            (root / "image.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\xff")
+            (root / "data.bin").write_bytes(b"asset payload")
+            (root / "check.py").write_text("print('café')\n", encoding="utf-8")
+            config: dict[str, generate.Json] = {
+                "rulesets": [{"id": "2026-08-03"}],
+                "examples": [{"file": str(root), "rules": "2026-08-03", "marker": "example"}],
+            }
+            with contextlib.redirect_stdout(io.StringIO()):
+                block = generate.skill_blocks(config)["example"]
+            self.assertIn("  image.png\n", block)
+            self.assertIn("  data.bin\n", block)
+            self.assertNotIn("`image.png`:", block)
+            self.assertNotIn("asset payload", block)
+            self.assertIn("```python\nprint('café')\n```", block)
+            self.assertIn("`references/joins.md`:", block)
+
+            text = root / "notes.txt"
+            text.write_bytes(b"\xff")
+            with self.assertRaises(ValueError) as caught, contextlib.redirect_stdout(io.StringIO()):
+                generate.skill_blocks(config)
+            self.assertIn(str(text), str(caught.exception))
+
+            read_text = Path.read_text
+
+            def unreadable(file: Path, encoding: str | None = None, errors: str | None = None) -> str:
+                if file == text:
+                    raise PermissionError("Unreadable fixture")
+                return read_text(file, encoding=encoding, errors=errors)
+
+            with patch.object(Path, "read_text", unreadable), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(ValueError) as caught:
+                    generate.skill_blocks(config)
+            self.assertIn(str(text), str(caught.exception))
 
 
 if __name__ == "__main__":

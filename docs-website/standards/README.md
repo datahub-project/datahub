@@ -181,11 +181,15 @@ clones. It never runs upstream code. Normal generation and CI need no clones.
 The Agent Skills manifest selects `checker: agent_skills`. Its `rulesets` entry
 pins the unversioned spec text, and `checks` links each mechanical rule to that
 text. The `versions` entries reconstruct milestones; they are not spec releases.
-The page embeds the example folder's files, the milestones, and the checked date.
+The page lists every example file and embeds recognized text files (Markdown,
+plain text, scripts, and configuration files) as UTF-8, plus the milestones and
+the checked date. Other assets appear only in the file tree.
 
 `checks/agent_skills.py` checks parsed YAML frontmatter, required strings, name
 syntax and folder match, character limits, and optional field types. It uses
-PyYAML without scalar coercion. Unlike `skills-ref`, it permits YAML flow maps,
+PyYAML's `BaseLoader` to preserve all YAML scalar values as strings, including
+unquoted booleans, numbers, and dates. Mappings and sequences retain their
+structure for field type checks. Unlike `skills-ref`, it permits YAML flow maps,
 requires uppercase `SKILL.md`, rejects empty `compatibility`, and checks flat
 string metadata and string `allowed-tools`. It never runs upstream code or
 example scripts, and does not test activation, instruction quality, or security.

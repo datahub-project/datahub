@@ -21,6 +21,13 @@ Json: TypeAlias = "dict[str, Json] | list[Json] | str | int | float | bool | Non
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent.parent
 OVERVIEW = Path("docs/standards/overview.md")
+TEXT_LANGUAGES = {
+    ".md": "markdown", ".mdx": "markdown", ".txt": "text",
+    ".py": "python", ".sh": "bash", ".bash": "bash", ".zsh": "bash",
+    ".js": "javascript", ".ts": "typescript", ".rb": "ruby", ".pl": "perl",
+    ".ps1": "powershell", ".json": "json", ".yaml": "yaml", ".yml": "yaml",
+    ".toml": "toml", ".csv": "csv", ".sql": "sql",
+}
 
 
 def mapping(value: Json) -> dict[str, Json]:
@@ -67,7 +74,7 @@ def versions_table(config: dict[str, Json]) -> str:
         milestones = [mapping(item) for item in sequence(config["versions"])]
         return table(["Date", "Milestone", "What changed"], [
             [string(item["period"]), string(item["label"]),
-             f"{item['summary']} [Source]({string(item['source'])})."]
+             f"{string(item['summary'])} [Source]({string(item['source'])})."]
             for item in milestones
         ])
     rows = []
@@ -201,9 +208,17 @@ def skill_blocks(config: dict[str, Json]) -> dict[str, str]:
         if "marker" in entry:
             files = sorted(file for file in path.rglob("*") if file.is_file())
             tree = path.name + "/\n" + "\n".join("  " + file.relative_to(path).as_posix() for file in files)
-            blocks[string(entry["marker"])] = fenced(tree, "text") + "\n\n" + "\n\n".join(
-                f"`{file.relative_to(path)}`:\n\n{fenced(file.read_text().rstrip(), 'markdown')}" for file in files
-            )
+            rendered = [fenced(tree, "text")]
+            for file in files:
+                language = TEXT_LANGUAGES.get(file.suffix.lower())
+                if language is None:
+                    continue
+                try:
+                    content = file.read_text(encoding="utf-8").rstrip()
+                except (OSError, UnicodeError) as error:
+                    raise ValueError(f"{file}: {error}") from error
+                rendered.append(f"`{file.relative_to(path)}`:\n\n{fenced(content, language)}")
+            blocks[string(entry["marker"])] = "\n\n".join(rendered)
     return blocks
 
 

@@ -31,7 +31,7 @@ def check_skill(root: Path, pin: str) -> Result:
         if not lines or lines[0] != "---":
             raise ValueError("SKILL.md must start with YAML frontmatter")
         end = lines.index("---", 1)
-        values: object = yaml.safe_load("\n".join(lines[1:end]))
+        values: object = yaml.load("\n".join(lines[1:end]), Loader=yaml.BaseLoader)
         if not isinstance(values, dict):
             raise ValueError("Frontmatter must be a YAML mapping")
     except (OSError, ValueError, UnicodeError, yaml.YAMLError) as error:
