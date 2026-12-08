@@ -87,6 +87,33 @@ The consumer writes each poll in groups of `batchIngestSize` proposals (default 
 - A proposal for an entity type or aspect the previous version doesn't know goes to the failure topic
   on its own. A proposal whose entity urn can't be parsed is dropped and logged.
 
+### Ingestion-run rollback
+
+- A rollback of an ingestion run leaves the newer version's rows of unknown entity types or aspects
+  in place, still marks the run rolled back, and reports how many it left in the response's
+  `aspectsLeftInPlace`.
+- A hard rollback keeps an entity the run created when a newer version's row on it, for an aspect
+  the previous version doesn't know, belongs to another run. The run's own aspects are still rolled
+  back.
+
+### Deleting a structured property
+
+Hard-deleting a structured property removes its values from the entities the previous version knows.
+An entity of a type only the newer version knows, or whose key holds one (such as a schema field of
+such an entity), keeps the value until the newer version or a later write removes it.
+
+### Restoring a backup
+
+`RestoreBackup` clears the aspect table and writes the backup back, so on the previous version:
+
+- a row the newer version wrote is restored without what the previous version can't read, such as a
+  reference to an unknown entity type, and that value is lost;
+- a row that fails only on an enum value or union member the newer version defines is not restored
+  (with enum tolerance on).
+
+Each backup file gets two summary lines in the upgrade report: the newer version's rows restored
+without those values, and the newer version's rows not restored.
+
 ## After rolling forward
 
 A search document the previous version rewrote during the rollback window, by a change or by
@@ -97,14 +124,14 @@ during that window.
 
 ## Metrics
 
-| Metric                                    | Counts                                                                          |
-| ----------------------------------------- | ------------------------------------------------------------------------------- |
-| `unknown_to_registry_skipped`             | Rows and items skipped because their entity type or aspect is unknown           |
-| `unknown_references_kept`                 | Stored references to unknown entity types a write kept                          |
-| `invalid_mcl_skipped`                     | Change events whose new value the newer version wrote and that fail validation  |
-| `mcl_previous_from_newer_version_omitted` | Change events indexed or saved without a previous value the newer version wrote |
-| `mcp.batch.malformed_urn`                 | Batch proposals dropped because their urn can't be parsed                       |
-| `mcp.batch.unknown_dropped`               | Batch proposals for unknown types dropped because the failure topic send failed |
+| Metric                                    | Counts                                                                                                                                                  |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unknown_to_registry_skipped`             | Rows and items skipped because their entity type or aspect is unknown, and indexed change events whose references to unknown entity types were left out |
+| `unknown_references_kept`                 | Stored references to unknown entity types a write kept                                                                                                  |
+| `invalid_mcl_skipped`                     | Change events whose new value the newer version wrote and that fail validation                                                                          |
+| `mcl_previous_from_newer_version_omitted` | Change events indexed or saved without a previous value the newer version wrote                                                                         |
+| `mcp.batch.malformed_urn`                 | Batch proposals dropped because their urn can't be parsed                                                                                               |
+| `mcp.batch.unknown_dropped`               | Batch proposals for unknown types dropped because the failure topic send failed                                                                         |
 
 The first three are exported through JMX per class, not on the Prometheus endpoint. Outside a
 rollback, a rise in `unknown_to_registry_skipped` can mean a plugin model that registered entity
