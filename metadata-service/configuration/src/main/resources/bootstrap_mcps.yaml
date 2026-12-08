@@ -68,8 +68,10 @@ bootstrap:
     # v19 routes a query that is an entity URN on semantic to similarity. To turn the route off,
     # run one system-update with DATAHUB_SEARCH_TEMPLATES_REVISION pointing at
     # bootstrap_mcps/search-templates-semantic-revert.yaml; see docs/how/breaking-changes.md.
+    # v20 adds the fulltext-plain rung: light continues to it, and a query of four or more tokens
+    # runs without fuzzy matching there before the unchanged fulltext.
     - name: search-templates
-      version: v19
+      version: v20
       blocking: true
       async: false
       mcps_location: "bootstrap_mcps/search-templates.yaml"

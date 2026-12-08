@@ -118,6 +118,7 @@ class _FakeGraph:
     def __init__(self, gms: FakeGms, token: Optional[str]) -> None:
         self._gms = gms
         self._token = token
+        self.session = requests.Session()
 
     def execute_graphql(
         self, query: str, operation_name: Optional[str] = None, **_: Any

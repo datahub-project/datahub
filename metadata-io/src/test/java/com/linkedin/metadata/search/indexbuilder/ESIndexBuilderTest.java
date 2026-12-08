@@ -137,6 +137,12 @@ public class ESIndexBuilderTest {
               any(OperationFingerprint.class),
               argThat(req -> req != null && req.getEndpoint().contains("_nodes/stats"))))
           .thenReturn(jvmResponse);
+
+      // A reindex from a V2 base index reads the source mappings to see whether it holds
+      // semantic-only fields; tests that care stub their own.
+      GetMappingsResponse emptyMappings = mappingResponse(TEST_INDEX_NAME, Map.of());
+      when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+          .thenReturn(emptyMappings);
     } catch (IOException e) {
       throw new RuntimeException(e);
     }
@@ -1093,7 +1099,7 @@ public class ESIndexBuilderTest {
 
   @Test
   void testReindexInPlaceAsync_DropsProfilesMissingFromEverySource() throws Exception {
-    stubInPlaceReindex();
+    stubInPlaceReindex("datasetindex_v3");
     String kept = "model_a";
     String firstOnly = "model_b";
     String secondOnly = "model_c";
@@ -1125,7 +1131,7 @@ public class ESIndexBuilderTest {
 
   @Test
   void testReindexInPlaceAsync_SkipsRemovalWhenDestinationMappingsAreMissing() throws Exception {
-    stubInPlaceReindex();
+    stubInPlaceReindex("datasetindex_v3");
     when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
         .thenAnswer(
             invocation -> {
@@ -1150,7 +1156,7 @@ public class ESIndexBuilderTest {
 
   @Test
   void testReindexInPlaceAsync_KeepsProfilesWhenSemanticSearchIsDisabled() throws Exception {
-    stubInPlaceReindex();
+    stubInPlaceReindex("datasetindex_v3");
     stubSemanticSearch(false);
     when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
         .thenAnswer(
@@ -1177,7 +1183,7 @@ public class ESIndexBuilderTest {
   @Test
   void testReindexInPlaceAsync_DropsEveryProfileWhenSemanticSearchStaysOnWithoutEmbeddings()
       throws Exception {
-    stubInPlaceReindex();
+    stubInPlaceReindex("datasetindex_v3");
     stubSemanticSearch(true);
     when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
         .thenAnswer(
@@ -1202,6 +1208,56 @@ public class ESIndexBuilderTest {
         captor.getValue().getScript().getParams().get("retired"), List.of("model_a", "model_b"));
   }
 
+  @Test
+  void testReindexInPlaceAsync_V2BaseSourceDropsSemanticOnlyFields() throws Exception {
+    stubInPlaceReindex("datasetindex_v2");
+    when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+        .thenAnswer(
+            invocation -> {
+              String name = ((GetMappingsRequest) invocation.getArgument(1)).indices()[0];
+              if (name.endsWith("_111")) {
+                return mappingResponse(name, embeddingMappings("model_a"));
+              }
+              return mappingResponse(name, propertiesWithoutEmbeddings());
+            });
+
+    indexBuilder.reindexInPlaceAsync(
+        opContext,
+        "datasetindex_v2",
+        null,
+        new com.linkedin.metadata.timeseries.BatchWriteOperationsOptions(1000, 300),
+        inPlaceReindexConfig());
+
+    ArgumentCaptor<ReindexRequest> captor = ArgumentCaptor.forClass(ReindexRequest.class);
+    verify(searchClient).submitReindexTask(any(), captor.capture(), any());
+    assertEquals(
+        captor.getValue().getScript().getParams().get("fields"),
+        List.of("embeddings", "skipReason", "skippedAt"));
+  }
+
+  @Test
+  void testReindexInPlaceAsync_V2BaseSourceWithoutSemanticFieldsCopiesDocumentsUnchanged()
+      throws Exception {
+    stubInPlaceReindex("datasetindex_v2");
+    when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+        .thenAnswer(
+            invocation ->
+                mappingResponse(
+                    ((GetMappingsRequest) invocation.getArgument(1)).indices()[0],
+                    propertiesWithoutEmbeddings()));
+
+    indexBuilder.reindexInPlaceAsync(
+        opContext,
+        "datasetindex_v2",
+        null,
+        new com.linkedin.metadata.timeseries.BatchWriteOperationsOptions(1000, 300),
+        inPlaceReindexConfig());
+
+    ArgumentCaptor<ReindexRequest> captor = ArgumentCaptor.forClass(ReindexRequest.class);
+    verify(searchClient).submitReindexTask(any(), captor.capture(), any());
+    assertNull(captor.getValue().getScript());
+  }
+
   private void stubSemanticSearch(boolean enabled) {
     SemanticSearchConfiguration semanticSearch = new SemanticSearchConfiguration();
     semanticSearch.setEnabled(enabled);
@@ -1209,11 +1265,10 @@ public class ESIndexBuilderTest {
         .thenReturn(EntityIndexConfiguration.builder().semanticSearch(semanticSearch).build());
   }
 
-  private void stubInPlaceReindex() throws IOException {
+  private void stubInPlaceReindex(String alias) throws IOException {
     GetAliasesResponse aliasesResponse = mock(GetAliasesResponse.class);
     when(aliasesResponse.getAliases())
-        .thenReturn(
-            Map.of("datasetindex_v3_111", new HashSet<>(), "datasetindex_v3_222", new HashSet<>()));
+        .thenReturn(Map.of(alias + "_111", new HashSet<>(), alias + "_222", new HashSet<>()));
     when(searchClient.getIndexAliases(any(), any(GetAliasesRequest.class), any()))
         .thenReturn(aliasesResponse);
     CreateIndexResponse createResponse = mock(CreateIndexResponse.class);

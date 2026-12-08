@@ -96,7 +96,8 @@ class UsageEventSender:
         self._post = post or self._post_to_gms
         self._session: Optional[requests.Session] = None
         self._failed = metrics.usage_events_failed.inc if metrics is not None else None
-        self._last_failure_warning = 0.0
+        # Not 0.0: the monotonic clock can be under a minute old at boot.
+        self._last_failure_warning = float("-inf")
         dropped = metrics.usage_events_dropped.inc if metrics is not None else None
         self._dispatch = BackgroundDispatcher(
             max_pending, name="datahub-usage-events", on_drop=dropped

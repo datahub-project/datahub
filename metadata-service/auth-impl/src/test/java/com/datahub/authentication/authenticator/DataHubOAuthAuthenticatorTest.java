@@ -191,6 +191,24 @@ public class DataHubOAuthAuthenticatorTest {
   }
 
   @Test
+  public void testAuthenticateFailureKeepsCauseForLogging() throws AuthenticationException {
+    authenticator.init(createValidStaticConfig(), authenticatorContext);
+
+    // Three parts, but the payload is not decodable JSON: the refusal comes from a parser, not
+    // from a check this authenticator wrote.
+    Map<String, String> headers = new HashMap<>();
+    headers.put(AUTHORIZATION_HEADER_NAME, "Bearer a.!.c");
+    AuthenticationRequest request = new AuthenticationRequest(headers);
+
+    try {
+      authenticator.authenticate(request);
+      assertNotNull(null, "Expected AuthenticationException to be thrown");
+    } catch (AuthenticationException e) {
+      assertNotNull(e.getCause(), "The cause must survive so the chain can log its class");
+    }
+  }
+
+  @Test
   public void testAuthenticateWithValidJWT() throws AuthenticationException {
     // Arrange
     Map<String, Object> staticConfig = createValidStaticConfig();
