@@ -42,6 +42,15 @@ public final class AssertionPropertyAuthorizationCases {
     return new Object[][] {
       {ASSERTION_URN, "EDIT_ENTITY_ASSERTIONS", DATASET_URN, freshnessOn(DATASET_URN), true},
       {ASSERTION_URN, "EDIT_ENTITY_ASSERTIONS", OTHER_DATASET_URN, freshnessOn(DATASET_URN), false},
+      {ASSERTION_URN, "EDIT_ENTITY", DATASET_URN, freshnessOn(DATASET_URN), true},
+      // The stored entityUrn is the assertee when the type-specific record does not name one.
+      {
+        ASSERTION_URN,
+        "EDIT_ENTITY_ASSERTIONS",
+        DATASET_URN,
+        new AssertionInfo().setType(AssertionType.FRESHNESS).setEntityUrn(DATASET_URN),
+        true
+      },
       {ASSERTION_URN, "EDIT_ENTITY_PROPERTIES", ASSERTION_URN, freshnessOn(DATASET_URN), true},
       // No assertee to authorize against.
       {

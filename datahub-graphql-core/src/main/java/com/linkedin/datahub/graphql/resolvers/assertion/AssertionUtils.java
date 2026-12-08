@@ -1,7 +1,5 @@
 package com.linkedin.datahub.graphql.resolvers.assertion;
 
-import static com.linkedin.metadata.aspect.utils.AssertionUtils.getEntityFromAssertionInfo;
-
 import com.datahub.authorization.ConjunctivePrivilegeGroup;
 import com.datahub.authorization.DisjunctivePrivilegeGroup;
 import com.google.common.collect.ImmutableList;
@@ -13,6 +11,7 @@ import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.authorization.PoliciesConfig;
+import com.linkedin.metadata.service.AssertionService;
 import io.datahubproject.metadata.context.ReadPreference;
 import java.util.Set;
 
@@ -30,7 +29,8 @@ public class AssertionUtils {
   }
 
   /**
-   * Whether {@code urn} is an assertion the actor may edit through its stored assertee. False for
+   * Whether {@code urn} is an assertion the actor may edit through its stored assertee ({@code
+   * entityUrn}, else the entity its type selects), with Edit Entity or Edit Assertions. False for
    * other entity types and for an assertion with no assertee: there is nothing to authorize
    * against.
    */
@@ -51,7 +51,7 @@ public class AssertionUtils {
       return false;
     }
     final Urn asserteeUrn =
-        getEntityFromAssertionInfo(
+        AssertionService.getAsserteeUrn(
             new AssertionInfo(
                 response.getAspects().get(Constants.ASSERTION_INFO_ASPECT_NAME).getValue().data()));
     return asserteeUrn != null && isAuthorizedToEditAssertionFromAssertee(context, asserteeUrn);
