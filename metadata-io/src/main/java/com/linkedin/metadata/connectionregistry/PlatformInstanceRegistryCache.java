@@ -11,8 +11,10 @@ import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.ListResult;
 import com.linkedin.metadata.query.ExtraInfo;
 import io.datahubproject.metadata.context.OperationContext;
-import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -104,7 +106,8 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   @VisibleForTesting
   @Nonnull
   List<Claim> load() {
-    List<Claim> loaded = new ArrayList<>();
+    // Keyed by URN: offset paging can return a connection twice when a write lands mid-refresh.
+    Map<Urn, Claim> loaded = new LinkedHashMap<>();
     int start = 0;
     while (true) {
       ListResult<RecordTemplate> page =
@@ -117,19 +120,26 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
       if (page.getValues() == null || page.getMetadata() == null) {
         break;
       }
-      List<ExtraInfo> infos = page.getMetadata().getExtraInfos();
+      // The page only supplies the URNs. Its values cannot be paired with them by position: a
+      // row a newer version wrote is dropped from the values but not from the metadata.
+      Set<Urn> urns =
+          page.getMetadata().getExtraInfos().stream()
+              .map(ExtraInfo::getUrn)
+              .collect(Collectors.toCollection(LinkedHashSet::new));
       // listLatestAspects reads rows as stored; a connection an operator soft-deleted must stop
       // resolving. RETIRED claims stay: a retired alias still resolves by design.
-      Set<Urn> live =
-          entityService.exists(
+      Set<Urn> live = entityService.exists(systemOperationContext, urns, false);
+      Map<Urn, List<RecordTemplate>> aspects =
+          entityService.getLatestAspects(
               systemOperationContext,
-              infos.stream().map(ExtraInfo::getUrn).collect(Collectors.toSet()),
+              urns.stream().filter(live::contains).collect(Collectors.toSet()),
+              Set.of(DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME),
               false);
-      for (int i = 0; i < page.getValues().size() && i < infos.size(); i++) {
-        RecordTemplate value = page.getValues().get(i);
-        Urn urn = infos.get(i).getUrn();
-        if (value instanceof DataPlatformConnectionInfo info && live.contains(urn)) {
-          loaded.add(toClaim(urn, info));
+      for (Urn urn : urns) {
+        for (RecordTemplate value : aspects.getOrDefault(urn, List.of())) {
+          if (value instanceof DataPlatformConnectionInfo info) {
+            loaded.put(urn, toClaim(urn, info));
+          }
         }
       }
       if (!page.isHasNext() || page.getNextStart() <= start) {
@@ -137,7 +147,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
       }
       start = page.getNextStart();
     }
-    return List.copyOf(loaded);
+    return List.copyOf(loaded.values());
   }
 
   @VisibleForTesting
@@ -153,6 +163,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
         .platform(info.getPlatform().getId())
         .instance(instance)
         .env(info.hasEnv() ? info.getEnv().name() : null)
+        .state(info.getState().name())
         .claimedBy(info.hasClaimedBy() ? List.copyOf(info.getClaimedBy()) : List.of())
         .build();
   }
@@ -174,6 +185,9 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     @Nullable String instance;
 
     @Nullable String env;
+
+    /** ACTIVE, or RETIRED: no pipeline presents it, but it still resolves until replaced. */
+    String state;
 
     /** Pipelines that presented this connection on their last run. */
     List<String> claimedBy;

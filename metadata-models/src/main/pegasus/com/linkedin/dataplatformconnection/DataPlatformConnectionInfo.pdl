@@ -39,14 +39,9 @@ record DataPlatformConnectionInfo {
   env: optional FabricType
 
   /**
-   * Every ingestion pipeline that presents this connection for the claimed instance. A run
-   * searches for the claims that list it to retire the ones it no longer presents.
+   * Every ingestion pipeline that presents this connection for the claimed instance. A run asks
+   * the registry for the claims that list it, to retire the ones it no longer presents.
    */
-  @Searchable = {
-    "/*": {
-      "fieldType": "KEYWORD"
-    }
-  }
   claimedBy: array[string] = []
 
   /**
@@ -61,13 +56,9 @@ record DataPlatformConnectionInfo {
 
   /**
    * Server identities that survive URL changes, e.g. "snowflake:account:org.account".
-   * Recorded so the history exists when automatic instance matching is added.
+   * Recorded so the history exists when automatic instance matching is added. A shared
+   * fingerprint never merges two connection keys: one metastore can serve many
+   * workspaces, so it only ever suggests a match for an operator to confirm.
    */
-  @Searchable = {
-    "/*": {
-      "fieldType": "KEYWORD",
-      "fieldName": "connectionFingerprints"
-    }
-  }
   fingerprints: array[string] = []
 }

@@ -1,6 +1,8 @@
 package com.linkedin.metadata.connectionregistry;
 
+import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -27,10 +29,13 @@ import com.linkedin.metadata.query.ExtraInfoArray;
 import com.linkedin.metadata.query.ListResultMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.testng.annotations.Test;
 
 public class PlatformInstanceRegistryCacheTest {
+
+  private static final String ASPECT = DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME;
 
   private static final Urn LIVE =
       UrnUtils.getUrn(
@@ -39,28 +44,43 @@ public class PlatformInstanceRegistryCacheTest {
   private static final Urn REMOVED =
       UrnUtils.getUrn("urn:li:dataPlatformConnection:" + "0".repeat(64));
 
+  private static final Urn OTHER =
+      UrnUtils.getUrn("urn:li:dataPlatformConnection:" + "1".repeat(64));
+
   private static DataPlatformConnectionInfo info() {
+    return info("snowflake://myorg-acct1");
+  }
+
+  private static DataPlatformConnectionInfo info(String namespace) {
     return new DataPlatformConnectionInfo()
         .setPlatform(UrnUtils.getUrn("urn:li:dataPlatform:snowflake"))
-        .setConnectionNamespace("snowflake://myorg-acct1")
+        .setConnectionNamespace(namespace)
         .setOrigin(DataPlatformConnectionClaimOrigin.CONNECTOR);
   }
 
-  private static EntityService<?> storeWith(OperationContext opContext) {
+  private static ListResult<RecordTemplate> page(
+      List<RecordTemplate> values, List<Urn> urns, boolean hasNext, int nextStart) {
     ExtraInfoArray extraInfos = new ExtraInfoArray();
-    for (Urn urn : List.of(LIVE, REMOVED)) {
+    for (Urn urn : urns) {
       extraInfos.add(new ExtraInfo().setUrn(urn).setVersion(0).setAudit(new AuditStamp()));
     }
+    return ListResult.<RecordTemplate>builder()
+        .values(values)
+        .metadata(new ListResultMetadata().setExtraInfos(extraInfos))
+        .hasNext(hasNext)
+        .nextStart(nextStart)
+        .build();
+  }
+
+  private static EntityService<?> storeWith(OperationContext opContext) {
     EntityService<?> entityService = mock(EntityService.class);
     when(entityService.listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt()))
-        .thenReturn(
-            ListResult.<RecordTemplate>builder()
-                .values(List.of(info(), info()))
-                .metadata(new ListResultMetadata().setExtraInfos(extraInfos))
-                .hasNext(false)
-                .build());
+        .thenReturn(page(List.of(info(), info()), List.of(LIVE, REMOVED), false, 0));
     when(entityService.exists(eq(opContext), eq(Set.of(LIVE, REMOVED)), eq(false)))
         .thenReturn(Set.of(LIVE));
+    when(entityService.getLatestAspects(
+            eq(opContext), eq(Set.of(LIVE)), eq(Set.of(ASPECT)), eq(false)))
+        .thenReturn(Map.of(LIVE, List.of(info())));
     return entityService;
   }
 
@@ -97,6 +117,30 @@ public class PlatformInstanceRegistryCacheTest {
     try (PlatformInstanceRegistryCache cache =
         new PlatformInstanceRegistryCache(storeWith(opContext), opContext, 0)) {
       assertEquals(cache.getClaims().stream().map(Claim::getUrn).toList(), List.of(LIVE));
+    }
+  }
+
+  @Test
+  public void testClaimsKeepTheirUrnWhenAPageDropsARow() {
+    // A row a newer version wrote is dropped from a page's values but not from its metadata, so
+    // pairing them by position would give every later claim the wrong connection.
+    OperationContext opContext = mock(OperationContext.class);
+    EntityService<?> entityService = mock(EntityService.class);
+    when(entityService.listLatestAspects(any(), anyString(), anyString(), eq(0), anyInt()))
+        .thenReturn(page(List.of(info("snowflake://b")), List.of(LIVE, OTHER), true, 2));
+    // A write during the refresh shifts the offsets: OTHER comes again on the next page.
+    when(entityService.listLatestAspects(any(), anyString(), anyString(), eq(2), anyInt()))
+        .thenReturn(page(List.of(info("snowflake://b")), List.of(OTHER), false, 0));
+    when(entityService.exists(eq(opContext), anyCollection(), eq(false)))
+        .thenAnswer(invocation -> invocation.getArgument(1));
+    when(entityService.getLatestAspects(eq(opContext), any(), eq(Set.of(ASPECT)), eq(false)))
+        .thenReturn(Map.of(LIVE, List.of(), OTHER, List.of(info("snowflake://b"))));
+
+    try (PlatformInstanceRegistryCache cache =
+        new PlatformInstanceRegistryCache(entityService, opContext, 0)) {
+      List<Claim> claims = cache.getClaims();
+      assertEquals(claims.stream().map(Claim::getUrn).toList(), List.of(OTHER));
+      assertEquals(claims.get(0).getState(), "ACTIVE");
     }
   }
 
