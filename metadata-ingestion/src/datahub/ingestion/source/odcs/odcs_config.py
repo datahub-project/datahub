@@ -165,7 +165,7 @@ class ODCSSourceConfig(
     )
     gcs_connection: Optional[GCSConnectionConfig] = Field(
         default=None,
-        description="GCS HMAC credentials for `gs://` paths.",
+        description="GCS HMAC credentials for `gs://` paths. Required when any `path` entry is a GCS URI.",
     )
     git_info: Optional[GitInfo] = Field(
         default=None,
@@ -186,7 +186,7 @@ class ODCSSourceConfig(
     # AFTER they were existence-verified with their original casing.
     lowercase_physical_urns: bool = Field(
         default=True,
-        description="Lowercase physical dataset names for platforms whose connectors lowercase urns (Snowflake, Glue). Logical `odcs` urns keep the contract's casing.",
+        description="Lowercase physical dataset names for platforms whose connectors lowercase urns (Snowflake, Glue, and Iceberg servers bound to Glue). Logical `odcs` urns keep the contract's casing.",
     )
     verify_physical_urns_exist: bool = Field(
         default=True,
@@ -211,7 +211,8 @@ class ODCSSourceConfig(
     )
     replicate_contract_metadata: bool = Field(
         default=True,
-        description="Write the contract's owners and top-level tags to its logical datasets. Turn off to keep owners and tags edited in DataHub.",
+        description="Write the contract's owners and top-level tags to its logical datasets. Turn off to stop writing both, "
+        "which keeps owners edited in DataHub. Schema-entry tags are always written and replace the dataset's tags.",
     )
     odcs_versions: List[str] = Field(
         default_factory=lambda: ["3.0.0", "3.0.1", "3.0.2", "3.1.0", "3.2.0"],
@@ -397,15 +398,18 @@ class ODCSSourceConfig(
     )
     verify_data_product_exists: bool = Field(
         default=True,
-        description="Only add to Data Products that exist. Turn off to create a missing product at `urn:li:dataProduct:<value>`.",
+        description="Only add to Data Products that exist. Turn off to create a product DataHub confirms is missing at "
+        "`urn:li:dataProduct:<value>`; with a file sink the id-derived urn is used unverified and nothing is created.",
     )
     emit_domain_association: bool = Field(
         default=False,
-        description="Set the Domain the contract's `domain` names on its logical datasets.",
+        description="Set the Domain the contract's `domain` names on its logical datasets. A contract without `domain` clears it; "
+        "a value that doesn't resolve leaves it unchanged.",
     )
     verify_domain_exists: bool = Field(
         default=False,
-        description="Only set Domains that exist. Off by default, so a missing domain is created at `urn:li:domain:<value>`.",
+        description="Only set Domains that exist. Off by default, so a domain DataHub confirms is missing is created at "
+        "`urn:li:domain:<value>`; with a file sink the id-derived urn is set unverified and nothing is created.",
     )
     physical_urn_overrides: Dict[str, Dict[str, str]] = Field(
         default_factory=dict,
@@ -431,7 +435,8 @@ class ODCSSourceConfig(
     )
     follow_symlinks: bool = Field(
         default=False,
-        description="Follow symlinks when scanning directories. Targets must stay inside the configured root.",
+        description="Follow symlinks. Those found in a directory or glob must point inside it; a symlink named directly in "
+        "`path` is read wherever it points.",
     )
 
     # Removed when ODCS pivoted from emitting `dataContract` entities to logical
