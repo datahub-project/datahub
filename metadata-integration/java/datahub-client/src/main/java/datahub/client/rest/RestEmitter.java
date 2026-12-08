@@ -339,7 +339,8 @@ public class RestEmitter implements Emitter {
    * The response to {@link #conditionalGet}.
    *
    * @param status the HTTP status, e.g. 200 with a body or 304 when {@code If-None-Match} matched
-   * @param body the response body, or null when the status is not 200
+   * @param body the response body whatever the status, so an error payload can be read; null when
+   *     there is none, as on a 304
    * @param etag the {@code ETag} response header, to send as {@code If-None-Match} next time
    */
   public record ConditionalGetResponse(int status, @Nullable String body, @Nullable String etag) {}
@@ -379,7 +380,7 @@ public class RestEmitter implements Emitter {
     Header etagHeader = response.getFirstHeader("ETag");
     return new ConditionalGetResponse(
         response.getCode(),
-        response.getCode() == HttpStatus.SC_OK ? response.getBodyText() : null,
+        response.getBodyText(),
         etagHeader == null ? null : etagHeader.getValue());
   }
 
