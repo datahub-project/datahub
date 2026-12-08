@@ -641,6 +641,45 @@ module.exports = {
           ],
         },
         {
+          label: "Slack",
+          type: "category",
+          className: "saasOnly",
+          items: [
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-app",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-setup",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-troubleshoot",
+              className: "saasOnly",
+            },
+          ],
+        },
+        {
+          label: "Teams",
+          type: "category",
+          className: "saasOnly",
+          items: [
+            {
+              type: "doc",
+              id: "docs/managed-datahub/teams/saas-teams-app",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/teams/saas-teams-setup",
+              className: "saasOnly",
+            },
+          ],
+        },
+        {
           label: "Tags",
           type: "doc",
           id: "docs/tags",
@@ -1004,39 +1043,6 @@ module.exports = {
           "GraphQL API": [
             "docs/managed-datahub/datahub-api/graphql-api/getting-started",
           ],
-        },
-      ],
-    },
-    {
-      Slack: [
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-app",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-setup",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-troubleshoot",
-          className: "saasOnly",
-        },
-      ],
-    },
-    {
-      Teams: [
-        {
-          type: "doc",
-          id: "docs/managed-datahub/teams/saas-teams-app",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/teams/saas-teams-setup",
-          className: "saasOnly",
         },
       ],
     },
@@ -1595,6 +1601,12 @@ module.exports = {
       Guides: [
         "docs/api/tutorials/datasets",
         "docs/api/tutorials/documents",
+        {
+          type: "doc",
+          id: "docs/api/tutorials/ai-chat",
+          label: "Ask DataHub Chat API",
+          className: "saasOnly",
+        },
         "docs/api/tutorials/deprecation",
         "docs/api/tutorials/descriptions",
         "docs/api/tutorials/custom-properties",
