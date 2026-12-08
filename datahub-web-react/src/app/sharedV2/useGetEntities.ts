@@ -17,13 +17,15 @@ export function useGetEntities(
 ): {
     entities: Entity[];
     loading: boolean;
+    /** Set when the lookup failed, so callers can tell "not found" from "couldn't check". */
+    error?: Error;
 } {
     const verifiedUrns = useMemo(
         () => urns.filter((urn) => typeof urn === 'string' && urn.startsWith('urn:li:')),
         [urns],
     );
 
-    const { data, loading } = useGetEntitiesQuery({
+    const { data, loading, error } = useGetEntitiesQuery({
         variables: {
             urns: verifiedUrns,
             checkForExistence,
@@ -48,5 +50,5 @@ export function useGetEntities(
         return (data.entities as (Entity | null)[]).filter((entity): entity is Entity => entity != null);
     }, [data]);
 
-    return { entities, loading };
+    return { entities, loading, error };
 }

@@ -20,6 +20,7 @@ import com.linkedin.entity.Entity;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.entity.client.EntityClientConfig;
+import com.linkedin.entity.client.WrittenEntityResponses;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
 import com.linkedin.metadata.aspect.EnvelopedAspectArray;
@@ -30,6 +31,7 @@ import com.linkedin.metadata.entity.DeleteEntityService;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
+import com.linkedin.metadata.entity.PersistedAspects;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.validation.ValidationUtils;
@@ -70,11 +72,14 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
@@ -882,10 +887,61 @@ public class JavaEntityClient implements EntityClient {
       @Nonnull OperationContext opContext,
       @Nonnull Collection<MetadataChangeProposal> metadataChangeProposals,
       boolean async) {
+    List<String> updatedUrns = new ArrayList<>();
+    ingestInBatches(
+        opContext,
+        metadataChangeProposals,
+        async,
+        (aspectsBatch, results) -> {
+          Map<Pair<Urn, String>, List<IngestResult>> resultMap =
+              results.stream()
+                  .collect(
+                      Collectors.groupingBy(
+                          result ->
+                              Pair.of(
+                                  result.getRequest().getUrn(),
+                                  result.getRequest().getAspectName())));
+
+          // Preserve ordering
+          updatedUrns.addAll(
+              aspectsBatch.getItems().stream()
+                  .map(
+                      requestItem -> {
+                        // Urns generated
+                        List<Urn> urnsForRequest =
+                            resultMap
+                                .getOrDefault(
+                                    Pair.of(requestItem.getUrn(), requestItem.getAspectName()),
+                                    List.of())
+                                .stream()
+                                .map(IngestResult::getUrn)
+                                .filter(Objects::nonNull)
+                                .distinct()
+                                .collect(Collectors.toList());
+
+                        return urnsForRequest.isEmpty() ? null : urnsForRequest.get(0).toString();
+                      })
+                  .collect(Collectors.toList()));
+        });
+    return updatedUrns;
+  }
+
+  /**
+   * Ingests the proposals in groups of {@code batchIngestSize} and hands the results of each
+   * accepted group to {@code onIngested}. A group whose proposals were all rejected is not
+   * ingested. When no group was accepted, the rejection is thrown: callers (GraphQL mutations, the
+   * MCE consumer) would otherwise report a write that did not happen. When only some proposals are
+   * rejected, the others are kept, as each rejection is logged by the batch builder.
+   */
+  private void ingestInBatches(
+      @Nonnull OperationContext opContext,
+      @Nonnull Collection<MetadataChangeProposal> metadataChangeProposals,
+      boolean async,
+      @Nonnull BiConsumer<AspectsBatchImpl, List<IngestResult>> onIngested) {
     final AuditStamp auditStamp = sessionAuditStamp(opContext);
 
-    List<String> updatedUrns = new ArrayList<>();
-    List<AspectsBatchImpl> rejectedOnly = new ArrayList<>();
+    final List<AspectsBatchImpl> rejectedOnly = new ArrayList<>();
+    final AtomicBoolean anyAccepted = new AtomicBoolean(false);
     Iterators.partition(
             metadataChangeProposals.iterator(),
             Math.max(1, entityClientConfig.getBatchIngestSize()))
@@ -904,51 +960,37 @@ public class JavaEntityClient implements EntityClient {
                 rejectedOnly.add(aspectsBatch);
                 return;
               }
-
-              List<IngestResult> results =
-                  entityService.ingestProposal(opContext, aspectsBatch, async);
-
-              Map<Pair<Urn, String>, List<IngestResult>> resultMap =
-                  results.stream()
-                      .collect(
-                          Collectors.groupingBy(
-                              result ->
-                                  Pair.of(
-                                      result.getRequest().getUrn(),
-                                      result.getRequest().getAspectName())));
-
-              // Preserve ordering
-              updatedUrns.addAll(
-                  aspectsBatch.getItems().stream()
-                      .map(
-                          requestItem -> {
-                            // Urns generated
-                            List<Urn> urnsForRequest =
-                                resultMap
-                                    .getOrDefault(
-                                        Pair.of(requestItem.getUrn(), requestItem.getAspectName()),
-                                        List.of())
-                                    .stream()
-                                    .map(IngestResult::getUrn)
-                                    .filter(Objects::nonNull)
-                                    .distinct()
-                                    .collect(Collectors.toList());
-
-                            return urnsForRequest.isEmpty()
-                                ? null
-                                : urnsForRequest.get(0).toString();
-                          })
-                      .collect(Collectors.toList()));
+              anyAccepted.set(true);
+              onIngested.accept(
+                  aspectsBatch, entityService.ingestProposal(opContext, aspectsBatch, async));
             });
-    // Callers (GraphQL mutations, the MCE consumer) would otherwise report a write that did not
-    // happen. When only some proposals are rejected, the others are kept, as each rejection is
-    // logged by the batch builder.
-    if (updatedUrns.isEmpty()) {
+    if (!anyAccepted.get()) {
       for (AspectsBatchImpl rejected : rejectedOnly) {
         rejected.throwIfAllRejected();
       }
     }
-    return updatedUrns;
+  }
+
+  /**
+   * Writes the proposals as {@link #batchIngestProposals} does, and reports the aspects each
+   * synchronous write committed, as stored. A batch whose proposals were all rejected writes
+   * nothing and reports nothing. The call throws only when no batch was accepted, the same way
+   * {@link #batchIngestProposals} does.
+   */
+  @Override
+  @Nonnull
+  public Map<Urn, EntityResponse> batchIngestProposalsReturningWritten(
+      @Nonnull OperationContext opContext,
+      @Nonnull Collection<MetadataChangeProposal> metadataChangeProposals) {
+    final Map<Urn, EntityResponse> written = new LinkedHashMap<>();
+    ingestInBatches(
+        opContext,
+        metadataChangeProposals,
+        false,
+        (aspectsBatch, results) ->
+            WrittenEntityResponses.merge(
+                written, PersistedAspects.fromIngestResults(results).values()));
+    return written;
   }
 
   @SneakyThrows
