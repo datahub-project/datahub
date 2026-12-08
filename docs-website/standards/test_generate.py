@@ -192,6 +192,10 @@ class CatalogTest(unittest.TestCase):
         text = generate.catalog_table()
         self.assertIn("[Unversioned](https://agents.md/): Markdown convention.", text)
         self.assertIn("[RDF / SKOS / OWL / SHACL](rdf.md)", text)
+        self.assertIn(
+            "[RDF 1.1 Concepts](https://www.w3.org/TR/2014/REC-rdf11-concepts-20140225/) (2014-02-25): Recommendation",
+            text,
+        )
         self.assertNotIn("()", text)
 
     def test_incomplete_manifest_and_unknown_groups_fail(self) -> None:

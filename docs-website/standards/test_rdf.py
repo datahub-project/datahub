@@ -107,6 +107,24 @@ class RDFTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, component):
                     check_shapes(invalid, shapes)
 
+    def test_starter_shapes_check_untyped_concepts_in_a_scheme(self) -> None:
+        root = generate.ROOT / "examples/rdf"
+        shapes = root / "glossary-shapes.ttl"
+        untyped = URIRef("https://example.org/glossary/Refund")
+        graph = Graph().parse(root / "glossary.ttl", format="turtle")
+        graph.add((untyped, SKOS.inScheme, URIRef("https://example.org/glossary/BusinessGlossary")))
+        with self.assertRaisesRegex(ValueError, "MinCountConstraintComponent"):
+            check_shapes(graph, shapes)
+
+    def test_malformed_shapes_raise_value_error(self) -> None:
+        root = generate.ROOT / "examples/rdf"
+        graph = Graph().parse(root / "glossary.ttl", format="turtle")
+        with tempfile.TemporaryDirectory() as directory:
+            broken = Path(directory) / "shapes.ttl"
+            broken.write_text("this is not turtle")
+            with self.assertRaisesRegex(ValueError, "shapes.ttl"):
+                check_shapes(graph, broken)
+
     def test_versions_keep_secondary_documents_collapsed(self) -> None:
         config = yaml.safe_load((generate.ROOT / "versions/rdf.yaml").read_text())
         visible, collapsed = generate.versions_table(config).split("<details>")

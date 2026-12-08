@@ -208,7 +208,9 @@ examples:
   format: json-ld
   marker: jsonld
 checks:
-- rule: 'Starter SHACL: required preferred label, unique language tags, and required definition'
+- rule: 'Starter SHACL: required preferred label and required definition'
+  source: https://www.w3.org/TR/shacl/#MinCountConstraintComponent
+- rule: 'Starter SHACL: unique language tags on preferred labels'
   source: https://www.w3.org/TR/shacl/#UniqueLangConstraintComponent
 - rule: RDF 1.1 parsing and graph isomorphism
   source: https://www.w3.org/TR/rdf11-concepts/#graph-isomorphism

@@ -5,5 +5,6 @@ PREFIX ex: <https://example.org/shapes/>
 
 ex:ConceptShape a sh:NodeShape ;
     sh:targetClass skos:Concept ;
+    sh:targetSubjectsOf skos:inScheme ;
     sh:property [ sh:path skos:prefLabel ; sh:minCount 1 ; sh:datatype rdf:langString ; sh:uniqueLang true ] ;
     sh:property [ sh:path skos:definition ; sh:minCount 1 ] .

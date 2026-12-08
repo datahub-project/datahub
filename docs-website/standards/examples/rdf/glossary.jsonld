@@ -8,9 +8,6 @@
     },
     "broader": {
       "@type": "@id"
-    },
-    "narrower": {
-      "@type": "@id"
     }
   },
   "@graph": [
@@ -32,8 +29,7 @@
       "inScheme": "ex:BusinessGlossary",
       "prefLabel": "Order",
       "altLabel": "Purchase order",
-      "definition": "A request to purchase goods or services.",
-      "narrower": "ex:CompletedOrder"
+      "definition": "A request to purchase goods or services."
     },
     {
       "@id": "ex:CompletedOrder",

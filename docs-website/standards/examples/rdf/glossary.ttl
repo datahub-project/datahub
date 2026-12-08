@@ -13,8 +13,7 @@ ex:Order a skos:Concept ;
     skos:inScheme ex:BusinessGlossary ;
     skos:prefLabel "Order"@en ;
     skos:altLabel "Purchase order"@en ;
-    skos:definition "A request to purchase goods or services."@en ;
-    skos:narrower ex:CompletedOrder .
+    skos:definition "A request to purchase goods or services."@en .
 
 ex:CompletedOrder a skos:Concept ;
     skos:inScheme ex:BusinessGlossary ;

@@ -33,8 +33,7 @@ ex:Order a skos:Concept ;
     skos:inScheme ex:BusinessGlossary ;
     skos:prefLabel "Order"@en ;
     skos:altLabel "Purchase order"@en ;
-    skos:definition "A request to purchase goods or services."@en ;
-    skos:narrower ex:CompletedOrder .
+    skos:definition "A request to purchase goods or services."@en .
 
 ex:CompletedOrder a skos:Concept ;
     skos:inScheme ex:BusinessGlossary ;
@@ -70,9 +69,6 @@ Save this as `glossary.jsonld` for applications exchanging JSON. `@context` sets
     },
     "broader": {
       "@type": "@id"
-    },
-    "narrower": {
-      "@type": "@id"
     }
   },
   "@graph": [
@@ -94,8 +90,7 @@ Save this as `glossary.jsonld` for applications exchanging JSON. `@context` sets
       "inScheme": "ex:BusinessGlossary",
       "prefLabel": "Order",
       "altLabel": "Purchase order",
-      "definition": "A request to purchase goods or services.",
-      "narrower": "ex:CompletedOrder"
+      "definition": "A request to purchase goods or services."
     },
     {
       "@id": "ex:CompletedOrder",
@@ -141,7 +136,7 @@ python -m pip install rdflib==7.6.0
 python -c 'from rdflib import Graph; g = Graph().parse("glossary.ttl", format="turtle"); print(f"Parsed {len(g)} triples")'
 ```
 
-The example prints `Parsed 18 triples` and exits `0`. Invalid Turtle raises a parse error and exits nonzero. Parsing does not check the rules above.
+The example prints `Parsed 17 triples` and exits `0`. Invalid Turtle raises a parse error and exits nonzero. Parsing does not check the rules above.
 
 Save these starter shapes as `glossary-shapes.ttl`. Every concept needs at least one language-tagged preferred label, at most one per language tag (`sh:uniqueLang`), and at least one definition. This allows English and German labels together without requiring every possible language ([SHACL unique languages](https://www.w3.org/TR/shacl/#UniqueLangConstraintComponent)).
 
@@ -155,6 +150,7 @@ PREFIX ex: <https://example.org/shapes/>
 
 ex:ConceptShape a sh:NodeShape ;
     sh:targetClass skos:Concept ;
+    sh:targetSubjectsOf skos:inScheme ;
     sh:property [ sh:path skos:prefLabel ; sh:minCount 1 ; sh:datatype rdf:langString ; sh:uniqueLang true ] ;
     sh:property [ sh:path skos:definition ; sh:minCount 1 ] .
 ```

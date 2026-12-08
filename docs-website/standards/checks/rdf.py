@@ -88,9 +88,13 @@ def parse_graph(path: Path, rdf_format: str) -> Graph:
 
 
 def check_shapes(graph: Graph, shapes: Path) -> None:
+    try:
+        shacl_graph = Graph().parse(data=shapes.read_text(encoding="utf-8"), format="turtle")
+    except (SyntaxError, ParserError, ValueError) as error:
+        raise ValueError(f"{shapes}: {error}") from error
     conforms, _, report = validate(
         data_graph=graph,
-        shacl_graph=Graph().parse(data=shapes.read_text(encoding="utf-8"), format="turtle"),
+        shacl_graph=shacl_graph,
         inference="none",
     )
     if not conforms:
