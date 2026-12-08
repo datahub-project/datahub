@@ -21,6 +21,13 @@ Json: TypeAlias = "dict[str, Json] | list[Json] | str | int | float | bool | Non
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent.parent
 OVERVIEW = Path("docs/standards/overview.md")
+TEXT_LANGUAGES = {
+    ".md": "markdown", ".mdx": "markdown", ".txt": "text",
+    ".py": "python", ".sh": "bash", ".bash": "bash", ".zsh": "bash",
+    ".js": "javascript", ".ts": "typescript", ".rb": "ruby", ".pl": "perl",
+    ".ps1": "powershell", ".json": "json", ".yaml": "yaml", ".yml": "yaml",
+    ".toml": "toml", ".csv": "csv", ".sql": "sql",
+}
 
 
 def mapping(value: Json) -> dict[str, Json]:
@@ -63,6 +70,13 @@ def table(headers: list[str], rows: list[list[str]]) -> str:
 
 
 def versions_table(config: dict[str, Json]) -> str:
+    if config.get("checker") == "agent_skills":
+        milestones = [mapping(item) for item in sequence(config["versions"])]
+        return table(["Date", "Milestone", "What changed"], [
+            [string(item["period"]), string(item["label"]),
+             f"{string(item['summary'])} [Source]({string(item['source'])})."]
+            for item in milestones
+        ])
     rows = []
     for entry in sequence(config["versions"]):
         version = mapping(entry)
@@ -176,6 +190,38 @@ def bundle_blocks(config: dict[str, Json]) -> dict[str, str]:
     return blocks
 
 
+def skill_blocks(config: dict[str, Json]) -> dict[str, str]:
+    from checks.agent_skills import check_skill
+
+    ids = {string(mapping(item)["id"]) for item in sequence(config["rulesets"])}
+    blocks: dict[str, str] = {}
+    for item in sequence(config["examples"]):
+        entry = mapping(item)
+        path = ROOT / string(entry["file"])
+        pin = string(entry["rules"])
+        if pin not in ids:
+            raise ValueError(f"Unknown example rule pin: {pin}")
+        result = check_skill(path, pin)
+        if result.errors:
+            raise ValueError(f"{entry['file']}: {result.errors}")
+        print(f"PASS {entry['file']} against {pin}")
+        if "marker" in entry:
+            files = sorted(file for file in path.rglob("*") if file.is_file())
+            tree = path.name + "/\n" + "\n".join("  " + file.relative_to(path).as_posix() for file in files)
+            rendered = [fenced(tree, "text")]
+            for file in files:
+                language = TEXT_LANGUAGES.get(file.suffix.lower())
+                if language is None:
+                    continue
+                try:
+                    content = file.read_text(encoding="utf-8").rstrip()
+                except (OSError, UnicodeError) as error:
+                    raise ValueError(f"{file}: {error}") from error
+                rendered.append(f"`{file.relative_to(path)}`:\n\n{fenced(content, language)}")
+            blocks[string(entry["marker"])] = "\n\n".join(rendered)
+    return blocks
+
+
 def replace_block(page: str, name: str, content: str) -> str:
     start = f"<!-- generated:{name} start -->"
     end = f"<!-- generated:{name} end -->"
@@ -200,7 +246,9 @@ def generate(standard: str, check: bool) -> bool:
     blocks = {"versions": versions_table(config)}
     if config.get("checker") == "okf":
         blocks.update(bundle_blocks(config))
-    for item in ([] if config.get("checker") == "okf" else sequence(config["examples"])):
+    elif config.get("checker") == "agent_skills":
+        blocks.update(skill_blocks(config))
+    for item in ([] if config.get("checker") in {"okf", "agent_skills"} else sequence(config["examples"])):
         example = mapping(item)
         source = (ROOT / string(example["file"])).read_text()
         # Reject YAML dates, non-finite numbers and other non-JSON values before validation.
@@ -227,7 +275,9 @@ def generate(standard: str, check: bool) -> bool:
             blocks[string(example["marker"])] = fenced(
                 display, string(example.get("display_language", language))
             )
-    spec_path = "SPEC.md" if config.get("checker") == "okf" else "core-spec/spec.md"
+    spec_path = {"okf": "SPEC.md", "agent_skills": "docs/specification.mdx"}.get(
+        string(config.get("checker", "")), "core-spec/spec.md"
+    )
     blocks["checked"] = (f"Last checked against the [upstream specification]("
                          f"{config['repository']}/blob/{config['upstream_commit']}/{spec_path})"
                          f": {config['last_checked']}.")
@@ -242,7 +292,7 @@ def generate(standard: str, check: bool) -> bool:
             return False
         path.write_text(generated)
         print(f"WROTE {config['page']}")
-    pins = f"{len(sequence(config['rulesets']))} pinned rule sets" if config.get("checker") == "okf" else f"{len(schemas)} pinned schemas"
+    pins = f"{len(sequence(config['rulesets']))} pinned rule sets" if config.get("checker") in {"okf", "agent_skills"} else f"{len(schemas)} pinned schemas"
     print(f"PASS {standard}: {pins}; generated blocks "
           f"{'are current' if check else 'regenerated'}")
     return True

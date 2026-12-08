@@ -370,7 +370,11 @@ module.exports = {
               type: "category",
               collapsed: true,
               link: { type: "doc", id: "docs/standards/overview" },
-              items: ["docs/standards/apache-ossie", "docs/standards/okf"],
+              items: [
+                "docs/standards/apache-ossie",
+                "docs/standards/okf",
+                "docs/standards/agent-skills",
+              ],
             },
             {
               label: "Ontology",

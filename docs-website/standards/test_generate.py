@@ -19,6 +19,15 @@ import generate
 
 
 class GenerationTest(unittest.TestCase):
+    def test_skill_milestone_summary_requires_a_string(self) -> None:
+        config: dict[str, generate.Json] = {
+            "checker": "agent_skills",
+            "versions": [{"period": "2026-08-03", "label": "Unversioned", "summary": 123,
+                          "source": "https://example.org/spec"}],
+        }
+        with self.assertRaises(ValueError):
+            generate.versions_table(config)
+
     def test_vendor_examples_keep_their_required_shapes_and_expressions(self) -> None:
         root = generate.ROOT
         current = yaml.safe_load((root / "examples/ossie/current-target.yaml").read_text())

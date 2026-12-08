@@ -10,12 +10,13 @@ packages in `requirements.txt`:
 python docs-website/standards/generate.py
 python docs-website/standards/generate.py --standard ossie --check
 python docs-website/standards/generate.py --standard okf --check
+python docs-website/standards/generate.py --standard agent-skills --check
 python docs-website/standards/generate.py --standard overview --check
 python -m unittest discover -s docs-website/standards -p 'test_*.py'
 ```
 
 Omit `--standard` to process every `versions/*.yaml` manifest. The generator
-checks schema checksums and schema validity, validates schema-backed and OKF examples
+checks schema checksums and schema validity, validates schema-backed, OKF, and Agent Skills examples
 against their pins, identifies vendor-documented examples without a matching schema, and writes the version table,
 embedded examples, last-checked line, and overview catalog. `--check` does the same checks without
 writing and fails if any generated block differs. Every invocation also regenerates
@@ -96,7 +97,7 @@ the prose and decision list when adding a standard with a new purpose.
    grouped source list. Each version section keeps one `Source` link. Link the
    upstream change log near the version table. Set `last_checked` and
    `upstream_commit` after reviewing upstream and product docs.
-5. Regenerate, run both `--check` commands and the unit tests, and format the
+5. Regenerate, run all three `--check` commands and the unit tests, and format the
    changed Markdown through the repository's Gradle tasks. Run `--check` again
    after formatting. Generated blocks must stay current after Prettier.
 6. Verify schema bytes, upstream links, and recorded commit metadata against
@@ -174,3 +175,33 @@ Related clones are matched by their origin URL. The verifier checks commit and
 file existence, line-anchor bounds, and committer metadata. It uses
 `git cat-file` for metadata to avoid requesting unavailable blobs in partial
 clones. It never runs upstream code. Normal generation and CI need no clones.
+
+## Agent Skills: checking SKILL.md without a JSON Schema
+
+The Agent Skills manifest selects `checker: agent_skills`. Its `rulesets` entry
+pins the unversioned spec text, and `checks` links each mechanical rule to that
+text. The `versions` entries reconstruct milestones; they are not spec releases.
+The page lists every example file and embeds recognized text files (Markdown,
+plain text, scripts, and configuration files) as UTF-8, plus the milestones and
+the checked date. Other assets appear only in the file tree.
+
+`checks/agent_skills.py` checks parsed YAML frontmatter, required strings, name
+syntax and folder match, character limits, and optional field types. It uses
+PyYAML's `BaseLoader` to preserve all YAML scalar values as strings, including
+unquoted booleans, numbers, and dates. Mappings and sequences retain their
+structure for field type checks. Unlike `skills-ref`, it permits YAML flow maps,
+requires uppercase `SKILL.md`, rejects empty `compatibility`, and checks flat
+string metadata and string `allowed-tools`. It never runs upstream code or
+example scripts, and does not test activation, instruction quality, or security.
+The 500-line and reference-depth recommendations are not validity checks.
+
+Two portability policies are explicit: only the six documented top-level keys
+are accepted (the spec does not explicitly forbid unknown keys), and names use
+the table's `a-z`/`0-9` spelling (the prose also says “unicode”). Neither is a
+claim that all clients impose those restrictions.
+
+```bash
+python docs-website/standards/verify_upstream.py \
+  --standard agent-skills --upstream /path/to/agent-skills \
+  --related-upstream /path/to/anthropic-skills
+```
