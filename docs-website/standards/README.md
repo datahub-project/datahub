@@ -12,12 +12,13 @@ python docs-website/standards/generate.py --standard ossie --check
 python docs-website/standards/generate.py --standard okf --check
 python docs-website/standards/generate.py --standard agent-skills --check
 python docs-website/standards/generate.py --standard rdf --check
+python docs-website/standards/generate.py --standard odcs --check
 python docs-website/standards/generate.py --standard overview --check
 python -m unittest discover -s docs-website/standards -p 'test_*.py'
 ```
 
 Omit `--standard` to process every `versions/*.yaml` manifest. The generator
-checks schema checksums and schema validity, validates schema-backed, OKF, and Agent Skills examples
+checks schema checksums and schema validity, validates schema-backed, OKF, Agent Skills, and ODCS examples
 against their pins, checks RDF parsing and integrity, identifies vendor-documented examples without a matching schema, and writes the version table,
 embedded examples, last-checked line, and overview catalog. `--check` does the same checks without
 writing and fails if any generated block differs. Every invocation also regenerates
@@ -176,6 +177,27 @@ Related clones are matched by their origin URL. The verifier checks commit and
 file existence, line-anchor bounds, and committer metadata. It uses
 `git cat-file` for metadata to avoid requesting unavailable blobs in partial
 clones. It never runs upstream code. Normal generation and CI need no clones.
+
+## ODCS: reuse the ingestion source's schema
+
+The ODCS manifest selects `checker: odcs`. Its schema snapshot points directly to
+the ingestion source's bundled v3.2.0 schema, with its upstream commit and checksum.
+Do not add another schema copy here. `checks/odcs.py` uses `Draft202012Validator`,
+the same validator class as the source, and checks the complete example plus four
+invalid contracts. Each invalid example declares an expected instance path and
+validator keyword. Nested error contexts are inspected so a failure elsewhere
+does not accidentally satisfy a negative example. These checks validate contract
+structure, not warehouse data or SLA compliance.
+
+The example, version history, and checked date are generated. Historical versions
+without tags link to the pinned changelog. Release dates follow GitHub releases
+where available, with changelog and tag discrepancies explained on the page.
+
+```bash
+python docs-website/standards/verify_upstream.py \
+  --standard odcs --upstream /path/to/odcs \
+  --related-upstream /path/to/bitol-tsc
+```
 
 ## Agent Skills: checking SKILL.md without a JSON Schema
 

@@ -1,18 +1,17 @@
 # Full-page manifests override entries with the same standard key.
-- standard: odcs
-  name: ODCS / ODPS
-  spec_url: https://bitol-io.github.io/open-data-contract-standard/
-  context: Data contracts and data products
+- standard: odps
+  name: Open Data Product Standard (ODPS)
+  spec_url: https://github.com/bitol-io/open-data-product-standard
+  context: Data products and the ports that expose them
   group: format
   steward: Bitol, LF AI & Data Foundation; graduated
-  version: ODCS 3.2.0 / ODPS 1.1.0
+  version: 1.1.0
   status: Released.
   version_date: '2026-09-08'
   sources:
-    - https://github.com/bitol-io/open-data-contract-standard/releases/tag/v3.2.0
     - https://github.com/bitol-io/open-data-product-standard/releases/tag/v1.1.0
     - https://bitol.io/
-  last_checked: '2026-12-07'
+  last_checked: '2026-12-08'
 - standard: dcat
   name: Data Catalog Vocabulary (DCAT)
   spec_url: https://www.w3.org/TR/vocab-dcat-3/
