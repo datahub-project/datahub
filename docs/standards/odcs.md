@@ -179,11 +179,12 @@ JSON
 
 ### Details
 
+- **Defaults this page relies on:** `emit_assertions`, `emit_schema_assertion` and `emit_data_contract` are on by default. Turning one off leaves out the quality and freshness assertions, the schema assertion, or the contract, and the steps above don't apply to what's left out.
 - **Versions and validation:** the source reads v3.0.0, v3.0.1, v3.0.2, v3.1.0, and v3.2.0, checking all three v3.0 releases against the v3.0.2 schema. Other versions, including v2, are skipped with a warning. This recipe skips invalid files; without `strict_validation: true`, it proceeds with warnings.
 - **Binding:** the first mappable `servers[]` entry supplies `database.schema.table`, using the schema entry's `physicalName` (else `name`) and source `env` (`PROD` here). `account` does not take part. `MY_DB.MY_SCHEMA.ORDERS` binds to `my_db.my_schema.orders`, matching Snowflake ingestion's default lowercasing. Set `lowercase_physical_urns: false` only when Snowflake ingestion uses `convert_urns_to_lowercase: false`.
 - **Platform instance:** if Snowflake ingestion sets `platform_instance`, match it with `server_overrides: [{server: production, env: PROD, platform_instance: your_instance}]` in the ODCS config. Match its `env` too.
 - **Missing table:** with this recipe's DataHub connection, a table not found produces a warning. The contract and assertions go on a separate `odcs` dataset representing the contract's table definition. Ingest the Snowflake table first, then re-run the ODCS recipe to bind them to it. A successfully bound, one-server contract needs no separate dataset or **Logical Models** flag.
-- **Stored file and identity:** the full contract file is stored with the contract when it fits the size limit. With `data_contract_urn: id`, re-runs keep its identity while the ODCS `id` and schema entry's `id` (else `name`) stay stable; changing `version` alone creates no new contract.
+- **Stored file and identity:** the full contract file is stored with the contract; a file too large to store is left out, with a warning. With `data_contract_urn: id`, re-runs keep its identity while the ODCS `id` and schema entry's `id` (else `name`) stay stable; changing `version` alone creates no new contract.
 - **Lifecycle:** `status: deprecated` keeps the contract `ACTIVE`. `status: retired` stops emitting the contract and assertions. With this recipe's connection, the source soft-deletes its prior contract unless input could not be read or this run still emits the same contract URN. Neither status deprecates the physical Snowflake table.
 
 ## How do agents use an imported contract?

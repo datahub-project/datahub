@@ -35,13 +35,13 @@ class ODCSTest(unittest.TestCase):
     def test_rule_is_rejected_for_missing_metric_and_repair_passes(self) -> None:
         path = self.root / "examples/odcs/rule-instead-of-metric.yaml"
         errors = contract_errors(path, self.schema)
-        self.assertIn(("/schema/0/quality/0", "required"), error_locations(errors))
+        self.assertIn(("/schema/0/quality/0/metric", "required"), error_locations(errors))
         with tempfile.TemporaryDirectory() as directory:
             fixed = Path(directory) / "fixed.yaml"
             fixed.write_text(path.read_text().replace("rule:", "metric:"))
             check_contract(fixed, self.schema)
             with self.assertRaises(ValueError):
-                check_contract(fixed, self.schema, ("/schema/0/quality/0", "required"))
+                check_contract(fixed, self.schema, ("/schema/0/quality/0/metric", "required"))
 
     def test_release_schema_rejects_combined_operators(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

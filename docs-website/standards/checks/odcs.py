@@ -22,6 +22,10 @@ def error_locations(errors: list[ValidationError]) -> set[tuple[str, str]]:
     locations: set[tuple[str, str]] = set()
     for error in errors:
         path = "/" + "/".join(str(part) for part in error.absolute_path)
+        if error.validator == "required":
+            # Name the missing property, so "/" + "required" can't match a different missing field.
+            missing = [name for name in error.validator_value if name not in error.instance]
+            path = path.rstrip("/") + "/" + ",".join(missing)
         locations.add((path, str(error.validator)))
         # oneOf/anyOf place the useful field error inside their branch contexts.
         locations.update(error_locations(error.context))

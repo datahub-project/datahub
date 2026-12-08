@@ -136,7 +136,7 @@ examples:
 - file: examples/odcs/missing-api-version.yaml
   schema: v3.2.0-tag
   expected_error:
-    path: /
+    path: /apiVersion
     validator: required
 - file: examples/odcs/missing-v-prefix.yaml
   schema: v3.2.0-tag
@@ -146,7 +146,7 @@ examples:
 - file: examples/odcs/rule-instead-of-metric.yaml
   schema: v3.2.0-tag
   expected_error:
-    path: /schema/0/quality/0
+    path: /schema/0/quality/0/metric
     validator: required
 - file: examples/odcs/unknown-top-level.yaml
   schema: v3.2.0-tag
