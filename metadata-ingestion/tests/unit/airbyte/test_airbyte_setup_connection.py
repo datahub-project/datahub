@@ -175,20 +175,25 @@ def test_create_conflict_reuses_the_existing_connection() -> None:
     assert create.call_count == 1
 
 
-def test_ready_check_after_onboarding_does_not_wait_up_front(
+def test_workspace_wait_returns_once_onboarding_has_taken_effect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sleeps: List[float] = []
+    lookups = iter([None, None, "workspace-1"])
     monkeypatch.setattr(airbyte_test_setup.time, "sleep", sleeps.append)
-    monkeypatch.setattr(airbyte_test_setup, "check_airbyte_pods_ready", lambda: False)
     monkeypatch.setattr(
-        airbyte_test_setup, "get_api_url_for_test", lambda: (API_URL, False)
+        airbyte_test_setup, "try_direct_api_setup", lambda: next(lookups)
     )
-    with requests_mock.Mocker() as mocker:
-        mocker.get(f"{API_URL}/health", status_code=200)
-        mocker.post(f"{API_URL}/workspaces/list", json={"workspaces": []})
-        assert airbyte_test_setup.wait_for_airbyte_ready(
-            timeout=60, initial_wait_seconds=0
-        )
 
-    assert sum(sleeps) == 0
+    assert airbyte_test_setup.wait_for_workspace(timeout_seconds=60, poll_seconds=5)
+    assert sleeps == [5, 5]
+
+
+def test_workspace_wait_gives_up_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = iter(range(0, 1000, 30))
+    monkeypatch.setattr(airbyte_test_setup.time, "time", lambda: next(clock))
+    monkeypatch.setattr(airbyte_test_setup, "try_direct_api_setup", lambda: None)
+
+    assert not airbyte_test_setup.wait_for_workspace(timeout_seconds=60)

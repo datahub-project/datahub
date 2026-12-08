@@ -318,10 +318,10 @@ def get_airbyte_version() -> Optional[str]:
     return None
 
 
-def wait_for_airbyte_ready(timeout: int = 600, initial_wait_seconds: int = 45) -> bool:
+def wait_for_airbyte_ready(timeout: int = 600) -> bool:
     print(f"Waiting for Airbyte API (timeout: {timeout}s)...")
 
-    time.sleep(initial_wait_seconds)
+    time.sleep(45)
 
     if check_airbyte_pods_ready():
         airbyte_version = get_airbyte_version()
@@ -522,6 +522,19 @@ def update_airbyte_database_id(
         f"Could not rewrite {table_name} id {old_id} -> {new_id} after "
         f"{_DB_ID_UPDATE_ATTEMPTS} attempts. Last failure: {failure}"
     )
+
+
+def wait_for_workspace(timeout_seconds: int, poll_seconds: int = 5) -> bool:
+    """Poll the workspace lookup that connection setup relies on, so setup starts as
+    soon as onboarding has taken effect. The v1 workspaces/list probe in
+    wait_for_airbyte_ready answers 403 to basic auth once onboarding is done."""
+    deadline = time.time() + timeout_seconds
+    while not try_direct_api_setup():
+        if time.time() >= deadline:
+            print(f"ERROR: No Airbyte workspace after {timeout_seconds}s")
+            return False
+        time.sleep(poll_seconds)
+    return True
 
 
 def try_direct_api_setup() -> Optional[str]:
@@ -1321,8 +1334,7 @@ def complete_airbyte_onboarding() -> bool:
                 )
 
                 if response.status_code in [200, 201]:
-                    print("Onboarding completed, waiting 15 seconds...")
-                    time.sleep(15)
+                    print("Onboarding completed")
                     return True
 
             except requests.RequestException:

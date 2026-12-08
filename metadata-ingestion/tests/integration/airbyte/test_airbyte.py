@@ -21,6 +21,7 @@ from tests.integration.airbyte.airbyte_test_setup import (  # type: ignore[impor
     is_postgres_ready,
     setup_airbyte_connections,
     wait_for_airbyte_ready,
+    wait_for_workspace,
 )
 from tests.test_helpers.click_helpers import run_datahub_cmd
 
@@ -29,8 +30,6 @@ pytestmark = pytest.mark.integration_batch_5
 FROZEN_TIME = "2023-10-15 07:00:00"
 
 AIRBYTE_READY_TIMEOUT_SECONDS = 300
-# Gives Airbyte's pods time to start before the first API check when onboarding failed.
-AIRBYTE_STARTUP_WAIT_SECONDS = 45
 DB_READY_ATTEMPTS = 30
 DB_READY_POLL_SECONDS = 2
 
@@ -133,15 +132,12 @@ def airbyte_service(
         # Credentials must be fetched BEFORE onboarding so the onboarding call can authenticate.
         get_airbyte_credentials(abctl_path, test_resources_dir)
 
-        # A successful onboarding means the API is already up, so poll for it at once
-        # instead of waiting a fixed time for the onboarding to be processed.
-        onboarding_succeeded = complete_airbyte_onboarding()
-        if not wait_for_airbyte_ready(
-            timeout=AIRBYTE_READY_TIMEOUT_SECONDS,
-            initial_wait_seconds=0
-            if onboarding_succeeded
-            else AIRBYTE_STARTUP_WAIT_SECONDS,
-        ):
+        # After onboarding, poll until it has taken effect instead of waiting a fixed time.
+        if complete_airbyte_onboarding():
+            ready = wait_for_workspace(AIRBYTE_READY_TIMEOUT_SECONDS)
+        else:
+            ready = wait_for_airbyte_ready(timeout=AIRBYTE_READY_TIMEOUT_SECONDS)
+        if not ready:
             raise RuntimeError("Airbyte failed to become ready")
 
         # Airbyte schema discovery only finds tables present at connection-creation time,
