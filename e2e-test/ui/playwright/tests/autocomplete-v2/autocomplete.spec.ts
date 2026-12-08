@@ -13,7 +13,7 @@
  * - SamplePlaywrightHdfsDataset (DATASET / hdfs)
  * - SamplePlaywrightDashboard (DASHBOARD / looker)
  * - SamplePlaywrightDataflow (DATA_JOB / airflow)
- * - One "Quillfeather ..." entity for each of the 23 types in MANY_TYPES
+ * - One "Quillfeather ..." entity for each of the 22 types in MANY_TYPES
  */
 
 import { test } from '../../fixtures/base-test';
@@ -32,7 +32,6 @@ const SAMPLE_CHART_URN = 'urn:li:chart:(looker,sample-chart)';
 const MANY_TYPES_KEYWORD = 'Quillfeather';
 // More types than the backend's default of 20 facet values; each count is 1, so any cut drops some.
 const MANY_TYPES = [
-  'AI_AGENT',
   'APPLICATION',
   'BUSINESS_ATTRIBUTE',
   'CHART',

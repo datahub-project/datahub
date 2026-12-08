@@ -10,7 +10,7 @@ import {
     TAGS_FILTER_NAME,
 } from '@app/searchV2/utils/constants';
 
-const aggregateAcrossEntities = vi.fn();
+const { aggregateAcrossEntities } = vi.hoisted(() => ({ aggregateAcrossEntities: vi.fn() }));
 
 vi.mock('@src/graphql/search.generated', () => ({
     useAggregateAcrossEntitiesLazyQuery: () => [
@@ -109,6 +109,27 @@ describe('DynamicFacetsUpdater', () => {
 
         expect(onFieldFacetsUpdated).toHaveBeenCalledWith(
             new Map([[ENTITY_SUB_TYPE_FILTER_NAME, { facet: undefined, loading: false }]]),
+        );
+    });
+
+    it('drops entity type facets from the previous query until the new request returns', () => {
+        const onFieldFacetsUpdated = vi.fn();
+        const renderWithQuery = (query: string) => (
+            <DynamicFacetsUpdater
+                fieldNames={FIELDS}
+                query={query}
+                onFieldFacetsUpdated={onFieldFacetsUpdated}
+                shouldUpdateEntityTypeFacets
+            />
+        );
+        const { rerender } = render(renderWithQuery('orders'));
+        rerender(renderWithQuery('orders'));
+        expect(onFieldFacetsUpdated).not.toHaveBeenCalled();
+
+        rerender(renderWithQuery('customers'));
+
+        expect(onFieldFacetsUpdated).toHaveBeenCalledWith(
+            new Map([[ENTITY_SUB_TYPE_FILTER_NAME, { facet: undefined, loading: true }]]),
         );
     });
 

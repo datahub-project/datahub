@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 
 import { useSearchFiltersContext } from '@app/searchV2/filtersV2/context';
 import { FacetsUpdater } from '@app/searchV2/filtersV2/defaults/DefaultFacetsUpdater/FacetsUpdater';
 import { FieldName, FieldToFacetStateMap } from '@app/searchV2/filtersV2/types';
+import { convertFiltersMapToFilters } from '@app/searchV2/filtersV2/utils';
 import {
     ENTITY_FILTER_NAME,
     ENTITY_SUB_TYPE_FILTER_NAME,
@@ -76,6 +77,29 @@ export default ({
             new Map(idleEntityTypeFieldNames.map((fieldName) => [fieldName, { facet: undefined, loading: false }])),
         );
     }, [idleEntityTypeFieldNames, onFieldFacetsUpdated]);
+
+    // Until the new request returns, entity type facets from the previous query would win over the search's own.
+    // Picking a type doesn't count: the search's facet then holds only that type, which would shrink the open list.
+    const entityTypeRequestKey = useMemo(
+        () =>
+            JSON.stringify({
+                query,
+                viewUrn,
+                filters: convertFiltersMapToFilters(fieldToAppliedFiltersMap, {
+                    excludedFields: ENTITY_TYPE_FIELD_NAMES,
+                }),
+            }),
+        [query, viewUrn, fieldToAppliedFiltersMap],
+    );
+    const previousEntityTypeRequestKey = useRef(entityTypeRequestKey);
+    useEffect(() => {
+        if (previousEntityTypeRequestKey.current === entityTypeRequestKey) return;
+        previousEntityTypeRequestKey.current = entityTypeRequestKey;
+        if (entityTypeFieldNames.length === 0) return;
+        onFieldFacetsUpdated(
+            new Map(entityTypeFieldNames.map((fieldName) => [fieldName, { facet: undefined, loading: true }])),
+        );
+    }, [entityTypeRequestKey, entityTypeFieldNames, onFieldFacetsUpdated]);
 
     const fieldNamesWithAppliedFilters = useMemo(
         () => appliedFieldNames.filter((fieldName) => !ENTITY_TYPE_FIELD_NAMES.includes(fieldName)),

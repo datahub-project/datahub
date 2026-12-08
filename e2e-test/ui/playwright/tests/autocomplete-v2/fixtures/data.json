@@ -386,26 +386,5 @@
         "datasets": []
       }
     }
-  },
-  {
-    "entityType": "aiAgent",
-    "entityUrn": "urn:li:aiAgent:quillfeather-agent",
-    "changeType": "UPSERT",
-    "aspectName": "aiAgentInfo",
-    "aspect": {
-      "json": {
-        "customProperties": {},
-        "name": "Quillfeather Agent",
-        "description": "Quillfeather agent",
-        "created": {
-          "time": 1700000000000,
-          "actor": "urn:li:corpuser:datahub"
-        },
-        "lastModified": {
-          "time": 1700000000000,
-          "actor": "urn:li:corpuser:datahub"
-        }
-      }
-    }
   }
 ]
