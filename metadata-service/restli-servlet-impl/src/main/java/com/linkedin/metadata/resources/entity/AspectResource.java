@@ -9,6 +9,7 @@ import static com.linkedin.metadata.resources.operations.OperationsResource.*;
 import static com.linkedin.metadata.resources.restli.RestliConstants.*;
 import static com.linkedin.metadata.authorization.EntityAuthorizationUtils.isAPIAuthorizedEntityUrns;
 import static com.linkedin.metadata.authorization.EntityAuthorizationUtils.isAPIAuthorizedIngest;
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.codahale.metrics.MetricRegistry;
 import com.datahub.authentication.Authentication;
@@ -344,12 +345,16 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
 
     // A proposal for an entity type the registry doesn't know (e.g. sent by a client built for a
     // newer version) is a bad request; the authorization checks below would fail on it with a 500.
-    for (MetadataChangeProposal mcp : metadataChangeProposals) {
-      if (mcp.getEntityType() != null
-          && opContext.getEntityRegistry().findEntitySpec(mcp.getEntityType()).isEmpty()) {
-        throw new RestLiServiceException(
-            HttpStatus.S_400_BAD_REQUEST,
-            String.format("Unknown entity type %s", mcp.getEntityType()));
+    // Only with unknown entity/aspect tolerance on: with it off, ingest behaves as it did before
+    // tolerance existed, like every other unknown-data path.
+    if (handling().toleratesUnknownEntityAspect()) {
+      for (MetadataChangeProposal mcp : metadataChangeProposals) {
+        if (mcp.getEntityType() != null
+            && opContext.getEntityRegistry().findEntitySpec(mcp.getEntityType()).isEmpty()) {
+          throw new RestLiServiceException(
+              HttpStatus.S_400_BAD_REQUEST,
+              String.format("Unknown entity type %s", mcp.getEntityType()));
+        }
       }
     }
 

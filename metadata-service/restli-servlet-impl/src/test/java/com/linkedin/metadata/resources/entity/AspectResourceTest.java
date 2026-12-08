@@ -594,9 +594,9 @@ public class AspectResourceTest {
   }
 
   @Test
-  public void testUnknownEntityTypeIsBadRequestWithStrictHandling() throws URISyntaxException {
-    // Without tolerance the unknown entity type used to fail in the authorization checks, outside
-    // the task, as a 500.
+  public void testStrictHandlingHasNoUnknownEntityTypePreCheck() throws URISyntaxException {
+    // Without tolerance the proposal goes straight to the authorization checks, as before
+    // tolerance existed: it fails there, never with the tolerant 400 for an unknown entity type.
     UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
     MetadataChangeProposal mcp = new MetadataChangeProposal();
     mcp.setEntityType("entityFromNewerBuild");
@@ -607,11 +607,9 @@ public class AspectResourceTest {
     AuthenticationContext.setAuthentication(mockAuthentication);
     when(mockAuthentication.getActor()).thenReturn(new Actor(ActorType.USER, "user"));
 
-    RestLiServiceException error =
-        org.testng.Assert.expectThrows(
-            RestLiServiceException.class, () -> aspectResource.ingestProposal(mcp, "false"));
-
-    assertEquals(error.getStatus(), HttpStatus.S_400_BAD_REQUEST);
+    // The registry lookup in the authorization checks throws, which Rest.li returns as a 500.
+    org.testng.Assert.expectThrows(
+        IllegalArgumentException.class, () -> aspectResource.ingestProposal(mcp, "false"));
   }
 
   @Test
