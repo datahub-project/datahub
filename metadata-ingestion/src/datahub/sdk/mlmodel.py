@@ -18,6 +18,7 @@ from datahub.metadata.urns import (
     MlModelUrn,
     Urn,
 )
+from datahub.sdk._ml_jobs import edges_within, edges_without, merge_jobs
 from datahub.sdk._shared import (
     DomainInputType,
     HasDomain,
@@ -243,55 +244,69 @@ class MLModel(
 
     @property
     def training_jobs(self) -> Optional[List[str]]:
-        return self._ensure_model_props().trainingJobs
+        props = self._ensure_model_props()
+        return merge_jobs(props.trainingJobs, props.trainingJobEdges)
 
     def set_training_jobs(self, training_jobs: MLTrainingJobInputType) -> None:
-        self._ensure_model_props().trainingJobs = [str(job) for job in training_jobs]
+        props = self._ensure_model_props()
+        props.trainingJobs = [str(job) for job in training_jobs]
+        props.trainingJobEdges = edges_within(
+            props.trainingJobEdges, props.trainingJobs
+        )
 
     def add_training_job(
         self, training_job: Union[str, DataProcessInstanceUrn]
     ) -> None:
+        job = str(training_job)
+        if job in (self.training_jobs or []):
+            return
         props = self._ensure_model_props()
         if props.trainingJobs is None:
             props.trainingJobs = []
-        props.trainingJobs.append(str(training_job))
+        props.trainingJobs.append(job)
 
     def remove_training_job(
         self, training_job: Union[str, DataProcessInstanceUrn]
     ) -> None:
+        job = str(training_job)
         props = self._ensure_model_props()
         if props.trainingJobs is not None:
-            job_str = str(training_job)
-            props.trainingJobs = [job for job in props.trainingJobs if job != job_str]
+            props.trainingJobs = [urn for urn in props.trainingJobs if urn != job]
+        props.trainingJobEdges = edges_without(props.trainingJobEdges, [job])
 
     @property
     def downstream_jobs(self) -> Optional[List[str]]:
-        return self._ensure_model_props().downstreamJobs
+        props = self._ensure_model_props()
+        return merge_jobs(props.downstreamJobs, props.downstreamJobEdges)
 
     def set_downstream_jobs(
         self, downstream_jobs: Sequence[Union[str, DataProcessInstanceUrn]]
     ) -> None:
-        self._ensure_model_props().downstreamJobs = [
-            str(job) for job in downstream_jobs
-        ]
+        props = self._ensure_model_props()
+        props.downstreamJobs = [str(job) for job in downstream_jobs]
+        props.downstreamJobEdges = edges_within(
+            props.downstreamJobEdges, props.downstreamJobs
+        )
 
     def add_downstream_job(
         self, downstream_job: Union[str, DataProcessInstanceUrn]
     ) -> None:
+        job = str(downstream_job)
+        if job in (self.downstream_jobs or []):
+            return
         props = self._ensure_model_props()
         if props.downstreamJobs is None:
             props.downstreamJobs = []
-        props.downstreamJobs.append(str(downstream_job))
+        props.downstreamJobs.append(job)
 
     def remove_downstream_job(
         self, downstream_job: Union[str, DataProcessInstanceUrn]
     ) -> None:
+        job = str(downstream_job)
         props = self._ensure_model_props()
         if props.downstreamJobs is not None:
-            job_str = str(downstream_job)
-            props.downstreamJobs = [
-                job for job in props.downstreamJobs if job != job_str
-            ]
+            props.downstreamJobs = [urn for urn in props.downstreamJobs if urn != job]
+        props.downstreamJobEdges = edges_without(props.downstreamJobEdges, [job])
 
     @property
     def deployments(self) -> Optional[List[str]]:

@@ -2,10 +2,13 @@ package datahub.client.v2.entity;
 
 import static org.junit.Assert.*;
 
+import com.linkedin.common.Edge;
+import com.linkedin.common.EdgeArray;
 import com.linkedin.common.OwnershipType;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.ml.metadata.MLHyperParam;
 import com.linkedin.ml.metadata.MLMetric;
+import com.linkedin.ml.metadata.MLModelProperties;
 import com.linkedin.mxe.MetadataChangeProposal;
 import datahub.event.MetadataChangeProposalWrapper;
 import java.util.HashMap;
@@ -611,5 +614,25 @@ public class MLModelTest {
     } catch (UnsupportedOperationException expected) {
       // expected
     }
+  }
+
+  @Test
+  public void testJobsLinkedInTheUiAreReadAndRemoved() throws Exception {
+    MLModel model = MLModel.builder().platform("tensorflow").name("my_model").build();
+    String ingestedJob = "urn:li:dataJob:(urn:li:dataFlow:(airflow,ml_dag,prod),train_model)";
+    String uiJob = "urn:li:dataProcessInstance:ui_run";
+    model.addTrainingJob(ingestedJob);
+    model
+        .getAspectLazy(MLModelProperties.class)
+        .setTrainingJobEdges(
+            new EdgeArray(new Edge().setDestinationUrn(Urn.createFromString(uiJob))));
+
+    assertEquals(List.of(ingestedJob, uiJob), model.getTrainingJobs());
+
+    model.addTrainingJob(uiJob);
+    assertEquals(List.of(ingestedJob, uiJob), model.getTrainingJobs());
+
+    model.removeTrainingJob(uiJob);
+    assertEquals(List.of(ingestedJob), model.getTrainingJobs());
   }
 }
