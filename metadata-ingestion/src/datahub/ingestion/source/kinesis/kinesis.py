@@ -61,6 +61,7 @@ class KinesisRegionKey(ContainerKey):
     "Opt-in via `glue_schema_registry.enabled` (AWS Glue Schema Registry)",
 )
 @capability(SourceCapability.DELETION_DETECTION, "Via stateful ingestion")
+@capability(SourceCapability.PLATFORM_INSTANCE, "Defaults to the AWS account id")
 class KinesisSource(StatefulIngestionSourceBase, TestableSource):
     """DataHub ingestion source for AWS Kinesis.
 

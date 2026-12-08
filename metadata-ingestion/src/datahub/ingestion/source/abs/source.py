@@ -143,6 +143,7 @@ class TableData:
         SourceCapabilityModifier.ABS_CONTAINER,
     ],
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class ABSSource(StatefulIngestionSourceBase):
     source_config: DataLakeSourceConfig
     report: DataLakeSourceReport

@@ -16,10 +16,12 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SupportStatus,
+    capability,
     config_class,
     platform_name,
     support_status,
 )
+from datahub.ingestion.api.source import SourceCapability
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.identity.corp_user_status import (
@@ -221,6 +223,11 @@ def guess_person_ldap(
 @platform_name("LDAP")
 @config_class(LDAPSourceConfig)
 @support_status(SupportStatus.GA)
+@capability(
+    SourceCapability.PLATFORM_INSTANCE,
+    "Users and groups have no platform instance",
+    supported=False,
+)
 @dataclasses.dataclass
 class LDAPSource(StatefulIngestionSourceBase):
     """

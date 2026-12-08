@@ -340,6 +340,7 @@ class TrinoConfig(BasicSQLAlchemyConfig):
     SourceCapability.PROBE,
     "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class TrinoSource(SQLAlchemySource):
     """
     Extracts metadata and two distinct relations to connector datasets (e.g. Iceberg, Hive):

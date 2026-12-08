@@ -238,6 +238,11 @@ class AzureADUserAspects:
 @capability(
     SourceCapability.DELETION_DETECTION, "Enabled by default via stateful ingestion"
 )
+@capability(
+    SourceCapability.PLATFORM_INSTANCE,
+    "Users and groups have no platform instance",
+    supported=False,
+)
 class AzureADSource(StatefulIngestionSourceBase):
     """
     Source that extracts users, groups, and group membership from Azure AD via Microsoft Graph API.

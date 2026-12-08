@@ -139,6 +139,7 @@ class UriType(Enum):
     "Optionally enabled via `stateful_ingestion.remove_stale_metadata`",
     supported=True,
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class ExcelSource(StatefulIngestionSourceBase):
     config: ExcelSourceConfig
     report: ExcelSourceReport

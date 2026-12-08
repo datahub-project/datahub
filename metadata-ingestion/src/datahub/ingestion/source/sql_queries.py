@@ -167,6 +167,7 @@ class SqlQueriesSourceReport(SourceReport):
 @capability(SourceCapability.LINEAGE_COARSE, "Parsed from SQL queries")
 @capability(SourceCapability.LINEAGE_FINE, "Parsed from SQL queries")
 @capability(SourceCapability.OPERATION_CAPTURE, "Parsed from non-SELECT SQL queries")
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class SqlQueriesSource(Source):
     """
     Source that parses SQL queries from a newline-delimited JSON file to generate lineage.
