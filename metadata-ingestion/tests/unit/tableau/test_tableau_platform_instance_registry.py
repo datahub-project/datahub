@@ -7,7 +7,6 @@ from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
 from datahub.ingestion.source.tableau.tableau_common import (
     get_overridden_info,
-    upstream_env,
 )
 
 _DB_ID = "db-1"
@@ -36,7 +35,7 @@ def _instance(
     platform_instance_map: Optional[Dict[str, str]] = None,
     hostnames: Optional[Dict[str, str]] = None,
 ) -> Optional[str]:
-    _, platform_instance, platform, _, _ = get_overridden_info(
+    info = get_overridden_info(
         connection_type="snowflake",
         upstream_db="ANALYTICS",
         upstream_db_id=_DB_ID,
@@ -44,8 +43,8 @@ def _instance(
         database_server_hostname_map=_HOSTNAMES if hostnames is None else hostnames,
         platform_instance_resolver=resolver,
     )
-    assert platform == "snowflake"
-    return platform_instance
+    assert info.platform == "snowflake"
+    return info.platform_instance
 
 
 def test_unmapped_server_resolves_to_claimed_instance() -> None:
@@ -70,7 +69,7 @@ def _env(
     env_is_default: bool,
     platform_instance_map: Optional[Dict[str, str]] = None,
 ) -> str:
-    *_, claim = get_overridden_info(
+    info = get_overridden_info(
         connection_type="snowflake",
         upstream_db="ANALYTICS",
         upstream_db_id=_DB_ID,
@@ -78,7 +77,7 @@ def _env(
         database_server_hostname_map=_HOSTNAMES,
         platform_instance_resolver=_resolver("prod_a"),
     )
-    return upstream_env(claim, recipe_env, env_is_default)
+    return info.claim.env_or(recipe_env, env_is_default)
 
 
 def test_claim_env_is_used_when_recipe_left_env_at_default() -> None:
