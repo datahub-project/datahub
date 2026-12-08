@@ -1075,7 +1075,8 @@ def _docker_env_layers(
     options = (instance or {}).get("docker_options", {})
     launcher = _launcher()
     job = options.get("job")
-    job_dir = (REPO_ROOT / launcher.JOB_DIRS[job]) if job else None
+    # Compose has one job slot. A job's first folder is the one the Docker quickstart boots with.
+    job_dir = (REPO_ROOT / launcher.JOB_DIRS[job][0]) if job else None
     return launcher.env_mode(options.get("mode")), job_dir
 
 
