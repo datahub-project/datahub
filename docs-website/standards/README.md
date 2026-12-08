@@ -10,15 +10,58 @@ packages in `requirements.txt`:
 python docs-website/standards/generate.py
 python docs-website/standards/generate.py --standard ossie --check
 python docs-website/standards/generate.py --standard okf --check
+python docs-website/standards/generate.py --standard overview --check
 python -m unittest discover -s docs-website/standards -p 'test_*.py'
 ```
 
 Omit `--standard` to process every `versions/*.yaml` manifest. The generator
 checks schema checksums and schema validity, validates schema-backed and OKF examples
-against their pins, identifies vendor-documented examples without a matching schema, and writes only the version table,
-embedded examples, and last-checked line. `--check` does the same checks without
-writing and fails if any generated block differs. No upstream checkout or
+against their pins, identifies vendor-documented examples without a matching schema, and writes the version table,
+embedded examples, last-checked line, and overview catalog. `--check` does the same checks without
+writing and fails if any generated block differs. Every invocation also regenerates
+or checks the overview catalog, including when selecting a single standard.
+No upstream checkout or
 network access is needed once the Python dependencies are installed.
+
+## Adding a catalog entry
+
+Open a pull request adding an entry to `catalog.yaml` for a standard without its own
+page. Include `standard` (a unique lowercase key), `name`, `spec_url`, `context`,
+`group` (`format` or `delivery`), `steward` (including foundation and stage, when
+applicable), `version`, `status`, `version_date`, `sources` (HTTPS primary sources),
+and `last_checked` (YYYY-MM-DD). Use strings for version and date fields. For an
+unversioned format, state that explicitly and distinguish a text edit date from a
+release date. Cite sources for the version, status, and governance; leave unconfirmed
+claims out. Keep context and status cells brief. Use an empty `version_date` when
+there is no version date or a family lists years in its version label. The first
+source links the version in the catalog.
+
+For a standard with its own page, add a `catalog` block to its version manifest:
+
+```yaml
+catalog:
+  name: Example standard
+  current_version: "1.0"
+  context: What this format captures
+  group: format
+  steward: Project or foundation; stage
+  status: Released.
+```
+
+The generator discovers every `versions/*.yaml` manifest. It selects the `versions`
+entry whose `label` matches `catalog.current_version`, then reuses its `label`,
+`period`, and `sources`, plus the manifest's `page` and `last_checked`. If the selector
+is omitted, the last version entry is used. Set it explicitly when a planned version
+follows the current one, as in the Ossie manifest. The last source of that version
+links the catalog's version label, so keep sources in historical order. A manifest can
+reuse metadata from an existing `catalog.yaml` entry when it has no `catalog` block.
+Otherwise it must supply the block; missing metadata fails generation rather than
+silently omitting a row. A manifest replaces a catalog-only entry with the same filename stem as its
+`standard` key, so a new page needs no overview edit or duplicate row.
+
+Run the generator, all unit tests, and `generate.py --check` after editing. The
+overview's two catalog groups live between `generated:catalog` markers. Review
+the prose and decision list when adding a standard with a new purpose.
 
 ## Updating a standard
 

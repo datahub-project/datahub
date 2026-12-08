@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Validate pinned examples and regenerate version, example, and freshness blocks."""
+"""Validate pinned examples and regenerate standard pages and the context catalog."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
+from datetime import date
 from pathlib import Path
 from typing import TypeAlias
 
@@ -18,6 +20,7 @@ from jsonschema.validators import validator_for
 Json: TypeAlias = "dict[str, Json] | list[Json] | str | int | float | bool | None"
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent.parent
+OVERVIEW = Path("docs/standards/overview.md")
 
 
 def mapping(value: Json) -> dict[str, Json]:
@@ -68,6 +71,84 @@ def versions_table(config: dict[str, Json]) -> str:
             string(version["status"]), string(version["use"]),
         ])
     return table(["Version", "Date or period", "Status", "Use it?"], rows)
+
+
+def catalog_table() -> str:
+    entries: dict[str, dict[str, Json]] = {}
+    for item in sequence(yaml.safe_load((ROOT / "catalog.yaml").read_text())):
+        entry = mapping(item)
+        standard = string(entry["standard"])
+        if standard in entries:
+            raise ValueError(f"Duplicate catalog entry: {standard}")
+        entries[standard] = entry
+    for path in sorted((ROOT / "versions").glob("*.yaml")):
+        config = mapping(yaml.safe_load(path.read_text()))
+        entry = dict(mapping(config["catalog"] if "catalog" in config else entries[path.stem]))
+        versions = [mapping(version) for version in sequence(config["versions"])]
+        if "current_version" in entry:
+            matches = [version for version in versions if version["label"] == entry["current_version"]]
+            if len(matches) != 1:
+                raise ValueError(f"Catalog current_version must match one version in {path.name}")
+            current = matches[0]
+        else:
+            if not versions:
+                raise ValueError(f"{path.name} lists no versions for its catalog row")
+            current = versions[-1]
+        entry.update(
+            spec_url=os.path.relpath(string(config["page"]), OVERVIEW.parent),
+            version=current["label"],
+            version_date=current["period"],
+            sources=list(reversed(sequence(current["sources"]))),
+            last_checked=config["last_checked"],
+        )
+        # A full page replaces its catalog-only entry when the manifest arrives.
+        entries[path.stem] = entry
+    groups: dict[str, list[list[str]]] = {"format": [], "delivery": []}
+    for entry in entries.values():
+        group = string(entry["group"])
+        if group not in groups:
+            raise ValueError(f"Unknown catalog group: {group}")
+        sources = [string(source) for source in sequence(entry["sources"])]
+        if not sources or any(not source.startswith("https://") for source in sources):
+            raise ValueError("Catalog entries need HTTPS sources")
+        checked = string(entry["last_checked"])
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", checked):
+            raise ValueError(f"last_checked must be YYYY-MM-DD: {checked!r}")
+        date.fromisoformat(checked)
+        version = string(entry["version"])
+        version_date = string(entry["version_date"])
+        version_label = f"[{version}]({sources[0]})"
+        if version_date:
+            version_label += f" ({version_date})"
+        groups[group].append([
+            f"[{string(entry['name'])}]({string(entry['spec_url'])})",
+            string(entry["context"]),
+            string(entry["steward"]),
+            f"{version_label}: {string(entry['status'])}",
+            checked,
+        ])
+    headers = ["Standard", "Context", "Steward and stage", "Version and status", "Last checked"]
+    return "\n\n".join(
+        f"### {heading}\n\n" + table(headers, sorted(groups[group]))
+        for group, heading in [
+            ("format", "What context is written in"),
+            ("delivery", "How context reaches agents"),
+        ]
+    )
+
+
+def generate_catalog(check: bool) -> bool:
+    path = REPO / OVERVIEW
+    original = path.read_text()
+    generated = replace_block(original, "catalog", catalog_table())
+    if generated != original:
+        if check:
+            print(f"FAIL {OVERVIEW}: generated content is stale", file=sys.stderr)
+            return False
+        path.write_text(generated)
+        print(f"WROTE {OVERVIEW}")
+    print(f"PASS overview: catalog {'is current' if check else 'regenerated'}")
+    return True
 
 
 def bundle_blocks(config: dict[str, Json]) -> dict[str, str]:
@@ -169,17 +250,17 @@ def generate(standard: str, check: bool) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--standard", help="Name in versions/ (default: every standard)")
+    parser.add_argument("--standard", help="Name in versions/ or overview (default: every standard and overview)")
     parser.add_argument("--check", action="store_true", help="Fail instead of writing stale blocks")
     args = parser.parse_args()
     if args.standard and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.standard):
         parser.error("--standard must be a lowercase name")
     standards = (
-        [args.standard]
+        ([] if args.standard == "overview" else [args.standard])
         if args.standard
         else sorted(path.stem for path in (ROOT / "versions").glob("*.yaml"))
     )
-    if not standards:
+    if not standards and args.standard != "overview":
         parser.error("No standards found")
     success = True
     for standard in standards:
@@ -196,6 +277,11 @@ def main() -> int:
         ) as error:
             print(f"FAIL {standard}: {error}", file=sys.stderr)
             success = False
+    try:
+        success = generate_catalog(args.check) and success
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as error:
+        print(f"FAIL overview: {error}", file=sys.stderr)
+        success = False
     return 0 if success else 1
 
 
