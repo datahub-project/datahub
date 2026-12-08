@@ -138,6 +138,7 @@ runs:
             - "datahub-agent-context/src/datahub_agent_context/mcp_tools/gql/list_entity_incidents.gql"
             # Checked by ConnectionKeysTest in li-utils.
             - "metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json"
+            - "metadata-ingestion/src/datahub/ingestion/connection_registry/connection_platforms.json"
             - "docker/**"
             - "env/**/*.env"
           kafka-setup:

@@ -19,14 +19,21 @@ public class ConnectionKeysTest {
   private static final Path VECTORS =
       Path.of("../metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json");
 
+  private static final Path PLATFORMS =
+      Path.of(
+          "../metadata-ingestion/src/datahub/ingestion/connection_registry/connection_platforms.json");
+
   @Test
-  public void testNormalizerVersionMatchesSharedVectors() throws IOException {
-    assertEquals(ConnectionKeys.NORMALIZER_VERSION, readVectors().get("normalizerVersion").asInt());
+  public void testNormalizerVersionMatchesSharedFiles() throws IOException {
+    assertEquals(
+        ConnectionKeys.NORMALIZER_VERSION, readJson(VECTORS).get("normalizerVersion").asInt());
+    assertEquals(
+        ConnectionKeys.NORMALIZER_VERSION, readJson(PLATFORMS).get("normalizerVersion").asInt());
   }
 
   @Test
   public void testConnectionIdMatchesSharedVectors() throws IOException {
-    JsonNode keys = readVectors().get("keys");
+    JsonNode keys = readJson(VECTORS).get("keys");
     assertTrue(keys.size() > 0);
     for (JsonNode key : keys) {
       assertEquals(
@@ -36,7 +43,7 @@ public class ConnectionKeysTest {
     }
   }
 
-  private static JsonNode readVectors() throws IOException {
-    return new ObjectMapper().readTree(Files.readString(VECTORS));
+  private static JsonNode readJson(Path path) throws IOException {
+    return new ObjectMapper().readTree(Files.readString(path));
   }
 }
