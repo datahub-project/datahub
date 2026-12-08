@@ -1,6 +1,6 @@
 import json
 import pathlib
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Type
 
 from datahub.configuration.common import OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -17,6 +17,7 @@ from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
     DataPlatformConnectionInfoClass,
+    StatusClass,
 )
 
 
@@ -29,6 +30,7 @@ class _FakeGraph:
         self.conflict_once = False
         self.fail_writes = False
         self.has_registry = True
+        self.soft_deleted: Set[str] = set()
 
     def get_platform_instance_snapshot(
         self, platforms: Optional[Sequence[str]] = None
@@ -57,6 +59,11 @@ class _FakeGraph:
             return None, "-1"
         aspect, version = self.store[entity_urn]
         return aspect, str(version)
+
+    def get_aspect(
+        self, entity_urn: str, aspect_type: Type[StatusClass]
+    ) -> Optional[StatusClass]:
+        return StatusClass(removed=True) if entity_urn in self.soft_deleted else None
 
     def emit_mcp(
         self,
@@ -264,6 +271,44 @@ def test_retired_alias_is_taken_over_by_an_active_claim() -> None:
     assert info.state == DataPlatformConnectionClaimStateClass.ACTIVE
     assert info.claimedBy == ["other"]
     assert info.instance is not None and info.instance.endswith(",prod_b)")
+
+
+def test_operator_claim_stays_active_when_its_connector_moves_on() -> None:
+    graph = _FakeGraph()
+    old = _claim("prod_a", host=_OLD_HOST)
+    claim_connections(
+        graph,
+        [old],
+        ConnectionClaimReport(),
+        pipeline_name=None,
+        origin=DataPlatformConnectionClaimOriginClass.OPERATOR,
+    )
+    _run(graph, old)
+
+    report = _run(graph, _claim("prod_a"))
+
+    info = graph.store[old.key.urn][0]
+    assert info.state == DataPlatformConnectionClaimStateClass.ACTIVE
+    assert info.claimedBy == []
+    assert list(report.claims_released) == ["snowflake://xy12345"]
+    assert list(report.claims_retired) == []
+    # Still active, so another connector cannot take it over.
+    taken = _run(graph, _claim("prod_b", host=_OLD_HOST), pipeline="other")
+    assert len(taken.claims_rejected) == 1
+    assert graph.store[old.key.urn][0].instance == info.instance
+
+
+def test_soft_deleted_claim_is_reported_and_not_claimed_again() -> None:
+    graph = _FakeGraph()
+    claim = _claim("prod_a")
+    _run(graph, claim)
+    graph.soft_deleted.add(claim.key.urn)
+
+    report = _run(graph, claim)
+
+    assert list(report.claims_deleted) == ["snowflake://acme-prod"]
+    assert report.claims_unchanged == 0
+    assert len(graph.writes) == 1
 
 
 def test_nothing_is_retired_when_a_claim_could_not_be_written() -> None:

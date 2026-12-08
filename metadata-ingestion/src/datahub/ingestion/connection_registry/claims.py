@@ -37,6 +37,7 @@ from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
     DataPlatformConnectionInfoClass,
+    StatusClass,
 )
 from datahub.utilities.lossy_collections import LossyList
 
@@ -70,6 +71,10 @@ class ClaimsGraph(Protocol):
         emit_mode: Optional[EmitMode] = None,
     ) -> object: ...
 
+    def get_aspect(
+        self, entity_urn: str, aspect_type: Type[StatusClass]
+    ) -> Optional[StatusClass]: ...
+
     def is_version_conflict(self, error: OperationalError) -> bool: ...
 
     def get_platform_instance_snapshot(
@@ -95,13 +100,16 @@ class ConnectionClaimReport(Report):
     claims_written: LossyList[str] = field(default_factory=LossyList)
     claims_unchanged: int = 0
     claims_rejected: LossyList[str] = field(default_factory=LossyList)
+    # Connections an operator soft-deleted. They no longer resolve, and the connector
+    # does not claim them again: undoing an operator's removal is the operator's call.
+    claims_deleted: LossyList[str] = field(default_factory=LossyList)
     claims_failed: LossyList[str] = field(default_factory=LossyList)
     claims_skipped: Optional[str] = None
     # Why the server's own identity could not be read. The claim is still made, without
     # the fingerprint that would let a renamed server be recognized later.
     fingerprint_unavailable: Optional[str] = None
     # Claims this pipeline no longer presents: released while another pipeline still
-    # presents them, retired once none does.
+    # presents them or an operator made them, retired otherwise.
     claims_released: LossyList[str] = field(default_factory=LossyList)
     claims_retired: LossyList[str] = field(default_factory=LossyList)
 
@@ -238,6 +246,14 @@ def claim_platform_instance_connections(
             "keep resolving to that claim.",
             context=str(list(claims_report.claims_rejected)),
         )
+    if claims_report.claims_deleted:
+        report.warning(
+            title="Platform instance claim deleted",
+            message=f"This {platform_name} connection's claim was soft-deleted, so "
+            "consumers no longer resolve its platform instance. The connector does not "
+            "claim it again: restore it, or hard-delete it so the next run claims it anew.",
+            context=str(list(claims_report.claims_deleted)),
+        )
 
 
 def read_fingerprint_or_report(
@@ -337,6 +353,14 @@ def _claim_one(
     pipeline_name: Optional[str],
     origin: ClaimOrigin,
 ) -> None:
+    # A soft-deleted claim drops out of the registry, but writing the claim does not
+    # touch its status, so the write would be counted as "unchanged" while the
+    # connection no longer resolves.
+    status = graph.get_aspect(claim.key.urn, StatusClass)
+    if status is not None and status.removed:
+        report.claims_deleted.append(claim.key.namespace)
+        return
+
     def build(
         existing: Optional[DataPlatformConnectionInfoClass],
     ) -> Optional[DataPlatformConnectionInfoClass]:
@@ -421,14 +445,21 @@ def _release_one(
         namespace = existing.connectionNamespace
         released = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
         released.claimedBy = [p for p in existing.claimedBy if p != pipeline_name]
-        if not released.claimedBy:
+        # An operator's claim stays active when the connectors that confirmed it move
+        # on: a retired claim can be taken over at any precedence, which would undo
+        # the operator's decision.
+        if (
+            not released.claimedBy
+            and existing.origin != DataPlatformConnectionClaimOriginClass.OPERATOR
+        ):
             released.state = DataPlatformConnectionClaimStateClass.RETIRED
         return released
 
     released, error = _write_versioned(graph, urn, build)
     if error is not None:
         report.claims_failed.append(f"{namespace}: {error}")
-    elif released is not None and released.claimedBy:
-        report.claims_released.append(released.connectionNamespace)
     elif released is not None:
-        report.claims_retired.append(released.connectionNamespace)
+        if released.state == DataPlatformConnectionClaimStateClass.RETIRED:
+            report.claims_retired.append(released.connectionNamespace)
+        else:
+            report.claims_released.append(released.connectionNamespace)
