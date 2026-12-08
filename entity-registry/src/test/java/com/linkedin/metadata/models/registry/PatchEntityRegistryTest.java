@@ -245,6 +245,25 @@ public class PatchEntityRegistryTest {
     assertSame(mergedRegistry.getAspectSpecs().get("status"), coreStatusSpec);
   }
 
+  /** A plugin that defines an entity can be applied again, as on a reload. */
+  @Test
+  public void testReapplyingPluginThatDefinesEntity() throws Exception, EntityRegistryException {
+    MergedEntityRegistry mergedRegistry =
+        new MergedEntityRegistry(
+            new ConfigEntityRegistry(
+                TestEntityProfile.class
+                    .getClassLoader()
+                    .getResourceAsStream("test-entity-registry.yml")));
+    mergedRegistry.apply(loadPluginRegistry("test-entity-registry-plugin-core-aspects.yml"));
+
+    mergedRegistry.apply(loadPluginRegistry("test-entity-registry-plugin-core-aspects.yml"));
+
+    EntitySpec newThingSpec = mergedRegistry.getEntitySpec("newThing");
+    assertTrue(newThingSpec instanceof PartialEntitySpec);
+    assertNotNull(newThingSpec.getAspectSpec("status"));
+    assertNotNull(newThingSpec.getAspectSpec(TestConstants.TEST_ASPECT_NAME));
+  }
+
   @Test
   public void testPluginEntityWithUnknownAspectFails() {
     assertThrows(

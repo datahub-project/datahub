@@ -85,14 +85,13 @@ public class FieldExtensionMergeTest {
 
   @Test
   public void testApplyingAgainAddsNoDuplicates() throws Exception, EntityRegistryException {
-    EntityRegistry extension =
-        registryOf(
-            List.of(new FieldExtension("assertionInfo", ASSERTION_ENTITY, List.of("dataProduct"))));
-    MergedEntityRegistry merged = base().apply(extension);
-    merged.apply(extension);
+    MergedEntityRegistry merged = base().apply(loadPlugin());
+    merged.apply(loadPlugin());
 
     AspectSpec assertionInfo = merged.getEntitySpec("assertion").getAspectSpec("assertionInfo");
-    assertEquals(destinations(assertionInfo, ASSERTION_ENTITY), List.of("dataset", "dataProduct"));
+    assertEquals(
+        destinations(assertionInfo, ASSERTION_ENTITY), List.of("dataset", "myPluginEntity"));
+    assertEquals(urnTypes(assertionInfo, ASSERTION_ENTITY), List.of("dataset", "myPluginEntity"));
   }
 
   @Test

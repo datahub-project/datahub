@@ -370,6 +370,11 @@ public class MergedEntityRegistry implements EntityRegistry {
             mergedSearchGroup,
             mergedViewUnrestricted);
 
+    // An entity a plugin defined has no snapshot or typeref schema: it stays a partial spec.
+    if (existingEntitySpec instanceof PartialEntitySpec) {
+      return new PartialEntitySpec(aspectSpecMap.values(), mergedAnnotation);
+    }
+
     return new DefaultEntitySpec(
         aspectSpecMap.values(),
         mergedAnnotation,
