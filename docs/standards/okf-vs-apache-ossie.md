@@ -119,7 +119,7 @@ appear in the source. Do not add monthly counts to get a quarterly user count.
 
 ## How do I use them together?
 
-Keep the calculation in Ossie and explain its use in OKF. Neither spec has a field that points from one to the other, so link them with ordinary references:
+Keep the calculation in Ossie and explain its use in OKF. Neither spec defines a field dedicated to linking the two, so link them with general references each already has:
 
 - **OKF → Ossie:** `sources[].resource` points to the model file in this example, while the body names the model and metric. OKF also permits a Markdown link or a `resource` URI identifying the underlying asset ([frontmatter](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#41-frontmatter), [links and paths](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#6-links-and-paths)).
 - **Ossie → OKF:** the metric's `ai_context.instructions` contains the explanation's URL. Ossie defines `ai_context` as a string or object and recommends `instructions`, `synonyms`, and `examples`; it does not define an OKF-specific reference field ([AI context structure](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/spec.md#ai-context-structure)).

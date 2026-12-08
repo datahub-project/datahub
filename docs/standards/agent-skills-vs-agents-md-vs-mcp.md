@@ -35,8 +35,8 @@ AGENTS.md applies inside a repository; for a chat client or hosted agent outside
 
 Tool-specific instruction files overlap with AGENTS.md. Keep one authoritative set of shared rules and use each client's documented loading mechanism:
 
-- **Claude Code:** reads `AGENTS.md` directly when no `CLAUDE.md` is present (v2.1.277 and later); otherwise import it from `CLAUDE.md` with `@AGENTS.md` ([memory guide](https://code.claude.com/docs/en/memory#agents-md)).
-- **`.cursor/rules`:** holds rules that can always apply, match file patterns, be selected by relevance, or be invoked manually ([rules guide](https://docs.grok.com/build/agents-window/rules)).
+- **Claude Code:** reads `AGENTS.md` directly when no `CLAUDE.md` is present (v2.1.277 and later; v2.1.281 for sessions on Amazon Bedrock or with telemetry disabled); otherwise import it from `CLAUDE.md` with `@AGENTS.md` ([memory guide](https://code.claude.com/docs/en/memory#agents-md)).
+- **`.cursor/rules`:** holds rules that can always apply, match file patterns, be selected by relevance, or be invoked manually ([rules guide](https://cursor.com/docs/context/rules)).
 - **Gemini CLI:** `GEMINI.md` is the default context filename; `context.fileName` can select other names, including AGENTS.md ([configuration](https://geminicli.com/docs/cli/gemini-md/#customize-the-context-file-name)).
 - **GitHub Copilot:** `.github/copilot-instructions.md` holds repository-wide guidance; `.github/instructions/*.instructions.md` holds path-specific instructions ([instruction guide](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/add-custom-instructions/add-repository-instructions)).
 
@@ -114,7 +114,7 @@ Keep the standing rule in project instructions, the review steps in the skill, a
 }
 ```
 
-Check `.mcp.json` into version control; Claude Code asks for approval before it uses a project-scoped server. Other hosts keep server settings in their own files, for example Claude Desktop's `claude_desktop_config.json` ([local-server guide](https://modelcontextprotocol.io/docs/2026-07-28/develop/connect-local-servers)). Then commit the skill where your agents discover it and try “Review this join for duplicate rows.” Check that the skill loads and calls `lookup_table` for both tables.
+Check `.mcp.json` into version control; Claude Code asks for approval before it uses a project-scoped server. Other hosts keep server settings elsewhere; for example, Claude Desktop registers local servers in `claude_desktop_config.json` ([local-server guide](https://modelcontextprotocol.io/docs/2026-07-28/develop/connect-local-servers)). Then commit the skill where your agents discover it and try “Review this join for duplicate rows.” Check that the skill loads and calls `lookup_table` for both tables.
 
 There is no shared connection field in these files: a skill's `compatibility` is descriptive text, and experimental `allowed-tools` is a space-separated string of tool names. Neither configures an MCP server; host configuration supplies the connection ([skill fields](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#frontmatter), [MCP host responsibilities](https://modelcontextprotocol.io/specification/2026-07-28/architecture)).
 
