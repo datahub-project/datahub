@@ -1,4 +1,4 @@
-"""Helpers for testing a `Workload`.
+"""Helpers for testing a `Workload`, provided for workload authors.
 
 - `make_context` gives a real `WorkloadContext` for calling `Workload.run` directly.
 - `run_in_sync_host` and `run_in_async_host` run one request through a real
@@ -6,7 +6,8 @@
 - `WorkloadConformance` is a suite of tests that every workload should pass.
 
 This module does not import pytest, so it loads from the base install. Run
-`WorkloadConformance` with pytest; plain `unittest` collects no tests.
+`WorkloadConformance` with pytest; plain `unittest` collects no tests. It is
+provisional and may change in minor releases.
 """
 
 import asyncio
@@ -23,6 +24,7 @@ from datahub.executor.workload.contract import (
     Workload,
     WorkloadContext,
     WorkloadError,
+    WorkloadInfo,
     WorkloadRequest,
     WorkloadResult,
     WorkloadStatus,
@@ -99,7 +101,8 @@ class WorkloadConformance:
     interpreter exit until the run returns. Every workload a case makes is closed, also
     when the case fails, so a workload that allows one live instance per process can
     use the suite; a run that outlives a failed case keeps its workload open until it
-    returns.
+    returns. The ok and failure cases also check that the request's task is one of
+    `describe().tasks`, and that the info and each result survive a JSON round trip.
     """
 
     def make_workload(self) -> Workload:
@@ -112,7 +115,8 @@ class WorkloadConformance:
         raise NotImplementedError
 
     def failing_request(self) -> Optional[WorkloadRequest]:
-        """A request whose run raises. None skips the failure case."""
+        """A request for one of the workload's tasks whose run raises. None skips the
+        failure case."""
         return None
 
     def blocking_request(self) -> Optional[WorkloadRequest]:
@@ -124,7 +128,6 @@ class WorkloadConformance:
         results = self._run_in_both_hosts(self.ok_request())
         for result in results:
             _expect(result.succeeded, f"ok_request did not succeed: {result}")
-            WorkloadResult.model_validate_json(result.model_dump_json())
         _expect(
             results[0].outcome == results[1].outcome,
             f"outcomes differ between hosts: {[r.outcome for r in results]}",
@@ -141,10 +144,6 @@ class WorkloadConformance:
                 f"failing_request did not fail: {result}",
             )
             error = _error_of(result)
-            _expect(
-                bool(error.code and error.layer and error.retry),
-                f"error is not classified: {error}",
-            )
             ends.append((result.status, error.code, error.layer, error.retry))
         _expect(ends[0] == ends[1], f"failures differ between hosts: {ends}")
 
@@ -203,14 +202,26 @@ class WorkloadConformance:
                 )
 
     def _run_in_both_hosts(self, request: WorkloadRequest) -> List[WorkloadResult]:
-        return [
-            _Thread(
-                functools.partial(
-                    run, self.make_workload(), request.model_copy(deep=True)
+        results = []
+        for run in (run_in_sync_host, run_in_async_host):
+            copy = request.model_copy(deep=True)
+            workload = self.make_workload()
+            try:
+                info = workload.describe()
+                WorkloadInfo.model_validate_json(info.model_dump_json())
+                _expect(
+                    copy.task in info.tasks,
+                    f"task {copy.task!r} is not one of {sorted(info.tasks)}",
                 )
-            ).result(_TIMEOUT_SECONDS)
-            for run in (run_in_sync_host, run_in_async_host)
-        ]
+            except BaseException:
+                workload.close()
+                raise
+            result = _Thread(functools.partial(run, workload, copy)).result(
+                _TIMEOUT_SECONDS
+            )
+            WorkloadResult.model_validate_json(result.model_dump_json())
+            results.append(result)
+        return results
 
 
 class _Thread(Generic[_T]):

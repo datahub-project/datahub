@@ -1,6 +1,8 @@
+import copy
 import json
+import pickle
 import uuid
-from typing import Any, Dict, Type
+from typing import Any, Callable, Dict, Type
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -136,6 +138,12 @@ def test_missing_exec_id_is_filled_with_a_new_uuid() -> None:
         (WorkloadRequest, "attempt", 0),
         (WorkloadConfig, "max_concurrency", 0),
         (WorkloadInfo, "max_concurrency", 0),
+        (WorkloadError, "code", ""),
+        (WorkloadError, "layer", ""),
+        (WorkloadError, "retry", ""),
+        (WorkloadResult, "exec_id", ""),
+        (WorkloadResult, "task", ""),
+        (WorkloadResult, "attempt", 0),
     ],
 )
 def test_out_of_range_values_are_rejected(
@@ -234,6 +242,40 @@ def test_workload_exception_carries_its_error() -> None:
         message="cancelled",
         layer=ErrorLayer.PLATFORM,
         retry=RetryClass.SAFE,
+    )
+
+
+@pytest.mark.parametrize(
+    "copy_exception",
+    [copy.copy, copy.deepcopy, lambda exc: pickle.loads(pickle.dumps(exc))],
+    ids=["copy", "deepcopy", "pickle"],
+)
+@pytest.mark.parametrize(
+    "exc",
+    [
+        WorkloadException(
+            "BAD_CREDENTIALS",
+            "token expired",
+            layer=ErrorLayer.WORKLOAD,
+            retry=RetryClass.NEVER,
+            details={"source": "gms"},
+            rejected=True,
+        ),
+        WorkloadCancelled("cancelled (shutdown)"),
+    ],
+    ids=["exception", "cancelled"],
+)
+def test_workload_exception_survives_copy_and_pickle(
+    exc: WorkloadException,
+    copy_exception: Callable[[WorkloadException], WorkloadException],
+) -> None:
+    copied = copy_exception(exc)
+
+    assert type(copied) is type(exc)
+    assert (copied.error, copied.rejected, copied.args) == (
+        exc.error,
+        exc.rejected,
+        exc.args,
     )
 
 

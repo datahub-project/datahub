@@ -5,7 +5,7 @@ import inspect
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Coroutine, Dict, List, NoReturn, Optional
+from typing import Any, Callable, Coroutine, Dict, Iterator, List, NoReturn, Optional
 
 import anyio
 import anyio.to_thread
@@ -137,6 +137,26 @@ class _Rejected(Exception):
 class _Unprintable(Exception):
     def __str__(self) -> str:
         raise ValueError("no text")
+
+
+class _FilterFailed(Exception):
+    pass
+
+
+@pytest.fixture
+def raising_log_filter() -> Iterator[None]:
+    """Makes every runner log call at WARNING or above raise `_FilterFailed`."""
+
+    def raise_from_warning(record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.WARNING:
+            raise _FilterFailed()
+        return True
+
+    runner_module.logger.addFilter(raise_from_warning)
+    try:
+        yield
+    finally:
+        runner_module.logger.removeFilter(raise_from_warning)
 
 
 UNHANDLED = (ErrorCode.UNHANDLED_ERROR, ErrorLayer.WORKLOAD, RetryClass.IF_IDEMPOTENT)
@@ -279,6 +299,64 @@ def test_only_an_unexpected_exception_is_logged_once_with_its_traceback(
     assert [(r.levelno, r.exc_info[1] if r.exc_info else None) for r in records] == (
         [(logging.ERROR, exc)] if logged else []
     )
+
+
+@pytest.mark.parametrize("host", HOSTS)
+@pytest.mark.usefixtures("raising_log_filter")
+def test_a_log_call_that_raises_still_frees_the_slot(host: str) -> None:
+    def fail_first(request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
+        if request.exec_id == "exec-1":
+            raise ValueError("boom")
+        return _ok(request, ctx)
+
+    workload = _Workload(fail_first)
+    runner = InProcessWorkloadRunner(workload)
+
+    with pytest.raises(_FilterFailed):
+        _run(runner, _request("exec-1"), host)
+
+    assert runner.in_flight == 0
+    assert _run(runner, _request("exec-2"), host).succeeded
+    assert runner.close(TIMEOUT)
+    assert workload.closes == 1
+
+
+@pytest.mark.usefixtures("raising_log_filter")
+async def test_a_log_call_that_raises_keeps_the_callers_cancel() -> None:
+    gate = _Gate(then=_raises(ValueError("late")))
+    workload = _Workload(gate)
+    runner = InProcessWorkloadRunner(workload)
+
+    await _cancel_task(lambda: runner.run_async(_request()), gate.entered.wait)
+    gate.release.set()
+
+    assert await runner.aclose(TIMEOUT)
+    assert (runner.in_flight, runner.abandoned, workload.closes) == (0, 0, 1)
+
+
+async def test_an_abandoned_run_logs_the_workloads_error_when_a_log_call_raises(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def raise_on_run_ended(record: logging.LogRecord) -> bool:
+        if record.msg == "%s: run %s (%s) ended %s in %d ms":
+            raise _FilterFailed()
+        return True
+
+    gate = _Gate(then=_raises(ValueError("late")))
+    runner = InProcessWorkloadRunner(_Workload(gate))
+    runner_module.logger.addFilter(raise_on_run_ended)
+    try:
+        with caplog.at_level(logging.DEBUG, logger=runner_module.logger.name):
+            await _cancel_task(lambda: runner.run_async(_request()), gate.entered.wait)
+            gate.release.set()
+            assert await runner.aclose(TIMEOUT)
+    finally:
+        runner_module.logger.removeFilter(raise_on_run_ended)
+
+    (record,) = [r for r in caplog.records if "abandoned run" in r.getMessage()]
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], ValueError)
 
 
 @pytest.mark.parametrize("host", HOSTS)
@@ -517,20 +595,27 @@ async def test_a_caller_that_goes_away_abandons_the_run(
     ]
 
 
+@pytest.mark.parametrize("leave", LEAVE)
+@pytest.mark.parametrize(
+    "error", [ValueError("late"), _Abort()], ids=["exception", "base-exception"]
+)
 async def test_an_abandoned_run_that_raises_logs_its_traceback_once(
-    caplog: pytest.LogCaptureFixture,
+    leave: Leave, error: BaseException, caplog: pytest.LogCaptureFixture
 ) -> None:
-    error = ValueError("late")
     gate = _Gate(then=_raises(error))
     runner = InProcessWorkloadRunner(_Workload(gate))
 
-    await _cancel_task(lambda: runner.run_async(_request()), gate.entered.wait)
+    await leave(lambda: runner.run_async(_request()), gate.entered.wait)
     gate.release.set()
     assert await runner.aclose(TIMEOUT)
 
     traced = [r for r in _runner_logs(caplog) if r.exc_info]
     assert [(r.levelno, r.exc_info[1] if r.exc_info else None) for r in traced] == [
         (logging.ERROR, error)
+    ]
+    gc.collect()
+    assert not [
+        r for r in caplog.records if r.name == "asyncio" and r.levelno >= logging.ERROR
     ]
 
 
@@ -836,6 +921,7 @@ async def test_astart_cancelled_mid_build_closes_the_workload(leave: Leave) -> N
 
     release.set()
     await _off_loop(workload.closed.wait)
+    await asyncio.sleep(0.2)
     assert workload.closes == 1
     assert workload.closed_on is not threading.current_thread()
 

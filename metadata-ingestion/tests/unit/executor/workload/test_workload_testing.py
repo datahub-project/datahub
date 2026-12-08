@@ -45,7 +45,7 @@ def _host() -> str:
 
 _TASKS = {"ok", "fail", "block", "host", "not_json", "second_fails"} | {
     "fail_by_host",
-    "unclassified",
+    "fail_not_json",
     "cancelled",
     "block_then_fail",
     "abort",
@@ -92,8 +92,14 @@ class _OneInstanceWorkload(Workload):
             raise WorkloadException(
                 code, "bad input", layer=ErrorLayer.REQUEST, retry=RetryClass.NEVER
             )
-        if task == "unclassified":
-            raise WorkloadException("", "bad input", layer="", retry="")
+        if task == "fail_not_json":
+            raise WorkloadException(
+                "BAD_INPUT",
+                "bad input",
+                layer=ErrorLayer.REQUEST,
+                retry=RetryClass.NEVER,
+                details={"value": object()},
+            )
         if task == "cancelled":
             raise WorkloadCancelled()
         if task == "abort":
@@ -158,10 +164,12 @@ def test_optional_cases_are_skipped_without_their_request(case: str) -> None:
         ("ok_request", "host", "test_ok_request_succeeds_in_both_hosts"),
         ("ok_request", "not_json", "test_ok_request_succeeds_in_both_hosts"),
         ("ok_request", "abort", "test_ok_request_succeeds_in_both_hosts"),
+        ("ok_request", "abort@async", "test_ok_request_succeeds_in_both_hosts"),
         ("ok_request", "second_fails", "test_concurrent_ok_requests"),
         ("failing_request", "ok", "test_failure_matches_in_both_hosts"),
         ("failing_request", "fail_by_host", "test_failure_matches_in_both_hosts"),
-        ("failing_request", "unclassified", "test_failure_matches_in_both_hosts"),
+        ("failing_request", "not_a_task", "test_failure_matches_in_both_hosts"),
+        ("failing_request", "fail_not_json", "test_failure_matches_in_both_hosts"),
         ("failing_request", "cancelled", "test_failure_matches_in_both_hosts"),
         ("blocking_request", "ok", "test_cancel_during_run"),
         ("blocking_request", "block_then_fail", "test_cancel_during_run"),
@@ -184,6 +192,36 @@ def test_a_wrong_workload_fails_the_case_and_is_closed(
     assert not _OneInstanceWorkload._live
 
 
+def test_info_that_is_not_json_fails_the_case_and_is_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    describe = _OneInstanceWorkload.describe
+    monkeypatch.setattr(
+        _OneInstanceWorkload,
+        "describe",
+        lambda self: describe(self).model_copy(update={"details": {"v": object()}}),
+    )
+
+    with pytest.raises(ValueError):
+        _MinimalConformance().test_ok_request_succeeds_in_both_hosts()
+
+    assert not _OneInstanceWorkload._live
+
+
+class _UncopyableRequest(_MinimalConformance):
+    def ok_request(self) -> WorkloadRequest:
+        return WorkloadRequest(
+            task="ok", exec_id="exec-ok", args={"lock": threading.Lock()}
+        )
+
+
+def test_a_request_that_cannot_be_copied_fails_the_case_without_a_workload() -> None:
+    with pytest.raises(TypeError):
+        _UncopyableRequest().test_ok_request_succeeds_in_both_hosts()
+
+    assert not _OneInstanceWorkload._live
+
+
 class _HangingWorkload(Workload):
     def __init__(self) -> None:
         self.release = threading.Event()
@@ -195,11 +233,15 @@ class _HangingWorkload(Workload):
 
     def describe(self) -> WorkloadInfo:
         return WorkloadInfo(
-            name="hang", version="1.0", tasks=frozenset({"hang"}), max_concurrency=1
+            name="hang",
+            version="1.0",
+            tasks=frozenset({"hang", "hang@async"}),
+            max_concurrency=1,
         )
 
     def run(self, request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
-        self.release.wait(30)
+        if request.task == "hang" or _host() == "async":
+            self.release.wait(30)
         return WorkloadOutput()
 
     def close(self) -> None:
@@ -207,7 +249,8 @@ class _HangingWorkload(Workload):
 
 
 class _OkRequestHangs(WorkloadConformance):
-    def __init__(self) -> None:
+    def __init__(self, task: str) -> None:
+        self.task = task
         self.workloads: List[_HangingWorkload] = []
 
     def make_workload(self) -> Workload:
@@ -215,26 +258,29 @@ class _OkRequestHangs(WorkloadConformance):
         return self.workloads[-1]
 
     def ok_request(self) -> WorkloadRequest:
-        return WorkloadRequest(task="hang", exec_id="exec-ok")
+        return WorkloadRequest(task=self.task, exec_id="exec-ok")
 
 
+@pytest.mark.parametrize("task, workloads", [("hang", 1), ("hang@async", 2)])
 @pytest.mark.parametrize(
     "case", ["test_ok_request_succeeds_in_both_hosts", "test_concurrent_ok_requests"]
 )
 def test_a_run_that_does_not_return_fails_the_case_and_its_workload_closes_later(
-    case: str, monkeypatch: pytest.MonkeyPatch
+    case: str, task: str, workloads: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(workload_conformance, "_TIMEOUT_SECONDS", 0.1)
-    suite = _OkRequestHangs()
+    suite = _OkRequestHangs(task)
     try:
         with pytest.raises(AssertionError):
             getattr(suite, case)()
-        assert not suite.workloads[0].closed.is_set()
+        assert not suite.workloads[-1].closed.is_set()
     finally:
         for workload in suite.workloads:
             workload.release.set()
 
-    assert [workload.closed.wait(10) for workload in suite.workloads] == [True]
+    assert [workload.closed.wait(10) for workload in suite.workloads] == [
+        True
+    ] * workloads
 
 
 @pytest.mark.parametrize("run_in_host", [run_in_sync_host, run_in_async_host])

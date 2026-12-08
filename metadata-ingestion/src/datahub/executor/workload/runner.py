@@ -60,8 +60,8 @@ class WorkloadRunner(ABC):
     call returns one result, also when the run is rejected, fails or is cancelled, or
     the runner is closing. A call raises instead when its caller is cancelled, when the
     workload raises a `BaseException` that is not an `Exception`, or when the call
-    cannot start: `run_sync` or `close` on a thread that runs an event loop, or a
-    worker thread that fails to start.
+    cannot start: `run_sync` or `close` on a thread that runs an asyncio event loop,
+    or a worker thread that fails to start.
 
     `cancel`, `cancel_all`, `close` and `aclose` are best effort: a run stops only once
     the workload acts on the cancel, and a close can time out while runs are still in
@@ -144,7 +144,8 @@ class InProcessWorkloadRunner(WorkloadRunner, Generic[_W]):
     exception (including `asyncio.CancelledError`) is FAILED with UNHANDLED_ERROR and
     logged at ERROR with its traceback, and returning anything else is FAILED with
     INVALID_OUTPUT. A `BaseException` that is not an `Exception` (e.g.
-    `KeyboardInterrupt`) is re-raised after the slot is released.
+    `KeyboardInterrupt`) is re-raised after the slot is released, or, if the run was
+    abandoned, logged at ERROR with its traceback.
 
     The runner takes ownership of the workload and closes it in `close`. All methods
     are thread-safe.
@@ -252,7 +253,8 @@ class InProcessWorkloadRunner(WorkloadRunner, Generic[_W]):
     def run_sync(self, request: WorkloadRequest) -> WorkloadResult:
         """Run `request` on the calling thread and return its result.
 
-        Raises RuntimeError if the calling thread runs an event loop: use `run_async`.
+        Raises RuntimeError if the calling thread runs an asyncio event loop: use
+        `run_async`.
         """
         _refuse_in_event_loop("run_sync", "run_async")
         admitted: Union[_Run, WorkloadResult, None] = None
@@ -263,8 +265,10 @@ class InProcessWorkloadRunner(WorkloadRunner, Generic[_W]):
             return contextvars.copy_context().run(self._call, admitted)
         finally:
             if isinstance(admitted, _Run):
-                _log_unexpected(self._name, admitted)
-                self._release(admitted)
+                try:
+                    _log_unexpected(self._name, admitted)
+                finally:
+                    self._release(admitted)
 
     async def run_async(self, request: WorkloadRequest) -> WorkloadResult:
         """Run `request` on a worker thread and return its result.
@@ -280,9 +284,13 @@ class InProcessWorkloadRunner(WorkloadRunner, Generic[_W]):
                 await anyio.lowlevel.checkpoint()
                 return admitted
             result = await _in_worker_thread(self._call_in_thread, admitted)
-        except BaseException:
+        except BaseException as e:
             if isinstance(admitted, _Run):
-                self._give_up(admitted)
+                try:
+                    self._give_up(admitted)
+                except Exception:
+                    # Raises the caller's exception, not the failed log call's.
+                    raise e  # noqa: B904
             raise
         assert result is not None
         return result
@@ -306,7 +314,7 @@ class InProcessWorkloadRunner(WorkloadRunner, Generic[_W]):
         `close` on the thread that is already closing the workload (from
         `Workload.close` or a signal handler) returns False at once. Returns True once
         the workload is closed. A workload `close` that raises is logged. Raises
-        RuntimeError if the calling thread runs an event loop: use `aclose`.
+        RuntimeError if the calling thread runs an asyncio event loop: use `aclose`.
         """
         _refuse_in_event_loop("close", "aclose")
         with self._cond:
@@ -413,14 +421,24 @@ class InProcessWorkloadRunner(WorkloadRunner, Generic[_W]):
         try:
             result = self._call(run)
             return result
+        except BaseException as e:
+            with self._cond:
+                run.finished = True
+                if not run.abandoned:
+                    raise
+            if run.unexpected is None:
+                run.unexpected = e
+            return None
         finally:
             with self._cond:
                 run.finished = True
-            if run.abandoned:
-                _log_abandoned_end(self._name, run, result)
-            else:
-                _log_unexpected(self._name, run)
-            self._release(run)
+            try:
+                if run.abandoned:
+                    _log_abandoned_end(self._name, run, result)
+                else:
+                    _log_unexpected(self._name, run)
+            finally:
+                self._release(run)
 
     def _give_up(self, run: _Run) -> None:
         with self._cond:

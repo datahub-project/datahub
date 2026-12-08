@@ -39,7 +39,8 @@ produces; the fields stay typed `str`, so a value outside them is still accepted
 Inputs (`WorkloadRequest`, `WorkloadConfig`) reject unknown fields; the types that can
 cross a process to a reader (`WorkloadResult`, `WorkloadError`, `WorkloadInfo`) ignore
 them. A field added to an input later has a default, and a writer sends it only to a
-reader that supports it.
+reader that supports it. The names `WorkloadInfo.features` and
+`WorkloadRequest.required_features` are reserved for a later capability check.
 """
 
 import threading
@@ -55,6 +56,8 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Tuple,
+    Type,
 )
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -83,7 +86,10 @@ class WorkloadStatus(StrEnum):
 
 
 class RetryClass(StrEnum):
-    """Values of `WorkloadError.retry`: whether the same request may be retried."""
+    """Values of `WorkloadError.retry`: whether the same request may be retried.
+
+    An unknown value means `never`.
+    """
 
     NEVER = "never"
     """The same request cannot succeed."""
@@ -94,7 +100,10 @@ class RetryClass(StrEnum):
 
 
 class ErrorLayer(StrEnum):
-    """Values of `WorkloadError.layer`: who is at fault. A workload may add its own."""
+    """Values of `WorkloadError.layer`: who is at fault. A workload may add its own.
+
+    An unknown value means `workload`.
+    """
 
     REQUEST = "request"
     WORKLOAD = "workload"
@@ -202,13 +211,15 @@ class WorkloadError(BaseModel):
         extra="ignore", frozen=True, hide_input_in_errors=not get_debug()
     )
 
-    code: str
+    code: str = Field(min_length=1)
     message: str
     layer: str = Field(
-        description="An `ErrorLayer` value or one the workload defines; each code has one layer."
+        min_length=1,
+        description="An `ErrorLayer` value or one the workload defines; each code has one layer.",
     )
     retry: str = Field(
-        description="A `RetryClass` value; each code has one retry class."
+        min_length=1,
+        description="A `RetryClass` value; each code has one retry class.",
     )
     details: JsonDict = Field(default_factory=dict)
 
@@ -250,9 +261,9 @@ class WorkloadResult(BaseModel):
         extra="ignore", frozen=True, hide_input_in_errors=not get_debug()
     )
 
-    exec_id: str
-    task: str
-    attempt: int
+    exec_id: str = Field(min_length=1)
+    task: str = Field(min_length=1)
+    attempt: int = Field(ge=1)
     status: str = Field(description="A `WorkloadStatus` value.")
     outcome: Optional[str] = None
     error: Optional[WorkloadError] = None
@@ -303,6 +314,9 @@ class WorkloadException(Exception):
         )
         self.rejected = rejected
 
+    def __reduce__(self) -> Tuple[Any, ...]:
+        return _new_exception, (type(self), self.args), self.__dict__
+
     @property
     def code(self) -> str:
         return self.error.code
@@ -322,6 +336,11 @@ class WorkloadException(Exception):
     @property
     def details(self) -> JsonDict:
         return self.error.details
+
+
+def _new_exception(cls: Type[Exception], args: Tuple[Any, ...]) -> Exception:
+    """An exception of type `cls` with `args`, built without calling `__init__`."""
+    return cls.__new__(cls, *args)
 
 
 class WorkloadCancelled(WorkloadException):
