@@ -301,9 +301,10 @@ def test_extractor_definition_emitted_once_across_scans() -> None:
     # 3 definitions total (not 6), 6 run events (3 checks x 2 scans).
     assert info_count == 3
     assert extractor.report.num_quality_run_events_emitted == 6
-    # Each scan has its own run id (derived from event_time), so the two scans
+    # Each scan has its own run id (table id plus event_time), so the two scans
     # append distinct runs rather than overwriting.
     assert len(set(run_ids)) == 2
+    assert all(run_id.startswith("table-uuid-") for run_id in run_ids)
 
 
 def test_extractor_skips_rows_for_unknown_table() -> None:
@@ -383,13 +384,34 @@ def test_query_filters_on_window_only_with_bound_parameters() -> None:
         datetime(2026, 9, 5, tzinfo=timezone.utc),
         FROZEN_END,
     ]
-    assert "commit_freshness_status" in query
-    assert "daily_row_count_status" in query
-    assert "total_row_count_status" in query
+    # The whole statement, so the assumed results-table schema is explicit: the
+    # per-check structs are top-level columns (freshness, completeness), as documented
+    # at https://docs.databricks.com/aws/en/admin/system-tables/data-quality-monitoring.
     # Only the three per-check statuses are selected; the group rollups
     # (freshness.status, completeness.status) and the table-level status are
     # deliberately excluded so the same failure is not counted twice.
-    assert query.count(".status AS") == 3
+    assert query == (
+        "SELECT table_id,\n"
+        "       event_time,\n"
+        "       freshness.commit_freshness.status AS commit_freshness_status,\n"
+        "       freshness.commit_freshness.error_code AS commit_freshness_error_code,\n"
+        "       freshness.commit_freshness.last_value AS commit_freshness_last_value,\n"
+        "       freshness.commit_freshness.predicted_value AS commit_freshness_predicted_value,\n"
+        "       completeness.daily_row_count.status AS daily_row_count_status,\n"
+        "       completeness.daily_row_count.error_code AS daily_row_count_error_code,\n"
+        "       completeness.daily_row_count.last_value AS daily_row_count_last_value,\n"
+        "       completeness.daily_row_count.min_predicted_value AS daily_row_count_min_predicted_value,\n"
+        "       completeness.daily_row_count.max_predicted_value AS daily_row_count_max_predicted_value,\n"
+        "       completeness.total_row_count.status AS total_row_count_status,\n"
+        "       completeness.total_row_count.error_code AS total_row_count_error_code,\n"
+        "       completeness.total_row_count.last_value AS total_row_count_last_value,\n"
+        "       completeness.total_row_count.min_predicted_value AS total_row_count_min_predicted_value,\n"
+        "       completeness.total_row_count.max_predicted_value AS total_row_count_max_predicted_value\n"
+        "FROM system.data_quality_monitoring.table_results\n"
+        "WHERE event_time >= ? AND event_time <= ?\n"
+        # Oldest first, so the latest verdict is the last run event emitted.
+        "ORDER BY event_time\n"
+    )
 
 
 def test_extractor_reports_when_no_results_match() -> None:

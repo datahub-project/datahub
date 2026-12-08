@@ -1839,27 +1839,13 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             return []
 
     def stream_sql_query_or_raise(
-        self, query: str, params: Sequence[Any] = ()
+        self, query: str, params: Sequence[Any] = (), batch_size: int = 10000
     ) -> Generator[Row, None, None]:
-        # Raises on failure instead of reporting and yielding nothing, so a caller can
-        # tell a query error (missing grant, wrong table) apart from an empty result.
-        return self._execute_sql_query_streaming(query, params, raise_on_error=True)
+        """Execute a SQL query and yield rows in batches, raising on failure.
 
-    def _execute_sql_query_streaming(
-        self,
-        query: str,
-        params: Sequence[Any] = (),
-        batch_size: int = 10000,
-        raise_on_error: bool = False,
-    ) -> Generator[Row, None, None]:
-        """Execute a SQL query and yield rows in batches.
-
-        The connection stays open for the lifetime of iteration — bounded memory in
-        exchange for a longer-held connection. Callers must fully consume or close the
-        generator to release the connection.
-        On failure, reports a warning, increments num_usage_query_fetch_failures, and
-        yields nothing; with raise_on_error it re-raises instead. Consumer errors
-        propagate cleanly because yield is never inside a try/except.
+        A caller can tell a query error (missing grant, wrong table) apart from an
+        empty result. The connection stays open for the lifetime of iteration, so
+        callers must fully consume or close the generator to release it.
         """
         logger.debug(f"Executing SQL query (streaming) with {len(params)} parameters")
         if logger.isEnabledFor(logging.DEBUG):
@@ -1871,41 +1857,40 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             return
 
         sql_connection_params = get_sql_connection_params(self._workspace_client)
-
-        try:
-            connection = connect(**sql_connection_params)
-        except Exception as e:
-            if raise_on_error:
-                raise
-            self._report_sql_query_failure(
-                e, query, params, count_as_fetch_failure=True
-            )
-            return
-        with closing(connection):
-            try:
-                cursor = connection.cursor()
+        with closing(connect(**sql_connection_params)) as connection:
+            with closing(connection.cursor()) as cursor:
                 cursor.execute(query, list(params))
-            except Exception as e:
-                if raise_on_error:
-                    raise
-                self._report_sql_query_failure(
-                    e, query, params, count_as_fetch_failure=True
-                )
-                return
-            with closing(cursor):
                 while True:
-                    try:
-                        batch = cursor.fetchmany(batch_size)
-                    except Exception as e:
-                        if raise_on_error:
-                            raise
-                        self._report_sql_query_failure(
-                            e, query, params, count_as_fetch_failure=True
-                        )
-                        return
+                    batch = cursor.fetchmany(batch_size)
                     if not batch:
                         break
-                    yield from batch  # OUTSIDE any try/except — consumer errors propagate cleanly
+                    yield from batch
+
+    def _execute_sql_query_streaming(
+        self,
+        query: str,
+        params: Sequence[Any] = (),
+        batch_size: int = 10000,
+    ) -> Generator[Row, None, None]:
+        """Execute a SQL query and yield rows in batches.
+
+        Same as stream_sql_query_or_raise, except that on failure it reports a warning,
+        increments num_usage_query_fetch_failures, and stops (does not raise). Consumer
+        errors propagate cleanly because yield is never inside a try/except.
+        """
+        rows = self.stream_sql_query_or_raise(query, params, batch_size)
+        with closing(rows):
+            while True:
+                try:
+                    row = next(rows)
+                except StopIteration:
+                    return
+                except Exception as e:
+                    self._report_sql_query_failure(
+                        e, query, params, count_as_fetch_failure=True
+                    )
+                    return
+                yield row  # OUTSIDE any try/except — consumer errors propagate cleanly
 
     @cached(cachetools.FIFOCache(maxsize=_MAX_CONCURRENT_CATALOGS))
     def get_schema_tags(self, catalog: str) -> Dict[str, List[UnityCatalogTag]]:

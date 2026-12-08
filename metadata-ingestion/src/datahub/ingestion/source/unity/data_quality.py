@@ -24,16 +24,20 @@ from datahub.ingestion.source.unity.report import UnityCatalogReport
 
 # Databricks anomaly-detection writes one row per scan per table to this metastore-wide
 # system table, with a real verdict (status) per check. We read those verdicts rather
-# than deriving our own from raw profile metrics.
+# than deriving our own from raw profile metrics. The per-check results are top-level
+# STRUCT columns (freshness, completeness); schema:
+# https://docs.databricks.com/aws/en/admin/system-tables/data-quality-monitoring
 RESULTS_TABLE = "system.data_quality_monitoring.table_results"
 
 # Filtered on the time window only: the results table holds rows just for tables with
 # anomaly detection enabled, so matching table_id against the ingested tables in Python
-# keeps the statement small however many tables were ingested.
+# keeps the statement small however many tables were ingested. Ordered by scan time so
+# each assertion's run events arrive oldest first and the latest verdict lands last.
 _QUERY_TEMPLATE = """\
 SELECT {columns}
 FROM {table}
 WHERE event_time >= ? AND event_time <= ?
+ORDER BY event_time
 """
 
 
@@ -89,7 +93,11 @@ class _CheckColumns:
         return str(value) if value is not None else None
 
     def build_run(
-        self, record: Dict[str, object], timestamp_millis: int, result_type: str
+        self,
+        record: Dict[str, object],
+        table_id: str,
+        timestamp_millis: int,
+        result_type: str,
     ) -> CheckRun:
         prefix = self.spec.native_type
         error_code = self.error_code(record)
@@ -120,7 +128,8 @@ class _CheckColumns:
         return CheckRun(
             result_type=result_type,
             timestamp_millis=timestamp_millis,
-            run_id=str(timestamp_millis),
+            # Scoped to the table: tables scanned at the same instant are separate runs.
+            run_id=f"{table_id}-{timestamp_millis}",
             actual_agg_value=actual_agg_value,
             native_results=native,
         )
@@ -150,6 +159,8 @@ class UnityCatalogDataQualityExtractor:
         self.end_time = end_time
         self.platform_instance = platform_instance
         # Assertion definitions are emitted once; run events are emitted per scan.
+        # Bounded by the monitored tables, not the scans: at most three URNs per table
+        # with anomaly detection enabled (a few hundred KB for ten thousand tables).
         self._emitted_assertion_urns: Set[str] = set()
 
     def get_workunits(
@@ -256,7 +267,9 @@ class UnityCatalogDataQualityExtractor:
                         log=False,
                     )
                 continue
-            run = check.build_run(record, timestamp_millis, result_type)
+            run = check.build_run(
+                record, str(record.get("table_id")), timestamp_millis, result_type
+            )
 
             assertion_urn = make_dq_assertion_urn(dataset_urn, check.spec.key)
             if assertion_urn not in self._emitted_assertion_urns:

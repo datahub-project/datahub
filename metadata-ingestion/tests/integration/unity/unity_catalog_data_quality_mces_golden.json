@@ -438,7 +438,7 @@
     "aspect": {
         "json": {
             "timestampMillis": 1638777600000,
-            "runId": "1638777600000",
+            "runId": "cff27aa1-1c6a-4d78-b713-562c660c2896-1638777600000",
             "asserteeUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.quickstart_table,PROD)",
             "status": "COMPLETE",
             "result": {
@@ -506,7 +506,7 @@
     "aspect": {
         "json": {
             "timestampMillis": 1638777600000,
-            "runId": "1638777600000",
+            "runId": "cff27aa1-1c6a-4d78-b713-562c660c2896-1638777600000",
             "asserteeUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.quickstart_table,PROD)",
             "status": "COMPLETE",
             "result": {
@@ -592,7 +592,7 @@
     "aspect": {
         "json": {
             "timestampMillis": 1638777600000,
-            "runId": "1638777600000",
+            "runId": "cff27aa1-1c6a-4d78-b713-562c660c2896-1638777600000",
             "asserteeUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.quickstart_table,PROD)",
             "status": "COMPLETE",
             "result": {

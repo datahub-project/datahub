@@ -806,8 +806,8 @@ def test_data_quality_ingestion(pytestconfig, tmp_path, requests_mock):
         pipeline.run()
         pipeline.raise_from_status()
 
-    # The window is anchored to the run's end_time (FROZEN_TIME), not start_time or
-    # the wall clock, and table ids are matched in Python rather than in the SQL.
+    # The window ends at the run's end_time (FROZEN_TIME) and spans max_window_days,
+    # and table ids are matched in Python rather than in the SQL.
     query, params = mock_query.call_args.args
     assert "system.data_quality_monitoring.table_results" in query
     assert "event_time >= ? AND event_time <= ?" in query

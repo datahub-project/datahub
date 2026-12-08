@@ -314,6 +314,48 @@ class TestUnityCatalogSource:
             "SQL warehouse not found"
         ]
 
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_data_quality_stage_skips_warehouse_without_tables(
+        self, mock_hive_proxy, mock_unity_proxy, mock_extractor
+    ):
+        source = self._dq_source(mock_unity_proxy)
+        source.dq_tables.clear()
+
+        assert list(source._gen_data_quality_workunits()) == []
+        # No table to match results against, so no warehouse cold start.
+        source.unity_catalog_api_proxy.start_warehouse.assert_not_called()
+        mock_extractor.assert_not_called()
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_profiling_warehouse_failure_does_not_skip_data_quality(
+        self, mock_hive_proxy, mock_unity_proxy, mock_extractor
+    ):
+        source = self._dq_source(mock_unity_proxy)
+        sentinel = Mock()
+        mock_extractor.return_value.get_workunits.return_value = [sentinel]
+        # Profiling's warehouse start fails; data quality's later start succeeds.
+        with (
+            patch.object(
+                type(source.config), "is_profiling_enabled", return_value=True
+            ),
+            patch.object(
+                source,
+                "_start_warehouse_or_report_failure",
+                side_effect=[False, True],
+            ),
+            patch.object(source, "process_metastores", return_value=[]),
+            patch.object(source, "_gen_deferred_lineage", return_value=[]),
+            patch.object(source, "get_view_lineage", return_value=[]),
+        ):
+            workunits = list(source.get_workunits_internal())
+
+        assert sentinel in workunits
+        mock_extractor.return_value.get_workunits.assert_called_once()
+
     def test_test_connection_with_page_size_config(self):
         """Test that test_connection properly handles databricks_api_page_size."""
         config_dict = {

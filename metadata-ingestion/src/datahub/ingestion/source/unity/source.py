@@ -726,42 +726,46 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 )
 
         if self.config.is_profiling_enabled():
-            with self.report.new_stage("Start warehouse"):
-                # Need to start the warehouse again for profiling, as it may have
-                # been stopped after ingestion.
-                if not self._start_warehouse_or_report_failure():
-                    return
-
-            with self.report.new_stage("Profiling"):
-                if isinstance(self.config.profiling, UnityCatalogAnalyzeProfilerConfig):
-                    logger.info(
-                        "Using UnityCatalogAnalyzeProfiler (ANALYZE TABLE method)"
-                    )
-                    yield from UnityCatalogAnalyzeProfiler(
-                        self.config.profiling,
-                        self.report,
-                        self.unity_catalog_api_proxy,
-                        self.gen_dataset_urn,
-                    ).get_workunits(self.table_refs)
-                elif isinstance(
-                    self.config.profiling, UnityCatalogSQLAlchemyProfilerConfig
-                ):
-                    logger.info(
-                        "Using UnityCatalogProfiler with SQLAlchemyProfiler (method: sqlalchemy)"
-                    )
-                    # Use GenericProfiler which will use SQLAlchemyProfiler internally
-                    yield from UnityCatalogProfiler(
-                        config=self.config,
-                        profiling_config=self.config.profiling,
-                        report=self.report,
-                    ).get_workunits(list(self.tables.values()))
-                else:
-                    raise ValueError("Unknown profiling config method")
+            yield from self._gen_profiling_workunits()
 
         if self.config.data_quality.enabled:
             yield from self._gen_data_quality_workunits()
 
+    def _gen_profiling_workunits(self) -> Iterable[MetadataWorkUnit]:
+        with self.report.new_stage("Start warehouse"):
+            # Need to start the warehouse again for profiling, as it may have
+            # been stopped after ingestion.
+            if not self._start_warehouse_or_report_failure():
+                return
+
+        with self.report.new_stage("Profiling"):
+            if isinstance(self.config.profiling, UnityCatalogAnalyzeProfilerConfig):
+                logger.info("Using UnityCatalogAnalyzeProfiler (ANALYZE TABLE method)")
+                yield from UnityCatalogAnalyzeProfiler(
+                    self.config.profiling,
+                    self.report,
+                    self.unity_catalog_api_proxy,
+                    self.gen_dataset_urn,
+                ).get_workunits(self.table_refs)
+            elif isinstance(
+                self.config.profiling, UnityCatalogSQLAlchemyProfilerConfig
+            ):
+                logger.info(
+                    "Using UnityCatalogProfiler with SQLAlchemyProfiler (method: sqlalchemy)"
+                )
+                # Use GenericProfiler which will use SQLAlchemyProfiler internally
+                yield from UnityCatalogProfiler(
+                    config=self.config,
+                    profiling_config=self.config.profiling,
+                    report=self.report,
+                ).get_workunits(list(self.tables.values()))
+            else:
+                raise ValueError("Unknown profiling config method")
+
     def _gen_data_quality_workunits(self) -> Iterable[MetadataWorkUnit]:
+        if not self.dq_tables:
+            # Nothing to match results against, so skip the warehouse cold start.
+            return
         # Data quality is optional, so an unavailable warehouse is a warning here
         # rather than a failure of the whole run.
         with self.report.new_stage("Start warehouse"):
