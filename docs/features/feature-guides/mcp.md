@@ -209,7 +209,7 @@ Substitute the scoped server's **Connection URL** wherever these steps use `http
 <details>
   <summary>Claude (web and desktop)</summary>
 
-Quickest option: search for **DataHub** in **Settings → Plugins** and install the [DataHub Cloud plugin](https://claude.com/plugins/datahub-cloud) ([setup](../../dev-guides/agent-context/plugins.md#claude)). For a scoped server, add a custom connector:
+Quickest option: search for **DataHub** in **Customize → Plugins** and install the [DataHub Cloud plugin](https://claude.com/plugins/datahub-cloud) ([setup](../../dev-guides/agent-context/plugins.md#claude)). For a scoped server, add a custom connector:
 
 1. Open **Customize → Connectors**. On Team/Enterprise, an owner adds it under **Organization settings → Connectors** and members connect individually.
 2. Click **+**, then **Add custom connector**.
