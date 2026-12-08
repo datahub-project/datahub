@@ -547,8 +547,7 @@ public class EntityGraphSnapshotBuilder {
               edgesBySourceType.getOrDefault(
                   UrnUtils.getUrn(sourceUrn).getEntityType().toLowerCase(Locale.ROOT), List.of());
           for (ResolvedGraphEdge resolved : applicable) {
-            String destUrn = relatedUrn(entity, resolved);
-            if (destUrn != null && !destUrn.isBlank()) {
+            for (String destUrn : relatedUrns(entity, resolved)) {
               accumulator.addEdge(
                   sourceUrn,
                   destUrn,
@@ -659,8 +658,7 @@ public class EntityGraphSnapshotBuilder {
               edgesBySourceType.getOrDefault(
                   UrnUtils.getUrn(sourceUrn).getEntityType().toLowerCase(Locale.ROOT), List.of());
           for (ResolvedGraphEdge resolved : applicable) {
-            String destUrn = relatedUrn(entity, resolved);
-            if (destUrn != null && !destUrn.isBlank()) {
+            for (String destUrn : relatedUrns(entity, resolved)) {
               accumulator.addEdge(
                   sourceUrn,
                   destUrn,
@@ -798,16 +796,14 @@ public class EntityGraphSnapshotBuilder {
   }
 
   /**
-   * The URN a search hit holds for {@code resolved}: the search field, else the copy Search V3
+   * The URNs a search hit holds for {@code resolved}: the search field, else the copy Search V3
    * keeps under {@code _aspects}.
    */
-  @Nullable
-  static String relatedUrn(@Nonnull SearchEntity entity, @Nonnull ResolvedGraphEdge resolved) {
-    String direct = extractRelatedUrn(entity, resolved.getSearchField());
-    if (direct != null) {
-      return direct;
-    }
-    return extractStoredRelatedUrn(entity, resolved);
+  @Nonnull
+  static List<String> relatedUrns(
+      @Nonnull SearchEntity entity, @Nonnull ResolvedGraphEdge resolved) {
+    List<String> direct = extractRelatedUrns(entity, resolved.getSearchField());
+    return direct.isEmpty() ? extractStoredRelatedUrns(entity, resolved) : direct;
   }
 
   /**
@@ -833,51 +829,95 @@ public class EntityGraphSnapshotBuilder {
    * Reads {@code <aspect>.<field>} from the {@code _aspects} extra field, which a search hit
    * carries as the JSON of the fetched {@code _aspects} subtree.
    */
-  @Nullable
-  static String extractStoredRelatedUrn(
+  @Nonnull
+  static List<String> extractStoredRelatedUrns(
       @Nonnull SearchEntity entity, @Nonnull ResolvedGraphEdge resolved) {
     if (storedFieldPath(resolved) == null || entity.getExtraFields() == null) {
-      return null;
+      return List.of();
     }
     String aspects = entity.getExtraFields().get(MappingConstants.ASPECTS_FIELD_NAME);
     if (aspects == null || aspects.isBlank()) {
-      return null;
+      return List.of();
     }
     try {
-      JsonNode value =
+      return urnsOf(
           OBJECT_MAPPER
               .readTree(aspects)
               .path(resolved.getAspectName())
-              .path(resolved.getSearchField());
-      return value.isTextual() ? EntityGraphEndpoints.parse(value.asText()) : null;
+              .path(resolved.getSearchField()));
     } catch (JsonProcessingException e) {
       log.debug("Skipping unparsable _aspects extra field on {}", entity.getEntity(), e);
-      return null;
+      return List.of();
     }
   }
 
-  @Nullable
-  static String extractRelatedUrn(@Nonnull SearchEntity entity, @Nullable String searchField) {
+  /**
+   * URNs a search hit holds in {@code searchField}, read from its extra fields under the full field
+   * name, then the leaf name, then the leaf keyword name. An array-typed field such as {@code
+   * domains} yields one URN per element.
+   */
+  @Nonnull
+  static List<String> extractRelatedUrns(
+      @Nonnull SearchEntity entity, @Nullable String searchField) {
     if (searchField == null || entity.getExtraFields() == null) {
-      return null;
+      return List.of();
     }
     StringMap extra = entity.getExtraFields();
-    String parsed = EntityGraphEndpoints.parse(extra.get(searchField));
-    if (parsed != null) {
-      return parsed;
-    }
     String leaf = leafFieldName(searchField);
-    if (leaf != null) {
-      parsed = EntityGraphEndpoints.parse(extra.get(leaf));
-      if (parsed != null) {
-        return parsed;
-      }
-      parsed = EntityGraphEndpoints.parse(extra.get(leaf + ".keyword"));
-      if (parsed != null) {
+    for (String key : List.of(searchField, leaf, leaf + ".keyword")) {
+      List<String> parsed = parseUrns(extra.get(key));
+      if (!parsed.isEmpty()) {
         return parsed;
       }
     }
-    return null;
+    return List.of();
+  }
+
+  /**
+   * An extra field value is the JSON of the {@code _source} value: a quoted string for a single
+   * URN, an array for an array-typed field. Both are decoded as JSON so escaped characters in a URN
+   * resolve to the same vertex either way; a bare value is read as a URN.
+   */
+  @Nonnull
+  private static List<String> parseUrns(@Nullable String raw) {
+    if (raw == null || raw.isBlank()) {
+      return List.of();
+    }
+    String trimmed = raw.trim();
+    if (!trimmed.startsWith("[") && !trimmed.startsWith("\"")) {
+      String parsed = EntityGraphEndpoints.parse(trimmed);
+      return parsed == null ? List.of() : List.of(parsed);
+    }
+    try {
+      return urnsOf(OBJECT_MAPPER.readTree(trimmed));
+    } catch (JsonProcessingException e) {
+      log.debug("Skipping unparsable entity graph endpoint {}", trimmed, e);
+      return List.of();
+    }
+  }
+
+  /**
+   * The URNs of a string or an array of strings; other elements and unparsable URNs are skipped.
+   */
+  @Nonnull
+  private static List<String> urnsOf(@Nonnull JsonNode value) {
+    if (value.isTextual()) {
+      String parsed = EntityGraphEndpoints.parse(value.asText());
+      return parsed == null ? List.of() : List.of(parsed);
+    }
+    if (!value.isArray()) {
+      return List.of();
+    }
+    Set<String> urns = new LinkedHashSet<>();
+    for (JsonNode element : value) {
+      if (element.isTextual()) {
+        String parsed = EntityGraphEndpoints.parse(element.asText());
+        if (parsed != null) {
+          urns.add(parsed);
+        }
+      }
+    }
+    return List.copyOf(urns);
   }
 
   private static String leafFieldName(@Nonnull String searchField) {

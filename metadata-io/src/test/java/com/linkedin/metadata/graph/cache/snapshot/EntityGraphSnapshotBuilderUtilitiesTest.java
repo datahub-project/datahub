@@ -3,6 +3,7 @@ package com.linkedin.metadata.graph.cache.snapshot;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
@@ -23,7 +24,8 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
             .setExtraFields(new StringMap(java.util.Map.of("parentDomain", "urn:li:domain:root")));
 
     assertEquals(
-        EntityGraphSnapshotBuilder.extractRelatedUrn(entity, "parentDomain"), "urn:li:domain:root");
+        EntityGraphSnapshotBuilder.extractRelatedUrns(entity, "parentDomain"),
+        List.of("urn:li:domain:root"));
   }
 
   @Test
@@ -35,8 +37,8 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
                 new StringMap(java.util.Map.of("parentDomain.keyword", "urn:li:domain:root")));
 
     assertEquals(
-        EntityGraphSnapshotBuilder.extractRelatedUrn(entity, "domains.parentDomain"),
-        "urn:li:domain:root");
+        EntityGraphSnapshotBuilder.extractRelatedUrns(entity, "domains.parentDomain"),
+        List.of("urn:li:domain:root"));
   }
 
   @Test
@@ -48,11 +50,14 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
                 new StringMap(java.util.Map.of("parentDomain", "\"urn:li:domain:root\"")));
 
     assertEquals(
-        EntityGraphSnapshotBuilder.extractRelatedUrn(entity, "parentDomain"), "urn:li:domain:root");
-    assertNull(EntityGraphSnapshotBuilder.extractRelatedUrn(entity, null));
-    assertNull(
-        EntityGraphSnapshotBuilder.extractRelatedUrn(
-            new SearchEntity().setEntity(UrnUtils.getUrn("urn:li:domain:child")), "parentDomain"));
+        EntityGraphSnapshotBuilder.extractRelatedUrns(entity, "parentDomain"),
+        List.of("urn:li:domain:root"));
+    assertTrue(EntityGraphSnapshotBuilder.extractRelatedUrns(entity, null).isEmpty());
+    assertTrue(
+        EntityGraphSnapshotBuilder.extractRelatedUrns(
+                new SearchEntity().setEntity(UrnUtils.getUrn("urn:li:domain:child")),
+                "parentDomain")
+            .isEmpty());
   }
 
   @Test
@@ -65,8 +70,8 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
                     java.util.Map.of(
                         "related", "null", "related.keyword", "\"null\"", "other", "not-a-urn")));
 
-    assertNull(EntityGraphSnapshotBuilder.extractRelatedUrn(entity, "related"));
-    assertNull(EntityGraphSnapshotBuilder.extractRelatedUrn(entity, "other"));
+    assertTrue(EntityGraphSnapshotBuilder.extractRelatedUrns(entity, "related").isEmpty());
+    assertTrue(EntityGraphSnapshotBuilder.extractRelatedUrns(entity, "other").isEmpty());
   }
 
   @Test
@@ -76,7 +81,56 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
             .setEntity(UrnUtils.getUrn("urn:li:foo:a"))
             .setExtraFields(new StringMap(java.util.Map.of("related", "urn:li:foo:b")));
 
-    assertEquals(EntityGraphSnapshotBuilder.extractRelatedUrn(entity, "related"), "urn:li:foo:b");
+    assertEquals(
+        EntityGraphSnapshotBuilder.extractRelatedUrns(entity, "related"), List.of("urn:li:foo:b"));
+  }
+
+  @Test
+  public void extractRelatedUrnsReadsEveryUrnOfAnArrayField() {
+    SearchEntity entity =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:dataProduct:p"))
+            .setExtraFields(
+                new StringMap(
+                    java.util.Map.of(
+                        "domains",
+                        "[\"urn:li:domain:a\",\"not-a-urn\",null,\"urn:li:domain:b\"]")));
+
+    assertEquals(
+        EntityGraphSnapshotBuilder.extractRelatedUrns(entity, "domains"),
+        List.of("urn:li:domain:a", "urn:li:domain:b"));
+  }
+
+  @Test
+  public void extractRelatedUrnsUnescapesASingleUrnLikeAnArrayElement() {
+    SearchEntity entity =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:domain:child"))
+            .setExtraFields(
+                new StringMap(
+                    java.util.Map.of(
+                        "parentDomain",
+                        "\"urn:li:domain:a\\\\b\"",
+                        "domains",
+                        "[\"urn:li:domain:a\\\\b\"]")));
+
+    assertEquals(
+        EntityGraphSnapshotBuilder.extractRelatedUrns(entity, "parentDomain"),
+        List.of("urn:li:domain:a\\b"));
+    assertEquals(
+        EntityGraphSnapshotBuilder.extractRelatedUrns(entity, "domains"),
+        List.of("urn:li:domain:a\\b"));
+  }
+
+  @Test
+  public void extractRelatedUrnsTreatsEmptyAndBrokenArraysAsAbsent() {
+    SearchEntity entity =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:dataProduct:p"))
+            .setExtraFields(new StringMap(java.util.Map.of("domains", "[]", "other", "[\"urn")));
+
+    assertTrue(EntityGraphSnapshotBuilder.extractRelatedUrns(entity, "domains").isEmpty());
+    assertTrue(EntityGraphSnapshotBuilder.extractRelatedUrns(entity, "other").isEmpty());
   }
 
   @Test
@@ -93,7 +147,8 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
                         "{\"domainProperties\":{\"parentDomain\":\"urn:li:domain:root\"}}")));
 
     assertEquals(
-        EntityGraphSnapshotBuilder.relatedUrn(entity, parentDomainEdge()), "urn:li:domain:root");
+        EntityGraphSnapshotBuilder.relatedUrns(entity, parentDomainEdge()),
+        List.of("urn:li:domain:root"));
   }
 
   @Test
@@ -110,7 +165,8 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
                         "{\"domainProperties\":{\"parentDomain\":\"urn:li:domain:other\"}}")));
 
     assertEquals(
-        EntityGraphSnapshotBuilder.relatedUrn(entity, parentDomainEdge()), "urn:li:domain:root");
+        EntityGraphSnapshotBuilder.relatedUrns(entity, parentDomainEdge()),
+        List.of("urn:li:domain:root"));
   }
 
   @Test
@@ -128,8 +184,39 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
             .setEntity(UrnUtils.getUrn("urn:li:domain:child"))
             .setExtraFields(new StringMap(java.util.Map.of("_aspects", "{not json")));
 
-    assertNull(EntityGraphSnapshotBuilder.relatedUrn(otherAspect, parentDomainEdge()));
-    assertNull(EntityGraphSnapshotBuilder.relatedUrn(garbage, parentDomainEdge()));
+    assertTrue(EntityGraphSnapshotBuilder.relatedUrns(otherAspect, parentDomainEdge()).isEmpty());
+    assertTrue(EntityGraphSnapshotBuilder.relatedUrns(garbage, parentDomainEdge()).isEmpty());
+  }
+
+  @Test
+  public void relatedUrnsReadsAnArrayFromTheV3AspectCopy() {
+    SearchEntity entity =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:dataProduct:p"))
+            .setExtraFields(
+                new StringMap(
+                    java.util.Map.of(
+                        "domains",
+                        "null",
+                        "_aspects",
+                        "{\"domains\":{\"domains\":[\"urn:li:domain:a\",\"urn:li:domain:b\"]}}")));
+    ResolvedGraphEdge domainsEdge =
+        ResolvedGraphEdge.builder()
+            .triplet(
+                GraphEdgeTriplet.builder()
+                    .sourceEntityType("dataProduct")
+                    .destinationEntityType("domain")
+                    .relationshipType("AssociatedWith")
+                    .build())
+            .aspectName("domains")
+            .searchField("domains")
+            .searchable(true)
+            .graphDirection(RelationshipDirection.OUTGOING)
+            .build();
+
+    assertEquals(
+        EntityGraphSnapshotBuilder.relatedUrns(entity, domainsEdge),
+        List.of("urn:li:domain:a", "urn:li:domain:b"));
   }
 
   @Test
