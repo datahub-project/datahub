@@ -128,7 +128,8 @@ header and in `telemetryTraceId`. The Trace API could not locate such writes by 
 
 **Now:** by default DataHub starts a new trace with a DataHub-issued trace ID and links it to the caller's span.
 Read the trace ID from the `traceparent` response header or `telemetryTraceId` instead of reusing your own. Trace
-IDs that DataHub issued, such as those the web UI sends, still continue.
+IDs that DataHub issued with a timestamp within ±1 hour of server time, such as those the web UI sends, still
+continue; older or more skewed IDs are linked onto a new trace instead.
 
 **To keep the old behavior:** set `TRACE_INGRESS_PARENT_MODE=honor`. The Trace API limits for those IDs are
 described in [API Tracing](../advanced/api-tracing.md#trace-ids-from-outside-datahub).
