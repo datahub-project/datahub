@@ -1,20 +1,27 @@
 # Service environment files
 
-Env files for GMS, system-update and optional services in DataHub's local stacks. Today only the Docker-free stack
+Env files for GMS, system-update and optional services in DataHub's local stacks. The Docker-free stack
 (`metadata-service/gms-lite/bin/gms-lite-stack.py`, started by `scripts/dev/datahub-dev.sh start --local`)
-reads them. The Docker quickstart still uses `docker/profiles/*` and `smoke-test/smoke.*.env`.
+reads `common/` and `docker-free/`. The Docker compose profiles read the base service files in `docker/`;
+the rest of their env still lives in `docker/profiles/*` and `smoke-test/smoke.*.env`.
 
 ## Layout
 
 ```
 env/
   common/        values that are the same on every stack and job
+  docker/        base env of the Docker services (`gms`, `system-update`, `frontend`, `actions`,
+                 `mae-consumer`, `mce-consumer`), read by compose only
   docker-free/   values for the Docker-free stack (H2, pgqueue, embedded OpenSearch, ports)
   extensions/<name>/   one launcher extension's values, with the same common/ and docker-free/
                        folders, plus any conditional folders the extension adds
 smoke-test/env/              job layer for the pytest smoke tests (--job smoke-test)
-e2e-test/ui/playwright/env/  job layer for Playwright (--job playwright)
+e2e-test/ui/playwright/env/  job layer for Playwright (--job playwright), applied on top of smoke-test/env
 ```
+
+`--job playwright` applies `smoke-test/env` first and then `e2e-test/ui/playwright/env`, because the
+Docker quickstart boots Playwright with the same smoke env files as pytest. Put a value in the
+Playwright folder only when Playwright needs it and pytest must not get it.
 
 Each layer folder can hold `all.env` (every service) and one file per service: `gms.env`,
 `system-update.env`, and `<service>.env` for each optional service. Each layer can also have `local/` and
@@ -27,7 +34,7 @@ For one service, from lowest to highest:
 
 1. The launcher's own environment. It only passes through keys no file sets.
 2. For each layer, in the order `env/common`, `env/docker-free`, the extension's layers (below),
-   then the `--job` folder: `all.env`, then the service's files, then the same names in
+   then the `--job` folders: `all.env`, then the service's files, then the same names in
    `local/` or `ci/`.
 3. Ad-hoc files: each `--env-file [SCOPE:]PATH` in command-line order. `datahub-dev.sh env set`
    writes to one of these (`~/.datahub/local/stacks/<worktree-id>/env-overrides.env`).
@@ -35,6 +42,30 @@ For one service, from lowest to highest:
 
 Service files: `system-update` reads `gms.env` and then `system-update.env`. `restore-indices` reads
 only `gms.env`, so it never gets `EBEAN_AUTOCREATE=true`, which drops every table.
+
+## Docker stack
+
+Each DataHub service in `docker/profiles/` lists these `env_file` entries, lowest first. Service
+names are `gms`, `system-update`, `mae-consumer`, `mce-consumer`, `frontend`, `actions`, `ai-service`.
+
+1. `env/docker/all.env`, `env/docker/<service>.env`, then the same names in
+   `env/docker/${DATAHUB_ENV_MODE:-local}/`, then `env/docker/variants/<name>/<service>.env` for the
+   variants the service belongs to, in this order: datastore (`postgres`, `cassandra`), graph
+   (`neo4j`), cloud (`localstack`), then `debug`. The service files hold the default stack: MySQL,
+   the Elasticsearch graph, OpenSearch and Kafka.
+2. Extension: `${DATAHUB_ENV_EXTENSION_DIR}/docker/{all,<service>}.env`.
+3. Job: `${DATAHUB_ENV_JOB_DIR}/{all,<service>}.env`, then the same names in its
+   `${DATAHUB_ENV_MODE}/` subfolder, then in its `docker/` subfolder (values only compose reads).
+4. Ad-hoc: `DATAHUB_LOCAL_COMMON_ENV`, then `DATAHUB_LOCAL_<SERVICE>_ENV`.
+
+Compose's `environment:` blocks beat every file. Every entry except the existing service files and
+the ad-hoc slots is optional and skipped when the file is missing. An unset directory variable
+resolves to `.unset`, a folder that does not exist under `docker/profiles/`, so its entries are
+skipped. Set the directory variables to absolute paths: a relative path is resolved from
+`docker/profiles/`. Needs Docker Compose 2.24.0 or later.
+
+Compose resolves `${KEY:-default}` in a later file against the values earlier files set, so a later
+file cannot give an opt-in key a different default: the earlier value wins unless the shell sets it.
 
 ## Values
 

@@ -11,14 +11,16 @@ import com.linkedin.datahub.graphql.exception.DataHubGraphQLErrorCode;
 import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.DataProduct;
 import com.linkedin.datahub.graphql.generated.UpdateDataProductInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.types.dataproduct.mappers.DataProductMapper;
 import com.linkedin.domain.Domains;
-import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.service.DataProductService;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,6 +28,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @RequiredArgsConstructor
 public class UpdateDataProductResolver implements DataFetcher<CompletableFuture<DataProduct>> {
+
+  private static final Set<String> REQUIRED_ASPECTS =
+      Set.of(com.linkedin.metadata.Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME);
 
   private final DataProductService _dataProductService;
   private final EntityClient _entityClient;
@@ -87,15 +92,14 @@ public class UpdateDataProductResolver implements DataFetcher<CompletableFuture<
                     input.getName(),
                     input.getDescription(),
                     parentDataProductUrn);
-            EntityResponse response =
-                _dataProductService.getDataProductEntityResponse(
-                    context.getOperationContext(), urn);
-            if (response != null) {
-              return DataProductMapper.map(context, response);
-            }
-            // should never happen
-            log.error(String.format("Unable to find data product with urn %s", dataProductUrn));
-            return null;
+            return DataProductMapper.map(
+                context,
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    WrittenEntity.withoutAspects(urn),
+                    REQUIRED_ASPECTS,
+                    REQUIRED_ASPECTS,
+                    _dataProductService::getDataProductEntityResponse));
           } catch (DataHubGraphQLException e) {
             throw e;
           } catch (Exception e) {

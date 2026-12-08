@@ -6,6 +6,9 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.datahub.auth.authentication.filter.AuthenticationEnforcementFilter;
 import com.datahub.auth.authentication.filter.AuthenticationExtractionFilter;
 import com.datahub.authentication.Actor;
@@ -23,6 +26,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Random;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.testng.AbstractTestNGSpringContextTests;
@@ -143,6 +147,45 @@ public class AuthenticationEnforcementFilterTest extends AbstractTestNGSpringCon
         .sendError(
             eq(HttpServletResponse.SC_UNAUTHORIZED), eq("Unauthorized to perform this action."));
     verify(filterChain, never()).doFilter(any(), any());
+  }
+
+  @Test
+  public void testRefusedCredentialsLogWhyTheyWereRefused() throws ServletException, IOException {
+    FilterConfig mockFilterConfig = mock(FilterConfig.class);
+    when(mockFilterConfig.getInitParameterNames()).thenReturn(Collections.emptyEnumeration());
+    authenticationEnforcementFilter.init(mockFilterConfig);
+
+    HttpServletRequest servletRequest = mock(HttpServletRequest.class);
+    HttpServletResponse servletResponse = mock(HttpServletResponse.class);
+    FilterChain filterChain = mock(FilterChain.class);
+    when(servletRequest.getServletPath()).thenReturn("/api/v2/graphql");
+    when(servletRequest.getAttribute(
+            AuthenticationExtractionFilter.AUTHENTICATION_FAILURE_REASON_ATTRIBUTE))
+        .thenReturn(
+            "DataHubTokenAuthenticator: AuthenticationException <- ActorNotActiveException");
+    AuthenticationContext.setAuthentication(
+        new Authentication(
+            new Actor(ActorType.USER, ANONYMOUS_ACTOR_ID), "", Collections.emptyMap()));
+
+    final Logger filterLogger =
+        (Logger) LoggerFactory.getLogger(AuthenticationEnforcementFilter.class);
+    final ListAppender<ILoggingEvent> logs = new ListAppender<>();
+    logs.start();
+    filterLogger.addAppender(logs);
+    try {
+      authenticationEnforcementFilter.doFilter(servletRequest, servletResponse, filterChain);
+    } finally {
+      filterLogger.detachAppender(logs);
+    }
+
+    // The reason is for the log only: the response stays the same generic text for every refusal.
+    verify(servletResponse, times(1))
+        .sendError(
+            eq(HttpServletResponse.SC_UNAUTHORIZED), eq("Unauthorized to perform this action."));
+    assertTrue(
+        logs.list.stream()
+            .anyMatch(e -> e.getFormattedMessage().contains("ActorNotActiveException")),
+        "401 log line should carry the refusal reason");
   }
 
   @Test

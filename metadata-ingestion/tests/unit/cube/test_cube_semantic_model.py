@@ -1,8 +1,11 @@
-from typing import Dict, List
+from typing import Dict, List, Optional
+
+import pytest
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.cube.config import CubeSourceConfig, CubeSourceReport
+from datahub.ingestion.source.cube.cube import CubeDeploymentKey
 from datahub.ingestion.source.cube.cube_semantic_model import (
     CubeSemanticModelMapper,
     parse_cube_join_sql,
@@ -13,6 +16,8 @@ from datahub.ingestion.source.cube.models import (
     CubeMember,
 )
 from datahub.metadata.schema_classes import (
+    BrowsePathsV2Class,
+    ContainerClass,
     ERModelRelationshipCardinalityClass,
     MetricInfoClass,
     NumberTypeClass,
@@ -40,7 +45,12 @@ def _mapper(**overrides: object) -> CubeSemanticModelMapper:
         cube_dataset_urn_fn=lambda name: (
             f"urn:li:dataset:(urn:li:dataPlatform:cube,{name},PROD)"
         ),
-        container_urn="urn:li:container:cube_demo",
+        container_key=CubeDeploymentKey(
+            platform="cube",
+            instance=config.platform_instance,
+            env=config.env,
+            deployment="demo",
+        ),
         report=CubeSourceReport(),
     )
 
@@ -213,6 +223,44 @@ def test_view_emits_semantic_model_metrics_and_logical_datasets() -> None:
     assert mapper.report.semantic_models_emitted == 1
     assert mapper.report.metrics_emitted == 2
     assert mapper.report.semantic_model_datasets_emitted == 2
+
+
+@pytest.mark.parametrize("platform_instance", [None, "prod_cube"])
+def test_semantic_model_is_browsed_under_deployment_without_container_aspect(
+    platform_instance: Optional[str],
+) -> None:
+    # semanticModel does not register the container aspect, so the server
+    # rejects any write carrying one; placement must come from browsePathsV2.
+    mapper = _mapper(platform_instance=platform_instance)
+    cubes = {"orders": _orders_cube(), "customers": _customers_cube()}
+    aspects = _aspects_by_urn(list(mapper.emit(_orders_view(), cubes)))
+
+    container_urn = CubeDeploymentKey(
+        platform="cube",
+        instance=platform_instance,
+        env="PROD",
+        deployment="demo",
+    ).as_urn()
+    expected_path = [container_urn]
+    if platform_instance:
+        expected_path.insert(
+            0, "urn:li:dataPlatformInstance:(urn:li:dataPlatform:cube,prod_cube)"
+        )
+
+    model_urns = [urn for urn in aspects if urn.startswith("urn:li:semanticModel:")]
+    assert len(model_urns) == 1
+    model_aspects = aspects[model_urns[0]]
+    assert "ContainerClass" not in model_aspects
+    browse = model_aspects["BrowsePathsV2Class"]
+    assert isinstance(browse, BrowsePathsV2Class)
+    assert [entry.urn for entry in browse.path] == expected_path
+
+    logical_urns = [urn for urn in aspects if urn.startswith("urn:li:dataset:")]
+    assert logical_urns
+    for urn in logical_urns:
+        container = aspects[urn]["ContainerClass"]
+        assert isinstance(container, ContainerClass)
+        assert container.container == container_urn
 
 
 def test_cloud_measure_without_agg_type_gets_numeric_field_and_expression() -> None:

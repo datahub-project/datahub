@@ -200,24 +200,77 @@ def test_unqualified_to_target_resolves_against_the_default_database() -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "_extract_to_table_urn strips quotes only at the two ends of the whole "
-        "`TO` token, so a quoted table part (db.`target`) keeps its inner backtick "
-        "and the URN names a table that does not exist"
-    ),
-)
+def test_to_target_parse_error_keeps_the_view() -> None:
+    source = _source_with_mock_aggregator()
+    with patch.object(clickhouse, "parse_statement", side_effect=ValueError("boom")):
+        source._add_view_to_aggregator(
+            _urn("db.mv"),
+            "CREATE MATERIALIZED VIEW db.mv TO db.t AS SELECT 1",
+            "db",
+            None,
+        )
+
+    assert source.report.num_mv_to_target_parse_errors == 1
+    registered = as_mock(source.aggregator).add_view_definition.call_args_list
+    assert [c.kwargs["view_urn"] for c in registered] == [_urn("db.mv")]
+
+
 @pytest.mark.parametrize(
-    "target",
-    ["db.`target`", "`db`.`target`", '"db"."target"'],
+    "target, expected",
+    [
+        ("db.`target`", "db.target"),
+        ("`db`.`target`", "db.target"),
+        ('"db"."target"', "db.target"),
+        ("db.`target-as-of (1)`", "db.target-as-of (1)"),
+        ("other.target", "other.target"),
+        ("`other`.`target`", "other.target"),
+    ],
 )
-def test_quoted_to_target_is_unquoted_before_building_the_urn(target: str) -> None:
+def test_to_target_is_unquoted_and_keeps_its_database(
+    target: str, expected: str
+) -> None:
     source = _source()
     definition = f"CREATE MATERIALIZED VIEW db.mv TO {target} AS SELECT 1"
     assert source._extract_to_table_urn(_urn("db.mv"), definition, "db") == _urn(
+        expected
+    )
+
+
+@pytest.mark.parametrize(
+    "view_header",
+    [
+        "db.mv",
+        "db.`events-as-of`",
+        "`engine`.`as`",
+        "db.populate",
+        "db.mv REFRESH EVERY 1 HOUR APPEND",
+    ],
+)
+def test_to_target_follows_the_view_header(view_header: str) -> None:
+    definition = (
+        f"CREATE MATERIALIZED VIEW {view_header} TO db.target (`d` Date) AS SELECT 1"
+    )
+    assert _source()._extract_to_table_urn(_urn("db.mv"), definition, "db") == _urn(
         "db.target"
     )
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "CREATE MATERIALIZED VIEW db.mv ENGINE = MergeTree ORDER BY d "
+        "TTL d + INTERVAL 1 DAY TO VOLUME 'cold' AS SELECT d FROM db.src",
+        "CREATE MATERIALIZED VIEW db.mv (`d` Date) ENGINE = MergeTree ORDER BY d "
+        "AS SELECT d FROM db.src WHERE note = 'moved to archive'",
+    ],
+)
+def test_to_outside_the_view_header_is_not_a_target(definition: str) -> None:
+    assert _source()._extract_to_table_urn(_urn("db.mv"), definition, "db") is None
+
+
+def test_unparseable_materialized_view_has_no_to_target() -> None:
+    definition = "CREATE MATERIALIZED VIEW db.mv TO db.target AS SELECT FROM WHERE ((("
+    assert _source()._extract_to_table_urn(_urn("db.mv"), definition, "db") is None
 
 
 def test_plain_views_register_once() -> None:
