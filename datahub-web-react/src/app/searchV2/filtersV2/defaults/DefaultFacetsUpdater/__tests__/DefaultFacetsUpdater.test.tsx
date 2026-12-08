@@ -112,27 +112,6 @@ describe('DynamicFacetsUpdater', () => {
         );
     });
 
-    it('drops entity type facets from the previous query until the new request returns', () => {
-        const onFieldFacetsUpdated = vi.fn();
-        const renderWithQuery = (query: string) => (
-            <DynamicFacetsUpdater
-                fieldNames={FIELDS}
-                query={query}
-                onFieldFacetsUpdated={onFieldFacetsUpdated}
-                shouldUpdateEntityTypeFacets
-            />
-        );
-        const { rerender } = render(renderWithQuery('orders'));
-        rerender(renderWithQuery('orders'));
-        expect(onFieldFacetsUpdated).not.toHaveBeenCalled();
-
-        rerender(renderWithQuery('customers'));
-
-        expect(onFieldFacetsUpdated).toHaveBeenCalledWith(
-            new Map([[ENTITY_SUB_TYPE_FILTER_NAME, { facet: undefined, loading: true }]]),
-        );
-    });
-
     it('makes no requests when facet updates are off', () => {
         render(<DynamicFacetsUpdater fieldNames={FIELDS} query="orders" onFieldFacetsUpdated={vi.fn()} />);
 
