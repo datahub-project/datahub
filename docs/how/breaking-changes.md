@@ -263,8 +263,9 @@ points at the tables the source ingested instead of at empty placeholder dataset
   the Tableau or LookML recipe. To stop a database source from recording its
   instance, set `claim_platform_instance_connections: false` in its recipe.
 - To recognize a server after a host rename, Postgres, MySQL and Oracle also read the
-  server's own identifier (`pg_control_system()`, `@@server_uuid`, `v$database`). Without the grant it needs, the source records
-  its instance anyway and says so in the run report.
+  server's own identifier. Without the grant it needs, the source records its instance
+  anyway and says so in the run report. The grants are listed in
+  [Automatic Platform Instance Resolution](../platform-instances.md#automatic-platform-instance-resolution).
 
 ### Ingestion sources record their run history ([#20668](https://github.com/datahub-project/datahub/pull/20668))
 

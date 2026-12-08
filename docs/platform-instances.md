@@ -98,6 +98,112 @@ sink:
   # sink configs
 ```
 
+## Automatic Platform Instance Resolution
+
+A platform instance only lines up when every recipe that refers to a server uses the same instance
+name. Sources that only see a server from the outside, such as a BI tool, have needed their own
+mapping from connection to instance, repeated in each recipe. Automatic resolution removes that
+mapping: the connector that ingests a server records which instance its connection belongs to, and
+the other sources look it up.
+
+### How it works
+
+When a producer connector runs, it **claims** its connection. A claim says "this server belongs to
+platform instance `X` in env `Y`", or that it belongs to no instance. Claims are stored in DataHub
+as `dataPlatformConnection` entities. When a consumer meets a connection that its own recipe maps
+to no instance, it looks the connection up in the claims and builds dataset URNs with the claimed
+instance.
+
+A claim is keyed on the platform and the server's address, written as a connection namespace such
+as `postgres://pg.internal:5432`. The address is normalized the same way on both sides: the host
+is lowercased, the platform's default port is filled in, and credentials, the database name and
+URL parameters are dropped. So these forms all resolve to the same claim:
+
+```text
+pg.internal
+PG.internal:5432
+jdbc:postgresql://pg.internal:5432/app?user=etl
+postgres://pg.internal:5432/billing
+```
+
+A platform instance is the whole server, so one claim covers every database on it. Dataset names
+already tell the databases apart.
+
+Consumers fetch the claims from `GET /openapi/v3/platform-instances/snapshot`, where each
+connection appears as a SHA-256 of its platform and namespace. The hash is a lookup key, not a
+privacy control: host names are easy to guess, and the claim itself stores the namespace in plain
+text, readable by anyone who can read the entity.
+
+### Producers: who claims
+
+| Source                                                                     | What it claims                                                   |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| SQLAlchemy-based sources configured with `host_port` (Postgres, MySQL ...) | The server address. Postgres, MySQL and Oracle add a server id   |
+| Snowflake                                                                  | The account, under its account URL, org-account name and locator |
+
+Claiming is on by default and is turned off with `claim_platform_instance_connections: false`. A
+claim is written through the recipe's DataHub connection (the `datahub-rest` sink or
+`datahub_api`), never through a Kafka or file sink, so a recipe that has neither claims nothing.
+The run report lists the claims written, unchanged, rejected and retired.
+
+The server id is a fingerprint: an identity that survives a change of address. Reading it needs
+a grant on some platforms; without it the claim is still made, and the run report says why it has
+no fingerprint.
+
+| Platform | Server id                       | Grant                                              |
+| -------- | ------------------------------- | -------------------------------------------------- |
+| Postgres | The cluster's system identifier | `pg_monitor`                                       |
+| MySQL    | The server UUID                 | None                                               |
+| Oracle   | The database id                 | `SELECT` on `V_$DATABASE` or `SELECT_CATALOG_ROLE` |
+
+A shared fingerprint never merges two claims on its own. It is recorded for an operator to confirm
+a match later.
+
+### Consumers: who resolves
+
+| Source  | Setting                                                     |
+| ------- | ----------------------------------------------------------- |
+| Tableau | `resolve_platform_instances_from_registry` (default `true`) |
+| LookML  | `resolve_platform_instances_from_registry` (default `true`) |
+
+An instance configured in the consumer's own recipe always wins. When it disagrees with the claim,
+the run report shows the difference as drift and the configured instance is kept, unless the recipe
+sets `registry_overrides_config: true`. A consumer reads the claims once per run. If DataHub cannot be reached, URNs are built exactly as
+before.
+
+### When claims disagree, change or go away
+
+- **Two recipes, same server, same instance.** The second recipe joins the claim. Splitting one
+  server's tables across several recipes for horizontal scaling works this way.
+- **Two recipes, same server, same instance, different env.** The first env stays, and the second
+  run reports `Platform instance claim env differs`.
+- **Two recipes, same server, different instances.** The first claim stays. The second run reports
+  `Platform instance claim rejected`, and consumers keep resolving to the first.
+- **A recipe changes its `platform_instance` or `env`.** When that recipe is the only one on the
+  claim, the claim follows it on its next run.
+- **A recipe stops ingesting a server.** Its claim is released. When no recipe presents it any
+  more, the claim is retired. A retired claim still resolves, so consumers that still see the old
+  address keep matching, and a later active claim replaces it.
+- **An operator soft-deletes a claim.** Consumers stop resolving it and connectors do not claim it
+  again. Hard-delete it to let the next run claim the address anew.
+
+Claims made by an operator take precedence over claims made by connectors. A connector never
+replaces an operator's claim, even a retired one.
+
+### Known limitations
+
+- **One instance per server address.** Every database on a server resolves to the same instance.
+  Two recipes that give different instances to databases of the same server conflict, and the
+  second is rejected.
+- **Different addresses do not match on their own.** A consumer that reaches a server through a
+  DNS alias, a load balancer, a private endpoint or another port finds no claim. Map the instance
+  in the consumer's recipe.
+- **Tableau knows the host name, not the port.** A Tableau connection resolves to the claim at the
+  platform's default port. For a server on another port, map the instance in the Tableau recipe.
+- **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60
+  seconds (`PLATFORM_INSTANCE_REGISTRY_CACHE_REFRESH_INTERVAL_SECONDS`), so a new claim reaches a
+  consumer on its next run.
+
 ## Alternative Solutions to URN Immutability Challenges
 
 Instead of changing URNs when organizational taxonomy evolves, DataHub provides several alternative approaches that maintain URN immutability while enabling flexible business context management:
