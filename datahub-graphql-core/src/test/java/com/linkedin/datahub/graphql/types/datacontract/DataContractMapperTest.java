@@ -6,6 +6,7 @@ import static org.testng.Assert.assertNull;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datacontract.DataContractProperties;
@@ -57,6 +58,8 @@ public class DataContractMapperTest {
             ImmutableList.of(new SchemaContract().setAssertion(schemaAssertionUrn))));
 
     dataContractProperties.setEntity(datasetUrn);
+    dataContractProperties.setExternalUrl(
+        new Url("https://github.com/example-org/contracts/blob/main/orders.odcs.yaml"));
 
     envelopedDataContractProperties.setValue(new Aspect(dataContractProperties.data()));
 
@@ -102,6 +105,9 @@ public class DataContractMapperTest {
     assertEquals(
         dataContract.getProperties().getSchema().get(0).getAssertion().getUrn(),
         schemaAssertionUrn.toString());
+    assertEquals(
+        dataContract.getProperties().getExternalUrl(),
+        "https://github.com/example-org/contracts/blob/main/orders.odcs.yaml");
   }
 
   @Test
@@ -147,6 +153,7 @@ public class DataContractMapperTest {
     assertNull(dataContract.getProperties().getDataQuality());
     assertNull(dataContract.getProperties().getSchema());
     assertNull(dataContract.getProperties().getFreshness());
+    assertNull(dataContract.getProperties().getExternalUrl());
   }
 
   @Test
@@ -176,35 +183,5 @@ public class DataContractMapperTest {
     assertNull(dataContract.getProperties().getDataQuality());
     assertNull(dataContract.getProperties().getSchema());
     assertNull(dataContract.getProperties().getFreshness());
-  }
-
-  @Test
-  public void testMapDeprecatedState() throws Exception {
-    final Urn urn = Urn.createFromString("urn:li:dataContract:deprecated");
-    final DataContractProperties properties =
-        new DataContractProperties()
-            .setEntity(
-                Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:snowflake,test,PROD)"));
-    final EntityResponse entityResponse =
-        new EntityResponse()
-            .setUrn(urn)
-            .setAspects(
-                new EnvelopedAspectMap(
-                    ImmutableMap.of(
-                        Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME,
-                        new EnvelopedAspect().setValue(new Aspect(properties.data())),
-                        Constants.DATA_CONTRACT_STATUS_ASPECT_NAME,
-                        new EnvelopedAspect()
-                            .setValue(
-                                new Aspect(
-                                    new DataContractStatus()
-                                        .setState(DataContractState.DEPRECATED)
-                                        .data())))));
-
-    final DataContract dataContract = DataContractMapper.mapContract(null, entityResponse);
-
-    assertEquals(
-        dataContract.getStatus().getState(),
-        com.linkedin.datahub.graphql.generated.DataContractState.DEPRECATED);
   }
 }

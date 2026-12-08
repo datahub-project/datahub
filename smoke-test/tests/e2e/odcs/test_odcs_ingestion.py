@@ -357,7 +357,6 @@ def test_odcs_id_keyed_contract_on_the_physical_table(
         properties = graph_client.get_aspect(id_keyed, DataContractPropertiesClass)
         assert properties is not None and properties.entity == physical_urn
         assert _removed(graph_client, name_keyed)
-        # The table shows the live contract, not the soft-deleted old-key one.
         _table_with_contract(auth_session, physical_urn, id_keyed)
 
         # Run 3: a hand-written contract appears on the table. ODCS writes no

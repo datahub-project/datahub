@@ -7,8 +7,7 @@ import com.linkedin.common.CustomProperties
  * Information about the status of a data contract
  */
 @Aspect = {
-  "name": "dataContractStatus",
-  "schemaVersion": 2
+  "name": "dataContractStatus"
 }
 record DataContractStatus includes CustomProperties {
   /**
@@ -28,9 +27,5 @@ record DataContractStatus includes CustomProperties {
     * The data contract is pending implementation.
     */
     PENDING
-    /**
-    * The data contract is deprecated: still in force, but due to be retired.
-    */
-    DEPRECATED
    }
 }

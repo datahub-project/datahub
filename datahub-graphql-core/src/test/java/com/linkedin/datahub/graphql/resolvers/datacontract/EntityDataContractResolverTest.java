@@ -6,6 +6,7 @@ import static org.testng.Assert.*;
 
 import com.datahub.authentication.Authentication;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.EntityRelationship;
@@ -45,7 +46,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import javax.annotation.Nullable;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
 
@@ -58,6 +58,12 @@ public class EntityDataContractResolverTest {
   private static final Urn TEST_FRESHNESS_ASSERTION_URN =
       UrnUtils.getUrn("urn:li:assertion:freshness");
   private static final Urn TEST_SCHEMA_ASSERTION_URN = UrnUtils.getUrn("urn:li:assertion:schema");
+  // Named so the one under test sorts first: contracts are picked in urn order.
+  private static final Urn DANGLING_CONTRACT_URN =
+      UrnUtils.getUrn("urn:li:dataContract:a-dangling");
+  private static final Urn REMOVED_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:a-removed");
+  private static final Urn LIVE_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:b-live");
+  private static final Urn OTHER_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:c-other");
 
   @Test
   public void testGetSuccessOneContract() throws Exception {
@@ -128,10 +134,11 @@ public class EntityDataContractResolverTest {
             mockClient.batchGetV2(
                 nullable(OperationContext.class),
                 Mockito.eq(Constants.DATA_CONTRACT_ENTITY_NAME),
-                Mockito.eq(Collections.singleton(TEST_DATA_CONTRACT_URN)),
-                Mockito.eq(null)))
+                Mockito.eq(ImmutableSet.of(TEST_DATA_CONTRACT_URN)),
+                Mockito.eq(CONTRACT_ASPECTS),
+                Mockito.eq(false)))
         .thenReturn(
-            Collections.singletonMap(
+            ImmutableMap.of(
                 TEST_DATA_CONTRACT_URN,
                 new EntityResponse()
                     .setEntityName(Constants.DATA_CONTRACT_ENTITY_NAME)
@@ -213,34 +220,35 @@ public class EntityDataContractResolverTest {
     Mockito.verifyNoMoreInteractions(mockClient);
   }
 
-  private static final Urn ACTIVE_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:active");
-  private static final Urn DEPRECATED_CONTRACT_URN =
-      UrnUtils.getUrn("urn:li:dataContract:deprecated");
-
-  private static EntityResponse contractResponse(
-      final Urn urn, @Nullable final DataContractState state, final boolean removed) {
-    final Map<String, EnvelopedAspect> aspects = new HashMap<>();
+  private static EntityResponse contractResponse(final Urn urn, final boolean removed) {
+    final EntityResponse response = keyOnlyResponse(urn);
+    final Map<String, EnvelopedAspect> aspects = new HashMap<>(response.getAspects());
     aspects.put(
         Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME,
         new EnvelopedAspect()
             .setValue(new Aspect(new DataContractProperties().setEntity(TEST_DATASET_URN).data())));
-    if (state != null) {
-      aspects.put(
-          Constants.DATA_CONTRACT_STATUS_ASPECT_NAME,
-          new EnvelopedAspect()
-              .setValue(new Aspect(new DataContractStatus().setState(state).data())));
-    }
     if (removed) {
       aspects.put(
           Constants.STATUS_ASPECT_NAME,
           new EnvelopedAspect().setValue(new Aspect(new Status().setRemoved(true).data())));
     }
+    return response.setAspects(new EnvelopedAspectMap(aspects));
+  }
+
+  /** A contract with nothing stored: hard-deleted while its ContractFor edge lingers. */
+  private static EntityResponse keyOnlyResponse(final Urn urn) {
+    final Map<String, EnvelopedAspect> aspects = new HashMap<>();
+    aspects.put(
+        Constants.DATA_CONTRACT_KEY_ASPECT_NAME,
+        new EnvelopedAspect()
+            .setValue(new Aspect(new DataContractKey().setId(urn.getId()).data())));
     return new EntityResponse()
         .setEntityName(Constants.DATA_CONTRACT_ENTITY_NAME)
         .setUrn(urn)
         .setAspects(new EnvelopedAspectMap(aspects));
   }
 
+  /** Resolves with the given contracts related to the dataset, returned in this order, paged. */
   private static DataContract resolve(final Map<Urn, EntityResponse> contracts) throws Exception {
     final GraphClient mockGraphClient = Mockito.mock(GraphClient.class);
     final EntityClient mockClient = Mockito.mock(EntityClient.class);
@@ -278,7 +286,8 @@ public class EntityDataContractResolverTest {
                 nullable(OperationContext.class),
                 Mockito.eq(Constants.DATA_CONTRACT_ENTITY_NAME),
                 Mockito.eq(new HashSet<>(urns)),
-                Mockito.eq(null)))
+                Mockito.eq(CONTRACT_ASPECTS),
+                Mockito.eq(false)))
         .thenReturn(contracts);
 
     final QueryContext mockContext = Mockito.mock(QueryContext.class);
@@ -292,97 +301,52 @@ public class EntityDataContractResolverTest {
     return new EntityDataContractResolver(mockClient, mockGraphClient).get(mockEnv).get();
   }
 
-  private static final Urn PENDING_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:pending");
-
-  @Test
-  public void testDeprecatedContractPreferredOverPending() throws Exception {
-    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
-    contracts.put(
-        PENDING_CONTRACT_URN,
-        contractResponse(PENDING_CONTRACT_URN, DataContractState.PENDING, false));
-    contracts.put(
-        DEPRECATED_CONTRACT_URN,
-        contractResponse(DEPRECATED_CONTRACT_URN, DataContractState.DEPRECATED, false));
-
-    assertEquals(resolve(contracts).getUrn(), DEPRECATED_CONTRACT_URN.toString());
-  }
-
-  @Test
-  public void testLonePendingContractIsShown() throws Exception {
-    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
-    contracts.put(
-        PENDING_CONTRACT_URN,
-        contractResponse(PENDING_CONTRACT_URN, DataContractState.PENDING, false));
-
-    assertEquals(resolve(contracts).getUrn(), PENDING_CONTRACT_URN.toString());
-  }
-
-  @Test
-  public void testContractWithoutStatusRanksBelowActive() throws Exception {
-    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
-    contracts.put(TEST_DATA_CONTRACT_URN, contractResponse(TEST_DATA_CONTRACT_URN, null, false));
-    contracts.put(
-        PENDING_CONTRACT_URN,
-        contractResponse(PENDING_CONTRACT_URN, DataContractState.PENDING, false));
-    contracts.put(
-        ACTIVE_CONTRACT_URN,
-        contractResponse(ACTIVE_CONTRACT_URN, DataContractState.ACTIVE, false));
-
-    assertEquals(resolve(contracts).getUrn(), ACTIVE_CONTRACT_URN.toString());
-  }
-
-  @Test
-  public void testActiveContractFoundBeyondTheFirstPage() throws Exception {
-    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
-    for (int i = 0; i < CONTRACT_PAGE_SIZE; i++) {
-      final Urn urn = UrnUtils.getUrn("urn:li:dataContract:deleted-" + i);
-      contracts.put(urn, contractResponse(urn, DataContractState.ACTIVE, true));
-    }
-    contracts.put(
-        ACTIVE_CONTRACT_URN,
-        contractResponse(ACTIVE_CONTRACT_URN, DataContractState.ACTIVE, false));
-
-    assertEquals(resolve(contracts).getUrn(), ACTIVE_CONTRACT_URN.toString());
-  }
-
-  @Test
-  public void testActiveContractPreferredOverDeprecated() throws Exception {
-    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
-    contracts.put(
-        DEPRECATED_CONTRACT_URN,
-        contractResponse(DEPRECATED_CONTRACT_URN, DataContractState.DEPRECATED, false));
-    contracts.put(
-        ACTIVE_CONTRACT_URN,
-        contractResponse(ACTIVE_CONTRACT_URN, DataContractState.ACTIVE, false));
-
-    final DataContract result = resolve(contracts);
-
-    assertEquals(result.getUrn(), ACTIVE_CONTRACT_URN.toString());
-  }
-
   @Test
   public void testSoftDeletedContractSkipped() throws Exception {
+    // A contract replaced under a new urn is soft-deleted but keeps its ContractFor edge.
     final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
-    contracts.put(
-        ACTIVE_CONTRACT_URN, contractResponse(ACTIVE_CONTRACT_URN, DataContractState.ACTIVE, true));
-    contracts.put(
-        DEPRECATED_CONTRACT_URN,
-        contractResponse(DEPRECATED_CONTRACT_URN, DataContractState.DEPRECATED, false));
+    contracts.put(REMOVED_CONTRACT_URN, contractResponse(REMOVED_CONTRACT_URN, true));
+    contracts.put(LIVE_CONTRACT_URN, contractResponse(LIVE_CONTRACT_URN, false));
 
-    final DataContract result = resolve(contracts);
-
-    assertEquals(result.getUrn(), DEPRECATED_CONTRACT_URN.toString());
-    assertEquals(
-        result.getStatus().getState(),
-        com.linkedin.datahub.graphql.generated.DataContractState.DEPRECATED);
+    assertEquals(resolve(contracts).getUrn(), LIVE_CONTRACT_URN.toString());
   }
 
   @Test
   public void testOnlySoftDeletedContractsResolveToNull() throws Exception {
     final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
-    contracts.put(
-        ACTIVE_CONTRACT_URN, contractResponse(ACTIVE_CONTRACT_URN, DataContractState.ACTIVE, true));
+    contracts.put(REMOVED_CONTRACT_URN, contractResponse(REMOVED_CONTRACT_URN, true));
 
     assertNull(resolve(contracts));
+  }
+
+  @Test
+  public void testLiveContractFoundBeyondTheFirstPage() throws Exception {
+    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
+    for (int i = 0; i < CONTRACT_PAGE_SIZE; i++) {
+      final Urn urn = UrnUtils.getUrn("urn:li:dataContract:a-removed-" + i);
+      contracts.put(urn, contractResponse(urn, true));
+    }
+    contracts.put(LIVE_CONTRACT_URN, contractResponse(LIVE_CONTRACT_URN, false));
+
+    assertEquals(resolve(contracts).getUrn(), LIVE_CONTRACT_URN.toString());
+  }
+
+  @Test
+  public void testContractWithoutPropertiesSkipped() throws Exception {
+    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
+    contracts.put(DANGLING_CONTRACT_URN, keyOnlyResponse(DANGLING_CONTRACT_URN));
+    contracts.put(LIVE_CONTRACT_URN, contractResponse(LIVE_CONTRACT_URN, false));
+
+    assertEquals(resolve(contracts).getUrn(), LIVE_CONTRACT_URN.toString());
+  }
+
+  @Test
+  public void testLiveContractPickIsStable() throws Exception {
+    // Whatever order the graph returns them in, the first by urn is shown.
+    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
+    contracts.put(OTHER_CONTRACT_URN, contractResponse(OTHER_CONTRACT_URN, false));
+    contracts.put(LIVE_CONTRACT_URN, contractResponse(LIVE_CONTRACT_URN, false));
+
+    assertEquals(resolve(contracts).getUrn(), LIVE_CONTRACT_URN.toString());
   }
 }

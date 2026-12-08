@@ -1,6 +1,5 @@
 import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
-import { ClockCountdown } from '@phosphor-icons/react/dist/csr/ClockCountdown';
 import { Prohibit } from '@phosphor-icons/react/dist/csr/Prohibit';
 import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import { X } from '@phosphor-icons/react/dist/csr/X';
@@ -21,9 +20,6 @@ export const getContractSummaryIcon = (
     if (state === DataContractState.Pending) {
         return <Clock style={{ color: colors.iconDisabled, fontSize: 28 }} />;
     }
-    if (state === DataContractState.Deprecated) {
-        return <ClockCountdown style={{ color: colors.iconWarning, fontSize: 28 }} />;
-    }
     if (summary.total === 0) {
         return <Prohibit style={{ color: colors.iconDisabled, fontSize: 28 }} />;
     }
@@ -43,9 +39,6 @@ export const getContractSummaryTitle = (state: DataContractState, summary: Asser
     if (state === DataContractState.Pending) {
         return i18next.t('entity.profile.validations:contractStatus.pending');
     }
-    if (state === DataContractState.Deprecated) {
-        return i18next.t('entity.profile.validations:contractStatus.deprecated');
-    }
     if (summary.total === 0) {
         return i18next.t('entity.profile.validations:contractStatus.noAssertionsRun');
     }
@@ -64,12 +57,6 @@ export const getContractSummaryTitle = (state: DataContractState, summary: Asser
 export const getContractSummaryMessage = (state: DataContractState, summary: AssertionStatusSummary) => {
     if (state === DataContractState.Pending) {
         return i18next.t('entity.profile.validations:contractMessage.pending');
-    }
-    if (state === DataContractState.Deprecated) {
-        // A deprecated contract is still in force, so its assertion status still matters.
-        return i18next.t('entity.profile.validations:contractMessage.deprecated', {
-            status: getContractSummaryMessage(DataContractState.Active, summary),
-        });
     }
     if (summary.total === 0) {
         return i18next.t('entity.profile.validations:contractMessage.noAssertionsRun');

@@ -6,7 +6,6 @@ from functools import partial
 from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import MagicMock, patch
 
-import git
 import pytest
 from pydantic import ValidationError
 
@@ -196,6 +195,8 @@ def test_symlink_skipped_by_default(tmp_path: pathlib.Path) -> None:
     assert str(real) in found
     assert str(link) not in found
     assert len(src.report.warnings) >= 1
+    # Always skipped, so it holds nothing an earlier run wrote.
+    assert src._unread_inputs == []
 
 
 def test_symlink_followed_when_inside_root(tmp_path: pathlib.Path) -> None:
@@ -222,6 +223,97 @@ def test_symlink_outside_root_rejected(tmp_path: pathlib.Path) -> None:
     found = [str(p) for p in src._resolve_paths()]
     assert str(link) not in found
     assert len(src.report.warnings) >= 1
+
+
+def _symlinked_subdir(tmp_path: pathlib.Path, target_inside: bool) -> pathlib.Path:
+    """`contracts/` holding a symlink `linked/` to a directory with one contract."""
+    contracts = tmp_path / "contracts"
+    contracts.mkdir()
+    _write(contracts / "real.odcs.yaml")
+    target = (contracts if target_inside else tmp_path) / "target"
+    target.mkdir()
+    _write(target / "via_link.odcs.yaml")
+    (contracts / "linked").symlink_to(target, target_is_directory=True)
+    return contracts
+
+
+@pytest.mark.parametrize("target_inside", [False, True], ids=["outside", "inside"])
+def test_glob_skips_files_reached_through_a_symlinked_directory(
+    tmp_path: pathlib.Path, target_inside: bool
+) -> None:
+    contracts = _symlinked_subdir(tmp_path, target_inside)
+
+    src = _make_source(tmp_path, path=str(contracts / "**" / "*.odcs.yaml"))
+    found = {str(p) for p in src._resolve_paths()}
+
+    assert str(contracts / "real.odcs.yaml") in found
+    via_link = str(contracts / "linked" / "via_link.odcs.yaml")
+    assert via_link not in found
+    assert any(w.title == "Skipping ODCS symlink" for w in src.report.warnings)
+    # Earlier releases read it, so stale removal holds what it wrote.
+    assert via_link in src._unread_inputs
+
+
+def test_wildcard_only_glob_skips_files_reached_through_a_symlinked_directory(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contracts = _symlinked_subdir(tmp_path, target_inside=False)
+    monkeypatch.chdir(contracts)
+
+    src = _make_source(tmp_path, path="**/*.odcs.yaml")
+    found = {str(p) for p in src._resolve_paths()}
+
+    assert "real.odcs.yaml" in found
+    assert str(pathlib.Path("linked") / "via_link.odcs.yaml") not in found
+    assert any(w.title == "Skipping ODCS symlink" for w in src.report.warnings)
+
+
+@pytest.mark.parametrize("follow", [False, True], ids=["default", "follow"])
+def test_glob_whose_root_is_a_symlink_follows_the_symlink_policy(
+    tmp_path: pathlib.Path, follow: bool
+) -> None:
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    _write(target / "c.odcs.yaml")
+    link = tmp_path / "link"
+    link.symlink_to(target, target_is_directory=True)
+
+    src = _make_source(
+        tmp_path, path=str(link / "**" / "*.odcs.yaml"), follow_symlinks=follow
+    )
+    found = {str(p) for p in src._resolve_paths()}
+
+    # Named in `path`, so with follow_symlinks it is read wherever it points.
+    assert (str(link / "c.odcs.yaml") in found) is follow
+    skipped = any(w.title == "Skipping ODCS symlink" for w in src.report.warnings)
+    assert skipped is not follow
+    assert (str(link) in src._unread_inputs) is not follow
+
+
+@pytest.mark.parametrize(
+    "target_inside, kept",
+    [(False, False), (True, True)],
+    ids=["escapes-root", "stays-inside"],
+)
+def test_followed_symlinked_directory_must_stay_inside_the_glob_root(
+    tmp_path: pathlib.Path, target_inside: bool, kept: bool
+) -> None:
+    contracts = _symlinked_subdir(tmp_path, target_inside)
+
+    src = _make_source(
+        tmp_path,
+        path=str(contracts / "**" / "*.odcs.yaml"),
+        follow_symlinks=True,
+    )
+    found = {str(p) for p in src._resolve_paths()}
+
+    via_link = str(contracts / "linked" / "via_link.odcs.yaml")
+    assert (via_link in found) is kept
+    escaped = any(
+        w.title == "ODCS symlink escapes configured root" for w in src.report.warnings
+    )
+    assert escaped is not kept
+    assert (via_link in src._unread_inputs) is not kept
 
 
 # ---------------------------------------------------------------------------
@@ -597,11 +689,14 @@ def test_retired_contract_emits_no_data_contract(tmp_path: pathlib.Path) -> None
     [
         ("ODCS contract test-contract-1 is deprecated", True),
         ("Marked deprecated in ODCS contract test-contract-1", True),
-        ("ODCS contract test-contract-10 is deprecated", False),
+        ("ODCS contract test-contract-10 is retired", True),
+        ("Marked deprecated in ODCS contract test-contract-10", True),
+        ("ODCS contract test-contract-1 is deprecated, see the wiki", False),
+        ("Marked deprecated in ODCS contract test-contract-1, see the wiki", False),
         ("Replaced by the orders_v2 table", False),
     ],
 )
-def test_reactivated_contract_clears_only_its_own_deprecation(
+def test_reactivated_contract_clears_only_odcs_deprecations(
     tmp_path: pathlib.Path, existing_note: str, cleared: bool
 ) -> None:
     graph = _graph_with_deprecation(existing_note)
@@ -614,12 +709,51 @@ def test_reactivated_contract_clears_only_its_own_deprecation(
         assert not deprecations
 
 
+def test_reactivated_contract_with_a_spaced_id_clears_its_own_deprecation(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An id with whitespace is matched exactly against the active contract's
+    own notes, though another contract's would not be."""
+    body = _VALID_CONTRACT_BODY.replace(
+        "id: test-contract-1", 'id: "orders contract"', 1
+    )
+    _write(tmp_path / "c.odcs.yaml", body)
+    graph = _graph_with_deprecation("ODCS contract orders contract is deprecated")
+    src = _make_source(tmp_path, graph=graph)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert [d.deprecated for d in deprecations] == [False]
+
+
 def _soft_deleted_urns(workunits: List) -> List[Optional[str]]:
     return [
         _mcp(wu).entityUrn
         for wu in workunits
         if isinstance(aspect := _mcp(wu).aspect, StatusClass) and aspect.removed
     ]
+
+
+def _graph_with_contracts(removed: Optional[bool]) -> MagicMock:
+    """A graph where every data contract asked for exists, soft-deleted when
+    `removed`; with None, none exists."""
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.side_effect = lambda entity_type, urns, aspects: (
+        {}
+        if removed is None
+        else {
+            urn: {
+                "dataContractProperties": (
+                    DataContractPropertiesClass(entity="urn:li:dataset:x"),
+                    None,
+                ),
+                "status": (StatusClass(removed=removed), None),
+            }
+            for urn in urns
+        }
+    )
+    return graph
 
 
 def _graph_with_deprecation(note: str) -> MagicMock:
@@ -654,14 +788,17 @@ def test_retired_contract_is_not_deleted_when_the_lookup_fails(
 ) -> None:
     body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
-    graph = MagicMock()
-    graph.exists.side_effect = RuntimeError("gms hiccup")
-    graph.get_aspect.return_value = None
+    graph = _graph_with_contracts(removed=False)
+    graph.get_entities.side_effect = RuntimeError("gms hiccup")
     src = _make_source(
         tmp_path, graph=graph, path=str(contract_file), data_contract_urn="id"
     )
 
     assert not _soft_deleted_urns(list(src.get_workunits_internal()))
+    assert any(
+        w.title == "Could not read the data contracts of retired ODCS contracts"
+        for w in src.report.warnings
+    )
 
 
 def test_deprecated_column_does_not_stop_clearing_the_dataset_deprecation(
@@ -685,15 +822,19 @@ def test_deprecated_column_does_not_stop_clearing_the_dataset_deprecation(
     assert dataset_deprecations == [False]
 
 
-@pytest.mark.parametrize("exists", [True, False])
-def test_retired_contract_soft_deletes_its_existing_contract(
-    tmp_path: pathlib.Path, exists: bool
+@pytest.mark.parametrize(
+    "removed, deleted",
+    [(False, True), (True, False), (None, False)],
+    ids=["live", "already-soft-deleted", "never-written"],
+)
+def test_retired_contract_soft_deletes_only_a_live_contract(
+    tmp_path: pathlib.Path, removed: Optional[bool], deleted: bool
 ) -> None:
+    """A contract already soft-deleted isn't sent again on every run, and the
+    soft-delete is not primary, so the urn leaves the stale-removal state."""
     body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
-    graph = MagicMock()
-    graph.exists.return_value = exists
-    graph.get_aspect.return_value = None
+    graph = _graph_with_contracts(removed)
     src = _make_source(
         tmp_path,
         graph=graph,
@@ -703,8 +844,57 @@ def test_retired_contract_soft_deletes_its_existing_contract(
     )
     workunits = list(src.get_workunits_internal())
 
-    removed = _soft_deleted_urns(workunits)
-    assert removed == (["urn:li:dataContract:test-contract-1/t"] if exists else [])
+    urn = "urn:li:dataContract:test-contract-1/t"
+    assert _soft_deleted_urns(workunits) == ([urn] if deleted else [])
+    assert all(
+        not wu.is_primary_source
+        for wu in workunits
+        if isinstance(_mcp(wu).aspect, StatusClass) and _mcp(wu).entityUrn == urn
+    )
+
+
+def test_retired_contracts_are_read_in_one_batch(tmp_path: pathlib.Path) -> None:
+    for name in ("a", "b", "c"):
+        _write(
+            tmp_path / f"{name}.odcs.yaml",
+            _VALID_CONTRACT_BODY.replace("status: active", "status: retired").replace(
+                "id: test-contract-1", f"id: contract-{name}", 1
+            ),
+        )
+    graph = _graph_with_contracts(removed=False)
+    src = _make_source(
+        tmp_path, graph=graph, data_contract_urn="id", verify_physical_urns_exist=False
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert len(_soft_deleted_urns(workunits)) == 3
+    assert graph.get_entities.call_count == 1
+    assert not any("dataContract" in str(call) for call in graph.exists.call_args_list)
+
+
+def test_retired_contract_urn_too_long_to_exist_is_not_looked_up(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = _graph_with_contracts(removed=False)
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        data_contract_urn_prefix="p" * 600,
+        verify_physical_urns_exist=False,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert not _soft_deleted_urns(workunits)
+    assert graph.get_entities.call_count == 0
+    assert any(
+        i.title == "Retired ODCS contract has no data contract to remove"
+        for i in src.report.infos
+    )
+    assert not src.report.warnings
 
 
 def test_retired_version_does_not_delete_the_active_contract_sharing_its_urn(
@@ -766,6 +956,21 @@ def test_active_contract_deprecation_flag_decides_a_shared_dataset(
     assert [d.deprecated for d in deprecations] == expected
 
 
+def test_active_contract_wins_a_shared_dataset_without_a_connection(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The same-run clear needs no DataHub read, so a file-sink run gets it."""
+    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated"),
+    )
+    src = _make_source(tmp_path)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert [d.deprecated for d in deprecations] == [True, False]
+
+
 def test_active_contracts_own_deprecation_is_not_cleared_by_another(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -793,6 +998,56 @@ def test_active_contracts_own_deprecation_is_not_cleared_by_another(
     assert deprecations[-1].deprecated
 
 
+@pytest.mark.parametrize("status", ["draft", "proposed"])
+@pytest.mark.parametrize("flagged_file", ["a.odcs.yaml", "c.odcs.yaml"])
+def test_flag_on_a_contract_not_yet_active_is_not_cleared_by_an_active_one(
+    tmp_path: pathlib.Path, status: str, flagged_file: str
+) -> None:
+    """A draft's `deprecated: true` and an active contract with the same id
+    share a dataset. The graph already holds the draft's write, as it does
+    once the sink has flushed it; the end-of-run clear must still leave it."""
+    flagged = _VALID_CONTRACT_BODY.replace(
+        "status: active", f"status: {status}"
+    ).replace("    physicalName: t\n", "    physicalName: t\n    deprecated: true\n")
+    _write(tmp_path / flagged_file, flagged)
+    _write(tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph = _graph_with_deprecation(
+        "Marked deprecated in ODCS contract test-contract-1"
+    )
+    src = _make_source(tmp_path, graph=graph)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert [d.deprecated for d in deprecations] == [True]
+
+
+def test_deprecation_clear_reports_a_failed_read_and_clears_nothing(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.side_effect = RuntimeError("gms hiccup")
+    src, workunits = _status_run(tmp_path, "active", graph=graph)
+
+    assert not _aspects_of(workunits, DeprecationClass)
+    assert any(
+        w.title == "Could not read the deprecation of ODCS datasets"
+        for w in src.report.warnings
+    )
+
+
+def test_deprecation_clear_without_a_connection_reports_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    src, workunits = _status_run(tmp_path, "active")
+
+    assert not _aspects_of(workunits, DeprecationClass)
+    assert any(
+        i.title == "ODCS deprecations not checked without a DataHub connection"
+        for i in src.report.infos
+    )
+
+
 def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
     src, workunits = _status_run(tmp_path, "retired")
 
@@ -804,9 +1059,7 @@ def test_retired_contract_keeps_a_shared_physical_contract_and_reports_it(
 ) -> None:
     body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
-    graph = MagicMock()
-    graph.exists.return_value = True
-    graph.get_aspect.return_value = None
+    graph = _graph_with_contracts(removed=False)
     src = _make_source(
         tmp_path,
         graph=graph,
@@ -1476,13 +1729,29 @@ def test_same_contract_urns_block_without_stale_removal(
     assert src.report.data_contracts_skipped_existing_contract == 1
 
 
+_RETENTION_TERMS = {
+    "retention_glossary_terms": [
+        {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
+    ]
+}
+
+
 @pytest.mark.parametrize(
-    "mode, emit_data_contract, reported",
-    [("entity", True, True), ("id", True, False), ("id", False, False)],
-    ids=["entity", "id", "id-keying-terms-only"],
+    "mode, emit_data_contract, extra, reported",
+    [
+        ("entity", True, {}, True),
+        ("id", True, {}, False),
+        ("id", False, _RETENTION_TERMS, False),
+        ("id", False, {}, True),
+    ],
+    ids=["entity", "id", "id-keying-terms-only", "id-keying-nothing"],
 )
 def test_schema_entry_id_is_reported_as_ignored_unless_it_keys_contracts(
-    tmp_path: pathlib.Path, mode: str, emit_data_contract: bool, reported: bool
+    tmp_path: pathlib.Path,
+    mode: str,
+    emit_data_contract: bool,
+    extra: Dict[str, Any],
+    reported: bool,
 ) -> None:
     contract_file = _write(tmp_path / "c.odcs.yaml", _ENTRY_WITH_ID_BODY)
     src = _make_source(
@@ -1490,6 +1759,7 @@ def test_schema_entry_id_is_reported_as_ignored_unless_it_keys_contracts(
         path=str(contract_file),
         data_contract_urn=mode,
         emit_data_contract=emit_data_contract,
+        **extra,
     )
     list(src.get_workunits_internal())
 
@@ -2138,7 +2408,8 @@ def test_classification_terms_replace_derived_terms(tmp_path: pathlib.Path) -> N
     src = _make_source(
         tmp_path,
         path=str(contract_file),
-        classification_glossary_term_mapping={"Confidential": _TIER_CONFIDENTIAL},
+        # Cased unlike the contract's value: matched ignoring case.
+        classification_glossary_term_mapping={"CONFIDENTIAL": _TIER_CONFIDENTIAL},
     )
     workunits = list(src.get_workunits_internal())
 
@@ -2200,7 +2471,8 @@ def test_retention_sla_adds_attributed_term_to_the_dataset(
     assert "urn:li:dataPlatform:odcs" in entity
     assert source == "urn:li:dataContract:test-contract-1/t"
     assert terms == [_RETENTION_13M]
-    assert primary is False
+    # The logical dataset is ODCS's own, so the patch keeps its status.
+    assert primary is True
 
 
 @pytest.mark.parametrize(
@@ -2210,6 +2482,17 @@ def test_retention_sla_adds_attributed_term_to_the_dataset(
         ("value: 12\n    unit: months\n", [_RETENTION_1Y]),
         ("value: 3\n    unit: y\n    element: t.id\n", [_RETENTION_13M]),
         ("value: .inf\n    unit: y\n", []),
+        # Finite, but infinite in days.
+        ("value: 1.0e+308\n    unit: y\n", []),
+        # The longest retention on the table counts; one on no column of it doesn't.
+        (
+            "value: 300\n    unit: d\n"
+            "  - property: retention\n    value: 12\n    unit: months\n"
+            "    element: t.id\n"
+            "  - property: retention\n    value: 5\n    unit: y\n"
+            "    element: other.nothing\n",
+            [_RETENTION_1Y],
+        ),
     ],
 )
 def test_retention_sla_value_and_element(
@@ -2275,14 +2558,22 @@ def _physical_schema(*columns: str) -> SchemaMetadataClass:
 
 
 def _physical_terms_source(
-    tmp_path: pathlib.Path, schema: SchemaMetadataClass
+    tmp_path: pathlib.Path,
+    schema: Optional[SchemaMetadataClass],
+    body: str = _CONFIDENTIAL_ID,
 ) -> ODCSSource:
     graph = MagicMock()
     graph.exists.return_value = True
-    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
-        schema if aspect_cls is SchemaMetadataClass else None
-    )
-    contract_file = _write(tmp_path / "c.odcs.yaml", _CONFIDENTIAL_ID)
+
+    def get_aspect(urn: str, aspect_cls: type) -> Any:
+        if aspect_cls is not SchemaMetadataClass:
+            return None
+        if schema is None:
+            raise RuntimeError("gms hiccup")
+        return schema
+
+    graph.get_aspect.side_effect = get_aspect
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
     return _make_source(
         tmp_path,
         graph=graph,
@@ -2336,6 +2627,311 @@ def test_physical_column_terms_need_a_datahub_connection(
         w.title == "ODCS column terms need a DataHub connection"
         for w in src.report.warnings
     )
+
+
+def test_measure_terms_stay_off_the_physical_table(tmp_path: pathlib.Path) -> None:
+    """A measure is not a column: its terms neither land on a column of the
+    same name nor make it an unmatched column."""
+    body = (
+        _CONFIDENTIAL_ID.replace("apiVersion: v3.1.0", "apiVersion: v3.2.0")
+        + "      - name: revenue\n        logicalType: number\n"
+        "        semanticType: measure\n        classification: confidential\n"
+    )
+    src = _physical_terms_source(tmp_path, _physical_schema("ID", "revenue"), body=body)
+    patches = _term_patches(list(src.get_workunits_internal()))
+
+    assert list(patches) == [f"urn:li:schemaField:({_PHYSICAL_URN},ID)"]
+    assert not any(
+        w.title == "ODCS columns not matched on the physical table"
+        for w in src.report.warnings
+    )
+    assert any(
+        i.title == "ODCS measure glossary terms not added to the physical table"
+        for i in src.report.infos
+    )
+
+
+def test_properties_matching_one_column_share_one_patch(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A second patch under the same attribution would replace the first."""
+    body = _CONFIDENTIAL_ID + (
+        "      - name: ID\n        logicalType: number\n        classification: public\n"
+    )
+    src = _physical_terms_source(tmp_path, _physical_schema("id"), body=body)
+    patches = _term_patches(list(src.get_workunits_internal()))
+
+    assert patches == {
+        f"urn:li:schemaField:({_PHYSICAL_URN},id)": (
+            "urn:li:dataContract:test-contract-1/t",
+            [_TIER_CONFIDENTIAL, "urn:li:glossaryTerm:classification-public"],
+            False,
+        ),
+    }
+    assert any(
+        w.title == "Several ODCS properties matched one physical column"
+        for w in src.report.warnings
+    )
+
+
+def test_physical_table_schema_is_read_once(tmp_path: pathlib.Path) -> None:
+    src = _physical_terms_source(tmp_path, _physical_schema("ID"))
+    list(src.get_workunits_internal())
+
+    graph = src.ctx.graph
+    assert isinstance(graph, MagicMock)
+    reads = [
+        c for c in graph.get_aspect.call_args_list if c.args[1] is SchemaMetadataClass
+    ]
+    assert len(reads) == 1
+
+
+def test_failed_physical_schema_read_is_reported_once(tmp_path: pathlib.Path) -> None:
+    src = _physical_terms_source(tmp_path, None)
+    workunits = list(src.get_workunits_internal())
+
+    assert not _term_patches(workunits)
+    failed = [
+        w
+        for w in src.report.warnings
+        if w.title == "Could not read the physical table's columns"
+    ]
+    assert len(failed) == 1
+
+
+def _stateful_term_source(
+    tmp_path: pathlib.Path,
+    graph: Any,
+    previous: List[TermTarget],
+    body: str = _ENTRY_WITH_ID_BODY,
+    **overrides: Any,
+) -> Tuple[ODCSSource, List]:
+    """Runs a stateful source whose previous run recorded `previous`."""
+    contract_file = _write(
+        tmp_path / "c.odcs.yaml",
+        body + "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n",
+    )
+    config = ODCSSourceConfig.model_validate(
+        {
+            "path": str(contract_file),
+            "data_contract_urn": "id",
+            "retention_glossary_terms": [
+                {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
+            ],
+            "stateful_ingestion": {"enabled": True, "remove_stale_metadata": True},
+            **overrides,
+        }
+    )
+    ctx = PipelineContext(run_id="test", pipeline_name="odcs-test")
+    ctx.graph = graph
+    src = ODCSSource(config=config, ctx=ctx)
+
+    def last_checkpoint(job_id: Any, state_class: Any) -> Any:
+        if state_class is not ODCSTermCheckpointState:
+            return None
+        return Checkpoint(
+            job_name=job_id,
+            pipeline_name="odcs-test",
+            run_id="earlier",
+            state=ODCSTermCheckpointState(targets=previous),
+        )
+
+    with patch.object(
+        src.state_provider, "get_last_checkpoint", side_effect=last_checkpoint
+    ):
+        workunits = list(src.get_workunits_internal())
+    return src, workunits
+
+
+_OTHER_TABLE = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.other,PROD)"
+
+
+def test_terms_stay_when_remove_stale_metadata_is_off(tmp_path: pathlib.Path) -> None:
+    dropped = TermTarget(
+        entity_urn=_OTHER_TABLE, attribution="urn:li:dataContract:gone/t"
+    )
+    src, workunits = _stateful_term_source(
+        tmp_path,
+        _graph_with_table_contracts({}),
+        [dropped],
+        stateful_ingestion={"enabled": True, "remove_stale_metadata": False},
+    )
+
+    assert _OTHER_TABLE not in _term_patches(workunits)
+    assert dropped in src._term_state.recorded_targets()
+    assert any(
+        i.title == "ODCS glossary terms and descriptions not removed: "
+        "remove_stale_metadata is off"
+        for i in src.report.infos
+    )
+
+
+def test_terms_on_a_table_found_missing_are_not_removed(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A patch would bring the table back as a bare entity."""
+    graph = _graph_with_table_contracts({})
+    graph.exists.side_effect = lambda urn: urn != _PHYSICAL_URN
+    previous = [
+        TermTarget(
+            entity_urn=_PHYSICAL_URN,
+            attribution="urn:li:dataContract:test-contract-1/t",
+        )
+    ]
+    src, workunits = _stateful_term_source(
+        tmp_path, graph, previous, bind_to_physical_dataset=True
+    )
+
+    assert _PHYSICAL_URN not in _term_patches(workunits)
+    assert any(
+        i.title == "ODCS glossary terms not removed: the table is not in DataHub"
+        for i in src.report.infos
+    )
+
+
+@pytest.mark.parametrize(
+    "exists, kept, info",
+    [
+        (False, False, "ODCS glossary terms not removed: the table is not in DataHub"),
+        (None, True, "ODCS glossary terms not removed: the table could not be checked"),
+    ],
+    ids=["missing", "lookup-failed"],
+)
+def test_terms_on_a_table_this_run_never_looked_up_are_checked_first(
+    tmp_path: pathlib.Path, exists: Optional[bool], kept: bool, info: str
+) -> None:
+    """A dropped contract's table isn't looked up while reading contracts, so
+    removal checks it: a patch would bring a missing one back as a bare
+    entity."""
+    graph = _graph_with_table_contracts({})
+    table_reads: List[List[str]] = []
+
+    def get_entities(entity_name: str, urns: List[str], aspects: List[str]) -> Any:
+        if aspects != ["datasetKey"]:
+            return {}
+        table_reads.append(list(urns))
+        if exists is None:
+            raise RuntimeError("gms hiccup")
+        return {} if not exists else {u: {"datasetKey": (None, None)} for u in urns}
+
+    graph.get_entities.side_effect = get_entities
+    dropped = TermTarget(
+        entity_urn=f"urn:li:schemaField:({_OTHER_TABLE},id)",
+        attribution="urn:li:dataContract:gone/t",
+    )
+    src, workunits = _stateful_term_source(tmp_path, graph, [dropped])
+
+    # The column's own table is the one checked.
+    assert table_reads == [[_OTHER_TABLE]]
+    assert dropped.entity_urn not in _term_patches(workunits)
+    assert (dropped in src._term_state.recorded_targets()) is kept
+    assert any(i.title == info for i in src.report.infos)
+
+
+@pytest.mark.parametrize(
+    "exists, kept, info",
+    [
+        (True, False, "ODCS description removed"),
+        (False, False, "ODCS description not removed: the table is not in DataHub"),
+        (None, True, "ODCS description not removed: the table could not be checked"),
+    ],
+    ids=["present", "missing", "lookup-failed"],
+)
+def test_a_dropped_description_is_removed_only_from_a_table_that_exists(
+    tmp_path: pathlib.Path, exists: Optional[bool], kept: bool, info: str
+) -> None:
+    """As for terms, a patch would bring a missing table back as a bare entity."""
+    graph = _graph_with_table_contracts({})
+
+    def get_entities(entity_name: str, urns: List[str], aspects: List[str]) -> Any:
+        if aspects != ["datasetKey"]:
+            return {}
+        if exists is None:
+            raise RuntimeError("gms hiccup")
+        return {} if not exists else {u: {"datasetKey": (None, None)} for u in urns}
+
+    graph.get_entities.side_effect = get_entities
+    dropped = TermTarget(
+        entity_urn=_OTHER_TABLE,
+        attribution="urn:li:dataContract:gone/t",
+        aspect="documentation",
+    )
+    src, workunits = _stateful_term_source(tmp_path, graph, [dropped])
+
+    on_table = [
+        wu
+        for wu in workunits
+        if getattr(wu.metadata, "entityUrn", None) == _OTHER_TABLE
+    ]
+    removals = [op for op in _documentation_ops(on_table) if op["op"] == "remove"]
+    assert len(removals) == (1 if exists else 0)
+    assert (dropped in src._term_state.recorded_targets()) is kept
+    assert any(i.title == info for i in src.report.infos)
+
+
+def test_tables_of_dropped_terms_are_read_in_one_batch(tmp_path: pathlib.Path) -> None:
+    graph = _graph_with_table_contracts({})
+    reads: List[List[str]] = []
+
+    def get_entities(entity_name: str, urns: List[str], aspects: List[str]) -> Any:
+        if aspects != ["datasetKey"]:
+            return {}
+        reads.append(list(urns))
+        return {u: {"datasetKey": (None, None)} for u in urns}
+
+    graph.get_entities.side_effect = get_entities
+    tables = [
+        f"urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.t{i},PROD)"
+        for i in range(5)
+    ]
+    previous = [
+        TermTarget(entity_urn=table, attribution="urn:li:dataContract:gone/t")
+        for table in tables
+    ]
+    _, workunits = _stateful_term_source(tmp_path, graph, previous)
+
+    assert reads == [sorted(tables)]
+    patches = _term_patches(workunits)
+    assert all(patches[table][1] == [] for table in tables)
+
+
+def test_an_unmatched_property_keeps_only_its_own_column_terms(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A column dropped from the contract still loses its terms while another
+    property matches no column."""
+    body = _ENTRY_WITH_ID_BODY.replace(
+        "        logicalType: number\n",
+        "        logicalType: number\n        classification: confidential\n",
+    ) + (
+        "      - name: gone\n        logicalType: number\n        classification: confidential\n"
+    )
+    graph = _graph_with_table_contracts({})
+    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
+        _physical_schema("ID") if aspect_cls is SchemaMetadataClass else None
+    )
+    attribution = "urn:li:dataContract:test-contract-1/orders"
+    dropped_column = TermTarget(
+        entity_urn=f"urn:li:schemaField:({_PHYSICAL_URN},old_col)",
+        attribution=attribution,
+    )
+    unmatched_column = TermTarget(
+        entity_urn=f"urn:li:schemaField:({_PHYSICAL_URN},Gone)",
+        attribution=attribution,
+    )
+    src, workunits = _stateful_term_source(
+        tmp_path,
+        graph,
+        [dropped_column, unmatched_column],
+        body=body,
+        bind_to_physical_dataset=True,
+        classification_glossary_term_mapping={"confidential": _TIER_CONFIDENTIAL},
+    )
+    patches = _term_patches(workunits)
+
+    assert patches[dropped_column.entity_urn] == (attribution, [], False)
+    assert unmatched_column.entity_urn not in patches
+    assert unmatched_column in src._term_state.recorded_targets()
 
 
 @pytest.mark.parametrize(
@@ -2548,6 +3144,26 @@ def test_data_product_output_port_is_the_bound_physical_dataset(
         "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.t,PROD)"
     ]
     assert src.report.data_product_output_ports_emitted == 1
+
+
+def test_retired_contract_adds_no_data_product_output_port(
+    tmp_path: pathlib.Path,
+) -> None:
+    contract_file = tmp_path / "c.odcs.yaml"
+    contract_file.write_text(
+        _DATA_PRODUCT_BODY.replace("status: active", "status: retired"),
+        encoding="utf-8",
+    )
+    src = _make_source(
+        tmp_path, path=str(contract_file), emit_data_product_association=True
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert _data_product_ops(workunits) == {}
+    assert any(
+        i.title == "Retired ODCS contract not added to its data product"
+        for i in src.report.infos
+    )
 
 
 def test_data_product_output_port_falls_back_to_logical_dataset(
@@ -4301,6 +4917,7 @@ schema:
         mustBeLessThan: 10
     properties:
       - name: col_a
+        physicalName: COL_A
         unique: true
         semanticType: 5
         transformLogic: [a, b]
@@ -4317,6 +4934,8 @@ def test_lossy_fields_are_reported(tmp_path: pathlib.Path) -> None:
     ignored = " ".join(src.report.spec_fields_ignored)
     # Read by the model but not mapped.
     assert "<root>.schema[*].properties[*].unique" in ignored
+    # Binds columns and names SLA elements, so it is mapped.
+    assert "physicalName" not in ignored
     warnings = _messages(src.report.warnings)
     # Off-spec values dropped by the model.
     assert "schema[0].deprecated" in warnings
@@ -4900,7 +5519,10 @@ def test_latency_sla_emits_freshness_only_contract(tmp_path: pathlib.Path) -> No
     assert "classification:A+" in _messages(warnings)
 
 
-def _locators(workunits: List) -> List[Dict[str, str]]:
+_CONTRACT_LINK = "https://github.com/acme/contracts/blob/main/contracts/c.odcs.yaml"
+
+
+def _system_properties(workunits: List) -> List[Dict[str, str]]:
     return [
         dict(wu.metadata.systemMetadata.properties)
         for wu in workunits
@@ -4908,26 +5530,57 @@ def _locators(workunits: List) -> List[Dict[str, str]]:
     ]
 
 
-def test_everything_a_contract_emits_carries_its_file_relative_to_the_root(
+def _external_urls(workunits: List) -> Dict[str, Set[Optional[str]]]:
+    """Aspect class name -> the externalUrl values the run set on it."""
+    urls: Dict[str, Set[Optional[str]]] = {}
+    for wu in workunits:
+        mcp = wu.metadata
+        if isinstance(mcp, MetadataChangeProposalWrapper) and isinstance(
+            mcp.aspect,
+            (AssertionInfoClass, DatasetPropertiesClass, DataContractPropertiesClass),
+        ):
+            urls.setdefault(type(mcp.aspect).__name__, set()).add(
+                mcp.aspect.externalUrl
+            )
+    return urls
+
+
+def _graph_storing_contract_urls(stores: bool = True) -> Any:
+    graph = _graph_with_table_contracts({})
+    fields = [{"name": "entityUrn"}] + ([{"name": "externalUrl"}] if stores else [])
+    graph.execute_graphql.return_value = {"__type": {"fields": fields}}
+    return graph
+
+
+_NO_LINKS = {
+    "AssertionInfoClass": {None},
+    "DatasetPropertiesClass": {None},
+    "DataContractPropertiesClass": {None},
+}
+
+
+def test_a_contract_writes_nothing_into_system_metadata(
     tmp_path: pathlib.Path,
 ) -> None:
     _write(tmp_path / "sales" / "orders.odcs.yaml", _VALID_CONTRACT_BODY)
-    src = _make_source(tmp_path)
-    workunits = list(src.get_workunits_internal())
+    workunits = list(_make_source(tmp_path).get_workunits_internal())
 
-    locators = _locators(workunits)
-    assert len(locators) == len(workunits)
-    assert {frozenset(loc.items()) for loc in locators} == {
-        frozenset(
-            {"odcs.file": "sales/orders.odcs.yaml", "odcs.version": "1.0.0"}.items()
-        )
-    }
+    assert workunits
+    assert _system_properties(workunits) == []
+    # A local file outside a git checkout has no link.
+    assert _external_urls(workunits) == _NO_LINKS
 
 
-def _git_run(tmp_path: pathlib.Path, repo_dir: pathlib.Path, **overrides: Any) -> List:
+def _git_run(
+    tmp_path: pathlib.Path,
+    repo_dir: pathlib.Path,
+    graph: Optional[Any] = None,
+    **overrides: Any,
+) -> Tuple[ODCSSource, List]:
     """Runs the source with `git_info`, the clone returning `repo_dir`."""
     src = _make_source(
         tmp_path,
+        graph=graph,
         git_info={
             "repo": "https://user:secret@github.com/acme/contracts",
             "url_template": "{repo_url}/blob/{branch}/{file_path}",
@@ -4937,24 +5590,113 @@ def _git_run(tmp_path: pathlib.Path, repo_dir: pathlib.Path, **overrides: Any) -
         **overrides,
     )
     with patch.object(GitInfo, "clone", return_value=repo_dir):
-        return list(src.get_workunits_internal())
+        return src, list(src.get_workunits_internal())
 
 
-def test_git_contracts_record_repo_file_and_commit(tmp_path: pathlib.Path) -> None:
-    repo = git.Repo.init(tmp_path / "repo")
-    contract = _write(
-        tmp_path / "repo" / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY
+def test_git_contracts_link_to_their_file(tmp_path: pathlib.Path) -> None:
+    _write(
+        tmp_path / "repo" / "contracts" / "c.odcs.yaml",
+        _VALID_CONTRACT_BODY
+        + "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n",
     )
-    repo.index.add([str(contract)])
-    commit = repo.index.commit("add contract").hexsha
 
-    workunits = _git_run(tmp_path, tmp_path / "repo", path="contracts/")
+    _, workunits = _git_run(
+        tmp_path,
+        tmp_path / "repo",
+        graph=_graph_storing_contract_urls(),
+        path="contracts/",
+        retention_glossary_terms=[
+            {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
+        ],
+    )
 
-    assert _locators(workunits)[0] == {
+    # The repo's credentials are left out of the link.
+    assert _external_urls(workunits) == {
+        "AssertionInfoClass": {_CONTRACT_LINK},
+        "DatasetPropertiesClass": {_CONTRACT_LINK},
+        "DataContractPropertiesClass": {_CONTRACT_LINK},
+    }
+    assert _system_properties(workunits) == []
+    [detail] = [
+        op["value"][term]["attribution"]["sourceDetail"]
+        for wu in workunits
+        if getattr(wu.metadata, "aspectName", None) == "glossaryTerms"
+        and not isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        for op in json.loads(wu.metadata.aspect.value)["patch"]
+        for term in op["value"]
+    ]
+    # Nothing that changes with a commit, so a commit alone rewrites no terms.
+    assert detail == {
+        "odcs.id": "test-contract-1",
         "odcs.file": "contracts/c.odcs.yaml",
         "odcs.version": "1.0.0",
-        "odcs.repo": "https://github.com/acme/contracts",
-        "odcs.commit": commit,
+        "odcs.url": _CONTRACT_LINK,
+    }
+
+
+@pytest.mark.parametrize(
+    "graph_kind", ["none", "without-field", "error"], ids=lambda kind: kind
+)
+def test_contract_link_is_only_sent_to_a_server_that_stores_it(
+    tmp_path: pathlib.Path, graph_kind: str
+) -> None:
+    """Older servers reject the field; the assertions carry the link anyway."""
+    _write(tmp_path / "repo" / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph: Optional[Any] = None
+    if graph_kind != "none":
+        graph = _graph_storing_contract_urls(stores=False)
+        if graph_kind == "error":
+            graph.execute_graphql.side_effect = RuntimeError("gms hiccup")
+
+    src, workunits = _git_run(
+        tmp_path, tmp_path / "repo", graph=graph, path="contracts/"
+    )
+
+    urls = _external_urls(workunits)
+    assert urls["DataContractPropertiesClass"] == {None}
+    assert urls["AssertionInfoClass"] == {_CONTRACT_LINK}
+    assert any(
+        i.title == "ODCS data contracts written without a link to their file"
+        for i in src.report.infos
+    )
+    assert any(
+        w.title == "Could not read DataHub's data contract fields"
+        for w in src.report.warnings
+    ) is (graph_kind == "error")
+
+
+@pytest.mark.parametrize(
+    "source_uri, link",
+    [
+        (
+            "https://token@contracts.example.com/c.odcs.yaml?sig=abc#top",
+            "https://contracts.example.com/c.odcs.yaml",
+        ),
+        ("s3://bucket/c.odcs.yaml", None),
+        ("/local/c.odcs.yaml", None),
+    ],
+)
+def test_remote_contracts_link_to_their_url_without_secrets(
+    tmp_path: pathlib.Path, source_uri: str, link: Optional[str]
+) -> None:
+    src = _make_source(tmp_path)
+
+    assert src._contract_source_link("c.odcs.yaml", source_uri, False) == link
+
+
+def test_a_rules_own_link_is_kept(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "          - id: t_id_no_nulls\n",
+        "          - id: t_id_no_nulls\n            authoritativeDefinitions:\n"
+        "              - type: runbook\n                url: https://runbooks.example.com/ids\n",
+    )
+    _write(tmp_path / "repo" / "contracts" / "c.odcs.yaml", body)
+
+    _, workunits = _git_run(tmp_path, tmp_path / "repo", path="contracts/")
+
+    assert _external_urls(workunits)["AssertionInfoClass"] == {
+        "https://runbooks.example.com/ids",
+        _CONTRACT_LINK,
     }
 
 
@@ -5099,60 +5841,13 @@ def test_bound_rules_without_id_differ_per_table(tmp_path: pathlib.Path) -> None
     assert prod and dev and prod != dev
 
 
-def test_unreadable_commit_is_reported_and_left_out(tmp_path: pathlib.Path) -> None:
-    _write(tmp_path / "repo" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
-    src = _make_source(
-        tmp_path,
-        path="c.odcs.yaml",
-        git_info={"repo": "https://github.com/acme/contracts", "deploy_key": "k"},
-    )
-    with patch.object(GitInfo, "clone", return_value=tmp_path / "repo"):
-        workunits = list(src.get_workunits_internal())
-
-    assert workunits
-    assert all("odcs.commit" not in loc for loc in _locators(workunits))
-    assert any(
-        w.title == "Could not read the commit of the ODCS git checkout"
-        for w in src.report.warnings
-    )
-
-
-def test_file_outside_the_checkout_has_no_git_provenance(
-    tmp_path: pathlib.Path,
-) -> None:
-    git.Repo.init(tmp_path / "repo")
+def test_file_outside_the_checkout_has_no_link(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "repo").mkdir()
     outside = _write(tmp_path / "local" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
 
-    workunits = _git_run(tmp_path, tmp_path / "repo", path=str(outside))
+    _, workunits = _git_run(tmp_path, tmp_path / "repo", path=str(outside))
 
-    assert {frozenset(loc.items()) for loc in _locators(workunits)} == {
-        frozenset({"odcs.file": "c.odcs.yaml", "odcs.version": "1.0.0"}.items())
-    }
-
-
-def test_retired_contract_deletion_carries_its_locator(tmp_path: pathlib.Path) -> None:
-    _write(
-        tmp_path / "c.odcs.yaml",
-        _VALID_CONTRACT_BODY.replace("status: active", "status: retired"),
-    )
-    graph = MagicMock()
-    graph.exists.return_value = True
-    graph.get_aspect.return_value = None
-    graph.get_entities.return_value = {}
-    src = _make_source(tmp_path, graph=graph, data_contract_urn="id")
-
-    deletions = [
-        wu
-        for wu in src.get_workunits_internal()
-        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
-        and isinstance(wu.metadata.aspect, StatusClass)
-        and wu.metadata.aspect.removed
-        and str(wu.metadata.entityUrn).startswith("urn:li:dataContract:")
-    ]
-    assert deletions
-    assert _locators(deletions) == [
-        {"odcs.file": "c.odcs.yaml", "odcs.version": "1.0.0"}
-    ]
+    assert _external_urls(workunits) == _NO_LINKS
 
 
 def _documentation_ops(workunits: List) -> List[Dict[str, Any]]:
@@ -5210,29 +5905,6 @@ def test_bound_table_without_a_description_clears_the_contracts_entry(
 
     assert op["op"] == "remove"
     assert "urn:li:dataContract:test-contract-1~1t" in op["path"]
-
-
-@pytest.mark.parametrize(
-    "server_states, expected",
-    [
-        (["ACTIVE", "PENDING", "DEPRECATED"], DataContractStateClass.DEPRECATED),
-        (["ACTIVE", "PENDING"], DataContractStateClass.ACTIVE),
-    ],
-)
-def test_deprecated_contract_state_follows_what_the_server_supports(
-    tmp_path: pathlib.Path, server_states: List[str], expected: str
-) -> None:
-    graph = MagicMock()
-    graph.exists.return_value = True
-    graph.get_aspect.return_value = None
-    graph.get_entities.return_value = {}
-    graph.execute_graphql.return_value = {
-        "__type": {"enumValues": [{"name": name} for name in server_states]}
-    }
-    _, workunits = _status_run(tmp_path, "deprecated", graph=graph)
-
-    [status] = _aspects_of(workunits, DataContractStatusClass)
-    assert status.state == expected
 
 
 @pytest.mark.parametrize(

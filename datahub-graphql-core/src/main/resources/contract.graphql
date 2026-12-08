@@ -79,6 +79,11 @@ type DataContractProperties {
   A set of data quality related contracts, e.g. table and column-level contract constraints.
   """
   dataQuality: [DataQualityContract!]
+
+  """
+  A link to where the contract is defined, such as its file in a git repository.
+  """
+  externalUrl: String
 }
 
 """
@@ -94,11 +99,6 @@ enum DataContractState {
   The data contract is pending. Note that this symbol is currently experimental.
   """
   PENDING
-
-  """
-  The data contract is deprecated: still in force, but due to be retired.
-  """
-  DEPRECATED
 }
 
 type DataContractStatus {
@@ -156,8 +156,7 @@ input UpsertDataContractInput {
   dataQuality: [DataQualityContractInput!]
 
   """
-  The state of the data contract. If not provided, it will be in ACTIVE mode by default,
-  except that a DEPRECATED contract being edited stays DEPRECATED.
+  The state of the data contract. If not provided, it will be in ACTIVE mode by default.
   """
   state: DataContractState
 

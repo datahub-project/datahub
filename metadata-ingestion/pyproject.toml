@@ -2163,6 +2163,11 @@ constraint-dependencies = [
     # fixed in 0.6.5. Transitive via rsa / pyasn1-modules (google-auth, ldap); not in
     # setup.py. Docker snippet: docker/snippets/ingestion/constraints.txt.
     "pyasn1>=0.6.5,<0.7.0",
+    # filelock: CVE-2026-144334, CVE-2026-144335, CVE-2026-144340, CVE-2026-144349,
+    # CVE-2026-144395; fixed in 4.3.0. setup.py stays Airflow-satisfiable
+    # (filelock>=3.13.1); enforced here at lock time and in
+    # docker/snippets/ingestion/constraints.txt.
+    "filelock>=4.3.0,<5.0.0",
     # numpy 1.x ships no 3.13 wheels and does not build there. setup.py only caps
     # numpy<2 below 3.13, but without this uv still reuses the <3.13 fork's 1.26.4
     # for 3.13 (numpy comes in through extras such as file_profiling and feast).
