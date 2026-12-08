@@ -1,5 +1,5 @@
 import refractor, { RefractorNode } from 'refractor/core';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
     listEditorCodeLanguages,
@@ -11,8 +11,12 @@ function textOf(node: RefractorNode): string {
 }
 
 describe('editor code languages', () => {
-    it('registers the full catalog, including java, scala, and go', () => {
+    // refractor is a module singleton, so register in every test rather than relying on test order.
+    beforeEach(() => {
         registerEditorCodeLanguages();
+    });
+
+    it('registers the full catalog, including java, scala, and go', () => {
         const languages = listEditorCodeLanguages();
 
         expect(languages).toEqual(expect.arrayContaining(['java', 'scala', 'go', 'sql', 'python']));

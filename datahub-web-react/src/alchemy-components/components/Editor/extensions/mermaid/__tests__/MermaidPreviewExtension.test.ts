@@ -8,7 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerEditorCodeLanguages } from '@components/components/Editor/editorCodeLanguages';
 import { htmlToMarkdown } from '@components/components/Editor/extensions/htmlToMarkdown';
 import { markdownToHtml } from '@components/components/Editor/extensions/markdownToHtml';
-import { MermaidPreviewExtension } from '@components/components/Editor/extensions/mermaid/MermaidPreviewExtension';
+import {
+    MermaidPreviewExtension,
+    findMermaidBlocks,
+} from '@components/components/Editor/extensions/mermaid/MermaidPreviewExtension';
 import {
     MERMAID_PREVIEW_CLASS,
     MERMAID_PREVIEW_STALE_CLASS,
@@ -55,27 +58,14 @@ function previews(): HTMLElement[] {
 }
 
 function firstMermaidBlock(editorView: EditorView): { start: number; end: number } {
-    let block: { start: number; end: number } | undefined;
-    editorView.state.doc.descendants((node, pos) => {
-        if (!block && node.type.name === 'codeBlock' && node.attrs.language === 'mermaid') {
-            block = { start: pos, end: pos + node.nodeSize };
-        }
-        return !block;
-    });
+    const block = findMermaidBlocks(editorView.state.doc)[0];
     if (!block) throw new Error('no mermaid block');
     return block;
 }
 
 function replaceMermaidSource(editorView: EditorView, source: string) {
-    let range: { from: number; to: number } | undefined;
-    editorView.state.doc.descendants((node, pos) => {
-        if (node.type.name === 'codeBlock' && node.attrs.language === 'mermaid') {
-            range = { from: pos + 1, to: pos + node.nodeSize - 1 };
-        }
-        return !range;
-    });
-    if (!range) throw new Error('no mermaid block');
-    editorView.dispatch(editorView.state.tr.insertText(source, range.from, range.to));
+    const { start, end } = firstMermaidBlock(editorView);
+    editorView.dispatch(editorView.state.tr.insertText(source, start + 1, end - 1));
 }
 
 beforeEach(() => {
@@ -133,11 +123,7 @@ describe('MermaidPreviewExtension', () => {
         await waitFor(() => expect(previews()[0]?.textContent).toBe('v1'));
         const element = previews()[0];
 
-        let start = -1;
-        editorView.state.doc.descendants((node, pos) => {
-            if (start < 0 && node.type.name === 'codeBlock' && node.attrs.language === 'mermaid') start = pos;
-            return start < 0;
-        });
+        const { start } = firstMermaidBlock(editorView);
         const { schema } = editorView.state;
         const broken = schema.nodes.codeBlock.create({ language: 'mermaid' }, schema.text('graph TD; Broken-'));
         editorView.dispatch(editorView.state.tr.insert(start, broken));
