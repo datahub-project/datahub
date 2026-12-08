@@ -12,7 +12,7 @@ from sqlalchemy.engine.url import make_url
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
-    drop_shared_addresses,
+    drop_local_addresses,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.source.sql.sql_config import BasicSQLAlchemyConfig
@@ -63,11 +63,11 @@ def build_sql_connection_claims(
 ) -> List[ConnectionClaim]:
     """One claim for the whole server, whichever databases the recipe reads: a platform
     instance is the server, and dataset names already tell its databases apart. A
-    loopback or single-label host is not claimed (see ``names_one_server``)."""
+    local address is not claimed (see ``is_local_address``)."""
     key = make_connection_key(connection_address(config), platform=platform)
     if key is None:
         return []
-    return drop_shared_addresses(
+    return drop_local_addresses(
         [
             ConnectionClaim(
                 key=key,

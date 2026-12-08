@@ -112,9 +112,8 @@ class ConnectionClaimReport(Report):
     claims_deleted: LossyList[str] = field(default_factory=LossyList)
     claims_failed: LossyList[str] = field(default_factory=LossyList)
     claims_skipped: Optional[str] = None
-    # Addresses not claimed because they name a different server on each network
-    # (loopback, or a single-label host such as a docker-compose service name). The
-    # source's other addresses are still claimed.
+    # Local addresses (localhost, loopback IPs) that were not claimed, because every
+    # local setup uses them. The source's other addresses are still claimed.
     addresses_not_claimed: LossyList[str] = field(default_factory=LossyList)
     # Why the server's own identity could not be read. The claim is still made, without
     # the fingerprint that would let a renamed server be recognized later.
@@ -296,34 +295,44 @@ def claim_platform_instance_connections(
             "claim it again: restore it, or hard-delete it so the next run claims it anew.",
             context=str(list(claims_report.claims_deleted)),
         )
+    if claims_report.addresses_not_claimed:
+        report.warning(
+            title="Platform instance claim skipped for a local address",
+            message=f"This {platform_name} connection goes through localhost or a "
+            "loopback address, which means a different server on every machine, so it "
+            "was not claimed. Consumers do not resolve its platform instance; connect "
+            "through the server's network name to claim it.",
+            context=str(list(claims_report.addresses_not_claimed)),
+        )
 
 
-def names_one_server(namespace: str) -> bool:
-    """Whether a host-based address means the same server to every client.
-    ``localhost:5432`` and a container name such as ``postgres:5432`` are reused by
-    every local and docker-compose setup; claiming one would point unrelated jobs at
-    this recipe's instance. Only for platforms keyed on a host: a Snowflake account
-    or a Glue region is a single label by design."""
+def is_local_address(namespace: str) -> bool:
+    """Whether an address only ever means the machine the client runs on: ``localhost``
+    or a loopback IP. Every local setup uses these, so claiming one would point
+    unrelated jobs at this recipe's instance. A single-label host (``SQLPROD01``) is
+    claimed: on a corporate network it names one server, and a docker-compose service
+    name that two recipes share shows up as a rejected claim."""
     host = urlsplit(namespace).hostname
     if not host:
         return False
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return "." in host and host != "localhost" and not host.endswith(".localhost")
-    return not (ip.is_loopback or ip.is_unspecified)
+        return host == "localhost" or host.endswith(".localhost")
+    return ip.is_loopback or ip.is_unspecified
 
 
-def drop_shared_addresses(
+def drop_local_addresses(
     claims: Sequence[ConnectionClaim], report: ConnectionClaimReport
 ) -> List[ConnectionClaim]:
-    """The claims whose address names one server; the others are reported."""
+    """The claims for a host-based platform minus local addresses, which are
+    reported. Not for platforms keyed on something other than a host."""
     kept: List[ConnectionClaim] = []
     for claim in claims:
-        if names_one_server(claim.key.namespace):
-            kept.append(claim)
-        else:
+        if is_local_address(claim.key.namespace):
             report.addresses_not_claimed.append(claim.key.namespace)
+        else:
+            kept.append(claim)
     return kept
 
 
