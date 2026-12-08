@@ -1298,9 +1298,10 @@ input AutoCompleteMultipleInput {
 
   """
   Entity type names from the entity registry: types GraphQL has an EntityType value for, and types
-  a model plugin defines, which return GenericEntity. Other names are rejected. Autocompleted
-  together with types; when only entityTypeNames is given, only those types are used, not the
-  defaults. A view's entity types still apply.
+  a model plugin defines, which return GenericEntity. Other names are rejected, as are names of
+  types that don't support autocomplete. Autocompleted together with types; when only
+  entityTypeNames is given, only those types are used, not the defaults. A view's entity types
+  still apply.
   """
   entityTypeNames: [String!]
 
