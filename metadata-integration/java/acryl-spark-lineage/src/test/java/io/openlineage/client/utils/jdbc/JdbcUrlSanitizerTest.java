@@ -36,21 +36,35 @@ class JdbcUrlSanitizerTest {
             "jdbc:unknown://srv:1433;password=test_password(ss;db=x",
             "jdbc:unknown://srv:1433;password=test_password,,ss;db=x",
             "jdbc:unknown://srv:1433;password=test_password),ss;db=x",
+            "jdbc:unknown://srv:1433;password=test_password;db=ss",
             "jdbc:unknown://(host=srv,port=1433,password=test_password),ss",
+            "jdbc:unknown://etl_user:test_password,ss@h1.internal:5432",
             "jdbc:unknown:thin:etl_user/test_password?ss@ora.internal:1521/SVC");
     for (String url : urls) {
       String namespace = namespace(url);
       assertFalse(
-          namespace.contains("etl_user") || namespace.contains("test_password"),
+          namespace.contains("etl_user")
+              || namespace.contains("test_password")
+              || namespace.contains("ss"),
           url + " -> " + namespace);
     }
   }
 
   @Test
-  void keepsThePlainHostWhenTheCredentialsAreCleanlyRemoved() {
+  void keepsOnlyThePlainHostOfAUrlWithCredentials() {
     assertEquals(
         "unknown://host.internal:5432",
         namespace("jdbc:unknown://etl_user:test_password%20ss@host.internal:5432/app"));
+    // Whatever follows a password, even a tail that reads as another parameter, comes after the
+    // host and is dropped with it.
+    assertEquals(
+        "unknown://srv:1433", namespace("jdbc:unknown://srv:1433;password=test_password;db=ss"));
+    assertEquals(
+        "unknown://srv:1433",
+        namespace("jdbc:unknown://srv:1433/db?password=test_password:ss&x=1"));
+    assertEquals(
+        "unknown://h1:5432,h2:5432",
+        namespace("jdbc:unknown://etl_user:test_password@h1:5432,etl_user:test_password@h2:5432"));
   }
 
   @Test
@@ -59,9 +73,14 @@ class JdbcUrlSanitizerTest {
         "postgresql://",
         namespace("jdbc:postgresql://etl_user:test_password?ss@pg.internal:5432/app"));
     assertEquals("sqlserver://", namespace("jdbc:sqlserver://etl_user:test_password;ss@srv:1433"));
-    // The rest of a cut password can read as a second host, so the scheme alone is kept.
+    // Hosts with different userinfo: a "," inside the password split it.
+    assertEquals("unknown://", namespace("jdbc:unknown://etl_user:test_password,ss@h1:5432"));
+    // Parameter groups are not a plain host list.
     assertEquals(
-        "unknown://", namespace("jdbc:unknown://srv:1433;password=test_password,,ss;db=x"));
+        "mysql://",
+        namespace(
+            "jdbc:mysql://(host=myhost1,port=1111,user=etl_user,password=test_password),"
+                + "(host=myhost2,port=2222)"));
   }
 
   @Test
@@ -72,7 +91,6 @@ class JdbcUrlSanitizerTest {
     assertEquals(
         "mysql://address=(host=myhost1)(port=1111),address=(host=myhost2)(port=2222)",
         namespace(
-            "jdbc:mysql://address=(host=myhost1)(port=1111)(user=etl_user)(password=test_password),"
-                + "address=(host=myhost2)(port=2222)(user=etl_user)(password=test_password)"));
+            "jdbc:mysql://address=(host=myhost1)(port=1111),address=(host=myhost2)(port=2222)"));
   }
 }

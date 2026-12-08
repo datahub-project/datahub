@@ -117,11 +117,8 @@ public class OpenLineageToDataHub {
   // identify the catalog — account alone isn't unique across regions.
   private static final Pattern GLUE_ARN_PATTERN =
       Pattern.compile("(?:arn:)?aws:glue:([^:]+):([^:]+)");
-  // A namespace that holds only a scheme, host names, ports and a path. OpenLineage producers do
-  // not always strip credentials (a JDBC password holding "?", "#" or ";" survives their
-  // sanitizers), so any other namespace is logged with everything after the scheme redacted.
-  private static final Pattern LOGGABLE_NAMESPACE =
-      Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*(?::[\\w.\\-\\[\\]:,/]*)?");
+  // A namespace with no authority: a bare platform name such as "hive".
+  private static final Pattern BARE_NAMESPACE = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*");
   public static final String WAREHOUSE_PATH_PATTERN = "/warehouse/";
   public static final String DB_SUFFIX = ".db/";
 
@@ -291,9 +288,16 @@ public class OpenLineageToDataHub {
     return Optional.of(urn);
   }
 
-  /** The namespace as it may be logged: unchanged if it is plainly credential-free. */
+  /**
+   * The namespace as it may be logged. OpenLineage producers do not always strip credentials: when
+   * a JDBC password holds "?", "#" or ";", their sanitizers leave e.g. "postgresql://user:pass",
+   * which cannot be told apart from host:port. So only the scheme of an authority is logged; bare
+   * platform names and Glue ARNs, which hold no credentials, are logged whole.
+   */
   public static String redactedNamespace(String namespace) {
-    if (namespace == null || LOGGABLE_NAMESPACE.matcher(namespace).matches()) {
+    if (namespace == null
+        || BARE_NAMESPACE.matcher(namespace).matches()
+        || GLUE_ARN_PATTERN.matcher(namespace).matches()) {
       return namespace;
     }
     int separator = namespace.indexOf(SCHEME_SEPARATOR);

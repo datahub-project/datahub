@@ -15,5 +15,5 @@ docs-website/.cursor/BUGBOT.md	ref	docs/wip
 docs-website/AGENTS.md	ref	img/datahub-logo-color-mark.svg
 docs/.cursor/BUGBOT.md	ref	docs/wip
 metadata-integration/java/acryl-spark-lineage/AGENTS.md	ref	yyyy/MM/dd
-metadata-integration/java/acryl-spark-lineage/AGENTS.md	stack	36773
+metadata-integration/java/acryl-spark-lineage/AGENTS.md	stack	36679
 smoke-test/.cursor/BUGBOT.md	ref	smoke-test/tests/read_only
