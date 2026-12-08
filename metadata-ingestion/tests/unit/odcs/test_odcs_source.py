@@ -6,7 +6,6 @@ from functools import partial
 from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import MagicMock, patch
 
-import git
 import pytest
 from pydantic import ValidationError
 
@@ -5420,7 +5419,10 @@ def test_latency_sla_emits_freshness_only_contract(tmp_path: pathlib.Path) -> No
     assert "classification:A+" in _messages(warnings)
 
 
-def _locators(workunits: List) -> List[Dict[str, str]]:
+_CONTRACT_LINK = "https://github.com/acme/contracts/blob/main/contracts/c.odcs.yaml"
+
+
+def _system_properties(workunits: List) -> List[Dict[str, str]]:
     return [
         dict(wu.metadata.systemMetadata.properties)
         for wu in workunits
@@ -5428,26 +5430,57 @@ def _locators(workunits: List) -> List[Dict[str, str]]:
     ]
 
 
-def test_everything_a_contract_emits_carries_its_file_relative_to_the_root(
+def _external_urls(workunits: List) -> Dict[str, Set[Optional[str]]]:
+    """Aspect class name -> the externalUrl values the run set on it."""
+    urls: Dict[str, Set[Optional[str]]] = {}
+    for wu in workunits:
+        mcp = wu.metadata
+        if isinstance(mcp, MetadataChangeProposalWrapper) and isinstance(
+            mcp.aspect,
+            (AssertionInfoClass, DatasetPropertiesClass, DataContractPropertiesClass),
+        ):
+            urls.setdefault(type(mcp.aspect).__name__, set()).add(
+                mcp.aspect.externalUrl
+            )
+    return urls
+
+
+def _graph_storing_contract_urls(stores: bool = True) -> Any:
+    graph = _graph_with_table_contracts({})
+    fields = [{"name": "entityUrn"}] + ([{"name": "externalUrl"}] if stores else [])
+    graph.execute_graphql.return_value = {"__type": {"fields": fields}}
+    return graph
+
+
+_NO_LINKS = {
+    "AssertionInfoClass": {None},
+    "DatasetPropertiesClass": {None},
+    "DataContractPropertiesClass": {None},
+}
+
+
+def test_a_contract_writes_nothing_into_system_metadata(
     tmp_path: pathlib.Path,
 ) -> None:
     _write(tmp_path / "sales" / "orders.odcs.yaml", _VALID_CONTRACT_BODY)
-    src = _make_source(tmp_path)
-    workunits = list(src.get_workunits_internal())
+    workunits = list(_make_source(tmp_path).get_workunits_internal())
 
-    locators = _locators(workunits)
-    assert len(locators) == len(workunits)
-    assert {frozenset(loc.items()) for loc in locators} == {
-        frozenset(
-            {"odcs.file": "sales/orders.odcs.yaml", "odcs.version": "1.0.0"}.items()
-        )
-    }
+    assert workunits
+    assert _system_properties(workunits) == []
+    # A local file outside a git checkout has no link.
+    assert _external_urls(workunits) == _NO_LINKS
 
 
-def _git_run(tmp_path: pathlib.Path, repo_dir: pathlib.Path, **overrides: Any) -> List:
+def _git_run(
+    tmp_path: pathlib.Path,
+    repo_dir: pathlib.Path,
+    graph: Optional[Any] = None,
+    **overrides: Any,
+) -> Tuple[ODCSSource, List]:
     """Runs the source with `git_info`, the clone returning `repo_dir`."""
     src = _make_source(
         tmp_path,
+        graph=graph,
         git_info={
             "repo": "https://user:secret@github.com/acme/contracts",
             "url_template": "{repo_url}/blob/{branch}/{file_path}",
@@ -5457,78 +5490,123 @@ def _git_run(tmp_path: pathlib.Path, repo_dir: pathlib.Path, **overrides: Any) -
         **overrides,
     )
     with patch.object(GitInfo, "clone", return_value=repo_dir):
-        return list(src.get_workunits_internal())
+        return src, list(src.get_workunits_internal())
 
 
-def test_git_contracts_record_repo_file_and_commit(tmp_path: pathlib.Path) -> None:
-    repo = git.Repo.init(tmp_path / "repo")
-    contract = _write(
-        tmp_path / "repo" / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY
+def test_git_contracts_link_to_their_file(tmp_path: pathlib.Path) -> None:
+    _write(
+        tmp_path / "repo" / "contracts" / "c.odcs.yaml",
+        _VALID_CONTRACT_BODY
+        + "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n",
     )
-    repo.index.add([str(contract)])
-    commit = repo.index.commit("add contract").hexsha
 
-    workunits = _git_run(tmp_path, tmp_path / "repo", path="contracts/")
+    _, workunits = _git_run(
+        tmp_path,
+        tmp_path / "repo",
+        graph=_graph_storing_contract_urls(),
+        path="contracts/",
+        retention_glossary_terms=[
+            {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
+        ],
+    )
 
-    assert _locators(workunits)[0] == {
+    # The repo's credentials are left out of the link.
+    assert _external_urls(workunits) == {
+        "AssertionInfoClass": {_CONTRACT_LINK},
+        "DatasetPropertiesClass": {_CONTRACT_LINK},
+        "DataContractPropertiesClass": {_CONTRACT_LINK},
+    }
+    assert _system_properties(workunits) == []
+    [detail] = [
+        op["value"][term]["attribution"]["sourceDetail"]
+        for wu in workunits
+        if getattr(wu.metadata, "aspectName", None) == "glossaryTerms"
+        and not isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        for op in json.loads(wu.metadata.aspect.value)["patch"]
+        for term in op["value"]
+    ]
+    # Nothing that changes with a commit, so a commit alone rewrites no terms.
+    assert detail == {
+        "odcs.id": "test-contract-1",
         "odcs.file": "contracts/c.odcs.yaml",
         "odcs.version": "1.0.0",
-        "odcs.repo": "https://github.com/acme/contracts",
-        "odcs.commit": commit,
+        "odcs.url": _CONTRACT_LINK,
     }
 
 
-def test_unreadable_commit_is_reported_and_left_out(tmp_path: pathlib.Path) -> None:
-    _write(tmp_path / "repo" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
-    src = _make_source(
-        tmp_path,
-        path="c.odcs.yaml",
-        git_info={"repo": "https://github.com/acme/contracts", "deploy_key": "k"},
-    )
-    with patch.object(GitInfo, "clone", return_value=tmp_path / "repo"):
-        workunits = list(src.get_workunits_internal())
-
-    assert workunits
-    assert all("odcs.commit" not in loc for loc in _locators(workunits))
-    assert any(
-        w.title == "Could not read the commit of the ODCS git checkout"
-        for w in src.report.warnings
-    )
-
-
-def test_file_outside_the_checkout_has_no_git_provenance(
-    tmp_path: pathlib.Path,
+@pytest.mark.parametrize(
+    "graph_kind", ["none", "without-field", "error"], ids=lambda kind: kind
+)
+def test_contract_link_is_only_sent_to_a_server_that_stores_it(
+    tmp_path: pathlib.Path, graph_kind: str
 ) -> None:
-    git.Repo.init(tmp_path / "repo")
+    """Older servers reject the field; the assertions carry the link anyway."""
+    _write(tmp_path / "repo" / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph: Optional[Any] = None
+    if graph_kind != "none":
+        graph = _graph_storing_contract_urls(stores=False)
+        if graph_kind == "error":
+            graph.execute_graphql.side_effect = RuntimeError("gms hiccup")
+
+    src, workunits = _git_run(
+        tmp_path, tmp_path / "repo", graph=graph, path="contracts/"
+    )
+
+    urls = _external_urls(workunits)
+    assert urls["DataContractPropertiesClass"] == {None}
+    assert urls["AssertionInfoClass"] == {_CONTRACT_LINK}
+    assert any(
+        i.title == "ODCS data contracts written without a link to their file"
+        for i in src.report.infos
+    )
+    assert any(
+        w.title == "Could not read DataHub's data contract fields"
+        for w in src.report.warnings
+    ) is (graph_kind == "error")
+
+
+@pytest.mark.parametrize(
+    "source_uri, link",
+    [
+        (
+            "https://token@contracts.example.com/c.odcs.yaml?sig=abc#top",
+            "https://contracts.example.com/c.odcs.yaml",
+        ),
+        ("s3://bucket/c.odcs.yaml", None),
+        ("/local/c.odcs.yaml", None),
+    ],
+)
+def test_remote_contracts_link_to_their_url_without_secrets(
+    tmp_path: pathlib.Path, source_uri: str, link: Optional[str]
+) -> None:
+    src = _make_source(tmp_path)
+
+    assert src._contract_source_link("c.odcs.yaml", source_uri, False) == link
+
+
+def test_a_rules_own_link_is_kept(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "          - id: t_id_no_nulls\n",
+        "          - id: t_id_no_nulls\n            authoritativeDefinitions:\n"
+        "              - type: runbook\n                url: https://runbooks.example.com/ids\n",
+    )
+    _write(tmp_path / "repo" / "contracts" / "c.odcs.yaml", body)
+
+    _, workunits = _git_run(tmp_path, tmp_path / "repo", path="contracts/")
+
+    assert _external_urls(workunits)["AssertionInfoClass"] == {
+        "https://runbooks.example.com/ids",
+        _CONTRACT_LINK,
+    }
+
+
+def test_file_outside_the_checkout_has_no_link(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "repo").mkdir()
     outside = _write(tmp_path / "local" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
 
-    workunits = _git_run(tmp_path, tmp_path / "repo", path=str(outside))
+    _, workunits = _git_run(tmp_path, tmp_path / "repo", path=str(outside))
 
-    assert {frozenset(loc.items()) for loc in _locators(workunits)} == {
-        frozenset({"odcs.file": "c.odcs.yaml", "odcs.version": "1.0.0"}.items())
-    }
-
-
-def test_retired_contract_deletion_carries_its_locator(tmp_path: pathlib.Path) -> None:
-    _write(
-        tmp_path / "c.odcs.yaml",
-        _VALID_CONTRACT_BODY.replace("status: active", "status: retired"),
-    )
-    graph = _graph_with_contracts(removed=False)
-    src = _make_source(tmp_path, graph=graph, data_contract_urn="id")
-
-    deletions = [
-        wu
-        for wu in src.get_workunits_internal()
-        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
-        and isinstance(wu.metadata.aspect, StatusClass)
-        and wu.metadata.aspect.removed
-        and str(wu.metadata.entityUrn).startswith("urn:li:dataContract:")
-    ]
-    assert deletions
-    assert _locators(deletions) == [
-        {"odcs.file": "c.odcs.yaml", "odcs.version": "1.0.0"}
-    ]
+    assert _external_urls(workunits) == _NO_LINKS
 
 
 @pytest.mark.parametrize(
