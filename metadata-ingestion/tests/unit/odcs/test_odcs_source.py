@@ -5584,6 +5584,28 @@ def test_remote_contracts_link_to_their_url_without_secrets(
     assert src._contract_source_link("c.odcs.yaml", source_uri, False) == link
 
 
+def test_git_links_keep_the_templates_query_and_drop_only_credentials(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A url_template may put the file and branch in the query; only the repo's
+    credentials are removed, even with a raw `#` in them."""
+    src = _make_source(
+        tmp_path,
+        git_info={
+            "repo": "https://user:p#ss@git.example.com/acme/contracts",
+            "branch": "release#2",
+            "url_template": "{repo_url}?path=/{file_path}&version=GB{branch}",
+            "repo_ssh_locator": "git@git.example.com:acme/contracts.git",
+            "deploy_key": "k",
+        },
+    )
+
+    assert src._contract_source_link("contracts/c d.odcs.yaml", "", True) == (
+        "https://git.example.com/acme/contracts"
+        "?path=/contracts/c%20d.odcs.yaml&version=GBrelease%232"
+    )
+
+
 def test_a_rules_own_link_is_kept(tmp_path: pathlib.Path) -> None:
     body = _VALID_CONTRACT_BODY.replace(
         "          - id: t_id_no_nulls\n",
@@ -5619,6 +5641,10 @@ def test_file_outside_the_checkout_has_no_link(tmp_path: pathlib.Path) -> None:
         (
             "https://bucket.s3.amazonaws.com/c.odcs.yaml?X-Amz-Signature=abc#top",
             "https://bucket.s3.amazonaws.com/c.odcs.yaml",
+        ),
+        (
+            "https://user:to#ken@contracts.example.com/c.odcs.yaml",
+            "https://contracts.example.com/c.odcs.yaml",
         ),
         ("acme/contracts", "acme/contracts"),
     ],

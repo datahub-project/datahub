@@ -170,8 +170,9 @@ only reported, never written onto the table. The status itself is kept in `odcs.
 Each contract links to its file, so people can open it from DataHub:
 
 - **Files from the git checkout** (`git_info`) link to the file on the git host, built from
-  `git_info`'s `repo`, `branch` and `url_template` (inferred for GitHub and GitLab). The link
-  follows the branch, not a commit, so a new commit changes nothing in DataHub.
+  `git_info`'s `repo` (without credentials), `branch` and `url_template` (inferred for GitHub
+  and GitLab). The link follows the branch, not a commit, so a new commit leaves the link
+  unchanged.
 - **`http(s)://` contracts** link to their URL, without credentials, query or fragment.
 - **Local files outside a checkout, and `s3://` and `gs://` files**, have no link.
 

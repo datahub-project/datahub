@@ -194,14 +194,25 @@ def _is_remote_uri(raw: str) -> bool:
     return is_s3_uri(raw) or is_gcs_uri(raw) or is_http_uri(raw)
 
 
+def _without_userinfo(url: str) -> str:
+    """A URL without the credentials before its host. The authority is read up
+    to the first `/`, so a `#`, `?` or `@` in a raw password is removed too
+    instead of being parsed as the fragment or query. Non-URL values pass
+    through."""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        return url
+    authority, slash, path = rest.partition("/")
+    return f"{scheme}://{authority.rpartition('@')[2]}{slash}{path}"
+
+
 def _locator_url(url: str) -> str:
     """A URL as stored in a locator: without userinfo, query or fragment, where
     tokens and presigned signatures live. Non-URL values pass through."""
-    parts = urlsplit(url)
+    parts = urlsplit(_without_userinfo(url))
     if not parts.scheme or not parts.netloc:
         return url
-    host = parts.netloc.rpartition("@")[2]
-    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
 def _uri_basename(uri: str) -> str:
@@ -1382,10 +1393,17 @@ class ODCSSource(StatefulIngestionSourceBase):
         """Where people can open the contract file: on the git host for a file
         in the checkout, as `git_info` builds the link (its branch, so the link
         doesn't change with every commit), or the URL of a remote contract."""
-        if from_checkout and self.config.git_info is not None:
-            return _locator_url(
-                self.config.git_info.get_url_for_file_path(quote(file, safe="/"))
+        git_info = self.config.git_info
+        if from_checkout and git_info is not None:
+            # Only the repo's credentials are removed: a url_template may put
+            # the path or branch in the query or fragment.
+            link_ref = git_info.model_copy(
+                update={
+                    "repo": _without_userinfo(git_info.repo),
+                    "branch": quote(git_info.branch, safe="/"),
+                }
             )
+            return link_ref.get_url_for_file_path(quote(file, safe="/"))
         if is_http_uri(source_uri):
             return _locator_url(source_uri)
         return None
