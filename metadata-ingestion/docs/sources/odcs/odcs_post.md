@@ -170,9 +170,11 @@ only reported, never written onto the table. The status itself is kept in `odcs.
 Each contract links to its file, so people can open it from DataHub:
 
 - **Files from the git checkout** (`git_info`) link to the file on the git host, built from
-  `git_info`'s `repo` (without credentials), `branch` and `url_template` (inferred for GitHub
-  and GitLab). The link follows the branch, not a commit, so a new commit leaves the link
-  unchanged.
+  `git_info`'s `repo`, `branch` and `url_template` (inferred for GitHub and GitLab). The link
+  carries no credentials and none of the repo URL's own query or fragment; a query the
+  `url_template` adds is kept. It follows the branch, not a commit, so a new commit leaves the
+  link unchanged. A `repo` with an `@` after its host, as a raw `#`, `?` or `/` in a password
+  gives, gets no link, and that is reported.
 - **`http(s)://` contracts** link to their URL, without credentials, query or fragment.
 - **Local files outside a checkout, and `s3://` and `gs://` files**, have no link.
 

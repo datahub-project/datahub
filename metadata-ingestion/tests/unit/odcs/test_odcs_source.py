@@ -5584,26 +5584,68 @@ def test_remote_contracts_link_to_their_url_without_secrets(
     assert src._contract_source_link("c.odcs.yaml", source_uri, False) == link
 
 
-def test_git_links_keep_the_templates_query_and_drop_only_credentials(
-    tmp_path: pathlib.Path,
+_LINK = "https://git.example.com/acme/contracts/blob/main/contracts/c%20d.odcs.yaml"
+
+
+@pytest.mark.parametrize(
+    "git_info, link",
+    [
+        pytest.param(
+            {
+                "repo": "https://user:secret@git.example.com/acme/contracts",
+                "branch": "release#2",
+                "url_template": "{repo_url}?path=/{file_path}&version=GB{branch}",
+            },
+            "https://git.example.com/acme/contracts"
+            "?path=/contracts/c%20d.odcs.yaml&version=GBrelease%232",
+            id="template-query-kept",
+        ),
+        pytest.param(
+            {
+                "repo": "https://git.example.com/acme/contracts?token=abc#top",
+                "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            },
+            _LINK,
+            id="repo-query-dropped",
+        ),
+        pytest.param(
+            {
+                "repo": "https://git.example.com/acme/contracts",
+                "url_template": "https://user:tok@git.example.com/acme/contracts"
+                "/blob/{branch}/{file_path}",
+            },
+            _LINK,
+            id="template-credentials-dropped",
+        ),
+        pytest.param(
+            {
+                "repo": "https://user:p#ss@git.example.com/acme/contracts",
+                "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            },
+            None,
+            id="raw-hash-in-password-no-link",
+        ),
+    ],
+)
+def test_git_links_carry_no_credentials_or_repo_query(
+    tmp_path: pathlib.Path, git_info: Dict[str, str], link: Optional[str]
 ) -> None:
-    """A url_template may put the file and branch in the query; only the repo's
-    credentials are removed, even with a raw `#` in them."""
+    """Only the template's own query survives; a repo URL whose host can't be
+    told from its password gets no link, and that is reported."""
     src = _make_source(
         tmp_path,
         git_info={
-            "repo": "https://user:p#ss@git.example.com/acme/contracts",
-            "branch": "release#2",
-            "url_template": "{repo_url}?path=/{file_path}&version=GB{branch}",
+            **git_info,
             "repo_ssh_locator": "git@git.example.com:acme/contracts.git",
             "deploy_key": "k",
         },
     )
 
-    assert src._contract_source_link("contracts/c d.odcs.yaml", "", True) == (
-        "https://git.example.com/acme/contracts"
-        "?path=/contracts/c%20d.odcs.yaml&version=GBrelease%232"
-    )
+    assert src._contract_source_link("contracts/c d.odcs.yaml", "", True) == link
+    assert any(
+        w.title == "Could not link ODCS contracts to their files on the git host"
+        for w in src.report.warnings
+    ) is (link is None)
 
 
 def test_a_rules_own_link_is_kept(tmp_path: pathlib.Path) -> None:
@@ -5642,10 +5684,8 @@ def test_file_outside_the_checkout_has_no_link(tmp_path: pathlib.Path) -> None:
             "https://bucket.s3.amazonaws.com/c.odcs.yaml?X-Amz-Signature=abc#top",
             "https://bucket.s3.amazonaws.com/c.odcs.yaml",
         ),
-        (
-            "https://user:to#ken@contracts.example.com/c.odcs.yaml",
-            "https://contracts.example.com/c.odcs.yaml",
-        ),
+        # An `@` in a query is not userinfo: the host stays.
+        ("https://host.example.com?x=@evil.example", "https://host.example.com"),
         ("acme/contracts", "acme/contracts"),
     ],
 )

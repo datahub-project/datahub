@@ -15,6 +15,7 @@ import jsonschema
 import yaml
 from pydantic import BaseModel, ValidationError
 
+from datahub.configuration.git import GitInfo
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -195,24 +196,29 @@ def _is_remote_uri(raw: str) -> bool:
 
 
 def _without_userinfo(url: str) -> str:
-    """A URL without the credentials before its host. The authority is read up
-    to the first `/`, so a `#`, `?` or `@` in a raw password is removed too
-    instead of being parsed as the fragment or query. Non-URL values pass
-    through."""
-    scheme, sep, rest = url.partition("://")
-    if not sep:
+    """A URL without the credentials before its host; its query and fragment
+    are kept. Non-URL values pass through."""
+    parts = urlsplit(url)
+    if not parts.scheme or "@" not in parts.netloc:
         return url
-    authority, slash, path = rest.partition("/")
-    return f"{scheme}://{authority.rpartition('@')[2]}{slash}{path}"
+    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
 
 
 def _locator_url(url: str) -> str:
     """A URL as stored in a locator: without userinfo, query or fragment, where
     tokens and presigned signatures live. Non-URL values pass through."""
-    parts = urlsplit(_without_userinfo(url))
+    parts = urlsplit(url)
     if not parts.scheme or not parts.netloc:
         return url
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+def _has_at_after_host(url: str) -> bool:
+    """An `@` after the host, as a raw `#`, `?` or `/` in a password gives: a
+    parser then takes part of the password for the host, so neither the host
+    nor the credentials can be told apart safely."""
+    return "@" in url.partition("://")[2] and "@" not in urlsplit(url).netloc
 
 
 def _uri_basename(uri: str) -> str:
@@ -608,6 +614,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._checkout_dir: Optional[pathlib.Path] = None
         self._source_detail: Dict[str, str] = {}
         self._source_link: Optional[str] = None
+        self._git_link_ref = self._git_link_reference()
         self._contract_url_supported: Optional[bool] = None
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
@@ -1387,23 +1394,45 @@ class ODCSSource(StatefulIngestionSourceBase):
         relative = pathlib.Path(os.path.relpath(file_path, root))
         return file_path.name if ".." in relative.parts else relative.as_posix()
 
+    def _git_link_reference(self) -> Optional[GitInfo]:
+        """`git_info` as the file links are built from: the repo without its
+        credentials, query or fragment, and the branch percent-encoded like
+        the file path. None, with a warning, when the repo URL can't be
+        cleaned safely."""
+        git_info = self.config.git_info
+        if git_info is None:
+            return None
+        if _has_at_after_host(git_info.repo):
+            self.report.warning(
+                title="Could not link ODCS contracts to their files on the git host",
+                message="git_info.repo has an `@` after its host, as a raw `#`, `?` "
+                "or `/` in a password gives, so its host and credentials can't be "
+                "told apart. Percent-encode the credentials, or leave them out: "
+                "the source clones over SSH.",
+                context="git_info.repo",
+            )
+            return None
+        return git_info.model_copy(
+            update={
+                "repo": _locator_url(git_info.repo),
+                "branch": quote(git_info.branch, safe="/"),
+            }
+        )
+
     def _contract_source_link(
         self, file: str, source_uri: str, from_checkout: bool
     ) -> Optional[str]:
         """Where people can open the contract file: on the git host for a file
         in the checkout, as `git_info` builds the link (its branch, so the link
         doesn't change with every commit), or the URL of a remote contract."""
-        git_info = self.config.git_info
-        if from_checkout and git_info is not None:
-            # Only the repo's credentials are removed: a url_template may put
-            # the path or branch in the query or fragment.
-            link_ref = git_info.model_copy(
-                update={
-                    "repo": _without_userinfo(git_info.repo),
-                    "branch": quote(git_info.branch, safe="/"),
-                }
+        if from_checkout:
+            if self._git_link_ref is None:
+                return None
+            # Only credentials are removed from the built link: a url_template
+            # may put the path or branch in the query or fragment.
+            return _without_userinfo(
+                self._git_link_ref.get_url_for_file_path(quote(file, safe="/"))
             )
-            return link_ref.get_url_for_file_path(quote(file, safe="/"))
         if is_http_uri(source_uri):
             return _locator_url(source_uri)
         return None
