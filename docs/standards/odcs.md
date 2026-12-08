@@ -175,6 +175,8 @@ JSON
 
 `data.reportAssertionResult: true` confirms the result was recorded. Report each check separately, using `FAILURE` or `ERROR` when appropriate ([reporting API](../api/tutorials/custom-assertions.md#report-results-for-custom-assertions)). [datacontract-cli 1.2.12](https://github.com/datacontract/datacontract-cli/blob/v1.2.12/datacontract/cli.py) can run the checks with `datacontract test` and a configured source connection; post each result to the assertion whose `odcs.rule.id` matches. Results of `dbt test`, ingested by the dbt source, are separate assertions and don't update these.
 
+**On DataHub Cloud, Observe can run the same kinds of checks for you.** [DataHub Cloud Observe](../managed-datahub/observe/overview.md) runs freshness, volume, column, schema and custom SQL checks on the Snowflake table itself, on a schedule, with anomaly detection and Slack alerts. Set up the equivalent checks there: a [volume check](../managed-datahub/observe/volume-assertions.md) for `orders-not-empty`, a [column check](../managed-datahub/observe/column-assertions.md) for nulls in `amount`, and a [freshness check](../managed-datahub/observe/freshness-assertions.md) for the one-hour latency SLA. Their results show on the table next to the contract. Observe doesn't run the assertions the ODCS import declares; those still need results posted as above.
+
 ### Details
 
 - **Versions and validation:** the source reads v3.0.0, v3.0.1, v3.0.2, v3.1.0, and v3.2.0, checking all three v3.0 releases against the v3.0.2 schema. Other versions, including v2, are skipped with a warning. This recipe skips invalid files; without `strict_validation: true`, it proceeds with warnings.
