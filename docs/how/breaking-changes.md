@@ -82,6 +82,21 @@ Property business definitions such as `term:order_line` are no longer reported a
 
 **Action:** to keep reading them, set `follow_symlinks: true`, or point `path` at the real directory. With it on, a link inside the glob must point inside the glob's root; a glob that starts at a link is read wherever the link points.
 
+### Trace API answers for trace IDs that DataHub did not issue ([#21995](https://github.com/datahub-project/datahub/pull/21995))
+
+**Affected:** clients that trace writes made under a trace ID from outside DataHub, such as a `traceparent`
+header added by a service mesh, including `ASYNC_WAIT` / `wait_for_completion` writes.
+
+**Before:** since v1.5.0 ([#16577](https://github.com/datahub-project/datahub/pull/16577)),
+`/openapi/v1/trace/write/{traceId}` returned HTTP 500 for these trace IDs, because they carry no DataHub timestamp.
+
+**Now:** these trace IDs get results from trace-ID matching only: for aspects that aren't timeseries,
+`ACTIVE_STATE` or `NO_OP` when a write stored with the trace ID is found, otherwise `UNKNOWN`. Timeseries aspects
+are reported as before (`NO_OP` in primary storage, `TRACE_NOT_IMPLEMENTED` in search). See
+[Trace IDs from outside DataHub](../advanced/api-tracing.md#trace-ids-from-outside-datahub) for what isn't
+detected. For Java code: `TraceIdGenerator.getTimestampMillis` has returned a nullable `Long` since v1.5.0
+([#16577](https://github.com/datahub-project/datahub/pull/16577)); this release doesn't change it.
+
 ### Dremio: glossary terms from Dremio tags no longer replace other terms on a dataset ([#21760](https://github.com/datahub-project/datahub/pull/21760))
 
 **Affected:** Dremio recipes where datasets have tags in Dremio. Each tag becomes a glossary term on the
