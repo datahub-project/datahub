@@ -1,7 +1,6 @@
 package com.linkedin.metadata.entity.versioning.validation;
 
 import static com.linkedin.metadata.Constants.*;
-import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -15,9 +14,12 @@ import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
@@ -310,6 +312,44 @@ public class VersionPropertiesValidatorTest {
         VersionPropertiesValidator.validatePropertiesProposals(
                 exempt,
                 TestMCP.ofOneUpsertItem(TEST_ENTITY_URN, properties, new TestEntityRegistry()))
+            .findAny()
+            .isEmpty());
+  }
+
+  @Test
+  public void testHeadsVersionPropertiesCanOnlyBeDeletedByAnExemptWriter() {
+    final RetrieverContext retrieverContext = Mockito.mock(RetrieverContext.class);
+    final AspectRetriever aspectRetriever = Mockito.mock(AspectRetriever.class);
+    Mockito.when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    Mockito.when(
+            aspectRetriever.getLatestAspectObject(
+                any(), Mockito.eq(TEST_ENTITY_URN), Mockito.eq(VERSION_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(labelled(VersionSnapshotMarker.HEAD_LABEL).data()));
+    final BatchItem delete = Mockito.mock(BatchItem.class);
+    Mockito.when(delete.getUrn()).thenReturn(TEST_ENTITY_URN);
+    Mockito.when(delete.getChangeType()).thenReturn(ChangeType.DELETE);
+    final OperationFingerprint exempt =
+        VersionSnapshotWriters.markExempt(
+            TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
+
+    Assert.assertEquals(
+        VersionPropertiesValidator.validateHeadDeletes(
+                OperationFingerprint.EMPTY, List.of(delete), retrieverContext)
+            .count(),
+        1);
+    Assert.assertTrue(
+        VersionPropertiesValidator.validateHeadDeletes(exempt, List.of(delete), retrieverContext)
+            .findAny()
+            .isEmpty());
+
+    // Any other version can still be unlinked.
+    Mockito.when(
+            aspectRetriever.getLatestAspectObject(
+                any(), Mockito.eq(TEST_ENTITY_URN), Mockito.eq(VERSION_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(labelled("v1").data()));
+    Assert.assertTrue(
+        VersionPropertiesValidator.validateHeadDeletes(
+                OperationFingerprint.EMPTY, List.of(delete), retrieverContext)
             .findAny()
             .isEmpty());
   }

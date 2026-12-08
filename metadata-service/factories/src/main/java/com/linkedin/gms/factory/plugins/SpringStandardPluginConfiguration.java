@@ -526,7 +526,7 @@ public class SpringStandardPluginConfiguration {
             AspectPluginConfig.builder()
                 .className(VersionPropertiesValidator.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()

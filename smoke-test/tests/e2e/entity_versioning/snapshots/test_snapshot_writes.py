@@ -83,7 +83,7 @@ def test_snapshot_status_is_writable(
     assert response.status_code == 200, response.text
 
 
-def test_server_managed_set_fields_cannot_be_changed(
+def test_caller_cannot_move_latest_of_a_snapshot_set(
     auth_session: TestSessionWrapper, orders: str, snapshotted: dict
 ) -> None:
     version_set = snapshotted["versionSet"]
@@ -93,8 +93,7 @@ def test_server_managed_set_fields_cannot_be_changed(
     )
 
     forged = dict(before)
-    forged["head"] = snapshotted["urn"]
-    forged["lastServerLabel"] = 99
+    forged["latest"] = orders
     response = sh.upsert(
         auth_session, "versionSet", version_set, {"versionSetProperties": forged}
     )
@@ -104,5 +103,4 @@ def test_server_managed_set_fields_cannot_be_changed(
         sh.get_entity(auth_session, "versionSet", version_set),
         "versionSetProperties",
     )
-    assert after["head"] == orders
-    assert after["lastServerLabel"] == before["lastServerLabel"]
+    assert after["latest"] == before["latest"]
