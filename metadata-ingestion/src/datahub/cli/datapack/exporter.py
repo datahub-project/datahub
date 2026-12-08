@@ -5,6 +5,8 @@ import json
 import logging
 import pathlib
 import re
+import time
+import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import (
@@ -36,6 +38,7 @@ from datahub.cli.datapack.time_shift import (
     TIME_SHIFT_PATHS_FIELD,
     AspectPaths,
     iter_shifted_timestamps,
+    map_shifted_timestamps,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.serialization_helper import (
@@ -181,6 +184,12 @@ _DERIVED_SCHEMA_FIELD_ASPECTS: FrozenSet[str] = frozenset(
 # Bootstrap MCPs are written with runId "bootstrap-<name>-<version>"
 # (BootstrapMCPStep), so every instance of that version already has them.
 _BOOTSTRAP_RUN_ID_PREFIX = "bootstrap-"
+# Every server bootstraps these roles, so a reference to one is never missing,
+# even when the source edited the role after bootstrap. Keep in sync with
+# metadata-service/configuration/src/main/resources/bootstrap_mcps/roles.yaml.
+_BUILT_IN_ROLES: FrozenSet[str] = frozenset(
+    f"urn:li:dataHubRole:{name}" for name in ("Admin", "Editor", "Reader")
+)
 
 # Ingestion bookkeeping, not catalog metadata.
 _SKIPPED_TIMESERIES_ASPECTS: FrozenSet[str] = frozenset(
@@ -192,7 +201,7 @@ _ALWAYS_PRESENT_REF_TYPES: FrozenSet[str] = frozenset({"dataType", "entityType"}
 # Referenced types whose presence on the source is checked after export, to
 # add custom prerequisites or recognise bootstrapped ones.
 _RESOLVED_REF_TYPES: FrozenSet[str] = frozenset(
-    {*PREREQUISITE_ENTITY_TYPES, "ownershipType", "structuredProperty"}
+    {*PREREQUISITE_ENTITY_TYPES, "ownershipType", "structuredProperty", "dataHubRole"}
 )
 # Referenced types added to the pack when the source defines them: the server
 # rejects a record whose platform, lifecycle stage or structured property
@@ -200,6 +209,12 @@ _RESOLVED_REF_TYPES: FrozenSet[str] = frozenset(
 _AUTO_INCLUDED_REF_TYPES: FrozenSet[str] = frozenset(
     {*PREREQUISITE_ENTITY_TYPES, "structuredProperty"}
 )
+# A reference timestamp this close to the export start usually comes from an
+# aspect the server stamped at write time, so a load would barely shift.
+_RECENT_REFERENCE_WINDOW_MS = 24 * 60 * 60 * 1000
+# Stands in for the reference timestamp while locating its field. A fresh
+# random string cannot already be in the payload, unlike any number.
+_REFERENCE_MARK = f"datapack-reference-{uuid.uuid4()}"
 _SYSTEM_ACTORS: FrozenSet[str] = frozenset(
     {
         "urn:li:corpuser:unknown",
@@ -907,6 +922,85 @@ def derive_reference_timestamp(
     return newest or None
 
 
+def _value_path(obj: object, value: str, prefix: str = "") -> Optional[str]:
+    """Dotted path of the first string equal to value.
+
+    List levels are skipped, as in --time-shift-path.
+    """
+    if isinstance(obj, dict):
+        for key, child in obj.items():
+            path = f"{prefix}.{key}" if prefix else key
+            if child == value:
+                return path
+            found = _value_path(child, value, path)
+            if found is not None:
+                return found
+    elif isinstance(obj, list):
+        for item in obj:
+            found = _value_path(item, value, prefix)
+            if found is not None:
+                return found
+    return None
+
+
+def _warn_if_recent_reference(
+    records: Sequence[JsonDict],
+    reference_timestamp: Optional[int],
+    export_started_ms: int,
+    aspect_paths: AspectPaths,
+    report: ExportReport,
+) -> None:
+    # A reference in the future is worse than a recent one: a load before that
+    # time gets a negative delta and moves the whole pack into the past.
+    if (
+        reference_timestamp is None
+        or reference_timestamp < export_started_ms - _RECENT_REFERENCE_WINDOW_MS
+    ):
+        return
+    record = next(
+        (
+            r
+            for r in records
+            if reference_timestamp
+            in iter_shifted_timestamps(r, aspect_paths=aspect_paths)
+        ),
+        None,
+    )
+    if record is None:
+        return
+    # Mark only the fields the time shift moves, so an equal number elsewhere
+    # in the payload (a count, an id) is not named instead.
+    marked = map_shifted_timestamps(
+        record,
+        lambda v: _REFERENCE_MARK if v == reference_timestamp else v,
+        aspect_paths=aspect_paths,
+    )
+    field_path = (
+        _value_path(aspect_payload(marked), _REFERENCE_MARK)
+        if isinstance(marked, dict)
+        else None
+    )
+    where = (
+        f"{field_path or 'a field'} of {record.get('aspectName')} on "
+        f"{record.get('entityUrn')}"
+    )
+    if reference_timestamp > export_started_ms + _RECENT_REFERENCE_WINDOW_MS:
+        report.warnings.append(
+            f"The newest timestamp in the data ({where}) is more than 24 hours "
+            "after the export, so a time-shifted load before that time will move "
+            "the pack into the past. Check the source's clock or that field, or "
+            "load with --reference-timestamp."
+        )
+        return
+    report.warnings.append(
+        f"The newest timestamp in the data ({where}) is within 24 hours of the "
+        "export, so a time-shifted load soon after the export moves timestamps "
+        "by less than a day (into the past if that timestamp is still ahead). "
+        "If the server stamped it at write time, load with --reference-timestamp "
+        "or re-export with --exclude-aspect for that aspect."
+    )
+
+
 def _collect_refs(obj: object) -> Iterator[str]:
     if isinstance(obj, str):
         if obj.startswith("urn:li:"):
@@ -1006,6 +1100,9 @@ def _resolve_referenced(
     added: List[JsonDict] = []
     present: Set[str] = set()
     for urn in candidates:
+        if urn in _BUILT_IN_ROLES:
+            present.add(urn)
+            continue
         entity_type = guess_entity_type(urn)
         try:
             aspects = read_raw_aspects(graph, urn)
@@ -1089,6 +1186,7 @@ def export_entities(
     report: ExportReport,
     on_entity: Optional[Callable[[str], None]] = None,
 ) -> ExportResult:
+    export_started_ms = int(time.time() * 1000)
     specs: Optional[EntityAspectSpecs] = None
     if options.include_timeseries:
         specs = graph.get_entity_aspect_specs()
@@ -1208,12 +1306,20 @@ def export_entities(
         )
 
     all_records = [r for f in files for r in f.records]
+    reference_timestamp = derive_reference_timestamp(
+        all_records, options.time_shift_paths
+    )
+    _warn_if_recent_reference(
+        all_records,
+        reference_timestamp,
+        export_started_ms,
+        options.time_shift_paths,
+        report,
+    )
     return ExportResult(
         files=files,
         entity_counts=dict(sorted(entity_counts.items())),
-        reference_timestamp=derive_reference_timestamp(
-            all_records, options.time_shift_paths
-        ),
+        reference_timestamp=reference_timestamp,
         missing_refs=find_missing_refs(all_records, prerequisites.present),
         report=report,
         time_shift_paths=options.time_shift_paths,
