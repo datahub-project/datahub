@@ -100,6 +100,43 @@ public final class ConnectionKeys {
   private static final String ORACLE_THIN_PREFIX = "oracle:thin:";
   private static final Pattern ORACLE_THIN_HOST_PORT = Pattern.compile("([^:/?#;@]+)(?::(\\d+))?");
 
+  /**
+   * A key is only ever a plain host[:port] list: host names (international ones too), IPv4,
+   * bracketed IPv6, and an MSSQL named instance. Anything else is an address this class did not
+   * take apart as intended (a driver's key-value host syntax, an unencoded password) and could
+   * carry credentials, so it gets no key. URL syntax characters are what rule it out.
+   */
+  private static final String HOST_CHARS = "[^\\s@/?#;=()%&,:\\[\\]\\\\'\"<>{}|^`*+!$~]+";
+
+  private static final String HOST =
+      "(?:" + HOST_CHARS + "(?:\\\\" + HOST_CHARS + ")?|\\[[0-9a-f:.]+\\])";
+  private static final Pattern PLAIN_AUTHORITY =
+      Pattern.compile(
+          HOST + "(?::[0-9]+)?(?:," + HOST + "(?::[0-9]+)?)*", Pattern.UNICODE_CHARACTER_CLASS);
+
+  /**
+   * Spanner's OpenLineage namespace is {project}:{instance}; no port follows the colon. Both follow
+   * GCP's id syntax, which also keeps a user:password pair from passing for one.
+   */
+  private static final Pattern SPANNER_AUTHORITY =
+      Pattern.compile("[a-z][a-z0-9-]{4,28}[a-z0-9]:[a-z](?:[a-z0-9-]{0,62}[a-z0-9])?");
+
+  private static final Pattern PORT = Pattern.compile(":([0-9]+)(?=,|$)");
+
+  /** Azure storage account names: 3 to 24 lowercase letters and digits. */
+  private static final Pattern ABS_ACCOUNT = Pattern.compile("[a-z0-9]{3,24}");
+
+  /**
+   * A parameter whose value legitimately holds an @: a user name that is an email address, or a
+   * Kerberos principal (principal=hive/_HOST@REALM). Only these keys explain an @ after the host;
+   * any other could be an unencoded password that happens to hold "=".
+   */
+  private static final Pattern PARAM_VALUE_AT =
+      Pattern.compile(
+          "(?:^|[?&;,(/#])\\s*(?:user|username|uid|userid|principal|krbprincipal|kerberosprincipal)"
+              + "\\s*=[^?&;,(#@]*@",
+          Pattern.CASE_INSENSITIVE);
+
   private ConnectionKeys() {}
 
   /**
@@ -170,7 +207,10 @@ public final class ConnectionKeys {
       String authority =
           normalizeAuthority(
               oracle, oracleThinAuthority(raw.substring(ORACLE_THIN_PREFIX.length())));
-      return authority.isEmpty() ? null : oracle + "://" + authority;
+      if (authority.isEmpty() || !isPlainAuthority(oracle, authority)) {
+        return null;
+      }
+      return oracle + "://" + authority;
     }
 
     String schemePlatform = null;
@@ -189,35 +229,92 @@ public final class ConnectionKeys {
       return null;
     }
 
+    boolean stripped = false;
     if (!resolved.equals("abs")) {
       // Azure storage writes {container}@{account}; elsewhere @ ends user:password.
-      rest = stripUserinfo(rest);
+      int cut = userinfoEnd(rest);
+      stripped = cut > 0;
+      rest = rest.substring(cut);
     }
-    String authority = AUTHORITY_END.split(rest, 2)[0];
+    Matcher end = AUTHORITY_END.matcher(rest);
+    String authority = rest;
+    if (end.find()) {
+      authority = rest.substring(0, end.start());
+      if (unexplainedAt(rest.substring(end.start()), stripped)) {
+        return null;
+      }
+    }
     authority = normalizeAuthority(resolved, authority);
-    if (authority.isEmpty()) {
+    if (authority.isEmpty() || !isPlainAuthority(resolved, authority)) {
       return null;
     }
     return resolved + "://" + authority;
   }
 
+  private static boolean isPlainAuthority(String platform, String authority) {
+    if (platform.equals("spanner")) {
+      return SPANNER_AUTHORITY.matcher(authority).matches();
+    }
+    if (platform.equals("glue")) {
+      // {region}:{account id}: the twelve digits are an account, not a port.
+      return GLUE_AUTHORITY.matcher(authority).matches();
+    }
+    if (!PLAIN_AUTHORITY.matcher(authority).matches()) {
+      return false;
+    }
+    Matcher port = PORT.matcher(authority);
+    while (port.find()) {
+      String digits = port.group(1);
+      if (digits.length() > 5 || Integer.parseInt(digits) > 65535) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
-   * Drops {@code user[:password]@} from the front of an address. The userinfo ends at the last
-   * {@code @} before any query or parameters, not at the first {@code /}: passwords written
+   * Where {@code user[:password]@} at the front of an address ends, or 0. The userinfo ends at the
+   * last {@code @} before any query or parameters, not at the first {@code /}: passwords written
    * unencoded often contain {@code /}, and cutting there would keep part of them.
    */
-  private static String stripUserinfo(String rest) {
+  private static int userinfoEnd(String rest) {
     String head = QUERY_START.split(rest, 2)[0];
-    return rest.substring(head.lastIndexOf('@') + 1);
+    return head.lastIndexOf('@') + 1;
+  }
+
+  /**
+   * Whether an {@code @} after the authority means the address was cut in the wrong place, as with
+   * a password holding {@code @} and then {@code ?}, {@code #} or {@code ;} unencoded. The part
+   * taken for the host would then be a piece of the password, so the address gets no key. Without
+   * userinfo, an {@code @} in a parameter value ({@code user=me@corp.com}) is expected; after
+   * userinfo, any further {@code @} is ambiguous. So is one in a query that starts right after the
+   * host, where {@code user:1234?k=v@host} would otherwise pass for a host and port; JDBC
+   * properties ({@code ;user=me@corp.com}) and queries after a path keep their {@code @}.
+   */
+  private static boolean unexplainedAt(String tail, boolean stripped) {
+    long ats = tail.chars().filter(c -> c == '@').count();
+    if (ats == 0) {
+      return false;
+    }
+    if (stripped || tail.charAt(0) == '?' || tail.charAt(0) == '#') {
+      return true;
+    }
+    return ats != PARAM_VALUE_AT.matcher(tail).results().count();
   }
 
   /**
    * The host and port of an Oracle thin URL body: {@code [user/password]@host:port:SID} or {@code
    * [user/password]@//host[:port]/service}. A TNS descriptor ({@code @(DESCRIPTION=...)}) can list
-   * several addresses, so it gets no key rather than one picked at random.
+   * several addresses, so it gets no key rather than one picked at random. The driver requires the
+   * {@code @} before the host; without one ahead of any parameters the body may be just {@code
+   * user/password}, so it gets no key. The userinfo is cut as for any other address.
    */
   private static String oracleThinAuthority(String rest) {
-    rest = stripUserinfo(rest);
+    int cut = userinfoEnd(rest);
+    if (cut == 0) {
+      return "";
+    }
+    rest = rest.substring(cut);
     if (rest.startsWith("//")) {
       rest = rest.substring(2);
     }
@@ -225,7 +322,7 @@ public final class ConnectionKeys {
       return "";
     }
     Matcher match = ORACLE_THIN_HOST_PORT.matcher(rest);
-    if (!match.lookingAt()) {
+    if (!match.lookingAt() || unexplainedAt(rest.substring(match.end()), cut > 1)) {
       return "";
     }
     return match.group(2) != null ? match.group(1) + ":" + match.group(2) : match.group(1);
@@ -249,7 +346,8 @@ public final class ConnectionKeys {
       // The key is the storage account; the container is the dataset names' first segment.
       String host = authority.substring(authority.lastIndexOf('@') + 1);
       int dot = host.indexOf('.');
-      return dot < 0 ? host : host.substring(0, dot);
+      String account = dot < 0 ? host : host.substring(0, dot);
+      return ABS_ACCOUNT.matcher(account).matches() ? account : "";
     }
 
     if (platform.equals("snowflake")) {
