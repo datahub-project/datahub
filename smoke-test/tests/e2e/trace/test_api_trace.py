@@ -1,4 +1,5 @@
 import logging
+import os
 import time
 import uuid
 
@@ -78,12 +79,20 @@ def test_successful_async_write(auth_session):
     }
 
 
-@pytest.mark.p0
-def test_external_trace_id_async_write(auth_session, graph_client):
-    """A write traced under a W3C trace ID from outside DataHub (e.g. a service mesh)."""
-    urn = unique_dataset_urn("apiTraceExternalTraceId", platform="test")
+def _ingress_parent_mode() -> str:
+    """The server's TRACE_INGRESS_PARENT_MODE, which a test run has to be told about."""
+    return os.environ.get("TRACE_INGRESS_PARENT_MODE", "link").lower()
+
+
+def _embedded_epoch_micros(trace_id: str) -> int:
+    return int(trace_id[:16], 16)
+
+
+def _async_write_with_external_trace_id(auth_session, graph_client, urn_name):
+    """Async write carrying a W3C trace ID from outside DataHub (e.g. a service mesh), whose
+    first 16 hex chars are not epoch micros. Returns (external trace ID, trace ID of the write)."""
+    urn = unique_dataset_urn(urn_name, platform="test")
     aspect_name = "status"
-    # The first 16 hex chars are not epoch micros, so the ID carries no DataHub timestamp.
     external_trace_id = "4bf92f3577b34da6" + uuid.uuid4().hex[:16]
 
     try:
@@ -99,7 +108,7 @@ def test_external_trace_id_async_write(auth_session, graph_client):
         trace_id = compare_trace_header_system_metadata(
             resp, resp.json()[0][aspect_name]["systemMetadata"]
         )
-        assert trace_id == external_trace_id
+        ids = (external_trace_id, trace_id)
         wait_for_writes_to_sync()
 
         resp = auth_session.post(
@@ -117,11 +126,44 @@ def test_external_trace_id_async_write(auth_session, graph_client):
                 }
             }
         }
+        return ids
     finally:
         try:
             delete_urn(graph_client, urn)
         except Exception:
             logger.warning("cleanup failed for %s", urn, exc_info=True)
+
+
+@pytest.mark.p0
+@pytest.mark.skipif(
+    _ingress_parent_mode() != "link",
+    reason="The default TRACE_INGRESS_PARENT_MODE=link is what this asserts",
+)
+def test_external_trace_id_is_linked_not_adopted(auth_session, graph_client):
+    """A trace ID without a DataHub timestamp is linked: the write is traced under a new
+    DataHub-issued ID, which carries a timestamp, so its status can be located in time."""
+    external_trace_id, trace_id = _async_write_with_external_trace_id(
+        auth_session, graph_client, "apiTraceExternalTraceId"
+    )
+
+    assert trace_id != external_trace_id
+    issued_at_seconds = _embedded_epoch_micros(trace_id) / 1_000_000
+    assert abs(time.time() - issued_at_seconds) < 3600
+
+
+@pytest.mark.p0
+@pytest.mark.skipif(
+    _ingress_parent_mode() != "honor",
+    reason="Needs a server started with TRACE_INGRESS_PARENT_MODE=honor, and the same variable "
+    "set for this test run",
+)
+def test_external_trace_id_is_adopted_in_honor_mode(auth_session, graph_client):
+    """With honor, the caller's trace ID is kept, and the trace API finds the write by ID alone."""
+    external_trace_id, trace_id = _async_write_with_external_trace_id(
+        auth_session, graph_client, "apiTraceExternalTraceIdHonor"
+    )
+
+    assert trace_id == external_trace_id
 
 
 @pytest.mark.p0

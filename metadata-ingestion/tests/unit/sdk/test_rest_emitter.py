@@ -984,6 +984,43 @@ class TestDataHubRestEmitter:
                 openapi_emitter._await_status([trace], timedelta(seconds=0.1))
             assert "Timeout waiting for async write completion" in str(exc_info.value)
 
+    def test_await_status_caps_wait_for_trace_id_without_datahub_timestamp(
+        self, openapi_emitter, caplog
+    ):
+        """A trace ID from outside DataHub cannot report failures, so waiting out wait_timeout
+        for it would only delay the error."""
+        with (
+            patch("datahub.emitter.rest_emitter.time.sleep"),
+            patch(
+                "datahub.emitter.rest_emitter.TRACE_UNTIMESTAMPED_MAX_WAIT",
+                timedelta(seconds=0.1),
+            ),
+            patch(
+                "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic"
+            ) as mock_emit,
+        ):
+            trace = TraceData(
+                trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
+                data={"urn:li:dataset:test": ["status"]},
+            )
+            mock_emit.return_value = Mock(
+                json=lambda: {
+                    "urn:li:dataset:test": {
+                        "status": {
+                            "success": True,
+                            "primaryStorage": {"writeStatus": "UNKNOWN"},
+                            "searchStorage": {"writeStatus": "UNKNOWN"},
+                        }
+                    }
+                }
+            )
+
+            with pytest.raises(TraceTimeoutError) as exc_info:
+                openapi_emitter._await_status([trace], timedelta(seconds=3600))
+
+            assert "no DataHub timestamp" in str(exc_info.value)
+            assert "has no DataHub timestamp" in caplog.text
+
     def test_await_status_persistence_failure(self, openapi_emitter):
         with patch(
             "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic"

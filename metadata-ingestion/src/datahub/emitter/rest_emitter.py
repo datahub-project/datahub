@@ -145,6 +145,10 @@ _TRACE_PRIMARY_UNRESOLVED_STATUSES = frozenset({TRACE_PENDING_STATUS, "UNKNOWN"}
 TRACE_INITIAL_BACKOFF = 1.0  # Start with 1 second
 TRACE_MAX_BACKOFF = 300.0  # Cap at 5 minutes
 TRACE_BACKOFF_FACTOR = 2.0  # Double the wait time each attempt
+# The server finds a write whose trace ID has no DataHub timestamp only by an exact ID match, and
+# cannot report its failure. Bound the wait so a failed write does not hold the caller for the full
+# wait_timeout; an hour leaves room for a slow queue.
+TRACE_UNTIMESTAMPED_MAX_WAIT = timedelta(hours=1)
 
 # The limit is 16,000,000 bytes. We will use a max of 15mb to have some space
 # for overhead like request headers.
@@ -1305,10 +1309,30 @@ class DataHubRestEmitter(Closeable, Emitter):
                 )
                 current_backoff = TRACE_INITIAL_BACKOFF
 
+                trace_wait_limit: Optional[timedelta] = None
+                trace_started = datetime.now()
+                if trace.extract_timestamp() is None:
+                    trace_wait_limit = min(wait_timeout, TRACE_UNTIMESTAMPED_MAX_WAIT)
+                    logger.warning(
+                        "Trace ID %s has no DataHub timestamp, so DataHub cannot report "
+                        "failures for this write. Waiting at most %g seconds for it.",
+                        trace.trace_id,
+                        trace_wait_limit.total_seconds(),
+                    )
+
                 while trace.data:
                     if datetime.now() - start_time > wait_timeout:
                         raise TraceTimeoutError(
                             f"Timeout waiting for async write completion after {wait_timeout.total_seconds()} seconds"
+                        )
+                    if (
+                        trace_wait_limit is not None
+                        and datetime.now() - trace_started > trace_wait_limit
+                    ):
+                        raise TraceTimeoutError(
+                            f"Timeout waiting for async write {trace.trace_id} after "
+                            f"{trace_wait_limit.total_seconds()} seconds: its trace ID has no "
+                            "DataHub timestamp, so a failed write cannot be told from a pending one"
                         )
 
                     base_url = f"{self._gms_server}/openapi/v1/trace/write"
@@ -1320,8 +1344,14 @@ class DataHubRestEmitter(Closeable, Emitter):
                     for urn, aspects in json_data.items():
                         for aspect_name, aspect_status in aspects.items():
                             if not aspect_status["success"]:
+                                trace_time = trace.extract_timestamp()
+                                trace_label = (
+                                    f"{trace.trace_id} ({trace_time})"
+                                    if trace_time
+                                    else trace.trace_id
+                                )
                                 error_msg = (
-                                    f"Unable to validate async write {trace.trace_id} ({trace.extract_timestamp()}) to DataHub GMS: "
+                                    f"Unable to validate async write {trace_label} to DataHub GMS: "
                                     f"Persistence failure for URN '{urn}' aspect '{aspect_name}'. "
                                     f"Status: {aspect_status}"
                                 )

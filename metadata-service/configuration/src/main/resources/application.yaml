@@ -2731,6 +2731,11 @@ trace:
   searchCommitGraceMillis: ${TRACE_SEARCH_COMMIT_GRACE_MILLIS:#{null}}
   futures:
     cancel-on-timeout: ${TRACE_FUTURES_CANCEL_ON_TIMEOUT:true}
+  ingress:
+    # What an inbound W3C traceparent does to a request's trace. link: a trace ID that carries a
+    # DataHub timestamp continues; any other starts a new DataHub trace that links to the caller's
+    # span. honor: every inbound trace ID continues, and such writes cannot be located by time.
+    parentMode: ${TRACE_INGRESS_PARENT_MODE:link}
   executor:
     thread-pool-size: ${TRACE_EXECUTOR_THREAD_POOL_SIZE:10}
     queue-size: ${TRACE_EXECUTOR_QUEUE_SIZE:${TRACE_EXECUTOR_THREAD_POOL_SIZE:10}}
