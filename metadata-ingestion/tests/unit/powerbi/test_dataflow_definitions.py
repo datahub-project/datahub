@@ -734,6 +734,14 @@ def test_dataflows_are_emitted_even_when_their_workspace_fails_phase_2() -> None
             id="unicode_and_underscore_identifiers",
         ),
         pytest.param(
+            "section S;\n\u0939\u093f\u0902\u0926\u0940 = 1;\n\u0e01\u0e33\u0e44\u0e23 = 2;",
+            [
+                ("\u0939\u093f\u0902\u0926\u0940", False, "1"),
+                ("\u0e01\u0e33\u0e44\u0e23", False, "2"),
+            ],
+            id="combining_mark_identifiers",
+        ),
+        pytest.param(
             "sectionData = 1;\nsharedX = 2;",
             [("sectionData", False, "1"), ("sharedX", False, "2")],
             id="keyword_prefixed_names",
@@ -774,6 +782,18 @@ def test_bindings_used_by_follows_references_transitively() -> None:
     ]
 
 
+def test_bindings_used_by_matches_names_with_combining_marks() -> None:
+    # Devanagari vowel signs are combining marks: the name must neither stop
+    # at them nor match as a prefix of a longer name.
+    base = "\u0939\u093f\u0902\u0926\u0940"
+    bindings = {
+        base: 'Sql.Database("host", "db")',
+        "\u0939": 'Snowflake.Databases("acct", "wh")',
+        "Entity": f"Table.SelectRows({base}, each true)",
+    }
+    assert list(bindings_used_by(bindings, "Entity")) == [base, "Entity"]
+
+
 def test_compose_let_expression() -> None:
     assert compose_let_expression({"A": "1", "B": "A"}, "B") == (
         'let\n    #"A" = 1,\n    #"B" = A\nin\n    #"B"'
@@ -802,6 +822,30 @@ def test_query_metadata_without_usable_load_flag_falls_back_to_shared(
         ("A", True),
         ("B", False),
     ]
+
+
+def test_field_access_or_string_naming_another_query_adds_no_lineage() -> None:
+    # `[Status]` and "Status" match the helper query's name, so the helper is
+    # composed into the entity's let, but the let output never reads it.
+    mashup = """section Section1;
+Status = Snowflake.Databases("my-account.snowflakecomputing.com","COMPUTE_WH"){[Name="SALES_DB",Kind="Database"]}[Data]{[Name="PUBLIC",Kind="Schema"]}[Data]{[Name="POLICIES",Kind="Table"]}[Data];
+shared Agents = let
+    Source = Sql.Database("sql-host.example.com", "Agency"),
+    Agents = Source{[Schema="dbo",Item="Agents"]}[Data],
+    Active = Table.SelectRows(Agents, each [Status] = "Status")
+in
+    Active;
+"""
+    api = _api()
+    workspace = _workspace()
+    with requests_mock.Mocker() as m:
+        _register_items(m)
+        m.post(DEFINITION_URL, json=_definition_body(mashup=mashup, query_metadata={}))
+        api.fill_metadata_from_definitions([workspace])
+
+    mcps = _mapper(api).to_datahub_dataflow(workspace.dataflows[DATAFLOW_ID], workspace)
+
+    assert _lineage_by_urn(mcps) == {entity_urn(DATAFLOW_ID, "Agents"): [MSSQL_AGENTS]}
 
 
 @pytest.mark.parametrize(
