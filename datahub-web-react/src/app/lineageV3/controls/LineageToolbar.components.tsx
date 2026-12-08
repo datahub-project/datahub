@@ -100,12 +100,14 @@ export function LineageTimeRangeSelect() {
                 <DateRow>
                     <DatePicker
                         label={t('controls.timeRange.start')}
+                        showClear
                         value={start}
                         onChange={onStartChange}
                         disabledDate={(day) => !!day && day > (end ?? dayjs().endOf('day'))}
                     />
                     <DatePicker
                         label={t('controls.timeRange.end')}
+                        showClear
                         value={end}
                         onChange={onEndChange}
                         disabledDate={(day) => !!day && (day > dayjs().endOf('day') || (!!start && day < start))}
