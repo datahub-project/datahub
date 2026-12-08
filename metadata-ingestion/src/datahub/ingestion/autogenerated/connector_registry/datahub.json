@@ -5196,7 +5196,7 @@
         },
         {
           "capability": "PLATFORM_INSTANCE",
-          "description": "Enabled by default",
+          "description": "Supported via `sqlmesh_platform_instance` and `target_platform_instance`",
           "subtype_modifier": null,
           "supported": true
         },
