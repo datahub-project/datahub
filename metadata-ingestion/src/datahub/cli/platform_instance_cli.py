@@ -1,0 +1,319 @@
+"""Inspect the platform instance registry: the connections connectors claimed, and the
+instance a consumer (Spark, Tableau, LookML, ...) resolves for an address."""
+
+import json
+from dataclasses import asdict, dataclass
+from typing import List, Optional
+
+import click
+
+from datahub.ingestion.connection_registry.namespace import (
+    NORMALIZER_VERSION,
+    ConnectionKey,
+    make_connection_key,
+)
+from datahub.ingestion.graph.client import (
+    DataHubGraph,
+    PlatformInstanceSnapshot,
+    PlatformInstanceSnapshotEntry,
+    get_default_graph,
+)
+from datahub.ingestion.graph.config import ClientMode
+from datahub.metadata.schema_classes import (
+    DataPlatformConnectionInfoClass,
+    StatusClass,
+)
+from datahub.metadata.urns import DataPlatformInstanceUrn, DataPlatformUrn
+from datahub.upgrade import upgrade
+
+
+@dataclass(frozen=True)
+class ClaimRow:
+    urn: str
+    platform: str
+    namespace: str
+    instance: Optional[str]
+    env: Optional[str]
+    state: str
+    origin: str
+    claimed_by: List[str]
+    fingerprints: List[str]
+    deleted: bool
+
+
+@dataclass(frozen=True)
+class Resolution:
+    # The typed address is not kept: a JDBC URL may carry credentials, and this is printed.
+    platform: Optional[str]
+    namespace: Optional[str]
+    key: Optional[str]
+    urn: Optional[str]
+    claim: Optional[ClaimRow]
+    in_snapshot: bool
+    resolved_instance: Optional[str]
+    resolved_env: Optional[str]
+    verdict: str
+    # Set when the server builds keys with other rules than this CLI, so keys may not match.
+    server_normalizer_version: Optional[int] = None
+
+
+def _instance_id(instance_urn: Optional[str]) -> Optional[str]:
+    if not instance_urn:
+        return None
+    return DataPlatformInstanceUrn.from_string(instance_urn).instance
+
+
+def _stored_claim_row(graph: DataHubGraph, urn: str) -> Optional[ClaimRow]:
+    info = graph.get_aspect(urn, DataPlatformConnectionInfoClass)
+    if info is None:
+        return None
+    status = graph.get_aspect(urn, StatusClass)
+    return _claim_row(urn, info, deleted=bool(status and status.removed))
+
+
+def _claim_row(
+    urn: str, info: DataPlatformConnectionInfoClass, deleted: bool
+) -> ClaimRow:
+    return ClaimRow(
+        urn=urn,
+        platform=DataPlatformUrn.from_string(info.platform).platform_name,
+        namespace=info.connectionNamespace,
+        instance=_instance_id(info.instance),
+        env=str(info.env) if info.env is not None else None,
+        state=str(info.state),
+        origin=str(info.origin),
+        claimed_by=list(info.claimedBy),
+        fingerprints=list(info.fingerprints),
+        deleted=deleted,
+    )
+
+
+def list_claims(
+    graph: DataHubGraph,
+    platform: Optional[str] = None,
+    claimed_by: Optional[str] = None,
+    state: Optional[str] = None,
+    include_deleted: bool = False,
+) -> Optional[List[ClaimRow]]:
+    """None when the server does not serve the platform instance registry."""
+    stored = graph.get_platform_instance_claims(include_soft_deleted=include_deleted)
+    if stored is None:
+        return None
+    rows = []
+    for claim in stored:
+        if claim.removed and not include_deleted:
+            continue
+        row = _claim_row(claim.urn, claim.info, deleted=claim.removed)
+        if platform and row.platform != platform.lower():
+            continue
+        if claimed_by and claimed_by not in row.claimed_by:
+            continue
+        if state and row.state != state.upper():
+            continue
+        rows.append(row)
+    return sorted(rows, key=lambda r: (r.platform, r.namespace))
+
+
+def resolve_address(
+    graph: DataHubGraph, address: str, platform: Optional[str]
+) -> Resolution:
+    key = make_connection_key(address, platform)
+    if key is None:
+        return Resolution(
+            platform=platform,
+            namespace=None,
+            key=None,
+            urn=None,
+            claim=None,
+            in_snapshot=False,
+            resolved_instance=None,
+            resolved_env=None,
+            verdict=(
+                "No connection key can be built from this address. Pass --platform for "
+                "a bare host, and note that some platforms (e.g. bigquery) never get one."
+            ),
+        )
+    claim = _stored_claim_row(graph, key.urn)
+    snapshot = graph.get_platform_instance_snapshot([key.platform])
+    entry = _snapshot_entry(snapshot, key)
+    return Resolution(
+        platform=key.platform,
+        namespace=key.namespace,
+        key=key.id,
+        urn=key.urn,
+        claim=claim,
+        in_snapshot=entry is not None,
+        resolved_instance=entry.get("instance") if entry else None,
+        resolved_env=entry.get("env") if entry else None,
+        verdict=_verdict(snapshot, entry, claim),
+        server_normalizer_version=_normalizer_mismatch(snapshot),
+    )
+
+
+def _snapshot_entry(
+    snapshot: Optional[PlatformInstanceSnapshot], key: ConnectionKey
+) -> Optional[PlatformInstanceSnapshotEntry]:
+    if not snapshot:
+        return None
+    for entry in snapshot.get("entries", []):
+        if entry.get("platform") == key.platform and entry.get("key") == key.id:
+            return entry
+    return None
+
+
+def _verdict(
+    snapshot: Optional[PlatformInstanceSnapshot],
+    entry: Optional[PlatformInstanceSnapshotEntry],
+    claim: Optional[ClaimRow],
+) -> str:
+    if snapshot is None:
+        return "This DataHub does not serve the platform instance registry."
+    if entry is not None:
+        instance = entry.get("instance")
+        target = f"instance {instance!r}" if instance else "no platform instance"
+        return (
+            f"Consumers resolve this address to {target} (env {entry.get('env')}), "
+            "unless their own config maps it."
+        )
+    if claim is not None and claim.deleted:
+        return (
+            "The claim is soft-deleted: consumers ignore it and connectors do not "
+            "recreate it. Hard-delete it to let the next run claim the address again."
+        )
+    if claim is not None:
+        return (
+            "The claim is stored but not in the snapshot yet: GMS refreshes its claim "
+            "cache periodically. Check again shortly."
+        )
+    return (
+        "No connector has claimed this address, so consumers leave its platform "
+        "instance unset. If a connector ingests this server under another address, "
+        "compare with `datahub platform-instance list`."
+    )
+
+
+@click.group("platform-instance")
+def platform_instance() -> None:
+    """Inspect the platform instance registry: which connector claimed which server."""
+
+
+@platform_instance.command("list")
+@click.option("--platform", help="Only claims for this platform, e.g. postgres.")
+@click.option("--claimed-by", help="Only claims this pipeline name presents.")
+@click.option(
+    "--state",
+    type=click.Choice(["ACTIVE", "RETIRED"], case_sensitive=False),
+    help="Only claims in this state.",
+)
+@click.option(
+    "--include-deleted",
+    is_flag=True,
+    help="Also list soft-deleted claims, which consumers ignore.",
+)
+@click.option(
+    "--format",
+    "output_format",
+    type=click.Choice(["text", "json"]),
+    default="text",
+)
+@upgrade.check_upgrade
+def list_command(
+    platform: Optional[str],
+    claimed_by: Optional[str],
+    state: Optional[str],
+    include_deleted: bool,
+    output_format: str,
+) -> None:
+    """List the connections connectors claimed, with their instance and state."""
+    graph = get_default_graph(ClientMode.CLI)
+    rows = list_claims(
+        graph,
+        platform=platform,
+        claimed_by=claimed_by,
+        state=state,
+        include_deleted=include_deleted,
+    )
+    if rows is None:
+        click.secho(
+            "This DataHub does not serve the platform instance registry.", fg="red"
+        )
+        raise SystemExit(1)
+    if output_format == "json":
+        click.echo(json.dumps([asdict(row) for row in rows], indent=2))
+        return
+    if not rows:
+        click.echo("No claims found.")
+        return
+    for row in rows:
+        _echo_claim(row)
+        click.echo()
+
+
+@platform_instance.command("resolve")
+@click.argument("address")
+@click.option(
+    "--platform",
+    help="DataHub platform of the address, e.g. postgres. Needed for a bare host.",
+)
+@click.option(
+    "--format",
+    "output_format",
+    type=click.Choice(["text", "json"]),
+    default="text",
+)
+@upgrade.check_upgrade
+def resolve_command(address: str, platform: Optional[str], output_format: str) -> None:
+    """Show the connection key for ADDRESS and the instance consumers resolve it to.
+
+    ADDRESS is what the consumer sees: a host[:port], a URL, a JDBC URL or an
+    OpenLineage namespace.
+    """
+    graph = get_default_graph(ClientMode.CLI)
+    resolution = resolve_address(graph, address, platform)
+    if output_format == "json":
+        click.echo(json.dumps(asdict(resolution), indent=2))
+    else:
+        _echo_resolution(resolution)
+    if resolution.key is None:
+        raise SystemExit(1)
+
+
+def _echo_claim(row: ClaimRow) -> None:
+    state_color = "green" if row.state == "ACTIVE" else "yellow"
+    deleted = click.style("  (soft-deleted)", fg="red") if row.deleted else ""
+    click.echo(click.style(row.namespace, bold=True) + deleted)
+    click.echo(f"  instance      {row.instance or '-'}   env {row.env or '-'}")
+    click.echo(
+        f"  state         {click.style(row.state, fg=state_color)}   origin {row.origin}"
+    )
+    click.echo(f"  claimed by    {', '.join(row.claimed_by) or '-'}")
+    click.echo(f"  fingerprints  {', '.join(row.fingerprints) or '-'}")
+    click.echo(click.style(f"  {row.urn}", dim=True))
+
+
+def _echo_resolution(resolution: Resolution) -> None:
+    if resolution.key is None:
+        click.secho(resolution.verdict, fg="red")
+        return
+    click.echo(f"namespace  {resolution.namespace}")
+    click.echo(f"key        {resolution.key}")
+    click.echo()
+    if resolution.claim is not None:
+        _echo_claim(resolution.claim)
+    else:
+        click.echo("claim      none")
+    click.echo()
+    color = "green" if resolution.in_snapshot else "yellow"
+    click.secho(resolution.verdict, fg=color)
+    if resolution.server_normalizer_version is not None:
+        click.secho(
+            f"Warning: the server builds keys with normalizer version "
+            f"{resolution.server_normalizer_version}, this CLI with {NORMALIZER_VERSION}, "
+            "so the key above may not match. Use a CLI of the server's version.",
+            fg="yellow",
+        )
+
+
+def _normalizer_mismatch(snapshot: Optional[PlatformInstanceSnapshot]) -> Optional[int]:
+    version = snapshot.get("normalizerVersion") if snapshot else None
+    return version if version is not None and version != NORMALIZER_VERSION else None

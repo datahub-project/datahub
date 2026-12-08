@@ -1437,6 +1437,33 @@ The code responsible for collecting and broadcasting these events is open-source
 
 Telemetry is enabled by default, and the `telemetry` command lets you toggle the sending of these statistics via `telemetry enable/disable`.
 
+### platform-instance
+
+The `platform-instance` group inspects the platform instance registry: the server addresses that
+connectors claimed, and the platform instance that consumers such as Spark, Tableau or LookML
+resolve for an address. See the [Platform Instance Guide](./platform-instances.md).
+
+`list` shows the stored claims. Filter with `--platform`, `--claimed-by <pipeline name>` and
+`--state active|retired`. Soft-deleted claims are hidden, because consumers ignore them; add
+`--include-deleted` to see them.
+
+```shell
+datahub platform-instance list --platform postgres
+```
+
+`resolve` takes an address as a consumer sees it (a host, a URL, a JDBC URL or an OpenLineage
+namespace), prints its normalized namespace and key, the stored claim, and the instance consumers
+resolve it to. When no connector claimed the address, compare its namespace with the output of
+`list`: a connector that reaches the same server under another host name or port holds a different
+key. Pass `--platform` for a bare host.
+
+```shell
+datahub platform-instance resolve "jdbc:postgresql://pg.internal:5432/app"
+datahub platform-instance resolve pg.internal --platform postgres
+```
+
+Both commands accept `--format json`.
+
 ### migrate
 
 The `migrate` group of commands allows you to perform certain kinds of migrations.
