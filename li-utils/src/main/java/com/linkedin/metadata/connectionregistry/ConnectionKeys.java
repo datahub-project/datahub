@@ -95,6 +95,10 @@ public final class ConnectionKeys {
   private static final Pattern SNOWFLAKE_DOMAIN =
       Pattern.compile("\\.snowflakecomputing\\.(?:com|cn)$");
   private static final Pattern AUTHORITY_END = Pattern.compile("[/?#;]");
+  private static final Pattern QUERY_START = Pattern.compile("[?#;]");
+  // Oracle's thin driver URL, jdbc:oracle:thin:..., has no :// before the address.
+  private static final String ORACLE_THIN_PREFIX = "oracle:thin:";
+  private static final Pattern ORACLE_THIN_HOST_PORT = Pattern.compile("([^:/?#;@]+)(?::(\\d+))?");
 
   private ConnectionKeys() {}
 
@@ -161,6 +165,14 @@ public final class ConnectionKeys {
       raw = raw.substring("jdbc:".length());
     }
 
+    if (raw.toLowerCase(Locale.ROOT).startsWith(ORACLE_THIN_PREFIX)) {
+      String oracle = hint != null ? hint : "oracle";
+      String authority =
+          normalizeAuthority(
+              oracle, oracleThinAuthority(raw.substring(ORACLE_THIN_PREFIX.length())));
+      return authority.isEmpty() ? null : oracle + "://" + authority;
+    }
+
     String schemePlatform = null;
     String rest = raw;
     int separator = raw.indexOf("://");
@@ -177,16 +189,46 @@ public final class ConnectionKeys {
       return null;
     }
 
-    String authority = AUTHORITY_END.split(rest, 2)[0];
     if (!resolved.equals("abs")) {
       // Azure storage writes {container}@{account}; elsewhere @ ends user:password.
-      authority = authority.substring(authority.lastIndexOf('@') + 1);
+      rest = stripUserinfo(rest);
     }
+    String authority = AUTHORITY_END.split(rest, 2)[0];
     authority = normalizeAuthority(resolved, authority);
     if (authority.isEmpty()) {
       return null;
     }
     return resolved + "://" + authority;
+  }
+
+  /**
+   * Drops {@code user[:password]@} from the front of an address. The userinfo ends at the last
+   * {@code @} before any query or parameters, not at the first {@code /}: passwords written
+   * unencoded often contain {@code /}, and cutting there would keep part of them.
+   */
+  private static String stripUserinfo(String rest) {
+    String head = QUERY_START.split(rest, 2)[0];
+    return rest.substring(head.lastIndexOf('@') + 1);
+  }
+
+  /**
+   * The host and port of an Oracle thin URL body: {@code [user/password]@host:port:SID} or {@code
+   * [user/password]@//host[:port]/service}. A TNS descriptor ({@code @(DESCRIPTION=...)}) can list
+   * several addresses, so it gets no key rather than one picked at random.
+   */
+  private static String oracleThinAuthority(String rest) {
+    rest = stripUserinfo(rest);
+    if (rest.startsWith("//")) {
+      rest = rest.substring(2);
+    }
+    if (rest.startsWith("(")) {
+      return "";
+    }
+    Matcher match = ORACLE_THIN_HOST_PORT.matcher(rest);
+    if (!match.lookingAt()) {
+      return "";
+    }
+    return match.group(2) != null ? match.group(1) + ":" + match.group(2) : match.group(1);
   }
 
   private static String platformId(String name) {
