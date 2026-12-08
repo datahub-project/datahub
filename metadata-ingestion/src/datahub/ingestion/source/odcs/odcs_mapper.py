@@ -1798,6 +1798,9 @@ class _RuleContext:
     # For a rule without an `id` on a physically bound entry: what it checks,
     # so the urn survives a rename or reorder (see `rule_content_key`).
     content_key: Optional[str] = None
+    # The 2nd, 3rd... rule in the entry with the same content key, so identical
+    # checks keep separate urns. 1 for the first, which leaves its urn unchanged.
+    content_occurrence: int = 1
     # The contract's own column path. Rules without an id are keyed on it, so
     # the urn doesn't move when the table's column casing is read or not.
     logical_column: Optional[str] = None
@@ -1946,6 +1949,8 @@ def _stable_assertion_urn(ctx: _RuleContext, rule_kind: str) -> str:
             "rule_content": ctx.content_key,
             "dataset": ctx.entity_urn,
         }
+        if ctx.content_occurrence > 1:
+            guid_dict["occurrence"] = str(ctx.content_occurrence)
     else:
         guid_dict = {
             "contract": ctx.contract_id,
@@ -1976,21 +1981,39 @@ _RULE_TEXT_FIELDS = frozenset(
 
 
 def _unit_ignored(rule: ODCSQualityRule, column: Optional[str]) -> bool:
-    """The native no-nulls and single-column no-duplicates assertions are the
-    same whatever the unit, so the unit is not part of what they check. Rules
-    that fall back to custom assertions show the unit in their logic."""
-    return (
-        column is not None
-        and (rule.type or RULE_TYPE_LIBRARY).strip().lower() == RULE_TYPE_LIBRARY
-        and not (
-            rule.effective_metric in (METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT)
+    """Whether the rule's unit leaves what it checks unchanged, so it stays out
+    of the content key. The unit counts only where it picks the native metric
+    or threshold type, or shows in a library rule's custom-assertion logic."""
+    if not rule.effective_metric:
+        # No metric: the logic is the query, implementation or description.
+        return True
+    rule_type = (rule.type or RULE_TYPE_LIBRARY).strip().lower()
+    if rule_type != RULE_TYPE_LIBRARY:
+        # SQL, custom and text rules show their query or implementation when
+        # they have one; otherwise their logic is the library rendition, unit
+        # included.
+        return bool(rule.query or _has_implementation(rule))
+    if column is None:
+        return False
+    metric = rule.effective_metric
+    if metric in (METRIC_NULL_VALUES, METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT):
+        # No nulls, or a single column without duplicates, whatever the unit.
+        return _must_be_zero(rule) and not (
+            metric != METRIC_NULL_VALUES
             and rule.arguments is not None
-            and rule.arguments.properties
+            and bool(rule.arguments.properties)
         )
-        and _must_be_zero(rule)
-        and rule.effective_metric
-        in (METRIC_NULL_VALUES, METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT)
-    )
+    if metric in (METRIC_INVALID_VALUES, METRIC_VALID_VALUES):
+        # Natively a per-row check; with no failing rows tolerated the unit
+        # does not pick the threshold type.
+        args = rule.arguments
+        valid_values = (args.validValues if args is not None else None) or (
+            rule.validValues
+        )
+        pattern = args.pattern if args is not None else None
+        native = bool(valid_values) != bool(isinstance(pattern, str) and pattern)
+        return native and (not _has_any_threshold(rule) or _must_be_zero(rule))
+    return False
 
 
 def _has_implementation(rule: ODCSQualityRule) -> bool:
@@ -2341,6 +2364,8 @@ class AssertionRoutingTrace:
     skipped_no_column: List[str] = field(default_factory=list)
     routed_to_custom: List[str] = field(default_factory=list)
     deprecated_rule_key: List[str] = field(default_factory=list)
+    # Id-less rules that check the same thing as an earlier rule in the entry.
+    repeated_rule_checks: List[str] = field(default_factory=list)
 
 
 def _custom_or_skip(
@@ -2540,6 +2565,8 @@ def odcs_to_assertion_mcps(
     mcps: List[MetadataChangeProposalWrapper] = []
     trace = AssertionRoutingTrace()
     api_version = (contract.apiVersion or "").lstrip("v")
+    # Content key -> (rules seen with it, the first one's label).
+    seen_checks: Dict[str, Tuple[int, str]] = {}
 
     for index, (rule, column, scope) in enumerate(iter_schema_rules(schema_entry)):
         # Keyed before the table is substituted into the query, so the key
@@ -2569,6 +2596,12 @@ def odcs_to_assertion_mcps(
             content_key=content_key,
             logical_column=column,
         )
+        if content_key is not None:
+            count, first_label = seen_checks.get(content_key, (0, ctx.label))
+            seen_checks[content_key] = (count + 1, first_label)
+            if count:
+                ctx.content_occurrence = count + 1
+                trace.repeated_rule_checks.append(f"{ctx.label} (as {first_label})")
         built = _route_and_build(ctx, trace, api_version)
         if built is None:
             continue
