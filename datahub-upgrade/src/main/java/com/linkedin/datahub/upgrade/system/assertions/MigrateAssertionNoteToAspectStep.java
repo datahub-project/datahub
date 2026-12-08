@@ -14,7 +14,6 @@ import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
-import com.linkedin.datahub.upgrade.system.SnapshotRows;
 import com.linkedin.metadata.boot.BootstrapStep;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.AspectUtils;
@@ -156,8 +155,7 @@ public class MigrateAssertionNoteToAspectStep implements UpgradeStep {
                           EntityUtils.toSystemAspectFromEbeanAspects(
                               opContext,
                               opContext.getRetrieverContext(),
-                              SnapshotRows.withoutSnapshots(
-                                  opContext, batch.collect(Collectors.toList())));
+                              batch.collect(Collectors.toList()));
 
                       if (batchAspects.isEmpty()) {
                         return;

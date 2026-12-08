@@ -23,7 +23,6 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.boot.BootstrapStep;
 import com.linkedin.metadata.entity.EntityService;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.key.DataPlatformInstanceKey;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
@@ -120,14 +119,7 @@ public class BackfillIcebergBrowsePathsV2Step implements UpgradeStep {
       return null;
     }
 
-    // Default search reaches HEAD and the latest snapshot; snapshots are immutable copies.
-    final Set<Urn> snapshots =
-        VersionSnapshotMarkers.snapshotsAmong(
-            opContext, scrollResult.getEntities().stream().map(SearchEntity::getEntity).toList());
     for (SearchEntity searchEntity : scrollResult.getEntities()) {
-      if (snapshots.contains(searchEntity.getEntity())) {
-        continue;
-      }
       try {
         log.info(
             "Backfilling browse paths v2 for entity type {} and entity {}",

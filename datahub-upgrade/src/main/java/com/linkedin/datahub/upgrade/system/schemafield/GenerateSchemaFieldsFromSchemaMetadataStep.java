@@ -11,7 +11,6 @@ import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
-import com.linkedin.datahub.upgrade.system.SnapshotRows;
 import com.linkedin.datahub.upgrade.system.SystemUpdateMetadata;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.SystemAspect;
@@ -218,9 +217,7 @@ public class GenerateSchemaFieldsFromSchemaMetadataStep implements UpgradeStep {
                       log.info("Processing batch of size {}.", batchSize);
 
                       List<SystemAspect> systemAspects =
-                          SnapshotRows.withoutSnapshots(
-                                  opContext, batch.collect(Collectors.toList()))
-                              .stream()
+                          batch
                               .flatMap(
                                   ebeanAspectV2 ->
                                       EntityUtils.toSystemAspectFromEbeanAspects(

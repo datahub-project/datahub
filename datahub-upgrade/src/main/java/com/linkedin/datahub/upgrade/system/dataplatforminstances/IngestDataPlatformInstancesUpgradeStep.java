@@ -15,7 +15,6 @@ import com.linkedin.metadata.entity.AspectMigrationsDao;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.utils.DataPlatformInstanceUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
@@ -24,7 +23,6 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.Function;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
@@ -107,19 +105,10 @@ public class IngestDataPlatformInstancesUpgradeStep implements UpgradeStep {
               .setActor(Urn.createFromString(Constants.SYSTEM_ACTOR))
               .setTime(System.currentTimeMillis());
 
-      final List<Urn> pageUrns = new LinkedList<>();
       for (String urnStr :
           _migrationsDao.listAllUrns(
               systemOperationContext, (int) start, (int) (start + BATCH_SIZE))) {
-        pageUrns.add(Urn.createFromString(urnStr));
-      }
-      // Snapshots are immutable copies; their platform instance is copied from HEAD already.
-      final Set<Urn> snapshots =
-          VersionSnapshotMarkers.snapshotsAmong(systemOperationContext, pageUrns);
-      for (Urn urn : pageUrns) {
-        if (snapshots.contains(urn)) {
-          continue;
-        }
+        Urn urn = Urn.createFromString(urnStr);
         Optional<DataPlatformInstance> dataPlatformInstance =
             getDataPlatformInstance(systemOperationContext, urn);
         if (dataPlatformInstance.isPresent()) {
