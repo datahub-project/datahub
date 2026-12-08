@@ -81,7 +81,6 @@ def _resolve_platform_instance(
     resolution = resolver.resolve(
         platform=connection_def.platform,
         connection=host,
-        scope=connection_def.default_db,
     )
     if not resolution.resolved:
         return

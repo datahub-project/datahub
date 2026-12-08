@@ -3,7 +3,7 @@ connects to belongs to the recipe's platform instance."""
 
 import logging
 from dataclasses import dataclass
-from typing import List, Optional, Sequence
+from typing import List, Sequence
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
@@ -51,27 +51,14 @@ def connection_address(config: BasicSQLAlchemyConfig) -> str:
     return config.host_port
 
 
-def sqlalchemy_uri_database(config: BasicSQLAlchemyConfig) -> Optional[str]:
-    if not config.sqlalchemy_uri:
-        return None
-    try:
-        return make_url(config.sqlalchemy_uri).database or None
-    except Exception:
-        return None
-
-
 def build_sql_connection_claims(
     config: BasicSQLAlchemyConfig,
     platform: str,
-    scope: Optional[str],
     fingerprints: Sequence[str] = (),
 ) -> List[ConnectionClaim]:
-    """One claim for the server, scoped to the database when the recipe ingests only
-    that one. The scope must be the first segment of the dataset names the source
-    emits, since that is what a consumer looks up."""
-    key = make_connection_key(
-        connection_address(config), platform=platform, scope=scope
-    )
+    """One claim for the whole server, whichever databases the recipe reads: a platform
+    instance is the server, and dataset names already tell its databases apart."""
+    key = make_connection_key(connection_address(config), platform=platform)
     if key is None:
         return []
     return [

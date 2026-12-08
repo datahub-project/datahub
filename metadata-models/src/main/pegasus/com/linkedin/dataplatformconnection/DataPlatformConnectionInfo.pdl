@@ -24,12 +24,6 @@ record DataPlatformConnectionInfo {
   connectionNamespace: string
 
   /**
-   * Optional scope: the first segment of the dataset names the claiming recipe emits (usually
-   * the database), for recipes that ingest only part of a server.
-   */
-  scope: optional string
-
-  /**
    * The platform instance this connection resolves to. Absent means the connection is claimed
    * with no instance: consumers emit URNs without an instance, exactly as today.
    */

@@ -952,7 +952,6 @@ def get_overridden_info(
         resolution = platform_instance_resolver.resolve(
             platform=platform,
             connection=database_server_hostname_map[upstream_db_id],
-            scope=upstream_db,
             configured_instance=platform_instance,
         )
         if resolution.resolved:

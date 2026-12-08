@@ -636,12 +636,6 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                     exc=e,
                 )
 
-    def get_connection_claim_scope(self) -> Optional[str]:
-        """The database this recipe is limited to, so it claims that database instead of
-        the whole server. It must be the first segment of the dataset names emitted.
-        None, the default, claims the whole server."""
-        return None
-
     def get_connection_fingerprint_query(self) -> Optional[FingerprintQuery]:
         """A query for the server's own identity, recorded on the claim. None, the
         default, records no fingerprint."""
@@ -668,9 +662,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                     lambda: read_fingerprint(engine, query),
                     hint=query.hint,
                 )
-            return build_sql_connection_claims(
-                config, self.platform, self.get_connection_claim_scope(), fingerprints
-            )
+            return build_sql_connection_claims(config, self.platform, fingerprints)
 
         claim_platform_instance_connections(
             self.ctx, self.report, build_claims, self.platform

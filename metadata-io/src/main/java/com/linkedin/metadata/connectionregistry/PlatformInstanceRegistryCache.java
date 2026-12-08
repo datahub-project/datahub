@@ -178,7 +178,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     /** Pipelines that presented this connection on their last run. */
     List<String> claimedBy;
 
-    /** The connection entity id: sha256 of platform | namespace [| scope]. */
+    /** The connection entity id: sha256 of platform | namespace. */
     public String getKey() {
       return urn.getId();
     }

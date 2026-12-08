@@ -5,7 +5,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
 
 /**
  * Connection keys shared by GMS and the Java clients. Python computes the same values in {@code
@@ -22,14 +21,10 @@ public final class ConnectionKeys {
 
   private ConnectionKeys() {}
 
-  /**
-   * The connection entity id: lowercase hex SHA-256 of {@code platform|namespace}, followed by
-   * {@code |scope} for a scoped claim.
-   */
+  /** The connection entity id: lowercase hex SHA-256 of {@code platform|namespace}. */
   @Nonnull
-  public static String connectionId(
-      @Nonnull String platformId, @Nonnull String namespace, @Nullable String scope) {
-    return sha256Hex(platformId + "|" + namespace + (scope == null ? "" : "|" + scope));
+  public static String connectionId(@Nonnull String platformId, @Nonnull String namespace) {
+    return sha256Hex(platformId + "|" + namespace);
   }
 
   /** Lowercase hex SHA-256 of the UTF-8 bytes of {@code input}. */

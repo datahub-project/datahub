@@ -26,9 +26,9 @@ import lombok.extern.slf4j.Slf4j;
  * Enforces the two invariants of a connection claim ({@code dataPlatformConnectionInfo}).
  *
  * <ul>
- *   <li>The entity id is the hash of the claim's own platform, namespace and scope, so a claim can
- *       only be stored under the key it describes. Without this, one entity could hold a claim for
- *       another connection and consumers hashing their namespace would never find it.
+ *   <li>The entity id is the hash of the claim's own platform and namespace, so a claim can only be
+ *       stored under the key it describes. Without this, one entity could hold a claim for another
+ *       connection and consumers hashing their namespace would never find it.
  *   <li>A claim for a different instance replaces the stored one only when it has higher precedence
  *       (operator over connector over legacy-map import), or when the stored claim is a retired
  *       alias being taken over by an active claim, or when it comes from the only pipelines that
@@ -70,15 +70,13 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
 
     String expectedId =
         ConnectionKeys.connectionId(
-            proposed.getPlatform().getId(),
-            proposed.getConnectionNamespace(),
-            proposed.hasScope() ? proposed.getScope() : null);
+            proposed.getPlatform().getId(), proposed.getConnectionNamespace());
     String actualId = item.getUrn().getId();
     if (!expectedId.equals(actualId)) {
       return AspectValidationException.forItem(
           item,
           String.format(
-              "Connection id %s does not match the claim's platform, namespace and scope (expected %s)",
+              "Connection id %s does not match the claim's platform and namespace (expected %s)",
               actualId, expectedId));
     }
 

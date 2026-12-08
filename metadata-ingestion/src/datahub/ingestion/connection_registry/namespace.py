@@ -1,7 +1,7 @@
 """Connection keys: the string a producer claims and a consumer looks up.
 
-A key is ``{datahub platform}://{authority}``, optionally narrowed by a scope (the first
-segment of the dataset names, usually the database). The authority follows the
+A key is ``{datahub platform}://{authority}``: the server, cluster or account, never a
+database on it, since a platform instance is the whole server. The authority follows the
 OpenLineage naming spec where it defines one, but the scheme is always the DataHub
 platform id. Every client must build the same key from whatever it has (a Tableau
 hostname, a Looker connection, an OpenLineage namespace, a recipe's ``account_id``),
@@ -97,20 +97,19 @@ _ORACLE_THIN_HOST_PORT = re.compile(r"([^:/?#;@]+)(?::(\d+))?")
 
 @dataclass(frozen=True)
 class ConnectionKey:
-    """A normalized connection key, optionally scoped to one database."""
+    """A normalized connection key: one server, cluster or account. It names a whole
+    platform instance, so every database on the server shares it; dataset names
+    already tell those databases apart."""
 
     platform: str
     namespace: str
-    scope: Optional[str] = None
 
     @property
     def id(self) -> str:
         """The connection entity id, and the snapshot key: lowercase hex SHA-256 of
-        ``platform|namespace`` plus ``|scope`` when scoped. GMS computes the same value
-        in ``DataPlatformConnectionClaimValidator.connectionId``."""
+        ``platform|namespace``. GMS computes the same value in
+        ``DataPlatformConnectionClaimValidator``."""
         raw = f"{self.platform}|{self.namespace}"
-        if self.scope is not None:
-            raw = f"{raw}|{self.scope}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @property
@@ -121,25 +120,9 @@ class ConnectionKey:
     def platform_urn(self) -> str:
         return make_data_platform_urn(self.platform)
 
-    def scoped(self, scope: Optional[str]) -> "ConnectionKey":
-        return ConnectionKey(self.platform, self.namespace, normalize_scope(scope))
-
-    def unscoped(self) -> "ConnectionKey":
-        return ConnectionKey(self.platform, self.namespace, None)
-
-
-def normalize_scope(scope: Optional[str]) -> Optional[str]:
-    """Scopes compare case-insensitively: consumers often see a database name in a
-    different case than the producer emits it, and a missed key costs more than the
-    rare database pair that differs only by case."""
-    if scope is None:
-        return None
-    scope = scope.strip().strip('"`[]').lower()
-    return scope or None
-
 
 def make_connection_key(
-    raw: str, platform: Optional[str] = None, scope: Optional[str] = None
+    raw: str, platform: Optional[str] = None
 ) -> Optional[ConnectionKey]:
     """Builds the key for a connection, or None when there is nothing to key on.
 
@@ -151,7 +134,7 @@ def make_connection_key(
     if namespace is None:
         return None
     key_platform = namespace.split("://", 1)[0]
-    return ConnectionKey(key_platform, namespace, normalize_scope(scope))
+    return ConnectionKey(key_platform, namespace)
 
 
 def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[str]:
@@ -273,9 +256,9 @@ def _normalize_authority(platform: str, authority: str) -> str:
 
     if platform == "abs":
         # The key is the storage account, the part the abs source leaves out of dataset
-        # names. The container is the names' first segment, so it is the scope, as a
-        # database is for Postgres. abfss, wasbs and https reach one account through
-        # the dfs and blob endpoints.
+        # names. The container is the names' first segment, as a database is for
+        # Postgres. abfss, wasbs and https reach one account through the dfs and blob
+        # endpoints.
         host = authority.rpartition("@")[2]
         return host.split(".", 1)[0]
 

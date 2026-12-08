@@ -73,10 +73,7 @@ from datahub.ingestion.source.sql.sql_config import (
     BasicSQLAlchemyConfig,
     ProbeEngineSettings,
 )
-from datahub.ingestion.source.sql.sql_connection_claims import (
-    FingerprintQuery,
-    sqlalchemy_uri_database,
-)
+from datahub.ingestion.source.sql.sql_connection_claims import FingerprintQuery
 from datahub.ingestion.source.sql.stored_procedures.models import (
     BaseProcedure,
 )
@@ -653,11 +650,6 @@ class PostgresSource(SQLAlchemySource):
             sql="SELECT system_identifier FROM pg_control_system()",
             hint="Grant the pg_monitor role to record it.",
         )
-
-    def get_connection_claim_scope(self) -> Optional[str]:
-        # get_inspectors reads only this database when the recipe names one; dataset
-        # names start with it.
-        return self.config.database or sqlalchemy_uri_database(self.config)
 
     @classmethod
     def create(cls, config_dict, ctx):
