@@ -29,7 +29,7 @@ Trace data flow at table and column level, upstream or downstream, across multip
 Surface real SQL queries that reference a dataset — see join patterns, common filters, and aggregation behavior — then generate new queries grounded in actual usage.
 
 **Works Where You Work** <br />
-Works with Claude, ChatGPT, Codex, Cursor, Windsurf, and any other MCP-compatible client. Claude, ChatGPT, and Codex also have DataHub Cloud plugins: get them from the [Claude marketplace](https://claude.com/plugins/datahub-cloud), the [ChatGPT plugin directory](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88), or the [source repository](https://github.com/datahub-project/datahub-cloud-ai-plugins) for Codex ([setup](../../dev-guides/agent-context/plugins.md)).
+Works with Claude, ChatGPT, Codex, Cursor, Windsurf, and any other MCP-compatible client. Claude, ChatGPT, and Codex also have DataHub Cloud plugins: search for **DataHub** in each app's plugins section ([Claude marketplace](https://claude.com/plugins/datahub-cloud), [ChatGPT plugin directory](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88), [setup](../../dev-guides/agent-context/plugins.md)).
 
 **What You Can Ask** <br />
 Once connected, try questions like:
@@ -209,7 +209,7 @@ Substitute the scoped server's **Connection URL** wherever these steps use `http
 <details>
   <summary>Claude (web and desktop)</summary>
 
-The quickest option is the [DataHub Cloud plugin](https://claude.com/plugins/datahub-cloud) from the Claude marketplace ([setup](../../dev-guides/agent-context/plugins.md#claude)). To connect a scoped server instead, add a custom connector:
+The quickest option is the DataHub Cloud plugin: search for **DataHub** in **Customize → Plugins**, or open it in the [Claude marketplace](https://claude.com/plugins/datahub-cloud) ([setup](../../dev-guides/agent-context/plugins.md#claude)). To connect a scoped server instead, add a custom connector:
 
 1. Open **Customize → Connectors**. On Team/Enterprise, an owner adds it under **Organization settings → Connectors** and members connect individually.
 2. Click **+**, then **Add custom connector**.
@@ -226,7 +226,7 @@ Remote MCP connectors are configured via the Claude UI, not `claude_desktop_conf
 <details>
   <summary>Claude Code</summary>
 
-The quickest option is the [DataHub Cloud plugin](https://claude.com/plugins/datahub-cloud) from the Claude marketplace ([setup](../../dev-guides/agent-context/plugins.md#claude)), which includes the MCP server and skills. To connect a scoped server instead, add it directly. Claude Code supports OAuth-based remote MCP servers natively, including Dynamic Client Registration:
+The quickest option is the DataHub Cloud plugin: run `/plugin`, search for **DataHub**, and install it, or open it in the [Claude marketplace](https://claude.com/plugins/datahub-cloud) ([setup](../../dev-guides/agent-context/plugins.md#claude)). It includes the MCP server and skills. To connect a scoped server instead, add it directly. Claude Code supports OAuth-based remote MCP servers natively, including Dynamic Client Registration:
 
 ```bash
 claude mcp add --transport http datahub https://mcp.datahub.com/mcp
@@ -268,7 +268,7 @@ Cursor supports remote MCP servers via the `url` field and handles OAuth flows a
 <details>
   <summary>ChatGPT</summary>
 
-The quickest option is the [DataHub Cloud plugin](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88) from the ChatGPT plugin directory ([setup](../../dev-guides/agent-context/plugins.md#chatgpt)). To connect a scoped server instead, add a custom connector. Custom connectors require **Developer Mode** and are available on **Plus, Pro, Team, Enterprise, and Edu** plans (not Free).
+The quickest option is the DataHub Cloud plugin: search for **DataHub** in ChatGPT's plugins section, or open it [directly](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88) ([setup](../../dev-guides/agent-context/plugins.md#chatgpt)). To connect a scoped server instead, add a custom connector. Custom connectors require **Developer Mode** and are available on **Plus, Pro, Team, Enterprise, and Edu** plans (not Free).
 
 1. Enable Developer Mode: profile picture → **Settings → Connectors → Advanced**, then toggle **Developer mode** on. (On Team/Enterprise, an admin must first allow it under **Workspace Settings → Permissions & Roles → Connected Data → Developer mode / Create custom MCP connectors**.)
 2. Still under **Settings → Connectors**, click **Add custom connector** (or **Create**).
@@ -280,7 +280,7 @@ The quickest option is the [DataHub Cloud plugin](https://chatgpt.com/plugins/pl
 <details>
   <summary>Codex</summary>
 
-The quickest option is the [DataHub Cloud plugin](https://github.com/datahub-project/datahub-cloud-ai-plugins), installed from its source repository ([setup](../../dev-guides/agent-context/plugins.md#codex)), which includes the MCP server and skills. To connect a scoped server instead, add it directly. Codex supports OAuth-based remote MCP servers:
+The quickest option is the DataHub Cloud plugin: search for **DataHub** in Codex's plugins section ([setup](../../dev-guides/agent-context/plugins.md#codex)). It includes the MCP server and skills. To connect a scoped server instead, add it directly. Codex supports OAuth-based remote MCP servers:
 
 ```bash
 codex mcp add datahub --url https://mcp.datahub.com/mcp
