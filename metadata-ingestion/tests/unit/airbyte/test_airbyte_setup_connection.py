@@ -160,3 +160,35 @@ def test_create_throttled_or_timed_out_is_retried(status_code: int) -> None:
 
     assert created_ids["mysql_to_pg_connection_id"] == "c-3"
     assert create.call_count == 2
+
+
+def test_create_conflict_reuses_the_existing_connection() -> None:
+    with requests_mock.Mocker() as mocker:
+        create = mocker.post(f"{API_URL}/connections/create", status_code=409)
+        mocker.post(
+            f"{API_URL}/connections/list",
+            json={"connections": [_connection("c-existing")]},
+        )
+        created_ids = _create(mocker)
+
+    assert created_ids["mysql_to_pg_connection_id"] == "c-existing"
+    assert create.call_count == 1
+
+
+def test_ready_check_after_onboarding_does_not_wait_up_front(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: List[float] = []
+    monkeypatch.setattr(airbyte_test_setup.time, "sleep", sleeps.append)
+    monkeypatch.setattr(airbyte_test_setup, "check_airbyte_pods_ready", lambda: False)
+    monkeypatch.setattr(
+        airbyte_test_setup, "get_api_url_for_test", lambda: (API_URL, False)
+    )
+    with requests_mock.Mocker() as mocker:
+        mocker.get(f"{API_URL}/health", status_code=200)
+        mocker.post(f"{API_URL}/workspaces/list", json={"workspaces": []})
+        assert airbyte_test_setup.wait_for_airbyte_ready(
+            timeout=60, initial_wait_seconds=0
+        )
+
+    assert sum(sleeps) == 0

@@ -28,6 +28,12 @@ pytestmark = pytest.mark.integration_batch_5
 
 FROZEN_TIME = "2023-10-15 07:00:00"
 
+AIRBYTE_READY_TIMEOUT_SECONDS = 300
+# Gives Airbyte's pods time to start before the first API check when onboarding failed.
+AIRBYTE_STARTUP_WAIT_SECONDS = 45
+DB_READY_ATTEMPTS = 30
+DB_READY_POLL_SECONDS = 2
+
 
 @pytest.fixture(scope="module")
 def test_resources_dir(pytestconfig: Any) -> Path:
@@ -127,13 +133,15 @@ def airbyte_service(
         # Credentials must be fetched BEFORE onboarding so the onboarding call can authenticate.
         get_airbyte_credentials(abctl_path, test_resources_dir)
 
+        # A successful onboarding means the API is already up, so poll for it at once
+        # instead of waiting a fixed time for the onboarding to be processed.
         onboarding_succeeded = complete_airbyte_onboarding()
-
-        if onboarding_succeeded:
-            print("Waiting 15 seconds for Airbyte to process onboarding...")
-            time.sleep(15)
-            print("Onboarding completed - API is ready")
-        elif not wait_for_airbyte_ready(timeout=300):
+        if not wait_for_airbyte_ready(
+            timeout=AIRBYTE_READY_TIMEOUT_SECONDS,
+            initial_wait_seconds=0
+            if onboarding_succeeded
+            else AIRBYTE_STARTUP_WAIT_SECONDS,
+        ):
             raise RuntimeError("Airbyte failed to become ready")
 
         # Airbyte schema discovery only finds tables present at connection-creation time,
@@ -143,12 +151,11 @@ def airbyte_service(
         print(
             "\nVerifying test databases have data before creating Airbyte connections..."
         )
-        max_verify_attempts = 30
-        for _attempt in range(max_verify_attempts):
+        for _attempt in range(DB_READY_ATTEMPTS):
             if is_postgres_ready("test-postgres") and is_mysql_ready("test-mysql"):
                 print("Databases are ready")
                 break
-            time.sleep(2)
+            time.sleep(DB_READY_POLL_SECONDS)
         else:
             raise RuntimeError("Test databases not ready after data initialization")
 

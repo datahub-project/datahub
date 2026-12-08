@@ -12,6 +12,7 @@ import tarfile
 import time
 import traceback
 import urllib.request
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -317,10 +318,10 @@ def get_airbyte_version() -> Optional[str]:
     return None
 
 
-def wait_for_airbyte_ready(timeout: int = 600) -> bool:
+def wait_for_airbyte_ready(timeout: int = 600, initial_wait_seconds: int = 45) -> bool:
     print(f"Waiting for Airbyte API (timeout: {timeout}s)...")
 
-    time.sleep(45)
+    time.sleep(initial_wait_seconds)
 
     if check_airbyte_pods_ready():
         airbyte_version = get_airbyte_version()
@@ -762,6 +763,8 @@ def _discover_schema(
 # finish it after the client has given up waiting.
 _CONNECTION_CREATE_TIMEOUT_SECONDS = 120
 _CONNECTION_CREATE_ATTEMPTS = 3
+_CONNECTION_CREATE_RETRY_WAIT_SECONDS = 15
+_CONNECTION_LIST_TIMEOUT_SECONDS = 30
 
 
 def _find_connection(
@@ -772,9 +775,9 @@ def _find_connection(
             f"{api_url}/connections/list",
             auth=auth,
             json={"workspaceId": workspace_id},
-            timeout=30,
+            timeout=_CONNECTION_LIST_TIMEOUT_SECONDS,
         )
-        if response.status_code != 200:
+        if response.status_code != HTTPStatus.OK:
             return None
         for connection in response.json().get("connections", []):
             if (
@@ -817,7 +820,8 @@ def _create_mysql_connection(
                 json=connection_config,
                 timeout=_CONNECTION_CREATE_TIMEOUT_SECONDS,
             )
-            if connection_response.status_code in [200, 201]:
+            status = connection_response.status_code
+            if status in (HTTPStatus.OK, HTTPStatus.CREATED):
                 created_ids["mysql_to_pg_connection_id"] = (
                     connection_response.json().get("connectionId")
                 )
@@ -826,8 +830,17 @@ def _create_mysql_connection(
                 f"Connection create attempt {attempt} returned "
                 f"{connection_response.status_code}: {connection_response.text[:200]}"
             )
-            status = connection_response.status_code
-            if 400 <= status < 500 and status not in (408, 429):
+            if status == HTTPStatus.CONFLICT:
+                existing_id = _find_connection(
+                    api_url, auth, workspace_id, source_id, dest_id
+                )
+                if existing_id:
+                    created_ids["mysql_to_pg_connection_id"] = existing_id
+                    return
+            if 400 <= status < 500 and status not in (
+                HTTPStatus.REQUEST_TIMEOUT,
+                HTTPStatus.TOO_MANY_REQUESTS,
+            ):
                 # Airbyte rejected the request itself; sending it again cannot help.
                 break
         except requests.exceptions.RequestException as e:
@@ -835,7 +848,7 @@ def _create_mysql_connection(
 
         # A create that timed out may still complete. Look for it after the wait, so
         # one that lands during it is reused rather than created a second time.
-        time.sleep(15)
+        time.sleep(_CONNECTION_CREATE_RETRY_WAIT_SECONDS)
         existing_id = _find_connection(api_url, auth, workspace_id, source_id, dest_id)
         if existing_id:
             print(f"Found the connection created by attempt {attempt}: {existing_id}")
