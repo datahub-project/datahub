@@ -71,7 +71,7 @@ Versions below identify the spec, rather than a tool or library release.
 | Standard                                                                                 | Context                                                                     | Steward and stage        | Version and status                                                                            | Last checked |
 | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------- | ------------ |
 | [AGENTS.md](https://agents.md/)                                                          | Project guidance for coding agents, including build, test, and review rules | AAIF, Linux Foundation   | [Unversioned](https://agents.md/): Markdown convention.                                       | 2026-12-07   |
-| [Model Context Protocol (MCP)](https://modelcontextprotocol.io/specification/2026-07-28) | Finding and calling tools, reading resources, and using prompts             | AAIF, Linux Foundation   | [2026-07-28](https://modelcontextprotocol.io/specification/versioning) (2026-07-28): Current. | 2026-12-07   |
+| [Model Context Protocol (MCP)](https://modelcontextprotocol.io/specification/2026-07-28) | Finding and calling tools, reading resources, and using prompts             | AAIF, Linux Foundation   | [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) (2026-07-28): Current. | 2026-12-07   |
 | [llms.txt](https://llmstxt.org/)                                                         | A curated site index linking agents to readable documentation               | Jeremy Howard, Answer.AI | [2.1](https://llmstxt.org/) (2026-11-28): Proposal.                                           | 2026-12-07   |
 
 <!-- generated:catalog end -->
@@ -138,7 +138,7 @@ instead of treating a fluent explanation as a verified definition.
 
 ## Where these standards meet: DataHub's open metadata model
 
-Each standard above has a place in DataHub's [metadata model](../modeling/metadata-model.md).
+These standards have a documented place in DataHub's [metadata model](../modeling/metadata-model.md). DCAT, AGENTS.md, and llms.txt have no DataHub integration documented here.
 
 | Context      | Where it lands in DataHub                                                                                                                                                                      |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

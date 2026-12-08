@@ -91,6 +91,8 @@ def catalog_table() -> str:
                 raise ValueError(f"Catalog current_version must match one version in {path.name}")
             current = matches[0]
         else:
+            if not versions:
+                raise ValueError(f"{path.name} lists no versions for its catalog row")
             current = versions[-1]
         entry.update(
             spec_url=os.path.relpath(string(config["page"]), OVERVIEW.parent),
@@ -110,6 +112,8 @@ def catalog_table() -> str:
         if not sources or any(not source.startswith("https://") for source in sources):
             raise ValueError("Catalog entries need HTTPS sources")
         checked = string(entry["last_checked"])
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", checked):
+            raise ValueError(f"last_checked must be YYYY-MM-DD: {checked!r}")
         date.fromisoformat(checked)
         version = string(entry["version"])
         version_date = string(entry["version_date"])

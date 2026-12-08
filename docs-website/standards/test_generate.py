@@ -139,9 +139,16 @@ class CatalogTest(unittest.TestCase):
         generated = self.page.read_text()
         self.assertTrue(generated.startswith("Intro\n"))
         self.assertTrue(generated.endswith("End\n"))
-        self.assertIn("[0.3.0.dev0]", generated)
-        self.assertNotIn("0.3.0-incubating", generated)
-        self.assertIn("[0.3](https://github.com/open-knowledge-format/open-knowledge-format/commit/527e81a", generated)
+        ossie = yaml.safe_load((self.root / "versions/ossie.yaml").read_text())
+        ossie_current = ossie["catalog"]["current_version"]
+        self.assertIn(f"[{ossie_current}]", generated)
+        ossie_last = ossie["versions"][-1]["label"]
+        if ossie_last != ossie_current:
+            self.assertNotIn(f"[{ossie_last}]", generated)
+        okf = yaml.safe_load((self.root / "versions/okf.yaml").read_text())
+        okf_current = okf["catalog"]["current_version"]
+        okf_entry = next(v for v in okf["versions"] if v["label"] == okf_current)
+        self.assertIn(f"[{okf_current}]({okf_entry['sources'][-1]})", generated)
         config_path = self.root / "versions/okf.yaml"
         config = yaml.safe_load(config_path.read_text())
         config["versions"][-1]["label"] = "0.4"

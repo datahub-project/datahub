@@ -96,8 +96,8 @@
   status: Current.
   version_date: '2026-07-28'
   sources:
-    - https://modelcontextprotocol.io/specification/versioning
     - https://modelcontextprotocol.io/specification/2026-07-28
+    - https://modelcontextprotocol.io/specification/versioning
     - https://github.com/modelcontextprotocol/modelcontextprotocol/blob/1df64b25288f208a4a5f82558f968197053e2cf2/GOVERNANCE.md
   last_checked: '2026-12-07'
 - standard: llms-txt
