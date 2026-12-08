@@ -148,7 +148,7 @@ Run `datahub ingest -c recipe.yml`.
 
 ### Report check results
 
-DataHub stores and shows results for these declared assertions; your pipeline, dbt tests, or another tool runs each check and posts its result.
+DataHub stores and shows results for these declared assertions; your pipeline or another tool runs each check and posts its result.
 
 List the table's assertion URNs with the [dataset assertions query](../api/tutorials/custom-assertions.md#get-assertions-for-dataset). Use the same token as the recipe; reporting requires **Edit Assertions** on the table:
 
@@ -173,9 +173,9 @@ curl -fsS "$DATAHUB_GMS_URL/api/graphql" \
 JSON
 ```
 
-`data.reportAssertionResult: true` confirms the result was recorded. Report each check separately, using `FAILURE` or `ERROR` when appropriate ([reporting API](../api/tutorials/custom-assertions.md#report-results-for-custom-assertions)). [datacontract-cli 1.2.12](https://github.com/datacontract/datacontract-cli/blob/v1.2.12/datacontract/cli.py) can run the checks with `datacontract test` and a configured source connection; post each result to the assertion whose `odcs.rule.id` matches. Results of `dbt test`, ingested by the dbt source, are separate assertions and don't update these.
+`data.reportAssertionResult: true` confirms the result was recorded. Report each check separately, using `FAILURE` or `ERROR` when appropriate ([reporting API](../api/tutorials/custom-assertions.md#report-results-for-custom-assertions)). [datacontract-cli 1.2.12](https://github.com/datacontract/datacontract-cli/blob/v1.2.12/datacontract/cli.py) can run the checks with `datacontract test` and a configured source connection; post each result to the assertion whose `odcs.rule.id` matches. The table's **Quality** tab shows every check on it together: the contract's assertions, your dbt tests (which the dbt source ingests as their own assertions), and any checks you add in Observe.
 
-**On DataHub Cloud, Observe can run the same kinds of checks for you.** [DataHub Cloud Observe](../managed-datahub/observe/overview.md) runs freshness, volume, column, schema and custom SQL checks on the Snowflake table itself, on a schedule, with anomaly detection and Slack alerts. Set up the equivalent checks there: a [volume check](../managed-datahub/observe/volume-assertions.md) for `orders-not-empty`, a [column check](../managed-datahub/observe/column-assertions.md) for nulls in `amount`, and a [freshness check](../managed-datahub/observe/freshness-assertions.md) for the one-hour latency SLA. Their results show on the table next to the contract. Observe doesn't run the assertions the ODCS import declares; those still need results posted as above.
+**On DataHub Cloud, Observe can run the same kinds of checks for you.** [DataHub Cloud Observe](../managed-datahub/observe/overview.md) runs freshness, volume, column, schema and custom SQL checks on the Snowflake table itself, on a schedule, with anomaly detection and Slack alerts. Set up the equivalent checks there: a [volume check](../managed-datahub/observe/volume-assertions.md) for `orders-not-empty`, a [column check](../managed-datahub/observe/column-assertions.md) for nulls in `amount`, and a [freshness check](../managed-datahub/observe/freshness-assertions.md) for the one-hour latency SLA. Their results show on the same **Quality** tab. Observe doesn't run the assertions the ODCS import declares; those still need results posted as above.
 
 ### Details
 
