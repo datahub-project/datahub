@@ -15,7 +15,6 @@ export type Urn = string;
 
 const MCP_LAG_ENDPOINTS = ['mcp'] as const;
 const MCL_LAG_ENDPOINTS = ['mcl', 'mcl-timeseries'] as const;
-const ALL_LAG_ENDPOINTS = [...MCP_LAG_ENDPOINTS, ...MCL_LAG_ENDPOINTS] as const;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -143,7 +142,9 @@ export async function awaitOffsetTargets(
  *
  *   1. MCP: an async write is only an MCP until the MCE consumer turns it into an MCL.
  *   2. MCL: the writes themselves.
- *   3. All again: hooks that consumed step 2 may have written follow-up aspects.
+ *   3. MCP, then 4. MCL, again: hooks that consumed step 2 may have written follow-up aspects.
+ *      The siblings hook writes them async, so their MCLs do not exist until step 3 is done;
+ *      checkpointing MCL alongside MCP would miss them.
  *
  * Consumed means the bulk writes were acknowledged, not that they are searchable: the index
  * refresh (1s) can still be pending, so `refreshMs` is waited afterwards.
@@ -158,7 +159,7 @@ export async function waitForSeededWritesToSettle(
 ): Promise<{ waitedMs: number; usedFallback: boolean; settled: boolean; outstanding: number }> {
   const start = Date.now();
   const deadline = start + timeoutMs;
-  for (const endpoints of [MCP_LAG_ENDPOINTS, MCL_LAG_ENDPOINTS, ALL_LAG_ENDPOINTS]) {
+  for (const endpoints of [MCP_LAG_ENDPOINTS, MCL_LAG_ENDPOINTS, MCP_LAG_ENDPOINTS, MCL_LAG_ENDPOINTS]) {
     const targets = await captureOffsetTargets(api, gmsBaseUrl, endpoints);
     if (targets === null) {
       await sleep(Math.max(0, fallbackMs - (Date.now() - start)));
@@ -190,8 +191,12 @@ const LOCK_HEARTBEAT_MS = 10_000;
  */
 const LOCK_STALE_MS = 45_000;
 const LOCK_POLL_MS = 500;
-/** How long a follower will wait for another worker's artifact before giving up. */
-const LOCK_WAIT_TIMEOUT_MS = 180_000;
+/**
+ * How long a follower will wait for another worker's artifact before giving up. A seeding holder
+ * can spend up to 120s in waitForSeededWritesToSettle after its ingest, so this leaves it two
+ * minutes for the ingest itself, and stays under the seeding fixture's 300s timeout.
+ */
+const LOCK_WAIT_TIMEOUT_MS = 240_000;
 
 function newLockToken(): string {
   return `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;

@@ -35,6 +35,33 @@ function consumer({ step, lag }: { step: number; lag: number }): (endpoint: stri
   };
 }
 
+/**
+ * The siblings path: consuming the seed's MCL makes a hook write a follow-up aspect async, as an
+ * MCP, and its MCL only exists once the MCE consumer has processed that MCP. Each read reports a
+ * consumer's position and then lets it process one message; the MCE consumer needs two reads.
+ */
+function hookFollowUpPipeline() {
+  const mcp = { committed: 0, end: 0, reads: 0 };
+  const mcl = { committed: 0, end: 1 };
+  const read = (endpoint: string) => {
+    if (endpoint === 'mcp') {
+      const body = envelope(mcp.committed, mcp.end - mcp.committed);
+      if (mcp.committed < mcp.end && ++mcp.reads % 2 === 0) {
+        mcp.committed++;
+        mcl.end++;
+      }
+      return body;
+    }
+    if (endpoint === 'mcl') {
+      const body = envelope(mcl.committed, mcl.end - mcl.committed);
+      if (mcl.committed < mcl.end && ++mcl.committed === 1) mcp.end++;
+      return body;
+    }
+    return envelope(0, 0);
+  };
+  return { read, mcl };
+}
+
 test.describe('readPartitionOffsets', () => {
   test('reads each partition offset and lag', { tag: [DomainTag.PlatformInternal] }, async () => {
     const offsets = await readPartitionOffsets(
@@ -108,18 +135,42 @@ test.describe('waitForSeededWritesToSettle', () => {
     },
   );
 
+  test(
+    'waits for the MCL of a follow-up that a hook wrote as an MCP',
+    { tag: [DomainTag.PlatformInternal] },
+    async () => {
+      const pipeline = hookFollowUpPipeline();
+      const result = await waitForSeededWritesToSettle(stubApi(pipeline.read), 'http://gms', FAST);
+      expect(result.settled).toBe(true);
+      expect(pipeline.mcl).toEqual({ committed: 2, end: 2 });
+    },
+  );
+
   test('stops when the consumer stops advancing', { tag: [DomainTag.PlatformInternal] }, async () => {
     const result = await waitForSeededWritesToSettle(stubApi(consumer({ step: 0, lag: 5 })), 'http://gms', FAST);
     expect(result).toMatchObject({ settled: false, usedFallback: false, outstanding: 1 });
     expect(result.waitedMs).toBeLessThan(FAST.timeoutMs);
   });
 
+  test('stops at the deadline while the backlog is still draining', { tag: [DomainTag.PlatformInternal] }, async () => {
+    // Advancing on every read, so the stall check never fires; the checkpoint is 60 reads away.
+    const result = await waitForSeededWritesToSettle(stubApi(consumer({ step: 1, lag: 60 })), 'http://gms', {
+      ...FAST,
+      timeoutMs: 50,
+      stallMs: 30,
+    });
+    expect(result).toMatchObject({ settled: false, usedFallback: false, outstanding: 1 });
+  });
+
   test('falls back to the fixed wait when offsets cannot be read', { tag: [DomainTag.PlatformInternal] }, async () => {
+    const fallbackMs = 100;
     const result = await waitForSeededWritesToSettle(
       stubApi(() => ({})),
       'http://gms',
-      FAST,
+      { ...FAST, fallbackMs },
     );
     expect(result).toMatchObject({ settled: false, usedFallback: true });
+    // Timers can fire a millisecond early.
+    expect(result.waitedMs).toBeGreaterThanOrEqual(fallbackMs - 5);
   });
 });
