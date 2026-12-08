@@ -11,6 +11,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.SetMode;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
+import com.linkedin.metadata.graph.GraphFilters;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.SliceOptions;
@@ -53,6 +54,8 @@ public abstract class GenericRelationshipController {
    * @param relationshipType the relationship type
    * @param count number of results
    * @param scrollId scrolling id
+   * @param sourceTypes optional entity types to restrict the source side to
+   * @param destinationTypes optional entity types to restrict the destination side to
    * @return list of relation edges
    */
   @GetMapping(value = "/{relationshipType}", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -67,7 +70,9 @@ public abstract class GenericRelationshipController {
       @RequestParam(value = "sliceId", required = false) Integer sliceId,
       @RequestParam(value = "sliceMax", required = false) Integer sliceMax,
       @RequestParam(value = "pitKeepAlive", required = false, defaultValue = "5m")
-          String pitKeepAlive) {
+          String pitKeepAlive,
+      @RequestParam(value = "sourceTypes", required = false) Set<String> sourceTypes,
+      @RequestParam(value = "destinationTypes", required = false) Set<String> destinationTypes) {
 
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
@@ -101,16 +106,22 @@ public abstract class GenericRelationshipController {
               + RELATIONSHIP);
     }
 
+    final Set<String> sourceTypeFilter =
+        GraphFilters.canonicalEntityTypes(entityRegistry, sourceTypes);
+    final Set<String> destinationTypeFilter =
+        GraphFilters.canonicalEntityTypes(entityRegistry, destinationTypes);
+
+    // OUTGOING keeps sourceTypes on the edge's source; other directions swap the two sides.
     RelatedEntitiesScrollResult result =
         graphService.scrollRelatedEntities(
             opContext,
-            null,
+            sourceTypeFilter,
             QueryUtils.EMPTY_FILTER,
-            null,
+            destinationTypeFilter,
             QueryUtils.EMPTY_FILTER,
             Set.of(relationshipType),
             QueryUtils.newRelationshipFilter(
-                QueryUtils.EMPTY_FILTER, RelationshipDirection.UNDIRECTED),
+                QueryUtils.EMPTY_FILTER, RelationshipDirection.OUTGOING),
             Edge.EDGE_SORT_CRITERION,
             scrollId,
             pitKeepAlive != null && pitKeepAlive.isEmpty() ? null : pitKeepAlive,

@@ -44,7 +44,7 @@ class LineageMixin(SqlmeshSourceBase):
         building a dep's FQN, so the name they filter on is the same name the
         emitted URN is built from.
         """
-        dep_model = sqlmesh_ctx.get_model(dep_name)
+        dep_model = self._get_model(sqlmesh_ctx, dep_name)
         return (
             self._effective_for_model(dep_model) if dep_model is not None else effective
         )
@@ -81,7 +81,7 @@ class LineageMixin(SqlmeshSourceBase):
         records; column lineage revisits the same deps once per column and must
         not inflate the numbers.
         """
-        dep_model = sqlmesh_ctx.get_model(dep_name)
+        dep_model = self._get_model(sqlmesh_ctx, dep_name)
         dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx)
         dep_fqn = self._build_logical_fqn(dep_name, dep_effective)
         platform_resolved = self._has_resolved_platform(dep_effective)

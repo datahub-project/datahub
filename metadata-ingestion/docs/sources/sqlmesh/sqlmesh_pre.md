@@ -79,6 +79,21 @@ must agree on the dataset name. Key config options:
 - **`convert_urns_to_lowercase`** — auto-enabled for Snowflake; set manually for other
   case-folding warehouses.
 
+#### Variables in model names
+
+External models can use SQLMesh variables in their names, e.g. `name: my_db.@{src_schema}.@{src_table}`
+in `external_models/*.yaml`. SQLMesh keeps such a name as written but renders the variables in the
+models that read the table, so the connector renders the name the same way: with the project's
+`variables`, the selected gateway's `variables` on top and the built-in `gateway` variable, split into
+parts the way the model's dialect quotes it, and normalized as SQLMesh normalizes table names. The
+external model then gets the URN of the table it stands for, and its dependents' lineage reaches it.
+
+The name is used as written, with a warning in the run report, when a variable isn't defined, or its
+value is empty, null, a list or a mapping, or holds a dot (including a decimal number) or a quote
+character, or starts or ends with whitespace (DataHub dataset names separate parts with dots), or the
+name can't be rendered. Variables are only resolved for models on the selected gateway of a
+single-repo project; other models keep the name as written, with a warning.
+
 #### Column-level lineage
 
 SQLMesh parses all SQL through [SQLGlot](https://github.com/tobymao/sqlglot), so

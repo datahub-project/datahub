@@ -6,13 +6,37 @@ x-datahub-ai-service: &datahub-ai-service
   image: ${DATAHUB_AI_IMAGE:-${DATAHUB_REPO:-acryldata}/datahub-ai-service}:${DATAHUB_AI_VERSION:-${DATAHUB_VERSION:-quickstart}}
   ports:
     - 127.0.0.1:${DATAHUB_MAPPED_AI_PORT:-9005}:9005
+  # Layer order and variables: env/README.md, section "Docker stack".
   env_file:
+    - path: ../../env/docker/all.env
+      required: false
+    - ../../env/docker/ai-service.env
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/ai-service.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/ai-service.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/ai-service.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/ai-service.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/ai-service.env
+      required: false
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
   environment: &datahub-ai-service-env
-    DATAHUB_GMS_URL: http://datahub-gms:8080${DATAHUB_GMS_BASE_PATH:-}
+    # Matches the container port in ports:.
     DATAHUB_AI_PORT: 9005
-    DATAHUB_AI_MCP_ENABLED: ${DATAHUB_AI_MCP_ENABLED:-true}
-    # The frontend proxies /mcp and says which host the client used; believe only it.
+    # The frontend proxies /mcp and names the client host; believe only it. Kept here, not in an
+    # env file, so no later env layer can widen who is trusted.
     DATAHUB_AI_TRUSTED_PROXIES: datahub-frontend-react
   restart: on-failure
   stop_grace_period: 30s

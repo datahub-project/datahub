@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
+from datahub.configuration.git import GitInfo
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import StructuredLogEntry
@@ -1535,13 +1536,16 @@ def test_data_contract_urn_prefix_needs_id_mode(
         _make_source(tmp_path, **overrides)
 
 
-def _physical_first_source(tmp_path: pathlib.Path, body: str) -> ODCSSource:
+def _physical_first_source(
+    tmp_path: pathlib.Path, body: str, **overrides: Any
+) -> ODCSSource:
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
     return _make_source(
         tmp_path,
         path=str(contract_file),
         data_contract_urn="id",
         bind_to_physical_dataset=True,
+        **overrides,
     )
 
 
@@ -5416,3 +5420,559 @@ def test_latency_sla_emits_freshness_only_contract(tmp_path: pathlib.Path) -> No
     assert titles.count("ODCS latency SLA not converted to a freshness assertion") == 1
     assert "latency: 2 d (element: orders.col_a)" in _messages(warnings)
     assert "classification:A+" in _messages(warnings)
+
+
+_CONTRACT_LINK = "https://github.com/acme/contracts/blob/main/contracts/c.odcs.yaml"
+
+
+def _system_properties(workunits: List) -> List[Dict[str, str]]:
+    return [
+        dict(wu.metadata.systemMetadata.properties)
+        for wu in workunits
+        if wu.metadata.systemMetadata and wu.metadata.systemMetadata.properties
+    ]
+
+
+def _external_urls(workunits: List) -> Dict[str, Set[Optional[str]]]:
+    """Aspect class name -> the externalUrl values the run set on it."""
+    urls: Dict[str, Set[Optional[str]]] = {}
+    for wu in workunits:
+        mcp = wu.metadata
+        if isinstance(mcp, MetadataChangeProposalWrapper) and isinstance(
+            mcp.aspect,
+            (AssertionInfoClass, DatasetPropertiesClass, DataContractPropertiesClass),
+        ):
+            urls.setdefault(type(mcp.aspect).__name__, set()).add(
+                mcp.aspect.externalUrl
+            )
+    return urls
+
+
+def _graph_storing_contract_urls(stores: bool = True) -> Any:
+    graph = _graph_with_table_contracts({})
+    fields = [{"name": "entityUrn"}] + ([{"name": "externalUrl"}] if stores else [])
+    graph.execute_graphql.return_value = {"__type": {"fields": fields}}
+    return graph
+
+
+_NO_LINKS = {
+    "AssertionInfoClass": {None},
+    "DatasetPropertiesClass": {None},
+    "DataContractPropertiesClass": {None},
+}
+
+
+def test_a_contract_writes_nothing_into_system_metadata(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write(tmp_path / "sales" / "orders.odcs.yaml", _VALID_CONTRACT_BODY)
+    workunits = list(_make_source(tmp_path).get_workunits_internal())
+
+    assert workunits
+    assert _system_properties(workunits) == []
+    # A local file outside a git checkout has no link.
+    assert _external_urls(workunits) == _NO_LINKS
+
+
+def _git_run(
+    tmp_path: pathlib.Path,
+    repo_dir: pathlib.Path,
+    graph: Optional[Any] = None,
+    **overrides: Any,
+) -> Tuple[ODCSSource, List]:
+    """Runs the source with `git_info`, the clone returning `repo_dir`."""
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        git_info={
+            "repo": "https://user:secret@github.com/acme/contracts",
+            "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            "repo_ssh_locator": "git@github.com:acme/contracts.git",
+            "deploy_key": "k",
+        },
+        **overrides,
+    )
+    with patch.object(GitInfo, "clone", return_value=repo_dir):
+        return src, list(src.get_workunits_internal())
+
+
+def test_git_contracts_link_to_their_file(tmp_path: pathlib.Path) -> None:
+    _write(
+        tmp_path / "repo" / "contracts" / "c.odcs.yaml",
+        _VALID_CONTRACT_BODY
+        + "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n",
+    )
+
+    _, workunits = _git_run(
+        tmp_path,
+        tmp_path / "repo",
+        graph=_graph_storing_contract_urls(),
+        path="contracts/",
+        retention_glossary_terms=[
+            {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
+        ],
+    )
+
+    # The repo's credentials are left out of the link.
+    assert _external_urls(workunits) == {
+        "AssertionInfoClass": {_CONTRACT_LINK},
+        "DatasetPropertiesClass": {_CONTRACT_LINK},
+        "DataContractPropertiesClass": {_CONTRACT_LINK},
+    }
+    assert _system_properties(workunits) == []
+    [detail] = [
+        op["value"][term]["attribution"]["sourceDetail"]
+        for wu in workunits
+        if getattr(wu.metadata, "aspectName", None) == "glossaryTerms"
+        and not isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        for op in json.loads(wu.metadata.aspect.value)["patch"]
+        for term in op["value"]
+    ]
+    # Nothing that changes with a commit, so a commit alone rewrites no terms.
+    assert detail == {
+        "odcs.id": "test-contract-1",
+        "odcs.file": "contracts/c.odcs.yaml",
+        "odcs.version": "1.0.0",
+        "odcs.url": _CONTRACT_LINK,
+    }
+
+
+def _bound_assertion_urns(
+    tmp_path: pathlib.Path, rule_yaml: str, **overrides: Any
+) -> Set[str]:
+    body = _VALID_CONTRACT_BODY.replace(
+        "          - id: t_id_no_nulls\n            metric: nullValues\n            mustBe: 0\n",
+        rule_yaml,
+    )
+    src = _physical_first_source(tmp_path, body, **overrides)
+    return {
+        _mcp(wu).entityUrn or ""
+        for wu in src.get_workunits_internal()
+        if isinstance(info := _mcp(wu).aspect, AssertionInfoClass)
+        and (
+            info.fieldAssertion is not None
+            or info.customAssertion is not None
+            or info.sqlAssertion is not None
+        )
+    }
+
+
+def test_bound_rule_without_id_keeps_its_urn_through_a_rename(
+    tmp_path: pathlib.Path,
+) -> None:
+    first = _bound_assertion_urns(
+        tmp_path / "a",
+        "          - name: no nulls\n            metric: nullValues\n            mustBe: 0\n",
+    )
+    renamed = _bound_assertion_urns(
+        tmp_path / "b",
+        "          - name: id is always set\n            description: renamed\n"
+        "            metric: nullValues\n            mustBe: 0\n",
+    )
+    changed = _bound_assertion_urns(
+        tmp_path / "c",
+        "          - name: no nulls\n            metric: nullValues\n            mustBeLessThan: 5\n",
+    )
+
+    assert first and first == renamed
+    assert changed and changed != first
+
+
+_NO_NULLS = "            metric: nullValues\n            mustBe: 0\n"
+_UNIQUE = "            metric: duplicateValues\n            mustBe: 0\n"
+
+
+def test_bound_rules_without_id_keep_their_urns_when_reordered(
+    tmp_path: pathlib.Path,
+) -> None:
+    forward = _bound_assertion_urns(
+        tmp_path / "a",
+        "          - name: a\n" + _NO_NULLS + "          - name: b\n" + _UNIQUE,
+    )
+    reversed_ = _bound_assertion_urns(
+        tmp_path / "b",
+        "          - name: b\n" + _UNIQUE + "          - name: a\n" + _NO_NULLS,
+    )
+
+    assert len(forward) == 2
+    assert forward == reversed_
+
+
+def test_bound_rules_without_id_that_repeat_a_check_keep_separate_urns(
+    tmp_path: pathlib.Path,
+) -> None:
+    single = _bound_assertion_urns(
+        tmp_path / "a", "          - name: id not null (warn)\n" + _NO_NULLS
+    )
+    rules = (
+        "          - name: id not null (warn)\n            severity: warning\n"
+        + _NO_NULLS
+        + "          - name: id not null (block)\n            severity: error\n"
+        + _NO_NULLS
+    )
+    body = _VALID_CONTRACT_BODY.replace(
+        "          - id: t_id_no_nulls\n            metric: nullValues\n            mustBe: 0\n",
+        rules,
+    )
+    src = _physical_first_source(tmp_path / "b", body)
+    urns = {
+        _mcp(wu).entityUrn or ""
+        for wu in src.get_workunits_internal()
+        if isinstance(info := _mcp(wu).aspect, AssertionInfoClass)
+        and (info.fieldAssertion is not None or info.customAssertion is not None)
+    }
+
+    # Neither replaces the other, and the first keeps the urn it has alone.
+    assert len(urns) == 2
+    assert single < urns
+    warnings = [
+        w
+        for w in src.report.warnings
+        if w.title == "ODCS quality rules without an id that repeat a check"
+    ]
+    assert len(warnings) == 1
+    assert any("id not null (block)" in c for c in warnings[0].context)
+
+
+def test_bound_rule_key_ignores_annotations_and_equivalent_spellings(
+    tmp_path: pathlib.Path,
+) -> None:
+    plain = _bound_assertion_urns(tmp_path / "a", "          - " + _NO_NULLS.lstrip())
+    annotated = _bound_assertion_urns(
+        tmp_path / "b",
+        "          - severity: error\n            tags: [pii]\n"
+        "            customProperties:\n              - property: team\n"
+        "                value: core\n" + _NO_NULLS,
+    )
+    respelled = _bound_assertion_urns(
+        tmp_path / "c",
+        "          - rule: nullValues\n            type: Library\n"
+        "            unit: Percent\n            method: sql\n            mustBe: 0.0\n",
+    )
+
+    assert plain and plain == annotated == respelled
+
+
+@pytest.mark.parametrize(
+    "rule, unit_matters",
+    [
+        ("          - metric: nullValues\n            mustBeLessThan: 5\n", True),
+        (
+            "          - metric: duplicateValues\n            mustBe: 0\n"
+            "            arguments:\n              properties: [id, other]\n",
+            True,
+        ),
+        (
+            "          - metric: nullValues\n            mustBe: 0\n"
+            "            arguments:\n              properties: [id]\n",
+            False,
+        ),
+        ("          - metric: duplicateValues\n            mustBe: 0\n", False),
+        (
+            "          - metric: invalidValues\n            mustBe: 0\n"
+            "            arguments:\n              validValues: [a, b]\n",
+            False,
+        ),
+        (
+            "          - metric: invalidValues\n            mustBeLessOrEqualTo: 5\n"
+            "            arguments:\n              validValues: [a, b]\n",
+            True,
+        ),
+        (
+            "          - type: sql\n            query: SELECT COUNT(*) FROM {object}\n"
+            "            mustBe: 0\n",
+            False,
+        ),
+        ("          - type: text\n            description: ids are unique\n", False),
+    ],
+)
+def test_bound_rule_key_has_the_unit_only_where_the_check_uses_it(
+    tmp_path: pathlib.Path, rule: str, unit_matters: bool
+) -> None:
+    rows = _bound_assertion_urns(tmp_path / "a", rule)
+    percent = _bound_assertion_urns(
+        tmp_path / "b", rule + "            unit: percent\n"
+    )
+
+    assert rows and percent
+    assert (rows != percent) is unit_matters
+
+
+def test_bound_rule_key_ignores_a_blank_implementation(tmp_path: pathlib.Path) -> None:
+    rule = "          - " + _NO_NULLS.lstrip()
+    plain = _bound_assertion_urns(tmp_path / "a", rule)
+    blank = _bound_assertion_urns(
+        tmp_path / "b", rule + "            implementation: ' '\n"
+    )
+
+    assert plain and plain == blank
+
+
+def test_bound_text_rules_without_id_are_keyed_on_their_text(
+    tmp_path: pathlib.Path,
+) -> None:
+    urns = _bound_assertion_urns(
+        tmp_path,
+        "          - type: text\n            description: ids are never reused\n"
+        "          - type: text\n            implementation: '  '\n"
+        "            description: ids are increasing\n",
+    )
+
+    assert len(urns) == 2
+
+
+def test_bound_rules_without_id_differ_per_table(tmp_path: pathlib.Path) -> None:
+    rule = "          - " + _NO_NULLS.lstrip()
+    prod = _bound_assertion_urns(tmp_path / "a", rule)
+    dev = _bound_assertion_urns(
+        tmp_path / "b",
+        rule,
+        server_overrides=[{"server": "prod-postgres", "env": "DEV"}],
+    )
+
+    assert prod and dev and prod != dev
+
+
+@pytest.mark.parametrize(
+    "graph_kind", ["none", "without-field", "error"], ids=lambda kind: kind
+)
+def test_contract_link_is_only_sent_to_a_server_that_stores_it(
+    tmp_path: pathlib.Path, graph_kind: str
+) -> None:
+    """Older servers reject the field; the assertions carry the link anyway."""
+    _write(tmp_path / "repo" / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph: Optional[Any] = None
+    if graph_kind != "none":
+        graph = _graph_storing_contract_urls(stores=False)
+        if graph_kind == "error":
+            graph.execute_graphql.side_effect = RuntimeError("gms hiccup")
+
+    src, workunits = _git_run(
+        tmp_path, tmp_path / "repo", graph=graph, path="contracts/"
+    )
+
+    urls = _external_urls(workunits)
+    assert urls["DataContractPropertiesClass"] == {None}
+    assert urls["AssertionInfoClass"] == {_CONTRACT_LINK}
+    assert any(
+        i.title == "ODCS data contracts written without a link to their file"
+        for i in src.report.infos
+    )
+    assert any(
+        w.title == "Could not read DataHub's data contract fields"
+        for w in src.report.warnings
+    ) is (graph_kind == "error")
+
+
+@pytest.mark.parametrize(
+    "source_uri, link",
+    [
+        (
+            "https://token@contracts.example.com/c.odcs.yaml?sig=abc#top",
+            "https://contracts.example.com/c.odcs.yaml",
+        ),
+        ("s3://bucket/c.odcs.yaml", None),
+        ("/local/c.odcs.yaml", None),
+    ],
+)
+def test_remote_contracts_link_to_their_url_without_secrets(
+    tmp_path: pathlib.Path, source_uri: str, link: Optional[str]
+) -> None:
+    src = _make_source(tmp_path)
+
+    assert src._contract_source_link("c.odcs.yaml", source_uri, False) == link
+
+
+_LINK = "https://git.example.com/acme/contracts/blob/main/contracts/c%20d.odcs.yaml"
+
+
+@pytest.mark.parametrize(
+    "git_info, link",
+    [
+        pytest.param(
+            {
+                "repo": "https://user:secret@git.example.com/acme/contracts",
+                "branch": "release#2",
+                "url_template": "{repo_url}?path=/{file_path}&version=GB{branch}",
+            },
+            "https://git.example.com/acme/contracts"
+            "?path=/contracts/c%20d.odcs.yaml&version=GBrelease%232",
+            id="template-query-kept",
+        ),
+        pytest.param(
+            {
+                "repo": "https://git.example.com/acme/contracts?token=abc#top",
+                "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            },
+            _LINK,
+            id="repo-query-dropped",
+        ),
+        pytest.param(
+            {
+                "repo": "https://git.example.com/acme/contracts",
+                "url_template": "https://user:tok@git.example.com/acme/contracts"
+                "/blob/{branch}/{file_path}",
+            },
+            _LINK,
+            id="template-credentials-dropped",
+        ),
+        pytest.param(
+            {
+                "repo": "https://git.example.com/acme/contracts",
+                "url_template": "{repo_url}/blob/{branch}/{file_path}",
+                "url_subdir": "@types",
+            },
+            "https://git.example.com/acme/contracts/blob/main/@types/contracts/c%20d.odcs.yaml",
+            id="at-in-url-subdir-kept",
+        ),
+        pytest.param(
+            {
+                "repo": "https://user:p#ss@git.example.com/acme/contracts",
+                "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            },
+            None,
+            id="raw-hash-in-password-no-link",
+        ),
+        pytest.param(
+            {
+                "repo": "https://user:p/ss@git.example.com/acme/contracts",
+                "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            },
+            None,
+            id="raw-slash-in-password-no-link",
+        ),
+        pytest.param(
+            {
+                "repo": "https://git.example.com/acme/contracts",
+                "url_template": "https://user:p#ss@git.example.com/acme/contracts"
+                "/blob/{branch}/{file_path}",
+            },
+            None,
+            id="raw-hash-in-template-password-no-link",
+        ),
+    ],
+)
+def test_git_links_carry_no_credentials_or_repo_query(
+    tmp_path: pathlib.Path, git_info: Dict[str, str], link: Optional[str]
+) -> None:
+    """Only the template's own query survives; a repo URL whose host can't be
+    told from its password gets no link, and that is reported."""
+    src = _make_source(
+        tmp_path,
+        git_info={
+            **git_info,
+            "repo_ssh_locator": "git@git.example.com:acme/contracts.git",
+            "deploy_key": "k",
+        },
+    )
+
+    assert src._contract_source_link("contracts/c d.odcs.yaml", "", True) == link
+    assert any(
+        w.title == "Could not link ODCS contracts to their files on the git host"
+        for w in src.report.warnings
+    ) is (link is None)
+    assert "p#ss" not in str(src.report.warnings)
+    assert "p/ss" not in str(src.report.warnings)
+
+
+@pytest.mark.parametrize(
+    "uri, masked",
+    [
+        (
+            "https://user:to#ken@contracts.example.com/c.odcs.yaml",
+            "https://***@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://user:p?w@contracts.example.com/c.odcs.yaml?sig=s3cr3t",
+            "https://***@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://contracts.example.com?x=@evil.example&tok=s3cr3t",
+            "https://***@evil.example",
+        ),
+    ],
+)
+def test_contract_url_whose_host_cannot_be_told_is_skipped_unfetched(
+    tmp_path: pathlib.Path, uri: str, masked: str
+) -> None:
+    """A raw `#` or `?` in a password: the host it would be fetched from, and
+    the link written for it, could be part of the password."""
+    src = _make_source(tmp_path)
+
+    with patch.object(
+        odcs_source, "read_file_as_bytes", side_effect=AssertionError("fetched")
+    ) as read:
+        workunits = list(src._process_uri(uri))
+
+    read.assert_not_called()
+    assert workunits == []
+    assert src.report.contracts_skipped == 1
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Skipped ODCS contract URLs whose host can't be told safely"
+    ]
+    assert list(warning.context) == [masked]
+    assert src.report.files_skipped == [masked]
+
+
+def test_contract_url_with_an_at_in_its_path_is_fetched(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _make_source(tmp_path)
+
+    with patch.object(
+        odcs_source, "read_file_as_bytes", side_effect=OSError("offline")
+    ) as read:
+        list(src._process_uri("https://contracts.example.com/@team/c.odcs.yaml"))
+
+    read.assert_called_once()
+    assert not any(
+        w.title == "Skipped ODCS contract URLs whose host can't be told safely"
+        for w in src.report.warnings
+    )
+
+
+def test_a_rules_own_link_is_kept(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "          - id: t_id_no_nulls\n",
+        "          - id: t_id_no_nulls\n            authoritativeDefinitions:\n"
+        "              - type: runbook\n                url: https://runbooks.example.com/ids\n",
+    )
+    _write(tmp_path / "repo" / "contracts" / "c.odcs.yaml", body)
+
+    _, workunits = _git_run(tmp_path, tmp_path / "repo", path="contracts/")
+
+    assert _external_urls(workunits)["AssertionInfoClass"] == {
+        "https://runbooks.example.com/ids",
+        _CONTRACT_LINK,
+    }
+
+
+def test_file_outside_the_checkout_has_no_link(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "repo").mkdir()
+    outside = _write(tmp_path / "local" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+
+    _, workunits = _git_run(tmp_path, tmp_path / "repo", path=str(outside))
+
+    assert _external_urls(workunits) == _NO_LINKS
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        (
+            "https://ghp_token@github.com/acme/contracts",
+            "https://github.com/acme/contracts",
+        ),
+        (
+            "https://bucket.s3.amazonaws.com/c.odcs.yaml?X-Amz-Signature=abc#top",
+            "https://bucket.s3.amazonaws.com/c.odcs.yaml",
+        ),
+        # An `@` in a query is not userinfo: the host stays.
+        ("https://host.example.com?x=@evil.example", "https://host.example.com"),
+        ("acme/contracts", "acme/contracts"),
+    ],
+)
+def test_locator_urls_drop_userinfo_query_and_fragment(url: str, expected: str) -> None:
+    assert odcs_source._locator_url(url) == expected
