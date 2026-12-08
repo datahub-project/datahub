@@ -113,7 +113,7 @@ def test_kafka_claims_every_broker_once_with_the_cluster_id() -> None:
     assert report.fingerprint_unavailable is None
 
 
-def test_kafka_skips_addresses_every_local_cluster_shares() -> None:
+def test_kafka_skips_local_broker_addresses() -> None:
     report = ConnectionClaimReport()
     metadata = _cluster(
         "Xk2qLmN0",
@@ -126,11 +126,17 @@ def test_kafka_skips_addresses_every_local_cluster_shares() -> None:
         _kafka_config("localhost:9092,b1.internal:9092"), metadata, report
     )
 
+    # A single-label host is claimed: it names one broker on a corporate network.
     assert sorted(c.key.namespace for c in claims) == [
         "kafka://10.0.0.7:9092",
         "kafka://b1.internal:9092",
+        "kafka://kafka:9092",
     ]
-    assert report.claims_skipped is not None
+    assert sorted(report.addresses_not_claimed) == [
+        "kafka://127.0.0.1:9092",
+        "kafka://localhost:9092",
+    ]
+    assert report.claims_skipped is None
 
 
 def test_kafka_without_a_cluster_id_claims_without_a_fingerprint() -> None:
