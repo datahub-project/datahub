@@ -70,6 +70,13 @@ def table(headers: list[str], rows: list[list[str]]) -> str:
 
 
 def versions_table(config: dict[str, Json]) -> str:
+    if config.get("checker") == "odcs":
+        versions = [mapping(item) for item in sequence(config["versions"])]
+        return table(["Version", "Release date", "Status", "What changed"], [
+            [f"[{string(item['label'])}]({string(sequence(item['sources'])[-1])})",
+             string(item["period"]), string(item["status"]), string(item["summary"])]
+            for item in versions
+        ])
     if config.get("checker") == "agent_skills":
         milestones = [mapping(item) for item in sequence(config["versions"])]
         return table(["Date", "Milestone", "What changed"], [
@@ -232,6 +239,24 @@ def replace_block(page: str, name: str, content: str) -> str:
     return f"{first}{start}\n\n{content}\n\n{end}{last}"
 
 
+def odcs_blocks(config: dict[str, Json], schemas: dict[str, dict[str, Json]]) -> dict[str, str]:
+    from checks.odcs import check_contract
+
+    blocks: dict[str, str] = {}
+    for item in sequence(config["examples"]):
+        entry = mapping(item)
+        path = ROOT / string(entry["file"])
+        expected = None
+        if "expected_error" in entry:
+            error = mapping(entry["expected_error"])
+            expected = (string(error["path"]), string(error["validator"]))
+        check_contract(path, schemas[string(entry["schema"])], expected)
+        print(f"PASS {entry['file']}: " + (f"rejected at {expected[0]} ({expected[1]})" if expected else "valid"))
+        if "marker" in entry:
+            blocks[string(entry["marker"])] = fenced(path.read_text().rstrip(), "yaml")
+    return blocks
+
+
 def generate(standard: str, check: bool) -> bool:
     config = mapping(yaml.safe_load((ROOT / "versions" / f"{standard}.yaml").read_text()))
     schemas: dict[str, dict[str, Json]] = {}
@@ -248,7 +273,9 @@ def generate(standard: str, check: bool) -> bool:
         blocks.update(bundle_blocks(config))
     elif config.get("checker") == "agent_skills":
         blocks.update(skill_blocks(config))
-    for item in ([] if config.get("checker") in {"okf", "agent_skills"} else sequence(config["examples"])):
+    elif config.get("checker") == "odcs":
+        blocks.update(odcs_blocks(config, schemas))
+    for item in ([] if config.get("checker") in {"okf", "agent_skills", "odcs"} else sequence(config["examples"])):
         example = mapping(item)
         source = (ROOT / string(example["file"])).read_text()
         # Reject YAML dates, non-finite numbers and other non-JSON values before validation.
@@ -275,7 +302,7 @@ def generate(standard: str, check: bool) -> bool:
             blocks[string(example["marker"])] = fenced(
                 display, string(example.get("display_language", language))
             )
-    spec_path = {"okf": "SPEC.md", "agent_skills": "docs/specification.mdx"}.get(
+    spec_path = {"okf": "SPEC.md", "agent_skills": "docs/specification.mdx", "odcs": "docs/README.md"}.get(
         string(config.get("checker", "")), "core-spec/spec.md"
     )
     blocks["checked"] = (f"Last checked against the [upstream specification]("
