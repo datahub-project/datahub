@@ -2,8 +2,8 @@
 
 The `odcs` module reads ODCS v3.0, v3.1 and v3.2 contract files and emits, per `schema[]`
 entry, a dataset with the contract's schema and metadata, its quality rules as assertions,
-and a native data contract. By default these go on a logical `odcs` dataset linked to the
-physical table; [Choosing a mapping](#choosing-a-mapping) covers the alternative of putting
+and a native data contract. By default these go on a logical `odcs` dataset, linked to the
+physical table when one resolves; [Choosing a mapping](#choosing-a-mapping) covers the alternative of putting
 them on the physical table directly.
 
 :::info Looking for the `*.dhub.dc.yaml` CLI?
