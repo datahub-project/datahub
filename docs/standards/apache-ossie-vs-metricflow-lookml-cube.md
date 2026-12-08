@@ -26,10 +26,11 @@ The hosted dbt Semantic Layer service and APIs are proprietary ([architecture][d
 
 ## When should I use which?
 
+- **Keep querying existing metrics:** keep your tool and its query interfaces.
 - **dbt 1.12 or later:** use dbt's native path first. It reads Ossie JSON at version `0.1.0` or `0.1.1` from `osi/` and writes `target/osi_document.json` at parse time ([input][dbt-ossie], [output][dbt-artifact]). dbt does not read `0.3.0.dev0`. Use the Apache dbt converter (compiled `semantic_manifest.json` ↔ Ossie) only when you need something the native path does not do, and review its drop warnings ([converter][dbt-converter]).
 - **Looker:** the Apache `bigquery/` exporter converts Ossie → LookML only and is in development. There is no LookML → Ossie importer, so moving a Looker project into Ossie is manual work today ([exporter and roadmap][lookml-converter]).
-- **Cube:** use Cube's preview Ossie integration via support, through the Platform API, the CLI, and the IDE, for YAML models only ([integration][cube-ossie]); or use the offline Apache converter for YAML model files ([converter][cube-converter]).
-- **Keep querying existing metrics:** keep your tool and its query interfaces.
+- **Cube:** ask Cube support to turn on its preview Ossie integration, then use it through the Platform API, the CLI, and the IDE, for YAML models only ([integration][cube-ossie]); or use the offline Apache converter for YAML model files ([converter][cube-converter]).
+- **dbt to Looker or Cube through Ossie:** not documented end to end today. dbt reads Ossie 0.1.x with models wrapped in a `semantic_model` list, while the Apache LookML and Cube converters read flat-root Ossie YAML, so expect to reshape files and compare query results ([dbt input][dbt-ossie], [LookML exporter][lookml-converter], [Cube converter][cube-converter]).
 
 **First step this week for a dbt team:** try dbt's native Ossie output (`target/osi_document.json`) on one project and read it.
 
@@ -69,7 +70,7 @@ datasets:
           sql: COUNT(id)
 ```
 
-Both metrics belong to `orders` and read its declared fields ([metric scoping][ossie-spec]). Use the [Ossie page's validation setup](./apache-ossie.md#tools-for-working-with-ossie-today) with its pinned current schema.
+Both metrics belong to `orders` and read its declared fields ([metric scoping][ossie-spec]). This uses the current development spec; dbt and Snowflake read 0.1.x in their own shapes ([version guidance](./apache-ossie.md#which-version-should-i-write)). Use the [Ossie page's validation setup](./apache-ossie.md#tools-for-working-with-ossie-today) with its pinned current schema.
 
 ### dbt MetricFlow, latest YAML spec
 

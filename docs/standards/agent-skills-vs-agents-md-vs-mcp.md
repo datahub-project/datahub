@@ -9,8 +9,6 @@ Use **AGENTS.md** for project rules an agent should read on every task, **Agent 
 
 ## What differs?
 
-AGENTS.md guidance applies to every task within its directory, and a skill's name and description are visible before its body loads ([instruction scope](https://github.com/agentsmd/agents.md/blob/d001185d792eb6402a58e4cbef1c228b309ec25d/components/HowToUseSection.tsx), [skill discovery](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#progressive-disclosure)).
-
 | Difference                 | AGENTS.md                                                                                                                                                                                             | Agent Skills                                                                                                                                                                                                                                             | MCP                                                                                                                                                                        |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Purpose                    | Project guidance: build commands, tests, and conventions ([guide](https://agents.md/)).                                                                                                               | A reusable task procedure with supporting files ([spec](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#directory-structure)).                                                           | Discover and call tools, read resources, and retrieve prompts ([features](https://modelcontextprotocol.io/specification/2026-07-28/server/index)).                         |
@@ -31,8 +29,6 @@ Choose by the job you need the agent to do:
 | Look up live table metadata or invoke an external operation                  | An MCP tool or resource, configured in a host that supports it.        |
 | Require a catalog check before SQL changes and explain how to perform it     | A project rule pointing to a skill, with MCP supplying catalog access. |
 
-These placements follow the [project guidance convention](https://agents.md/), the skill spec's [description and loading rules](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#description-field), and MCP's [server features](https://modelcontextprotocol.io/specification/2026-07-28/server/index).
-
 ## Where do other instruction files fit?
 
 AGENTS.md applies inside a repository; for a chat client or hosted agent outside a repository, use that host's own instructions setting.
@@ -43,8 +39,6 @@ Tool-specific instruction files overlap with AGENTS.md. Keep one authoritative s
 - **`.cursor/rules`:** holds rules that can always apply, match file patterns, be selected by relevance, or be invoked manually ([rules guide](https://docs.grok.com/build/agents-window/rules)).
 - **Gemini CLI:** `GEMINI.md` is the default context filename; `context.fileName` can select other names, including AGENTS.md ([configuration](https://geminicli.com/docs/cli/gemini-md/#customize-the-context-file-name)).
 - **GitHub Copilot:** `.github/copilot-instructions.md` holds repository-wide guidance; `.github/instructions/*.instructions.md` holds path-specific instructions ([instruction guide](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/add-custom-instructions/add-repository-instructions)).
-- **Slash commands:** an explicit invocation mechanism; MCP prompts can appear as commands in the host's UI ([prompt interaction](https://modelcontextprotocol.io/specification/2026-07-28/server/prompts#user-interaction-model)).
-- **Subagents:** delegated assistants with their own context and tool access, as in Claude Code ([subagent guide](https://code.claude.com/docs/en/sub-agents)).
 
 ## One team convention, three parts
 
@@ -107,25 +101,20 @@ The server would advertise a tool with this shape in `tools/list`. This is a too
 
 ## Using them together
 
-Keep the standing rule in project instructions, the review steps in the skill, and the live lookup in the server. For a real host configuration example, the [MCP local-server guide](https://modelcontextprotocol.io/docs/2026-07-28/develop/connect-local-servers) registers a filesystem server in Claude Desktop's `claude_desktop_config.json` (Settings → Developer → Edit Config):
+Keep the standing rule in project instructions, the review steps in the skill, and the live lookup in the server. Commit the server configuration so the whole team gets it. In Claude Code, `claude mcp add --transport http catalog --scope project https://catalog.example.com/mcp` writes this to `.mcp.json` at the project root ([project scope](https://code.claude.com/docs/en/mcp)):
 
 ```json
 {
   "mcpServers": {
-    "filesystem": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@modelcontextprotocol/server-filesystem@2.4.1",
-        "/Users/username/Desktop",
-        "/Users/username/Downloads"
-      ]
+    "catalog": {
+      "type": "http",
+      "url": "https://catalog.example.com/mcp"
     }
   }
 }
 ```
 
-Replace `username` with your computer username; Node.js 24 or later is required. Save the file and restart Claude Desktop. For the SQL workflow, register your catalog server using its own connection details, install the skill where your client discovers it, then try “Review this join for duplicate rows.” Check that the skill loads and calls `lookup_table` for both tables.
+Check `.mcp.json` into version control; Claude Code asks for approval before it uses a project-scoped server. Other hosts keep server settings in their own files, for example Claude Desktop's `claude_desktop_config.json` ([local-server guide](https://modelcontextprotocol.io/docs/2026-07-28/develop/connect-local-servers)). Then commit the skill where your agents discover it and try “Review this join for duplicate rows.” Check that the skill loads and calls `lookup_table` for both tables.
 
 There is no shared connection field in these files: a skill's `compatibility` is descriptive text, and experimental `allowed-tools` is a space-separated string of tool names. Neither configures an MCP server; host configuration supplies the connection ([skill fields](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#frontmatter), [MCP host responsibilities](https://modelcontextprotocol.io/specification/2026-07-28/architecture)).
 

@@ -5,7 +5,7 @@ description: "Use OKF for explanations, sources, and reviews, and Apache Ossie f
 
 # OKF vs Apache Ossie
 
-Open Knowledge Format (OKF) holds knowledge people and agents read: what a metric means, when to use it, caveats, decisions, and runbooks, in Markdown pages with YAML frontmatter ([OKF scope](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#1-motivation)). Use Apache Ossie, a format incubating at the Apache Software Foundation for exchanging semantic models between BI and modeling tools, for the definitions tools compute from; use both when a metric needs a calculation and a reviewed explanation ([Apache incubation](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/DISCLAIMER), [Ossie specification](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/spec.md)).
+Open Knowledge Format (OKF) holds knowledge people and agents read: what a metric means, when to use it, caveats, decisions, and runbooks, in Markdown pages with YAML frontmatter ([OKF scope](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#1-motivation)). Use Apache Ossie, a format incubating at the Apache Software Foundation for exchanging semantic models between BI and modeling tools, for the definitions tools compute from. Both can describe a metric; add OKF to Ossie when the explanation needs sources, reviews, and freshness dates ([Apache incubation](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/DISCLAIMER), [Ossie specification](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/spec.md)).
 
 ## What differs?
 
@@ -19,11 +19,6 @@ Both can carry descriptions. Their main jobs and file structures differ:
 | Current version, status, and date | **0.3**, final text on **November 18, 2026** ([finalization](https://github.com/open-knowledge-format/open-knowledge-format/commit/f097ae8ef309be3fafbe5cd2db21f135ac2d6bd1)).                                                        | **0.3.0.dev0**, development label since **November 9, 2026**; mutable, with no Apache release yet ([history](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/docs/spec_changes.md), [downloads](https://ossie.apache.org/downloads/)). |
 | Who reads it today                | People, agents such as `okf-consume`, and bundle-reading tools ([consumer skill](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/skills/okf-consume/SKILL.md)).          | Validators and semantic tooling. dbt 1.12 imports **0.1.0 or 0.1.1**, and Snowflake **0.1.1**, in different shapes ([tool shapes](./apache-ossie.md#which-version-should-i-write)).                                                                                  |
 
-## Who maintains them?
-
-- **OKF:** Open Knowledge Format project contributors; spec proposals start with an issue and submissions require review ([contributing](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/CONTRIBUTING.md)). The spec and code use [Apache 2.0](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/LICENSE.md); a bundle can declare its own [content license](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#81-bundle-metadata).
-- **Apache Ossie:** undergoing incubation at the Apache Software Foundation, sponsored by the Incubator PMC ([project status](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/DISCLAIMER)); spec and code use [Apache 2.0](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/LICENSE).
-
 ## When should I use which?
 
 - **Do I need both?** Ossie's `description` and `ai_context` may be enough for a short explanation or synonyms. Add an OKF page when you need sources, reviews, or freshness metadata.
@@ -35,7 +30,7 @@ These choices follow [OKF's knowledge scope](https://github.com/open-knowledge-f
 
 ## The same metric in both formats
 
-Suppose your product activity table has a `user_id` and an `occurred_at` timestamp already normalized to UTC. Define monthly active users as distinct, non-null users with any recorded product event in a calendar month. The URLs below illustrate a team's publishing convention.
+Suppose your product activity table has a `user_id` and an `occurred_at` timestamp already normalized to UTC. Define monthly active users as distinct, non-null users with any recorded product event in a calendar month. The `example.org` URLs are placeholders for wherever your team publishes the two files.
 
 ### Ossie: the calculation
 
@@ -124,12 +119,12 @@ appear in the source. Do not add monthly counts to get a quarterly user count.
 
 ## How do I use them together?
 
-Keep the calculation in Ossie and explain its use in OKF. The two specifications provide general references, without defining a shared OKF-to-Ossie metric binding:
+Keep the calculation in Ossie and explain its use in OKF. Neither spec has a field that points from one to the other, so link them with ordinary references:
 
 - **OKF → Ossie:** `sources[].resource` points to the model file in this example, while the body names the model and metric. OKF also permits a Markdown link or a `resource` URI identifying the underlying asset ([frontmatter](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#41-frontmatter), [links and paths](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#6-links-and-paths)).
 - **Ossie → OKF:** the metric's `ai_context.instructions` contains the explanation's URL. Ossie defines `ai_context` as a string or object and recommends `instructions`, `synonyms`, and `examples`; it does not define an OKF-specific reference field ([AI context structure](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/spec.md#ai-context-structure)).
 
-**The URL and model/metric name agreement is a convention you maintain.** Neither spec defines automatic resolution of that pair into a metric. Update the explanation and obtain a fresh review when the definition changes; in OKF, a review older than `generated.at` no longer counts toward current trust ([review rules](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#53-trust-tiers)).
+**Keeping those references correct is up to you.** Update the explanation and obtain a fresh review when the definition changes; in OKF, a review older than `generated.at` no longer counts toward current trust ([review rules](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#53-trust-tiers)).
 
 Consider reviewing both files in the same pull request and adding a CI check that the metric name in the OKF page exists in the Ossie model.
 
@@ -143,8 +138,13 @@ Consider reviewing both files in the same pull request and adding a CI check tha
 
 DataHub's GitHub and GitLab document sources import OKF concepts with `enable_okf: true`; see [OKF with DataHub](./okf.md#using-it-with-datahub). Its semantic model and metric entities can represent Ossie definitions through an SDK mapping; direct Ossie YAML import and export are not implemented. See [Ossie with DataHub](./apache-ossie.md#using-it-with-datahub) and the [compatibility guide](../features/feature-guides/ossie-compatibility.md#map-your-model-to-datahub).
 
+## Who maintains them?
+
+- **OKF:** Open Knowledge Format project contributors; spec proposals start with an issue and submissions require review ([contributing](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/CONTRIBUTING.md)). The spec and code use [Apache 2.0](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/LICENSE.md); a bundle can declare its own [content license](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#81-bundle-metadata).
+- **Apache Ossie:** undergoing incubation at the Apache Software Foundation, sponsored by the Incubator PMC ([project status](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/DISCLAIMER)); spec and code use [Apache 2.0](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/LICENSE).
+
 ## Versions at a glance
 
-Use **OKF 0.3** for a new bundle. For Ossie, use **0.3.0.dev0** only when targeting the current development spec and pin the schema revision; dbt 1.12 imports **0.1.0 or 0.1.1**, and Snowflake **0.1.1**, in different shapes, so choose the destination's shape. See [OKF version guidance](./okf.md#which-version-should-i-use-and-how-do-i-migrate) and [Ossie version guidance](./apache-ossie.md#which-version-should-i-write) for the histories and migration details.
+Use **OKF 0.3** for a new bundle. For Ossie, write the version your destination reads, as described above. See [OKF version guidance](./okf.md#which-version-should-i-use-and-how-do-i-migrate) and [Ossie version guidance](./apache-ossie.md#which-version-should-i-write) for the histories and migration details.
 
-Last checked against the linked specifications and tool documentation: **December 7, 2026**.
+Last checked against the linked specifications and tool documentation: **December 8, 2026**.
