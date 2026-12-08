@@ -10,6 +10,13 @@ history_sources:
 - https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/8a8ff87bfd3847c34c9ddd4fbfd9296be2aee4a3/README.md
 - https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/62651738dab0b497b0e3fd804c87bcd235f027b8/okf/README.md
 page: docs/standards/okf.md
+catalog:
+  name: Open Knowledge Format (OKF)
+  current_version: '0.3'
+  context: Explanations, decisions, sources, reviews, and freshness
+  group: format
+  steward: OKF contributors (Google Cloud origin); no foundation or written governance
+  status: Released, untagged.
 snapshots: []
 versions:
 - label: '0.1'

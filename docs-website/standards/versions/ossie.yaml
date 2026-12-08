@@ -5,6 +5,13 @@ repository: https://github.com/apache/ossie
 other_repositories:
   - https://github.com/apache/ossie-converters
 page: docs/standards/apache-ossie.md
+catalog:
+  name: Apache Ossie
+  current_version: 0.3.0.dev0
+  context: Semantic models, fields, joins, and metric definitions
+  group: format
+  steward: Apache Software Foundation; incubating
+  status: Development format, no release.
 versions:
   - label: Before 0.1.1
     use: Read historical files only.
