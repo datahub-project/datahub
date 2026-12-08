@@ -51,6 +51,8 @@ def test_configured_mapping_wins_without_api_call(tmp_path: pathlib.Path) -> Non
         source_config=_config(tmp_path, with_map=True),
         looker_client=client,
         reporter=LookMLSourceReport(),
+        platform_instance_resolver=None,
+        checked_connections=set(),
     )
     assert definition is not None
     assert definition.platform == "snowflake"
@@ -69,6 +71,8 @@ def test_api_connection_is_cached_in_config(tmp_path: pathlib.Path) -> None:
         source_config=config,
         looker_client=client,
         reporter=LookMLSourceReport(),
+        platform_instance_resolver=None,
+        checked_connections=set(),
     )
     assert definition is not None
     assert definition.platform == "postgres"
@@ -79,6 +83,8 @@ def test_api_connection_is_cached_in_config(tmp_path: pathlib.Path) -> None:
         source_config=config,
         looker_client=client,
         reporter=LookMLSourceReport(),
+        platform_instance_resolver=None,
+        checked_connections=set(),
     )
     client.connection.assert_called_once()
 
@@ -90,6 +96,8 @@ def test_api_error_yields_no_definition(tmp_path: pathlib.Path) -> None:
             source_config=_config(tmp_path, with_map=False),
             looker_client=_client(None),
             reporter=LookMLSourceReport(),
+            platform_instance_resolver=None,
+            checked_connections=set(),
         )
         is None
     )
@@ -102,6 +110,8 @@ def test_connection_without_dialect_is_reported(tmp_path: pathlib.Path) -> None:
         source_config=_config(tmp_path, with_map=False),
         looker_client=_client(DBConnection(name="warehouse", dialect_name=None)),
         reporter=reporter,
+        platform_instance_resolver=None,
+        checked_connections=set(),
     )
     assert definition is None
     # The warning's message carries the connection key; its wording is not pinned.
@@ -115,6 +125,8 @@ def test_no_api_and_no_mapping_yields_none(tmp_path: pathlib.Path) -> None:
             source_config=_config(tmp_path, with_map=False),
             looker_client=None,
             reporter=LookMLSourceReport(),
+            platform_instance_resolver=None,
+            checked_connections=set(),
         )
         is None
     )
@@ -152,6 +164,7 @@ def test_api_connection_resolves_instance_from_registry(tmp_path: pathlib.Path) 
         looker_client=client,
         reporter=LookMLSourceReport(),
         platform_instance_resolver=_registry("prod_a", "DEV"),
+        checked_connections=set(),
     )
     assert definition is not None
     assert definition.platform_instance == "prod_a"
@@ -209,6 +222,7 @@ def test_mapped_instance_wins_without_asking_looker(tmp_path: pathlib.Path) -> N
         looker_client=client,
         reporter=LookMLSourceReport(),
         platform_instance_resolver=resolver,
+        checked_connections=set(),
     )
     assert definition is not None
     assert definition.platform_instance == "legacy"
@@ -225,6 +239,7 @@ def test_registry_overrides_mapped_instance_when_asked(tmp_path: pathlib.Path) -
         looker_client=_client(_WAREHOUSE),
         reporter=LookMLSourceReport(),
         platform_instance_resolver=resolver,
+        checked_connections=set(),
     )
     assert definition is not None
     assert definition.platform_instance == "prod_a"
@@ -247,6 +262,7 @@ def test_mapped_connection_is_kept_when_looker_does_not_give_the_host(
             looker_client=client,
             reporter=reporter,
             platform_instance_resolver=resolver,
+            checked_connections=set(),
         )
         assert definition is not None
         assert definition.platform_instance is None

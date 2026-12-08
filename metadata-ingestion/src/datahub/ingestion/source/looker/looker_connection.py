@@ -21,13 +21,12 @@ def get_connection_def_based_on_connection_string(
     source_config: LookMLSourceConfig,
     looker_client: Optional[LookerAPI],
     reporter: LookMLSourceReport,
-    platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
-    checked_connections: Optional[Set[str]] = None,
+    platform_instance_resolver: Optional[PlatformInstanceResolver],
+    checked_connections: Set[str],
 ) -> Optional[LookerConnectionDefinition]:
     """``checked_connections`` holds the connections this run already compared with
-    the registry, so the Looker API is asked for each one's host only once."""
-    if checked_connections is None:
-        checked_connections = set()
+    the registry, so the Looker API is asked for each one's host only once. The
+    caller keeps it for the whole run."""
     if source_config.connection_to_platform_map is None:
         source_config.connection_to_platform_map = {}
 

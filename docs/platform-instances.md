@@ -181,9 +181,10 @@ a match later.
 | Tableau | `resolve_platform_instances_from_registry` (default `true`) |
 | LookML  | `resolve_platform_instances_from_registry` (default `true`) |
 
-An instance configured in the consumer's own recipe always wins. When it disagrees with the claim,
-the run report shows the difference as a drift warning and the configured instance is kept, unless the recipe
-sets `registry_overrides_config: true`. A consumer that does not set `env` itself takes the
+An instance configured in the consumer's own recipe always wins, unless the recipe sets
+`registry_overrides_config: true`. Tableau compares it with the claim and shows a disagreement as a
+drift warning in the run report. LookML does not look up a connection it maps with an instance, so it
+reports no drift for it. A consumer that does not set `env` itself takes the
 claim's env, so resolved upstreams can move from `PROD` to the env of the recipe that claimed the
 server. LookML also fills the instance of a connection it maps in `connection_to_platform_map`
 without one, when its Looker API credentials can read connections. A consumer reads the claims once per run. If DataHub cannot be reached, URNs are built exactly as
