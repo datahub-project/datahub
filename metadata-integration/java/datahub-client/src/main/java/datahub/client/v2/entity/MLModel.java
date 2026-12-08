@@ -349,6 +349,7 @@ public class MLModel extends Entity
           props.setTrainingJobs(new UrnArray());
         }
         props.getTrainingJobs().add(job);
+        markAspectDirty(MLModelProperties.class);
         log.debug("Added training job: {}", jobUrn);
       }
     } catch (URISyntaxException e) {
@@ -372,6 +373,7 @@ public class MLModel extends Entity
       MLModelProperties props = getAspectLazy(MLModelProperties.class);
       if (props != null) {
         MLModelJobs.remove(props.getTrainingJobs(), props.getTrainingJobEdges(), job);
+        markAspectDirty(MLModelProperties.class);
         log.debug("Removed training job: {}", jobUrn);
       }
     } catch (URISyntaxException e) {
@@ -411,6 +413,7 @@ public class MLModel extends Entity
           props.setDownstreamJobs(new UrnArray());
         }
         props.getDownstreamJobs().add(job);
+        markAspectDirty(MLModelProperties.class);
         log.debug("Added downstream job: {}", jobUrn);
       }
     } catch (URISyntaxException e) {
@@ -434,6 +437,7 @@ public class MLModel extends Entity
       MLModelProperties props = getAspectLazy(MLModelProperties.class);
       if (props != null) {
         MLModelJobs.remove(props.getDownstreamJobs(), props.getDownstreamJobEdges(), job);
+        markAspectDirty(MLModelProperties.class);
         log.debug("Removed downstream job: {}", jobUrn);
       }
     } catch (URISyntaxException e) {
