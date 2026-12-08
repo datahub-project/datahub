@@ -280,7 +280,7 @@ The quickest option is the DataHub Cloud plugin: search for **DataHub** in ChatG
 <details>
   <summary>Codex</summary>
 
-The quickest option is the DataHub Cloud plugin: search for **DataHub** in Codex's plugins section ([setup](../../dev-guides/agent-context/plugins.md#codex)). It includes the MCP server and skills. To connect a scoped server instead, add it directly. Codex supports OAuth-based remote MCP servers:
+The quickest option is the DataHub Cloud plugin: run `/plugins` in Codex and search for **DataHub** ([setup](../../dev-guides/agent-context/plugins.md#codex)). It includes the MCP server and skills. To connect a scoped server instead, add it directly. Codex supports OAuth-based remote MCP servers:
 
 ```bash
 codex mcp add datahub --url https://mcp.datahub.com/mcp

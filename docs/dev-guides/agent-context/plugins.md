@@ -40,7 +40,7 @@ Using Claude Code without signing in to a Claude account (for example, with an A
 
 ### Codex
 
-1. In Codex, open the plugins section and search for **DataHub**.
+1. In Codex, run `/plugins` and search for **DataHub**.
 2. Install **DataHub Cloud**.
 3. The first time Codex uses DataHub, it asks you to sign in.
 
