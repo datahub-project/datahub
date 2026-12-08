@@ -138,7 +138,6 @@ from datahub.ingestion.source.tableau.tableau_common import (
     query_metadata_cursor_based_pagination,
     sheet_graphql_query,
     tableau_field_to_schema_field,
-    upstream_env,
     with_inherited_field_descriptions,
     workbook_graphql_query,
 )
@@ -1193,6 +1192,7 @@ class TableauSource(StatefulIngestionSourceBase, TestableSource):
                 self.ctx.graph,
                 report=self.report.platform_instance_registry,
                 registry_overrides_config=self.config.registry_overrides_config,
+                source_report=self.report,
             )
         # Without claims nothing can resolve, so the extra database server query that
         # resolution needs is not worth running.
@@ -3062,7 +3062,7 @@ class TableauSiteSource:
 
         if func_overridden_info is not None:
             # Override the information as per configuration
-            upstream_db, platform_instance, platform, _, claim = func_overridden_info(
+            info = func_overridden_info(
                 connection_type=database_connection_type,
                 upstream_db=database_name,
                 upstream_db_id=database_id,
@@ -3073,7 +3073,10 @@ class TableauSiteSource:
                 platform_instance_resolver=self.platform_instance_resolver,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
             )
-            env = upstream_env(claim, env, self._env_is_default)
+            upstream_db = info.upstream_db
+            platform_instance = info.platform_instance
+            platform = info.platform
+            env = info.claim.env_or(env, self._env_is_default)
 
         logger.debug(
             f"Overridden info upstream_db={upstream_db}, platform_instance={platform_instance}, platform={platform}"
@@ -3257,7 +3260,7 @@ class TableauSiteSource:
             if not self.config.initial_sql_as_lineage:
                 continue
 
-            upstream_db, platform_instance, platform, _, claim = get_overridden_info(
+            info = get_overridden_info(
                 connection_type=conn.connection_type,
                 upstream_db=conn.database,
                 # Initial SQL is read from the workbook/datasource definition XML,
@@ -3269,6 +3272,11 @@ class TableauSiteSource:
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
                 platform_instance_resolver=self.platform_instance_resolver,
+            )
+            upstream_db, platform_instance, platform = (
+                info.upstream_db,
+                info.platform_instance,
+                info.platform,
             )
             # Initial SQL may contain multiple statements (e.g. a session-level
             # `SET ...` followed by a temp-table `CREATE ... AS SELECT`), often without
@@ -3290,7 +3298,7 @@ class TableauSiteSource:
                     default_schema=conn.schema,
                     platform=platform,
                     platform_instance=platform_instance,
-                    env=upstream_env(claim, self.config.env, self._env_is_default),
+                    env=info.claim.env_or(self.config.env, self._env_is_default),
                     graph=self.ctx.graph,
                     schema_aware=not self.config.sql_parsing_disable_schema_awareness,
                 )
@@ -4670,13 +4678,7 @@ class TableauSiteSource:
             if not connection_type or not raw_table_name:
                 return None
 
-            (
-                upstream_db,
-                platform_instance,
-                platform,
-                _,
-                claim,
-            ) = get_overridden_info(
+            info = get_overridden_info(
                 connection_type=connection_type,
                 upstream_db=database_name,
                 upstream_db_id=database_id,
@@ -4689,17 +4691,17 @@ class TableauSiteSource:
             )
 
             fully_qualified_name = get_fully_qualified_table_name(
-                platform=platform,
-                upstream_db=upstream_db or "",
+                platform=info.platform,
+                upstream_db=info.upstream_db or "",
                 schema=schema,
                 table_name=raw_table_name,
             )
 
             return builder.make_dataset_urn_with_platform_instance(
-                platform=platform,
+                platform=info.platform,
                 name=fully_qualified_name,
-                platform_instance=platform_instance,
-                env=upstream_env(claim, self.config.env, self._env_is_default),
+                platform_instance=info.platform_instance,
+                env=info.claim.env_or(self.config.env, self._env_is_default),
             )
 
         except Exception as e:
