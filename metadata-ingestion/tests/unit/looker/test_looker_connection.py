@@ -2,7 +2,7 @@
 recipe's ``connection_to_platform_map`` or, failing that, the Looker API."""
 
 import pathlib
-from typing import Optional
+from typing import Optional, Set
 from unittest import mock
 
 from looker_sdk.error import SDKError
@@ -182,6 +182,7 @@ def test_mapped_connection_without_instance_is_filled_from_registry(
     client = _client(_WAREHOUSE)
     config = _mapped_config(tmp_path)
     resolver = _registry("prod_a", "DEV")
+    checked: Set[str] = set()
     for _ in range(2):
         definition = get_connection_def_based_on_connection_string(
             connection="warehouse",
@@ -189,6 +190,7 @@ def test_mapped_connection_without_instance_is_filled_from_registry(
             looker_client=client,
             reporter=LookMLSourceReport(),
             platform_instance_resolver=resolver,
+            checked_connections=checked,
         )
     assert definition is not None
     assert definition.platform_instance == "prod_a"
@@ -197,22 +199,21 @@ def test_mapped_connection_without_instance_is_filled_from_registry(
     client.connection.assert_called_once_with("warehouse")
 
 
-def test_mapped_instance_wins_and_disagreement_is_reported(
-    tmp_path: pathlib.Path,
-) -> None:
+def test_mapped_instance_wins_without_asking_looker(tmp_path: pathlib.Path) -> None:
+    # The mapped instance wins whatever the registry says, so the host is not read.
+    client = _client(_WAREHOUSE)
     resolver = _registry("prod_a", "DEV")
     definition = get_connection_def_based_on_connection_string(
         connection="warehouse",
         source_config=_mapped_config(tmp_path, platform_instance="legacy"),
-        looker_client=_client(_WAREHOUSE),
+        looker_client=client,
         reporter=LookMLSourceReport(),
         platform_instance_resolver=resolver,
     )
     assert definition is not None
     assert definition.platform_instance == "legacy"
-    # The env belongs to the claim that was not used.
     assert definition.platform_env is None
-    assert len(resolver.report.drift) == 1
+    client.connection.assert_not_called()
 
 
 def test_registry_overrides_mapped_instance_when_asked(tmp_path: pathlib.Path) -> None:
@@ -227,23 +228,27 @@ def test_registry_overrides_mapped_instance_when_asked(tmp_path: pathlib.Path) -
     )
     assert definition is not None
     assert definition.platform_instance == "prod_a"
+    assert len(resolver.report.drift) == 1
 
 
 def test_mapped_connection_is_kept_when_looker_does_not_give_the_host(
     tmp_path: pathlib.Path,
 ) -> None:
-    # Reading a connection needs admin credentials; without them the mapping stands.
-    for client in (_client(None), None):
+    # Reading a connection needs admin credentials; without them, or when the call
+    # fails some other way, the mapping stands.
+    failing = mock.MagicMock(spec=LookerAPI)
+    failing.connection.side_effect = ConnectionError("timed out")
+    for client in (_client(None), failing, None):
         resolver = _registry("prod_a", "PROD")
         reporter = LookMLSourceReport()
         definition = get_connection_def_based_on_connection_string(
             connection="warehouse",
-            source_config=_mapped_config(tmp_path, platform_instance="legacy"),
+            source_config=_mapped_config(tmp_path),
             looker_client=client,
             reporter=reporter,
             platform_instance_resolver=resolver,
         )
         assert definition is not None
-        assert definition.platform_instance == "legacy"
+        assert definition.platform_instance is None
         assert "warehouse" in resolver.report.not_checked
         assert not reporter.warnings and not reporter.failures

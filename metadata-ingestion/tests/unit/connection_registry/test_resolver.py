@@ -1,6 +1,7 @@
 from typing import List, Optional
 from unittest.mock import MagicMock
 
+from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     make_connection_key,
@@ -78,6 +79,20 @@ def test_configured_instance_wins_and_disagreement_is_drift() -> None:
     assert res.instance == "legacy"
     assert len(resolver.report.drift) == 1
     assert resolver.report.resolved_from_registry == 0
+
+
+def test_drift_is_raised_once_as_a_warning_on_the_source_report() -> None:
+    source_report = SourceReport()
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {"entries": [_entry("snowflake", "acme-prod", "prod_a")]},
+        source_report=source_report,
+    )
+
+    for _ in range(2):
+        resolver.resolve("snowflake", "acme-prod", configured_instance="legacy")
+
+    [warning] = list(source_report.warnings)
+    assert len(warning.context) == 1
 
 
 def test_registry_overrides_config_when_opted_in() -> None:

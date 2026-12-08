@@ -1,5 +1,5 @@
 import logging
-from typing import Optional
+from typing import Optional, Set
 
 from looker_sdk.error import SDKError
 from looker_sdk.sdk.api40.models import DBConnection
@@ -22,7 +22,12 @@ def get_connection_def_based_on_connection_string(
     looker_client: Optional[LookerAPI],
     reporter: LookMLSourceReport,
     platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
+    checked_connections: Optional[Set[str]] = None,
 ) -> Optional[LookerConnectionDefinition]:
+    """``checked_connections`` holds the connections this run already compared with
+    the registry, so the Looker API is asked for each one's host only once."""
+    if checked_connections is None:
+        checked_connections = set()
     if source_config.connection_to_platform_map is None:
         source_config.connection_to_platform_map = {}
 
@@ -35,9 +40,9 @@ def get_connection_def_based_on_connection_string(
         connection_def = source_config.connection_to_platform_map[connection]
         if (
             platform_instance_resolver is not None
-            and not connection_def._registry_checked
+            and connection not in checked_connections
         ):
-            connection_def._registry_checked = True
+            checked_connections.add(connection)
             _check_mapped_connection(
                 connection,
                 connection_def,
@@ -58,7 +63,7 @@ def get_connection_def_based_on_connection_string(
                 connection_def = LookerConnectionDefinition.from_looker_connection(
                     looker_connection
                 )
-                connection_def._registry_checked = True
+                checked_connections.add(connection)
                 if platform_instance_resolver is not None:
                     _resolve_platform_instance(
                         connection_def,
@@ -90,11 +95,18 @@ def _check_mapped_connection(
     names no host, so the Looker API is asked for it when there is a client. Without
     one, or when the call fails (it needs admin credentials), the mapping is used as
     it is: it already answers the question, so this is never an error."""
+    if (
+        connection_def.platform_instance is not None
+        and not resolver.registry_overrides_config
+    ):
+        # The mapped instance wins whatever the registry says, so the only thing the
+        # API call could add is a drift report. Not worth an admin API call.
+        return
     looker_connection: Optional[DBConnection] = None
     if looker_client is not None:
         try:
             looker_connection = looker_client.connection(connection)
-        except SDKError as e:
+        except Exception as e:
             logger.debug(f"Could not read connection {connection} from Looker: {e}")
     if looker_connection is None or not looker_connection.host:
         resolver.report.not_checked.add(connection)

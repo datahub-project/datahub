@@ -5,7 +5,7 @@ import logging
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Dict, List, Optional, Protocol, Tuple, Type
+from typing import Any, Dict, List, Optional, Protocol, Type
 
 from pydantic import BaseModel
 from pydantic.fields import Field
@@ -14,6 +14,7 @@ from tableauserverclient import Server
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigModel
 from datahub.ingestion.connection_registry.resolver import (
+    UNRESOLVED,
     PlatformInstanceResolver,
     Resolution,
 )
@@ -845,13 +846,7 @@ class TableauUpstreamReference:
         platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
         env_is_default: bool = False,
     ) -> str:
-        (
-            upstream_db,
-            platform_instance,
-            platform,
-            _,
-            claim,
-        ) = get_overridden_info(
+        info = get_overridden_info(
             connection_type=self.connection_type,
             upstream_db=self.database,
             upstream_db_id=self.database_id,
@@ -866,18 +861,33 @@ class TableauUpstreamReference:
         # Name the table in the overridden platform's shape, not the source's, so it
         # matches what the target platform's own ingestion emits.
         table_name = get_fully_qualified_table_name(
-            platform,
-            upstream_db or "",
+            info.platform,
+            info.upstream_db or "",
             self.schema,
             self.table,
         )
 
         return builder.make_dataset_urn_with_platform_instance(
-            platform,
+            info.platform,
             table_name,
-            platform_instance,
-            upstream_env(claim, env, env_is_default),
+            info.platform_instance,
+            info.claim.env_or(env, env_is_default),
         )
+
+
+@dataclass(frozen=True)
+class OverriddenInfo:
+    """Where an upstream table lives once the recipe's overrides and the platform
+    instance registry are applied."""
+
+    upstream_db: Optional[str]
+    platform_instance: Optional[str]
+    platform: str
+    # The platform before platform_override_map.
+    original_platform: str
+    # The registry claim the instance came from; UNRESOLVED when the recipe's own
+    # config decided it. Take the env through ``claim.env_or``.
+    claim: Resolution = UNRESOLVED
 
 
 class OverriddenInfoFn(Protocol):
@@ -894,15 +904,7 @@ class OverriddenInfoFn(Protocol):
         database_server_hostname_map: Optional[Dict[str, str]] = None,
         database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
         platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
-    ) -> Tuple[Optional[str], Optional[str], str, str, Optional[Resolution]]: ...
-
-
-def upstream_env(claim: Optional[Resolution], env: str, env_is_default: bool) -> str:
-    """The env of an upstream table: the recipe's, unless the recipe left it at the
-    default and the table's instance came from a registry claim that records one."""
-    if claim is None:
-        return env
-    return claim.env_or(env, env_is_default) or env
+    ) -> OverriddenInfo: ...
 
 
 def get_overridden_info(
@@ -915,10 +917,8 @@ def get_overridden_info(
     database_server_hostname_map: Optional[Dict[str, str]] = None,
     database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
     platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
-) -> Tuple[Optional[str], Optional[str], str, str, Optional[Resolution]]:
-    """The last element is the registry claim the instance came from, or None when the
-    recipe's own config decided it. Its env goes through ``upstream_env``."""
-    claim: Optional[Resolution] = None
+) -> OverriddenInfo:
+    claim = UNRESOLVED
     original_platform = platform = get_platform(connection_type)
     if (
         lineage_overrides is not None
@@ -986,7 +986,13 @@ def get_overridden_info(
     ):
         upstream_db = None
 
-    return upstream_db, platform_instance, platform, original_platform, claim
+    return OverriddenInfo(
+        upstream_db=upstream_db,
+        platform_instance=platform_instance,
+        platform=platform,
+        original_platform=original_platform,
+        claim=claim,
+    )
 
 
 def make_description_from_params(description, formula):
