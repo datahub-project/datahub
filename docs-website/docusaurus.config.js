@@ -318,8 +318,10 @@ module.exports = {
           numberPrefixParser: false,
           // Dates come from generateDocsDir.ts (last_update front matter from each
           // source file's git history); the footer shows the date, not the author.
+          // Only the production build turns them on (vercel-build.sh). Elsewhere this
+          // stays off, or Docusaurus would run git for every untracked genDocs file.
           showLastUpdateAuthor: false,
-          showLastUpdateTime: true,
+          showLastUpdateTime: process.env.DOCS_LAST_UPDATED === "true",
           // Exclude internal files from public docs
           // Note: We must include Docusaurus defaults since providing exclude overrides them
           exclude: [

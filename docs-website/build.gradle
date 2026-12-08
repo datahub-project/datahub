@@ -160,6 +160,7 @@ task serve(type: YarnTask, dependsOn: [yarnInstall] ) {
 task yarnBuild(type: YarnTask, dependsOn: [yarnInstall, yarnGenerate]) {
   inputs.files(projectMdFiles)
   inputs.file("package.json").withPathSensitivity(PathSensitivity.RELATIVE)
+  inputs.property('docsLastUpdated', providers.environmentVariable('DOCS_LAST_UPDATED').orElse(''))
   inputs.dir("src").withPathSensitivity(PathSensitivity.RELATIVE)
   inputs.dir("static").withPathSensitivity(PathSensitivity.RELATIVE)
   inputs.file("yarn.lock").withPathSensitivity(PathSensitivity.RELATIVE)
