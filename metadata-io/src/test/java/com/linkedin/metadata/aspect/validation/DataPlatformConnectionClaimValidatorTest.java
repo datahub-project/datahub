@@ -299,6 +299,11 @@ public class DataPlatformConnectionClaimValidatorTest {
         claim(PROD_A, CONNECTOR).setConnectionNamespace(ALIAS_NAMESPACE);
     assertEquals(
         validate(connectionUrn(ALIAS_NAMESPACE), connectorClaim, alias(TARGET), stored).size(), 1);
+    // With no instance the claim would otherwise look unchanged and drop the pointer.
+    DataPlatformConnectionInfo noInstance =
+        claim(null, CONNECTOR).setConnectionNamespace(ALIAS_NAMESPACE);
+    assertEquals(
+        validate(connectionUrn(ALIAS_NAMESPACE), noInstance, alias(TARGET), stored).size(), 1);
   }
 
   private static final DataPlatformConnectionClaimOrigin CONNECTOR =
