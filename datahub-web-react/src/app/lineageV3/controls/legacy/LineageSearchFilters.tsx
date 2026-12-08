@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import { LineageNodesContext, isTransformational, useIgnoreSchemaFieldStatus } from '@app/lineageV3/common';
-import { ControlPanel, ControlPanelSubtext, ControlPanelTitle } from '@app/lineageV3/controls/common';
+import { ControlPanel, ControlPanelSubtext, ControlPanelTitle } from '@app/lineageV3/controls/legacy/common';
 import InfoPopover from '@app/sharedV2/icons/InfoPopover';
 
 import { EntityType } from '@types';

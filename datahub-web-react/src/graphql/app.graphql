@@ -101,6 +101,7 @@ query appConfig {
             showIntroducePage
             showLineageExpandMore
             showLineageFilterNodes
+            lineageToolbarEnabled
             showStatsTabRedesign
             showHomePageRedesign
             showDefaultExternalLinks

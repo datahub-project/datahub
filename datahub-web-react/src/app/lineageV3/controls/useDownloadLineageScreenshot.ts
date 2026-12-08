@@ -1,28 +1,19 @@
-import { Camera } from '@phosphor-icons/react/dist/csr/Camera';
 import { toPng } from 'html-to-image';
-import React, { useContext } from 'react';
-import { useTranslation } from 'react-i18next';
+import { useCallback, useContext } from 'react';
 import { getRectOfNodes, getTransformForBounds, useReactFlow, useStoreApi } from 'reactflow';
 import { useTheme } from 'styled-components';
 
 import { LineageNodesContext } from '@app/lineageV3/common';
-import LineageControlIcon from '@app/lineageV3/controls/LineageControlIcon';
-import { StyledPanelButton } from '@app/lineageV3/controls/StyledPanelButton';
 import { downloadImage } from '@app/lineageV3/utils/lineageUtils';
 
-type Props = {
-    showExpandedText: boolean;
-    isExpanded: boolean;
-};
-
-export default function DownloadLineageScreenshotButton({ showExpandedText, isExpanded }: Props) {
-    const { t } = useTranslation('lineage');
+/** Returns a callback that downloads the whole graph, not just the visible part, as a PNG. */
+export default function useDownloadLineageScreenshot() {
     const themeConfig = useTheme();
     const { getNodes } = useReactFlow();
     const storeApi = useStoreApi();
     const { rootUrn, nodes } = useContext(LineageNodesContext);
 
-    const getPreviewImage = () => {
+    return useCallback(() => {
         const nodesBounds = getRectOfNodes(getNodes());
         const imageWidth = nodesBounds.width + 200;
         const imageHeight = nodesBounds.height + 200;
@@ -57,17 +48,5 @@ export default function DownloadLineageScreenshotButton({ showExpandedText, isEx
         }).then((dataUrl) => {
             downloadImage(dataUrl, cleanEntityName);
         });
-    };
-
-    return (
-        <StyledPanelButton
-            $showText={isExpanded}
-            onClick={() => {
-                getPreviewImage();
-            }}
-        >
-            <LineageControlIcon icon={Camera} color="icon" />
-            {showExpandedText ? t('controls.screenshotButton.label') : null}
-        </StyledPanelButton>
-    );
+    }, [getNodes, nodes, rootUrn, storeApi, themeConfig]);
 }

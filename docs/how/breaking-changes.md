@@ -15,6 +15,18 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Lineage graph controls move to a toolbar
+
+**Affected:** everyone who uses the lineage graph.
+
+**Before:** the graph's search, filters and time range sat in a collapsible panel on the top left of the graph,
+with zoom buttons beside it.
+
+**Now:** search, filters and time range are in a toolbar above the graph, each showing its current value. Home,
+redraw, zoom, fullscreen and screenshot are in a bar at the bottom left of the graph.
+
+**Action:** none. To keep the old controls panel, set `LINEAGE_TOOLBAR_ENABLED=false` on GMS.
+
 ### PATCH on aspects without a patch template ([#21463](https://github.com/datahub-project/datahub/pull/21463))
 
 Aspects without a built-in patch template now accept JSON Patch (RFC 6902) operations, where a

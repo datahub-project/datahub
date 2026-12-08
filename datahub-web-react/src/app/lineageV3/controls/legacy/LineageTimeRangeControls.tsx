@@ -2,7 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 
 import LineageTabTimeSelector from '@app/entityV2/shared/tabs/Lineage/LineageTabTimeSelector';
-import { ControlPanel, ControlPanelSubtext, ControlPanelTitle } from '@app/lineageV3/controls/common';
+import { ControlPanel, ControlPanelSubtext, ControlPanelTitle } from '@app/lineageV3/controls/legacy/common';
 
 const LineageTimeRangeControls = () => {
     const { t } = useTranslation('lineage');
