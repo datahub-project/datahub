@@ -113,9 +113,9 @@ public class DataPlatformConnectionClaimValidatorTest {
   }
 
   @Test
-  public void testConnectorCannotMoveAnOperatorClaimItIsListedOn() {
+  public void testConnectorCannotMoveAManualClaimItIsListedOn() {
     DataPlatformConnectionInfo previous =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.OPERATOR)
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL)
             .setClaimedBy(new StringArray("sf-prod"));
     DataPlatformConnectionInfo proposed =
         claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR)
@@ -154,7 +154,7 @@ public class DataPlatformConnectionClaimValidatorTest {
             .isEmpty());
     assertTrue(
         validate(
-                claim(PROD_B, DataPlatformConnectionClaimOrigin.OPERATOR),
+                claim(PROD_B, DataPlatformConnectionClaimOrigin.MANUAL),
                 claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR))
             .isEmpty());
   }
@@ -179,7 +179,7 @@ public class DataPlatformConnectionClaimValidatorTest {
 
   @Test
   public void testLowerPrecedenceCannotTakeOverRetiredClaim() {
-    DataPlatformConnectionInfo retired = claim(PROD_A, DataPlatformConnectionClaimOrigin.OPERATOR);
+    DataPlatformConnectionInfo retired = claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL);
     retired.setState(DataPlatformConnectionClaimState.RETIRED);
     assertEquals(
         validate(claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR), retired).size(), 1);

@@ -1,6 +1,6 @@
 """Write connection claims: "this connection belongs to this platform instance".
 
-Only the connector that ingests a platform (or an operator) claims. A claim is always a
+Only the connector that ingests a platform claims, or someone by hand. A claim is always a
 synchronous, version-checked write through the connector's own DataHub client, never
 through the recipe's sink: the connector has to know whether it won before consumers
 rely on it, and a Kafka or file sink would hide a rejection.
@@ -53,7 +53,7 @@ _MAX_ATTEMPTS = 3
 # Mirrors DataPlatformConnectionClaimValidator.precedence on the server. Both are checked
 # against the claimPrecedence block of namespace_test_vectors.json, so they cannot drift.
 _PRECEDENCE: Dict[ClaimOrigin, int] = {
-    DataPlatformConnectionClaimOriginClass.OPERATOR: 3,
+    DataPlatformConnectionClaimOriginClass.MANUAL: 3,
     DataPlatformConnectionClaimOriginClass.CONNECTOR: 2,
     DataPlatformConnectionClaimOriginClass.FINGERPRINT_MATCH: 2,
     DataPlatformConnectionClaimOriginClass.LEGACY_MAP_IMPORT: 1,
@@ -119,7 +119,7 @@ class ConnectionClaimReport(Report):
     # the fingerprint that would let a renamed server be recognized later.
     fingerprint_unavailable: Optional[str] = None
     # Claims this pipeline no longer presents: released while another pipeline still
-    # presents them or an operator made them, retired otherwise.
+    # presents them or they were made by hand, retired otherwise.
     claims_released: LossyList[str] = field(default_factory=LossyList)
     claims_retired: LossyList[str] = field(default_factory=LossyList)
 
@@ -194,8 +194,8 @@ def _desired_claim(
     if existing is not None and same_instance:
         if env != existing.env and not _may_replace(existing, pipeline_name, origin):
             env = existing.env
-        # Re-confirming a claim never lowers its precedence: an operator's claim that a
-        # connector agrees with stays an operator claim.
+        # Re-confirming a claim never lowers its precedence: a manual claim that a
+        # connector agrees with stays a manual claim.
         if _precedence(existing.origin) > _precedence(origin):
             origin = existing.origin
     return DataPlatformConnectionInfoClass(
@@ -275,7 +275,7 @@ def claim_platform_instance_connections(
         report.warning(
             title="Platform instance claim rejected",
             message=f"This {platform_name} connection is already claimed for a "
-            "different platform instance, by another recipe or an operator. Consumers "
+            "different platform instance, by another recipe or by hand. Consumers "
             "keep resolving to that claim.",
             context=str(list(claims_report.claims_rejected)),
         )
@@ -283,7 +283,7 @@ def claim_platform_instance_connections(
         report.warning(
             title="Platform instance claim env differs",
             message=f"This {platform_name} connection is claimed for the same platform "
-            "instance with a different env, by another recipe or an operator. The claimed "
+            "instance with a different env, by another recipe or by hand. The claimed "
             "env stays, and consumers use it.",
             context=str(list(claims_report.claims_env_conflicts)),
         )
@@ -523,12 +523,12 @@ def _release_one(
         namespace = existing.connectionNamespace
         released = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
         released.claimedBy = [p for p in existing.claimedBy if p != pipeline_name]
-        # An operator's claim stays active when the connectors that confirmed it move
-        # on: a retired claim can be taken over at any precedence, which would undo
-        # the operator's decision.
+        # A manual claim stays active when the connectors that confirmed it move on:
+        # a retired claim can be taken over at any precedence, which would undo a
+        # decision made by hand.
         if (
             not released.claimedBy
-            and existing.origin != DataPlatformConnectionClaimOriginClass.OPERATOR
+            and existing.origin != DataPlatformConnectionClaimOriginClass.MANUAL
         ):
             released.state = DataPlatformConnectionClaimStateClass.RETIRED
         return released

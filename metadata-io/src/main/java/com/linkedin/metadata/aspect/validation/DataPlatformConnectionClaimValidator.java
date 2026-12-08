@@ -30,11 +30,11 @@ import lombok.extern.slf4j.Slf4j;
  *       stored under the key it describes. Without this, one entity could hold a claim for another
  *       connection and consumers hashing their namespace would never find it.
  *   <li>A claim for a different instance replaces the stored one only when it has higher precedence
- *       (operator over connector over legacy-map import), or when the stored claim is a retired
- *       alias being taken over by an active claim, or when it comes from the only pipelines that
- *       present the stored claim (a recipe whose platform instance changed). Two connectors of
- *       equal precedence that disagree are rejected, so the first claim keeps resolving and the
- *       losing run reports it.
+ *       (manual over connector over legacy-map import), or when the stored claim is a retired alias
+ *       being taken over by an active claim, or when it comes from the only pipelines that present
+ *       the stored claim (a recipe whose platform instance changed). Two connectors of equal
+ *       precedence that disagree are rejected, so the first claim keeps resolving and the losing
+ *       run reports it.
  * </ul>
  */
 @Setter
@@ -92,7 +92,7 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
       return null;
     }
     // A retired claim may be taken over, but not by a lower-precedence origin: clients never retire
-    // an operator's claim, and the server must not rely on that.
+    // a manual claim, and the server must not rely on that.
     if (previous.getState() == DataPlatformConnectionClaimState.RETIRED
         && proposed.getState() == DataPlatformConnectionClaimState.ACTIVE
         && precedence(proposed.getOrigin()) >= precedence(previous.getOrigin())) {
@@ -141,7 +141,7 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
   // claimPrecedence block of namespace_test_vectors.json.
   static int precedence(@Nonnull DataPlatformConnectionClaimOrigin origin) {
     switch (origin) {
-      case OPERATOR:
+      case MANUAL:
         return 3;
       case CONNECTOR:
       case FINGERPRINT_MATCH:
