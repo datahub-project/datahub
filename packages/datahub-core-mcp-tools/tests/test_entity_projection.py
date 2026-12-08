@@ -440,6 +440,7 @@ def test_always_present_set_matches_what_the_projection_actually_does():
             "relatedAssets": [{"asset": {"urn": DATASET_URN, "type": "DATASET"}}],
             "parentDocument": {"document": {"urn": "urn:li:document:parent"}},
         },
+        "card": {"type": "Guide", "concept_id": "guides/runbook"},
     }
     unasked = set(project_entity(dataset, [])) | set(project_entity(document, []))
 

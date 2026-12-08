@@ -46,6 +46,7 @@ import { test as base } from '@playwright/test';
 import { users, type UserCredentials } from '../data/users';
 import { LoginPage } from '../pages/login.page';
 import { dropExpiringGmsToken, gmsTokenPath } from './login';
+import { apiLoginEnabled, writeApiGmsToken, writeApiLoginState } from './api-login';
 import { DATAHUB_GRAPHQL_PATH } from '../utils/constants';
 import { withArtifactLock, writeJsonAtomic } from '../helpers/seeder-utils';
 import type { DataHubLogger } from '../utils/logger';
@@ -135,9 +136,24 @@ export const loginFixture = base.extend<LoginFixtures, LoginFixtureOptions>({
       logger.warn('auth state has expired — re-authenticating', { user: user.username, stateFile });
       fs.unlinkSync(stateFile);
     } else {
-      logger.info('auth state not found — logging in via UI', { user: user.username });
+      logger.info('auth state not found — logging in', { user: user.username, api: apiLoginEnabled() });
     }
     fs.mkdirSync(AUTH_DIR, { recursive: true });
+
+    if (apiLoginEnabled()) {
+      const baseURL = process.env.BASE_URL ?? 'http://localhost:9002';
+      await writeApiLoginState(playwright.request, baseURL, user, stateFile);
+      const tokenFile = gmsTokenPath(user.username);
+      dropExpiringGmsToken(user.username);
+      await withArtifactLock(tokenFile, () =>
+        writeApiGmsToken(playwright.request, baseURL, user, tokenFile).then(() => undefined),
+      );
+      logger.info('auth state and GMS token saved', { user: user.username, stateFile });
+      const apiCtx = await browser.newContext({ storageState: stateFile, baseURL });
+      await use(apiCtx);
+      await apiCtx.close();
+      return;
+    }
 
     const ctx = await browser.newContext({
       baseURL: process.env.BASE_URL ?? 'http://localhost:9002',

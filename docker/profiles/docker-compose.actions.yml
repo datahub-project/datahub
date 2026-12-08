@@ -3,25 +3,37 @@
 x-aws-config-mount: &aws-config-mount "${DATAHUB_DEV_AWS_DIR:-${HOME}/.aws}:/home/datahub/.aws:ro"
 x-aws-sso-cache-mount: &aws-sso-cache-mount "${DATAHUB_DEV_AWS_DIR:-${HOME}/.aws}/sso/cache:/home/datahub/.aws/sso/cache:rw"
 
-x-search-datastore-elasticsearch-env: &search-datastore-env
-  ELASTICSEARCH_HOST: search
-  ELASTICSEARCH_PORT: 9200
-  ELASTICSEARCH_PROTOCOL: http
-  ELASTICSEARCH_USE_SSL: ${ELASTICSEARCH_USE_SSL:-false}
-
 x-datahub-actions-service: &datahub-actions-service
   hostname: actions
   image: ${DATAHUB_ACTIONS_IMAGE:-${DATAHUB_REPO:-acryldata}/datahub-actions}:${DATAHUB_ACTIONS_VERSION:-${DATAHUB_VERSION:-quickstart}-slim}
+  # Layer order and variables: env/README.md, section "Docker stack".
   env_file:
-    - datahub-actions/env/docker.env
+    - path: ../../env/docker/all.env
+      required: false
+    - ../../env/docker/shared/search.env
+    - ../../env/docker/actions.env
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/actions.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/actions.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/actions.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/actions.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/actions.env
+      required: false
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_ACTIONS_ENV:-empty2.env}
-  environment:
-    <<: *search-datastore-env
-    ACTIONS_EXTRA_PACKAGES: ${ACTIONS_EXTRA_PACKAGES:-}
-    ACTIONS_CONFIG: ${ACTIONS_CONFIG:-}
-    KAFKA_BOOTSTRAP_SERVER: broker:29092
-    SCHEMA_REGISTRY_URL: http://datahub-gms:8080${DATAHUB_GMS_BASE_PATH:-}/schema-registry/api/
 
 x-datahub-actions-service-dev: &datahub-actions-service-dev
   <<: *datahub-actions-service
@@ -32,11 +44,6 @@ x-datahub-actions-service-dev: &datahub-actions-service-dev
     - *aws-config-mount
     - *aws-sso-cache-mount
   environment:
-    <<: *search-datastore-env
-    ACTIONS_EXTRA_PACKAGES: ${ACTIONS_EXTRA_PACKAGES:-}
-    ACTIONS_CONFIG: ${ACTIONS_CONFIG:-}
-    KAFKA_BOOTSTRAP_SERVER: broker:29092
-    SCHEMA_REGISTRY_URL: http://datahub-gms:8080${DATAHUB_GMS_BASE_PATH:-}/schema-registry/api/
     AWS_PROFILE:
     AWS_SDK_LOAD_CONFIG: ${AWS_SDK_LOAD_CONFIG:-1}
 
@@ -46,30 +53,40 @@ x-datahub-actions-quickstart-service: &datahub-actions-quickstart-service
     - *aws-config-mount
     - *aws-sso-cache-mount
   environment:
-    <<: *search-datastore-env
-    ACTIONS_EXTRA_PACKAGES: ${ACTIONS_EXTRA_PACKAGES:-}
-    ACTIONS_CONFIG: ${ACTIONS_CONFIG:-}
-    KAFKA_BOOTSTRAP_SERVER: broker:29092
-    SCHEMA_REGISTRY_URL: http://datahub-gms:8080${DATAHUB_GMS_BASE_PATH:-}/schema-registry/api/
     AWS_PROFILE:
     AWS_SDK_LOAD_CONFIG: ${AWS_SDK_LOAD_CONFIG:-1}
 
-# Non-CDC Postgres profiles use pgQueue-backed system action configs (Python consumer in container).
-x-datahub-actions-postgres-pgqueue-env: &datahub-actions-postgres-pgqueue-env
-  <<: *search-datastore-env
-  ACTIONS_EXTRA_PACKAGES: ${ACTIONS_EXTRA_PACKAGES:-}
-  ACTIONS_CONFIG: ${ACTIONS_CONFIG:-}
-  KAFKA_BOOTSTRAP_SERVER: broker:29092
-  SCHEMA_REGISTRY_URL: http://datahub-gms:8080${DATAHUB_GMS_BASE_PATH:-}/schema-registry/api/
-  DATAHUB_ACTIONS_SYSTEM_CONFIGS_PATH: /etc/datahub/actions/system/conf-postgres-pgqueue
-  PGQUEUE_HOST_PORT: postgres:5432
-  PGQUEUE_DATABASE: datahub
-  PGQUEUE_USERNAME: ${DATAHUB_EBEAN_DATASOURCE_ROOT_USERNAME:-datahub}
-  PGQUEUE_PASSWORD: ${DATAHUB_EBEAN_DATASOURCE_ROOT_PASSWORD:-datahub}
-  DATAHUB_PGQUEUE_SCHEMA: ${DATAHUB_PGQUEUE_SCHEMA:-queue}
-  DATAHUB_PGQUEUE_TABLE_PREFIX: ${DATAHUB_PGQUEUE_TABLE_PREFIX:-metadata_queue}
-  AWS_PROFILE:
-  AWS_SDK_LOAD_CONFIG: ${AWS_SDK_LOAD_CONFIG:-1}
+# Non-CDC Postgres profiles use pgQueue-backed system action configs (variants/postgres). The
+# postgres-cdc services do not, so they keep the base list.
+x-env-files-actions-postgres: &env-files-actions-postgres
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/actions.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/actions.env
+    required: false
+  - path: ../../env/docker/variants/postgres/actions.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/actions.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/actions.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/actions.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/actions.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_ACTIONS_ENV:-empty2.env}
 
 services:
   datahub-actions-quickstart:
@@ -110,8 +127,7 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
-    environment:
-      <<: *datahub-actions-postgres-pgqueue-env
+    env_file: *env-files-actions-postgres
   datahub-actions-quickstart-postgres-consumers:
     <<: *datahub-actions-quickstart-service
     profiles:
@@ -121,8 +137,7 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
-    environment:
-      <<: *datahub-actions-postgres-pgqueue-env
+    env_file: *env-files-actions-postgres
   datahub-actions-quickstart-consumers:
     <<: *datahub-actions-quickstart-service
     profiles:
@@ -175,8 +190,7 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
-    environment:
-      <<: *datahub-actions-postgres-pgqueue-env
+    env_file: *env-files-actions-postgres
   datahub-actions-debug-postgres-consumers:
     <<: *datahub-actions-service-dev
     profiles:
@@ -186,8 +200,7 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
-    environment:
-      <<: *datahub-actions-postgres-pgqueue-env
+    env_file: *env-files-actions-postgres
   datahub-actions-debug-postgres-cdc:
     <<: *datahub-actions-service-dev
     profiles:
