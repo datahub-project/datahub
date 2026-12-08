@@ -490,15 +490,36 @@ class SqlAggregatorReport(Report):
     num_unique_query_fingerprints: Optional[int] = None
     num_urns_with_lineage: Optional[int] = None
     num_lineage_skipped_due_to_filters: int = 0
+    # How much lineage a downstream has before MAX_UPSTREAM_TABLES_COUNT and
+    # MAX_FINEGRAINEDLINEAGE_COUNT apply, collected so the caps can be set from data.
+    # The maxima and the two trimmed-downstream dicts cover completed walks only, so
+    # every count in them is exact. A walk stops early only when a downstream is over
+    # both caps, so the heaviest downstreams are never in them: their counts would be
+    # minimums pinned at the caps, because the queries left unread are never resolved,
+    # which is what bounds their memory. Look those up in
+    # lineage_walk_stopped_early_downstreams instead, with their query counts. The
+    # trimmed counters below count every trim, so they can exceed the dict sizes.
+    max_upstream_tables_before_trim_completed_walks: int = 0
+    max_fine_grained_lineages_before_trim_completed_walks: int = 0
+    # Downstreams over a cap, with the count before the trim. The report shows the
+    # ten largest.
+    table_lineage_trimmed_downstreams: TopKDict[UrnStr, int] = dataclasses.field(
+        default_factory=TopKDict
+    )
+    column_lineage_trimmed_downstreams: TopKDict[UrnStr, int] = dataclasses.field(
+        default_factory=TopKDict
+    )
     num_table_lineage_trimmed_due_to_large_size: int = 0
     num_column_lineage_trimmed_due_to_large_size: int = 0
-    # Downstreams whose lineage walk stopped once both output caps were full, and
-    # downstreams whose query set exceeded the opt-in MAX_QUERIES_PER_DOWNSTREAM,
-    # each with the number of queries that write to them.
+    # Downstreams whose lineage walk stopped once both output caps were full, each
+    # with the number of queries that write to it. The report shows the ten with the
+    # most queries.
     num_downstreams_with_lineage_walk_stopped_early: int = 0
-    lineage_walk_stopped_early_downstreams: LossyDict[str, int] = dataclasses.field(
-        default_factory=LossyDict
+    lineage_walk_stopped_early_downstreams: TopKDict[UrnStr, int] = dataclasses.field(
+        default_factory=TopKDict
     )
+    # Downstreams whose query set exceeded the opt-in MAX_QUERIES_PER_DOWNSTREAM,
+    # each with the number of queries that write to it.
     num_downstreams_with_capped_lineage_queries: int = 0
     capped_lineage_downstreams: LossyDict[str, int] = dataclasses.field(
         default_factory=LossyDict
@@ -1756,6 +1777,30 @@ class SqlParsingAggregator(Closeable):
                     result.columns_with_new_edges.add(lineage_info.downstream.column)
         return result
 
+    def _report_lineage_before_trim(
+        self,
+        downstream_urn: UrnStr,
+        *,
+        num_upstream_tables: int,
+        num_fine_grained_lineages: int,
+    ) -> None:
+        self.report.max_upstream_tables_before_trim_completed_walks = max(
+            self.report.max_upstream_tables_before_trim_completed_walks,
+            num_upstream_tables,
+        )
+        self.report.max_fine_grained_lineages_before_trim_completed_walks = max(
+            self.report.max_fine_grained_lineages_before_trim_completed_walks,
+            num_fine_grained_lineages,
+        )
+        if num_upstream_tables > MAX_UPSTREAM_TABLES_COUNT:
+            self.report.table_lineage_trimmed_downstreams[downstream_urn] = (
+                num_upstream_tables
+            )
+        if num_fine_grained_lineages > MAX_FINEGRAINEDLINEAGE_COUNT:
+            self.report.column_lineage_trimmed_downstreams[downstream_urn] = (
+                num_fine_grained_lineages
+            )
+
     def _gen_lineage_for_downstream(
         self, downstream_urn: str, queries_generated: Set[QueryId]
     ) -> Iterable[MetadataChangeProposalWrapper]:
@@ -1790,6 +1835,7 @@ class SqlParsingAggregator(Closeable):
         cll_groups: Set[Tuple[str, QueryId]] = set()
         resolution_seconds = 0.0
         num_resolved = 0
+        walk_stopped_early = False
         for query_id in ordered_query_ids:
             if (
                 len(upstreams) >= MAX_UPSTREAM_TABLES_COUNT
@@ -1812,6 +1858,7 @@ class SqlParsingAggregator(Closeable):
                     f"Both lineage caps are full for {downstream_urn}; stopped "
                     f"resolving its {len(ordered_query_ids)} queries early."
                 )
+                walk_stopped_early = True
                 break
 
             start = time.perf_counter()
@@ -1922,6 +1969,13 @@ class SqlParsingAggregator(Closeable):
                         ),
                     )
                 )
+
+        if not walk_stopped_early:
+            self._report_lineage_before_trim(
+                downstream_urn,
+                num_upstream_tables=len(upstream_aspect.upstreams),
+                num_fine_grained_lineages=len(upstream_aspect.fineGrainedLineages),
+            )
 
         if len(upstream_aspect.upstreams) > MAX_UPSTREAM_TABLES_COUNT:
             logger.warning(
