@@ -192,7 +192,8 @@ describe('.eslintrc.js import bans hold in every override area', () => {
 // The probe paths above can miss a future override, so also check every override that sets an
 // import-restriction rule keeps all of the base config's entries for that rule.
 describe('.eslintrc.js overrides extend the base import restrictions', () => {
-    type RestrictionOptions = { paths?: { name: string }[]; patterns?: { group: string[] }[] };
+    type RestrictionEntry = { name?: string; group?: string[] };
+    type RestrictionOptions = { paths?: RestrictionEntry[]; patterns?: RestrictionEntry[] };
     type RuleEntry = [string, RestrictionOptions?];
     type Override = { files: string[]; rules?: Record<string, RuleEntry> };
     const config = eslintrc as unknown as { rules: Record<string, RuleEntry>; overrides: Override[] };
@@ -200,10 +201,8 @@ describe('.eslintrc.js overrides extend the base import restrictions', () => {
     // The wrapper registers the dayjs plugins, so it is the one file allowed to import bare dayjs.
     const ALLOWED_DROPS: Record<string, string[]> = { 'src/utils/dayjs.ts': ['dayjs'] };
 
-    const entryKeys = (options: RestrictionOptions = {}) => [
-        ...(options.paths ?? []).map((p) => `path:${p.name}`),
-        ...(options.patterns ?? []).map((p) => `pattern:${p.group.join(',')}`),
-    ];
+    // Whole entries are compared, so a kept name with changed importNames or allowTypeImports fails too.
+    const entries = (options: RestrictionOptions = {}) => [...(options.paths ?? []), ...(options.patterns ?? [])];
 
     const cases = ['no-restricted-imports', '@typescript-eslint/no-restricted-imports'].flatMap((rule) =>
         config.overrides
@@ -218,10 +217,10 @@ describe('.eslintrc.js overrides extend the base import restrictions', () => {
     it.each(cases)('$rule override for $files keeps the base entries', ({ rule, override }) => {
         const base = config.rules[rule];
         const entry = override.rules?.[rule] as RuleEntry;
-        const allowedDrops = override.files.flatMap((file) => ALLOWED_DROPS[file] ?? []).map((n) => `path:${n}`);
+        const allowedDrops = override.files.flatMap((file) => ALLOWED_DROPS[file] ?? []);
         expect(entry[0]).toBe('error');
-        expect(entryKeys(entry[1])).toEqual(
-            expect.arrayContaining(entryKeys(base[1]).filter((key) => !allowedDrops.includes(key))),
+        expect(entries(entry[1])).toEqual(
+            expect.arrayContaining(entries(base[1]).filter((e) => !e.name || !allowedDrops.includes(e.name))),
         );
     });
 });
