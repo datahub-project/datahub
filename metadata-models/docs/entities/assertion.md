@@ -197,6 +197,7 @@ Like other DataHub entities, assertions support standard metadata capabilities:
 - **globalTags**: Categorize and organize assertions
 - **glossaryTerms**: Link assertions to business concepts
 - **status**: Mark assertions as active or deprecated
+- **structuredProperties**: Attach typed, validated custom metadata. The [structured property](/docs/api/tutorials/structured-properties.md) must list `urn:li:entityType:datahub.assertion` in its `entityTypes`, which also makes its values filterable when searching assertions. Set values with the `upsertStructuredProperties` GraphQL mutation or by writing the `structuredProperties` aspect. Setting them needs the Edit Properties privilege on the assertion, or Edit Entity or Edit Assertions on every asset it asserts.
 
 <details>
 <summary>Python SDK: Add tags to an assertion</summary>
