@@ -369,6 +369,7 @@ module.exports = {
               label: "Open Standards",
               type: "category",
               collapsed: true,
+              link: { type: "doc", id: "docs/standards/overview" },
               items: [
                 "docs/standards/apache-ossie",
                 "docs/standards/okf",
