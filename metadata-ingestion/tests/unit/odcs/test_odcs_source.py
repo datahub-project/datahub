@@ -5549,7 +5549,11 @@ def _bound_assertion_urns(
         _mcp(wu).entityUrn or ""
         for wu in src.get_workunits_internal()
         if isinstance(info := _mcp(wu).aspect, AssertionInfoClass)
-        and (info.fieldAssertion is not None or info.customAssertion is not None)
+        and (
+            info.fieldAssertion is not None
+            or info.customAssertion is not None
+            or info.sqlAssertion is not None
+        )
     }
 
 
@@ -5664,6 +5668,22 @@ def test_bound_rule_key_ignores_annotations_and_equivalent_spellings(
             False,
         ),
         ("          - metric: duplicateValues\n            mustBe: 0\n", False),
+        (
+            "          - metric: invalidValues\n            mustBe: 0\n"
+            "            arguments:\n              validValues: [a, b]\n",
+            False,
+        ),
+        (
+            "          - metric: invalidValues\n            mustBeLessOrEqualTo: 5\n"
+            "            arguments:\n              validValues: [a, b]\n",
+            True,
+        ),
+        (
+            "          - type: sql\n            query: SELECT COUNT(*) FROM {object}\n"
+            "            mustBe: 0\n",
+            False,
+        ),
+        ("          - type: text\n            description: ids are unique\n", False),
     ],
 )
 def test_bound_rule_key_has_the_unit_only_where_the_check_uses_it(

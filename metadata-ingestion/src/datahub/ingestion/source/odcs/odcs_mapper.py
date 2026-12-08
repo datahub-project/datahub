@@ -1974,21 +1974,39 @@ _RULE_TEXT_FIELDS = frozenset(
 
 
 def _unit_ignored(rule: ODCSQualityRule, column: Optional[str]) -> bool:
-    """The native no-nulls and single-column no-duplicates assertions are the
-    same whatever the unit, so the unit is not part of what they check. Rules
-    that fall back to custom assertions show the unit in their logic."""
-    return (
-        column is not None
-        and (rule.type or RULE_TYPE_LIBRARY).strip().lower() == RULE_TYPE_LIBRARY
-        and not (
-            rule.effective_metric in (METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT)
+    """Whether the rule's unit leaves what it checks unchanged, so it stays out
+    of the content key. The unit counts only where it picks the native metric
+    or threshold type, or shows in a library rule's custom-assertion logic."""
+    if not rule.effective_metric:
+        # No metric: the logic is the query, implementation or description.
+        return True
+    rule_type = (rule.type or RULE_TYPE_LIBRARY).strip().lower()
+    if rule_type != RULE_TYPE_LIBRARY:
+        # SQL, custom and text rules show their query or implementation when
+        # they have one; otherwise their logic is the library rendition, unit
+        # included.
+        return bool(rule.query or _has_implementation(rule))
+    if column is None:
+        return False
+    metric = rule.effective_metric
+    if metric in (METRIC_NULL_VALUES, METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT):
+        # No nulls, or a single column without duplicates, whatever the unit.
+        return _must_be_zero(rule) and not (
+            metric != METRIC_NULL_VALUES
             and rule.arguments is not None
-            and rule.arguments.properties
+            and bool(rule.arguments.properties)
         )
-        and _must_be_zero(rule)
-        and rule.effective_metric
-        in (METRIC_NULL_VALUES, METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT)
-    )
+    if metric in (METRIC_INVALID_VALUES, METRIC_VALID_VALUES):
+        # Natively a per-row check; with no failing rows tolerated the unit
+        # does not pick the threshold type.
+        args = rule.arguments
+        valid_values = (args.validValues if args is not None else None) or (
+            rule.validValues
+        )
+        pattern = args.pattern if args is not None else None
+        native = bool(valid_values) != bool(isinstance(pattern, str) and pattern)
+        return native and (not _has_any_threshold(rule) or _must_be_zero(rule))
+    return False
 
 
 def _has_implementation(rule: ODCSQualityRule) -> bool:
