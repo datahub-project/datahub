@@ -335,35 +335,28 @@ public class RestEmitter implements Emitter {
     return getGeneric(urlStr);
   }
 
-  /** Path of DataHub's platform instance registry snapshot. */
-  public static final String PLATFORM_INSTANCE_SNAPSHOT_PATH =
-      "/openapi/v3/platform-instances/snapshot";
+  /**
+   * The response to {@link #conditionalGet}.
+   *
+   * @param status the HTTP status, e.g. 200 with a body or 304 when {@code If-None-Match} matched
+   * @param body the response body, or null when the status is not 200
+   * @param etag the {@code ETag} response header, to send as {@code If-None-Match} next time
+   */
+  public record ConditionalGetResponse(int status, @Nullable String body, @Nullable String etag) {}
 
   /**
-   * A platform instance registry snapshot response.
+   * GETs a path on the server through this emitter's HTTP client, so its token, headers, proxy, TLS
+   * and retry settings apply, revalidating with {@code If-None-Match} when an ETag is given.
    *
-   * @param status the HTTP status: 200 with a body, 304 when {@code If-None-Match} matched
-   * @param body the snapshot JSON, or null when the status is not 200
-   * @param etag the snapshot version, to send as {@code If-None-Match} next time
+   * @param path the path on the server, starting with {@code /}
+   * @param etag the ETag of the copy the caller holds, or null
+   * @param timeoutMillis how long to wait for the response; the request is cancelled after it
    */
-  public record PlatformInstanceSnapshotResponse(
-      int status, @Nullable String body, @Nullable String etag) {}
-
-  /**
-   * Fetches DataHub's platform instance registry snapshot through this emitter's HTTP client, so
-   * its proxy, TLS and retry settings apply.
-   *
-   * @param etag the version of the snapshot the caller holds, or null; the server answers 304 when
-   *     it has not changed
-   * @param timeoutMillis how long to wait for the response
-   */
-  public PlatformInstanceSnapshotResponse fetchPlatformInstanceSnapshot(
-      @Nullable String etag, long timeoutMillis)
+  public ConditionalGetResponse conditionalGet(
+      String path, @Nullable String etag, long timeoutMillis)
       throws InterruptedException, ExecutionException, TimeoutException {
     String server = this.config.getServer();
-    String url =
-        (server.endsWith("/") ? server.substring(0, server.length() - 1) : server)
-            + PLATFORM_INSTANCE_SNAPSHOT_PATH;
+    String url = (server.endsWith("/") ? server.substring(0, server.length() - 1) : server) + path;
     SimpleRequestBuilder request =
         SimpleRequestBuilder.get(url)
             .addHeader("Accept", "application/json")
@@ -384,7 +377,7 @@ public class RestEmitter implements Emitter {
       throw e;
     }
     Header etagHeader = response.getFirstHeader("ETag");
-    return new PlatformInstanceSnapshotResponse(
+    return new ConditionalGetResponse(
         response.getCode(),
         response.getCode() == HttpStatus.SC_OK ? response.getBodyText() : null,
         etagHeader == null ? null : etagHeader.getValue());

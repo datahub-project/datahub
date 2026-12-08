@@ -30,6 +30,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class PlatformInstanceRegistryLoader {
 
+  static final String SNAPSHOT_PATH = "/openapi/v3/platform-instances/snapshot";
   // Short, because the first load delays application start.
   static final long FETCH_TIMEOUT_MILLIS = 8_000L;
   static final long REFRESH_AFTER_MILLIS = 15 * 60_000L;
@@ -122,12 +123,12 @@ public final class PlatformInstanceRegistryLoader {
      * when GMS is briefly unreachable.
      */
     private boolean fetch() {
-      RestEmitter.PlatformInstanceSnapshotResponse response;
+      RestEmitter.ConditionalGetResponse response;
       try {
         if (emitter == null) {
           emitter = emitterFactory.apply(config);
         }
-        response = emitter.fetchPlatformInstanceSnapshot(etag, FETCH_TIMEOUT_MILLIS);
+        response = emitter.conditionalGet(SNAPSHOT_PATH, etag, FETCH_TIMEOUT_MILLIS);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return false;
