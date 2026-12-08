@@ -37,11 +37,15 @@ class JdbcUrlSanitizer {
   private static final Pattern PASSWORD_KEY = Pattern.compile("(?i)password\\s*=");
   private static final Pattern UPSTREAM_PASSWORD_PARAM =
       Pattern.compile("(?i)[,;&:]?password=[^,;&:()]+[,;&:]?");
-  // What may follow a password upstream removed whole: the end, the ")" closing its parameter
-  // group, or the next key= (upstream already consumed the delimiter before it). Anything else,
-  // including another delimiter or "(", is the rest of a password that held one of them.
-  private static final Pattern CLEAN_PARAM_END =
-      Pattern.compile("$|\\)(?:$|[,()/?;&])|\\s*[A-Za-z][\\w.-]*\\s*=");
+  // What may follow a password upstream removed whole: the end, or the next key= (upstream already
+  // consumed the delimiter before it). Anything else is the rest of a password that held one of
+  // upstream's delimiters.
+  private static final String KEY = "\\s*[A-Za-z][\\w.-]*\\s*=";
+  private static final Pattern CLEAN_PARAM_END = Pattern.compile("$|" + KEY);
+  // Inside a parameter group, as in MySQL's (host=h,port=p,password=x),(host=...): the ")" that
+  // closes the group, then the end or the next group or key=.
+  private static final Pattern CLEAN_GROUP_END =
+      Pattern.compile("\\)(?:$|,?\\s*\\(" + KEY + "|," + KEY + ")");
   // Password keys upstream does not remove at all.
   private static final Pattern OTHER_PASSWORD_KEY =
       Pattern.compile("(?i)(?:^|[?&;,(/#:])\\s*(?:pwd|passwd)\\s*=");
@@ -91,13 +95,34 @@ class JdbcUrlSanitizer {
     }
     int removedWhole = 0;
     for (Matcher param = UPSTREAM_PASSWORD_PARAM.matcher(jdbcUrl); param.find(); ) {
-      Matcher end = CLEAN_PARAM_END.matcher(jdbcUrl).region(param.end(), jdbcUrl.length());
-      if (!end.lookingAt()) {
+      if (!endsCleanly(jdbcUrl, param.start(), param.end())) {
         return true;
       }
       removedWhole++;
     }
     return removedWhole != passwordKeys;
+  }
+
+  private static boolean endsCleanly(String jdbcUrl, int start, int end) {
+    if (CLEAN_PARAM_END.matcher(jdbcUrl).region(end, jdbcUrl.length()).lookingAt()) {
+      return true;
+    }
+    return insideGroup(jdbcUrl, start)
+        && CLEAN_GROUP_END.matcher(jdbcUrl).region(end, jdbcUrl.length()).lookingAt();
+  }
+
+  // Whether a "(" before the parameter is still open.
+  private static boolean insideGroup(String jdbcUrl, int paramStart) {
+    int depth = 0;
+    for (int i = 0; i < paramStart; i++) {
+      char c = jdbcUrl.charAt(i);
+      if (c == '(') {
+        depth++;
+      } else if (c == ')' && depth > 0) {
+        depth--;
+      }
+    }
+    return depth > 0;
   }
 
   private static boolean hasUserinfo(String jdbcUrl) {

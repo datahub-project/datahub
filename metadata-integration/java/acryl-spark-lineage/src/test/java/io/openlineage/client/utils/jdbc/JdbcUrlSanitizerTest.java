@@ -35,6 +35,8 @@ class JdbcUrlSanitizerTest {
             "jdbc:unknown://srv:1433;password=test_password)ss",
             "jdbc:unknown://srv:1433;password=test_password(ss;db=x",
             "jdbc:unknown://srv:1433;password=test_password,,ss;db=x",
+            "jdbc:unknown://srv:1433;password=test_password),ss;db=x",
+            "jdbc:unknown://(host=srv,port=1433,password=test_password),ss",
             "jdbc:unknown:thin:etl_user/test_password?ss@ora.internal:1521/SVC");
     for (String url : urls) {
       String namespace = namespace(url);
