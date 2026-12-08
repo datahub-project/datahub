@@ -591,15 +591,20 @@ public class SpringStandardPluginConfiguration {
                 .build());
   }
 
+  /**
+   * Enabled only with version snapshots on, like the marker mutator: no snapshot can exist before,
+   * and once on, the flag is never turned off.
+   */
   @Bean
   public AspectPayloadValidator versionSnapshotWriteValidator(
-      ObjectProvider<VersionSnapshotRules> snapshotRules) {
+      ObjectProvider<VersionSnapshotRules> snapshotRules,
+      ConfigurationProvider configurationProvider) {
     // Resolved on first use: the rules read through the entity client, built after plugins.
     return new VersionSnapshotWriteValidator(snapshotRules::getObject)
         .setConfig(
             AspectPluginConfig.builder()
                 .className(VersionSnapshotWriteValidator.class.getName())
-                .enabled(true)
+                .enabled(configurationProvider.getFeatureFlags().isEntitySnapshotting())
                 .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
                 .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
                 .build());
