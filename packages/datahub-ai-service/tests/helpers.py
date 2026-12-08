@@ -13,11 +13,18 @@ from starlette.applications import Starlette
 from datahub_ai_service.mcp.client_factory import CallerClientFactory
 from datahub_core_mcp_tools.gms_server_info import GmsServerInfo
 
+# GMS's answer to a query its schema lacks (one older than mcpSettings).
+FIELD_UNDEFINED = {
+    "message": "Validation error (FieldUndefined@[mcpSettings]) : Field "
+    "'mcpSettings' in type 'Query' is undefined",
+    "extensions": {"classification": "ValidationError"},
+}
 
-def rejected_token_error() -> Exception:
+
+def rejected_token_error(status: int = 401) -> Exception:
     # How the SDK reports a GMS 401: an OperationalError chained from requests'.
     response = requests.Response()
-    response.status_code = 401
+    response.status_code = status
     try:
         raise OperationalError("Unable to get metadata from DataHub") from (
             requests.HTTPError(response=response)
@@ -41,11 +48,23 @@ class FakeGms:
     """What /config reports; None is a GMS from before it reported it."""
     mcp_server_enabled: Optional[bool] = True
     """MCP_SERVER_ENABLED as /config reports it; None is a GMS from before the flag."""
+    entity_versioning_enabled: Optional[bool] = None
+    """ENTITY_VERSIONING_ENABLED as /config reports it; None is a GMS from before it
+    reported it."""
     me_calls: int = 0
     open_clients: int = 0
     # When set, every getMe call waits here, so concurrent calls overlap.
     get_me_barrier: Optional[threading.Barrier] = None
     get_me_seconds: float = 0.0
+    mcp_settings: Any = dataclasses.field(
+        default_factory=lambda: {"enabled": True, "defaultMcpServerOverrides": None}
+    )
+    """What GraphQL mcpSettings returns."""
+    settings_error: Optional[Exception] = None
+    """Raised by every mcpSettings read when set."""
+    settings_denied_tokens: set[str] = dataclasses.field(default_factory=set)
+    """Callers GMS refuses the settings to, with a 403."""
+    settings_calls: int = 0
 
     def server_info(self) -> GmsServerInfo:
         if self.down:
@@ -53,8 +72,10 @@ class FakeGms:
         return GmsServerInfo(
             version="v1.7.0",
             server_env="core",
+            server_type="quickstart",
             auth_enabled=self.auth_enabled,
             mcp_server_enabled=self.mcp_server_enabled,
+            entity_versioning_enabled=self.entity_versioning_enabled,
         )
 
     def execute_graphql(
@@ -62,11 +83,20 @@ class FakeGms:
     ) -> Any:
         if self.down:
             raise requests.ConnectionError("connection refused")
+        if operation_name == "getMcpSettings":
+            # Counted before the token check, so a read with a rejected token counts.
+            self.settings_calls += 1
         if self.auth_enabled is False:
             # GMS's NoOpAuthenticator: any token, or none, is the system user.
             token = None
         elif token not in self.users:
             raise rejected_token_error()
+        if operation_name == "getMcpSettings":
+            if self.settings_error is not None:
+                raise self.settings_error
+            if token in self.settings_denied_tokens:
+                raise rejected_token_error(403)
+            return {"mcpSettings": self.mcp_settings}
         self.me_calls += 1
         if operation_name == "getMe" and self.get_me_barrier:
             self.get_me_barrier.wait()
@@ -88,6 +118,7 @@ class _FakeGraph:
     def __init__(self, gms: FakeGms, token: Optional[str]) -> None:
         self._gms = gms
         self._token = token
+        self.session = requests.Session()
 
     def execute_graphql(
         self, query: str, operation_name: Optional[str] = None, **_: Any
