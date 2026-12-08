@@ -176,7 +176,7 @@ def card_text(card: Optional[dict[str, Any]]) -> str:
     lines = []
     for key, value in card.items():
         if key == "facts":
-            lines += [f"{k}: {_one_line(v)}" for k, v in value.items()]
+            lines += [f"{_one_line(k)}: {_one_line(v)}" for k, v in value.items()]
         elif key != "facts_omitted":
             lines.append(f"{key}: {_one_line(_fact(value, 10**9))}")
     return "\n".join(lines)

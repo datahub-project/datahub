@@ -122,3 +122,8 @@ def test_card_text_is_greppable() -> None:
     assert "status: draft" in card_text(card).splitlines()
     assert "grain: one row per order line" in card_text(card).splitlines()
     assert card_text(None) == ""
+
+
+def test_card_text_lines_each_start_with_their_key() -> None:
+    card = document_card(okf(**{"two\nlines": "a\nb"}))
+    assert "two lines: a b" in card_text(card).splitlines()
