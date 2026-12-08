@@ -37,7 +37,7 @@ export default function useSelectDropdown(
         close();
     }, [close]);
 
-    useClickOutside(handleOutsideClick, { wrappers: [selectRef, dropdownRef] });
+    const onDropdownPointerDownCapture = useClickOutside(handleOutsideClick, { wrappers: [selectRef, dropdownRef] });
 
     useEffect(() => {
         if (isVisible) {
@@ -56,5 +56,5 @@ export default function useSelectDropdown(
         }
     }, [isVisible, close]);
 
-    return { isOpen, isVisible, open, close, toggle };
+    return { isOpen, isVisible, open, close, toggle, onDropdownPointerDownCapture };
 }

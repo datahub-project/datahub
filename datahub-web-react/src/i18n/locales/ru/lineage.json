@@ -39,6 +39,7 @@
     "controls.showColumns": "Показать столбцы",
     "controls.showFullTitles": "Показать полные названия",
     "controls.timeRange.between": "{{start}} – {{end}}",
+    "controls.timeRange.datePlaceholder": "Выбрать дату",
     "controls.timeRange.description": "Показывать lineage, наблюдавшийся между начальной и конечной датой.",
     "controls.timeRange.end": "По",
     "controls.timeRange.start": "С",

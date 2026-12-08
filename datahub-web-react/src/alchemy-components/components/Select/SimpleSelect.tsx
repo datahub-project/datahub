@@ -103,6 +103,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
         isVisible,
         close: closeDropdown,
         toggle: toggleDropdown,
+        onDropdownPointerDownCapture,
     } = useSelectDropdown(defaultOpen, selectRef, dropdownRef, visibilityDeps);
     const [areAllSelected, setAreAllSelected] = useState(false);
     const [openSelectedValues, setOpenSelectedValues] = useState<string[]>([]);
@@ -222,6 +223,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
                     dropdownRender={() => (
                         <DropdownContainer
                             ref={dropdownRef}
+                            onPointerDownCapture={onDropdownPointerDownCapture}
                             ignoreMaxHeight={ignoreMaxHeight}
                             data-testid={dataTestId ? `${dataTestId}-dropdown` : undefined}
                         >

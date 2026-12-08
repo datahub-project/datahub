@@ -39,6 +39,7 @@
     "controls.showColumns": "顯示欄位",
     "controls.showFullTitles": "顯示完整標題",
     "controls.timeRange.between": "{{start}} – {{end}}",
+    "controls.timeRange.datePlaceholder": "選取日期",
     "controls.timeRange.description": "顯示在起訖日期之間觀察到的資料血緣。",
     "controls.timeRange.end": "到",
     "controls.timeRange.start": "從",

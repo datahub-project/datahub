@@ -39,6 +39,7 @@
     "controls.showColumns": "Spalten anzeigen",
     "controls.showFullTitles": "Vollständige Titel anzeigen",
     "controls.timeRange.between": "{{start}} – {{end}}",
+    "controls.timeRange.datePlaceholder": "Datum wählen",
     "controls.timeRange.description": "Lineage anzeigen, die zwischen Start- und Enddatum beobachtet wurde.",
     "controls.timeRange.end": "Bis",
     "controls.timeRange.start": "Von",

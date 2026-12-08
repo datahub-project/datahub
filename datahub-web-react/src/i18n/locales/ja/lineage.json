@@ -39,6 +39,7 @@
     "controls.showColumns": "Columnを表示",
     "controls.showFullTitles": "タイトル全体を表示",
     "controls.timeRange.between": "{{start}} – {{end}}",
+    "controls.timeRange.datePlaceholder": "日付を選択",
     "controls.timeRange.description": "開始日と終了日の間に観測されたLineageを表示します。",
     "controls.timeRange.end": "終了",
     "controls.timeRange.start": "開始",

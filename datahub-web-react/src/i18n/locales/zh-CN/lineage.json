@@ -39,6 +39,7 @@
     "controls.showColumns": "显示列",
     "controls.showFullTitles": "显示完整标题",
     "controls.timeRange.between": "{{start}} – {{end}}",
+    "controls.timeRange.datePlaceholder": "选择日期",
     "controls.timeRange.description": "显示在起止日期之间观测到的数据血缘。",
     "controls.timeRange.end": "到",
     "controls.timeRange.start": "从",

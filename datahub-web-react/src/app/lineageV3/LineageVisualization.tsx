@@ -131,6 +131,8 @@ function LineageVisualization({ initialNodes, initialEdges }: Props) {
     useHandleKeyboardDeselect(setSelectedColumn);
     const { isModuleView } = useContext(LineageGraphContext);
     const { lineageToolbarEnabled } = useAppConfig().config.featureFlags;
+    // Keyboard shortcuts stay on while the toolbar's search, outside the graph, has focus
+    const focusHandlers = { onFocus: () => setIsFocused(true), onBlur: () => setIsFocused(false) };
 
     const graph = (
         <StyledReactFlow
@@ -157,8 +159,7 @@ function LineageVisualization({ initialNodes, initialEdges }: Props) {
             fitViewOptions={{ maxZoom: 1, duration: 0 }}
             $edgesOnTop={!!highlightedEdges.size}
             tabIndex={0} // Allow focus for keyboard shortcuts
-            onFocus={() => setIsFocused(true)}
-            onBlur={() => setIsFocused(false)}
+            {...(lineageToolbarEnabled ? {} : focusHandlers)}
         >
             {/* Background and MiniMap take their colors as props rather than CSS, and
                 both default to fixed light values. */}
@@ -204,7 +205,7 @@ function LineageVisualization({ initialNodes, initialEdges }: Props) {
         >
             <LineageSVGs />
             {lineageToolbarEnabled ? (
-                <Layout>
+                <Layout {...focusHandlers}>
                     {!isModuleView && <LineageToolbar />}
                     <Canvas>
                         {graph}

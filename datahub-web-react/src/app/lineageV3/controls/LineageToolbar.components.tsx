@@ -22,6 +22,12 @@ const DateRow = styled.div`
     padding: 8px;
 `;
 
+// Fixed, so hovering a day (which previews it in the input) or picking one doesn't resize the menu.
+// 200px fits the widest date with its clear button, and the longest placeholder translation, with some to spare.
+const DateField = styled.div`
+    width: 200px;
+`;
+
 /** Advanced options (graph filter switches) as a multi-select labeled with a count of the active ones; the clear X turns them all off. */
 export function LineageFiltersSelect() {
     const { t } = useTranslation('lineage');
@@ -98,20 +104,26 @@ export function LineageTimeRangeSelect() {
             placement="bottomRight"
             renderOptionsFooter={() => (
                 <DateRow>
-                    <DatePicker
-                        label={t('controls.timeRange.start')}
-                        showClear
-                        value={start}
-                        onChange={onStartChange}
-                        disabledDate={(day) => !!day && day > (end ?? dayjs().endOf('day'))}
-                    />
-                    <DatePicker
-                        label={t('controls.timeRange.end')}
-                        showClear
-                        value={end}
-                        onChange={onEndChange}
-                        disabledDate={(day) => !!day && (day > dayjs().endOf('day') || (!!start && day < start))}
-                    />
+                    <DateField>
+                        <DatePicker
+                            label={t('controls.timeRange.start')}
+                            placeholder={t('controls.timeRange.datePlaceholder')}
+                            showClear
+                            value={start}
+                            onChange={onStartChange}
+                            disabledDate={(day) => !!day && day > (end ?? dayjs().endOf('day'))}
+                        />
+                    </DateField>
+                    <DateField>
+                        <DatePicker
+                            label={t('controls.timeRange.end')}
+                            placeholder={t('controls.timeRange.datePlaceholder')}
+                            showClear
+                            value={end}
+                            onChange={onEndChange}
+                            disabledDate={(day) => !!day && (day > dayjs().endOf('day') || (!!start && day < start))}
+                        />
+                    </DateField>
                 </DateRow>
             )}
         />

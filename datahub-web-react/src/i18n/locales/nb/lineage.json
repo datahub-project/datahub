@@ -39,6 +39,7 @@
     "controls.showColumns": "Vis kolonner",
     "controls.showFullTitles": "Vis fullstendige titler",
     "controls.timeRange.between": "{{start}} – {{end}}",
+    "controls.timeRange.datePlaceholder": "Velg dato",
     "controls.timeRange.description": "Vis lineage observert mellom start- og sluttdato.",
     "controls.timeRange.end": "Til",
     "controls.timeRange.start": "Fra",

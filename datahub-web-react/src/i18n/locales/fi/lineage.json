@@ -39,6 +39,7 @@
     "controls.showColumns": "Näytä sarakkeet",
     "controls.showFullTitles": "Näytä koko otsikot",
     "controls.timeRange.between": "{{start}} – {{end}}",
+    "controls.timeRange.datePlaceholder": "Valitse päivä",
     "controls.timeRange.description": "Näytä alkamis- ja päättymispäivien välillä havaittu Lineage.",
     "controls.timeRange.end": "Päättyen",
     "controls.timeRange.start": "Alkaen",

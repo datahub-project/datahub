@@ -39,6 +39,7 @@
     "controls.showColumns": "Mostrar columnas",
     "controls.showFullTitles": "Mostrar títulos completos",
     "controls.timeRange.between": "{{start}} – {{end}}",
+    "controls.timeRange.datePlaceholder": "Elegir fecha",
     "controls.timeRange.description": "Mostrar el Lineage observado entre las fechas de inicio y fin.",
     "controls.timeRange.end": "Hasta",
     "controls.timeRange.start": "Desde",

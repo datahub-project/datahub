@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { ThemeProvider } from 'styled-components';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -100,5 +101,36 @@ describe('SimpleSelect empty state', () => {
 
         expect(screen.getByText('Nothing here')).toBeInTheDocument();
         expect(screen.queryByTestId('no-results-found')).not.toBeInTheDocument();
+    });
+});
+
+describe('SimpleSelect outside clicks', () => {
+    function press(element: Element) {
+        act(() => {
+            fireEvent.pointerDown(element);
+            fireEvent.mouseDown(element);
+        });
+    }
+
+    it('stays open for clicks in content its footer portals elsewhere, like a date picker calendar', () => {
+        const onOpenChange = vi.fn();
+        render(
+            <ThemeProvider theme={themeV2}>
+                <SimpleSelect
+                    options={OPTIONS}
+                    placeholder="Select an asset"
+                    onOpenChange={onOpenChange}
+                    renderOptionsFooter={() => createPortal(<div data-testid="portaled" />, document.body)}
+                />
+            </ThemeProvider>,
+        );
+        toggle();
+        expect(onOpenChange).toHaveBeenLastCalledWith(true);
+
+        press(screen.getByTestId('portaled'));
+        expect(onOpenChange).toHaveBeenLastCalledWith(true);
+
+        press(document.body);
+        expect(onOpenChange).toHaveBeenLastCalledWith(false);
     });
 });

@@ -39,6 +39,7 @@
     "controls.showColumns": "Oszlopok megjelenítése",
     "controls.showFullTitles": "Teljes címek megjelenítése",
     "controls.timeRange.between": "{{start}} – {{end}}",
+    "controls.timeRange.datePlaceholder": "Dátum",
     "controls.timeRange.description": "A kezdő és a záró dátum között megfigyelt Lineage megjelenítése.",
     "controls.timeRange.end": "Vége",
     "controls.timeRange.start": "Kezdete",
