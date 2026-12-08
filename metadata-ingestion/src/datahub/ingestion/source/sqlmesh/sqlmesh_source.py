@@ -8,6 +8,7 @@ from typing import (
     Iterable,
     List,
     Optional,
+    Tuple,
     Type,
     Union,
 )
@@ -59,6 +60,7 @@ from datahub.ingestion.source.sqlmesh.models import (
     _EffectiveProjectConfig,
     _probe_capabilities,
 )
+from datahub.ingestion.source.sqlmesh.name_variables import NameVariableIssue
 from datahub.ingestion.source.sqlmesh.profiling import ProfilingMixin
 from datahub.ingestion.source.sqlmesh.project_location import resolve_project_location
 from datahub.ingestion.source.sqlmesh.schema import SchemaMixin
@@ -150,6 +152,11 @@ class SqlmeshSource(
         # _ingest_project_with_worker populates it.
         self._effective_by_gateway: Dict[str, _EffectiveProjectConfig] = {}
         self._selected_gateway: Optional[str] = None
+        self._rendered_names: Dict[str, str] = {}
+        self._models_by_rendered_name: Dict[str, "SqlmeshModel"] = {}
+        self._name_variable_issues: Dict[str, NameVariableIssue] = {}
+        self._name_context: Tuple[Optional[str], Optional[str]] = (None, None)
+        self._rendered_key_cache: Dict[str, Optional[str]] = {}
         # Capability probes (set after Context loads). Emitters consult these
         # to choose signal sources; e.g. pipeline-freshness prefers state but
         # falls back to engine_adapter, volume prefers engine_adapter but
@@ -416,6 +423,7 @@ class SqlmeshSource(
                     target_platform,
                 )
 
+                self._index_rendered_model_names(sqlmesh_ctx)
                 physical_name_by_model: Dict[str, str] = self._build_physical_name_map(
                     sqlmesh_ctx, effective
                 )
@@ -432,6 +440,7 @@ class SqlmeshSource(
                         continue
                     if self._is_filtered_by_kind(model):
                         continue
+                    self._warn_if_name_variables_unresolved(str(model_name_key))
                     all_fqns[fqn] = model
 
                 # Print URN pairs before emitting anything so a --dry-run can

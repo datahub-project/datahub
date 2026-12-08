@@ -15,6 +15,26 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### SQLMesh: external models with variables in their names get new URNs ([#TBD](https://github.com/datahub-project/datahub/pull/TBD))
+
+**Affected:** SQLMesh ingestion of external models whose names use SQLMesh variables, such as
+`my_db.@{src_schema}.@{src_table}`.
+
+**Before:** the dataset was named with the variables as written (e.g. `my_db.@{src_schema}.@{src_table}`),
+together with a warehouse sibling that no warehouse connector emits, and models that read the table
+didn't link to it.
+
+**Now:** for models on the selected gateway, the name is rendered with the project's variables (e.g.
+`my_db.my_schema.events`), so the
+external model is the table it stands for and its dependents' lineage reaches it. `model_name_pattern`
+matches this rendered name too, so allow or deny patterns written against `@{...}` names must be
+updated to the rendered names.
+
+**What to do:** nothing for new runs. With stateful ingestion's stale-metadata removal on, the next run
+soft-deletes the old `@{...}` SQLMesh datasets. The warehouse-platform entries created next to them may
+stay; delete them if you want them gone. Anything added by hand to the old datasets (docs, owners, tags)
+has to be added to the new ones.
+
 ### PATCH on aspects without a patch template ([#21463](https://github.com/datahub-project/datahub/pull/21463))
 
 Aspects without a built-in patch template now accept JSON Patch (RFC 6902) operations, where a
