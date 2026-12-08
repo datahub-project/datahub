@@ -21,7 +21,10 @@ import lombok.ToString;
 public class ConnectionInstanceDetail {
   @Builder.Default final Optional<String> platformInstance = Optional.empty();
 
-  /** A FabricType value or a registered custom environment. */
+  /**
+   * A FabricType value or a custom environment id, canonicalized by the caller (see {@code
+   * SparkConfigParser}). DataHub checks that a custom id is registered when metadata is written.
+   */
   @Builder.Default final Optional<String> envName = Optional.empty();
 
   /**

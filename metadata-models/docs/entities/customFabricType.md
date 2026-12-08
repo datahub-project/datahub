@@ -58,7 +58,7 @@ DataHub checks the environment of every write that introduces it: creating an as
 
 - not built-in and not registered;
 - a custom environment that has been deleted or soft-deleted;
-- a deprecated custom environment;
+- a deprecated custom environment, as the asset's own environment. A reference from lineage or another aspect to a dataset in a deprecated environment is accepted, because that dataset may already exist there;
 - any custom environment while custom environments are turned off.
 
 While custom environments are on, a write that keeps an asset's current environment is always accepted, so assets already in a deprecated environment can still be updated and re-ingested.

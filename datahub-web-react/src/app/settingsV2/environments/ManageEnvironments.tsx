@@ -29,7 +29,9 @@ const HeaderRight = styled.div`
 
 /**
  * Settings page for custom environments (customFabricType entities): list, create, edit, deprecate
- * and delete. Shown only when custom environments are enabled and the user can manage them.
+ * and delete. The Settings menu links here only when custom environments are enabled and the user
+ * can manage them. Opened directly, it says when the feature is off, and without the manage
+ * privilege it shows the list read-only.
  */
 export const ManageEnvironments = () => {
     const { t } = useTranslation('settings.environments');

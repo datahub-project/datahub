@@ -202,7 +202,7 @@ public class FabricTypeValidatorTest {
     assertTrue(validate(datasetKey("MY_ENV"), null).isEmpty());
   }
 
-  /** D8: whatever the reason a new use would be refused, keeping the stored value is allowed. */
+  /** Whatever the reason a new use would be refused, keeping the stored value is allowed. */
   @Test
   public void unchangedStoredEnvIsAlwaysKept() {
     // Unregistered.

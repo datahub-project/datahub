@@ -61,7 +61,7 @@ Display information about a custom environment
 """
 type CustomFabricTypeProperties {
   """
-  Human-facing name of the environment. Defaults to the id when absent.
+  Human-facing name of the environment. Null when not set; clients show the id instead.
   """
   displayName: String
 

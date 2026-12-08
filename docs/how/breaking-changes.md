@@ -612,9 +612,9 @@ the Java URN classes.
 ### Misspelled environments in Spark and OpenLineage settings now fail instead of becoming a default
 
 This is a behaviour fix. The Spark lineage agent and DataHub's OpenLineage endpoint used to replace
-an unrecognized environment with a default without saying so. A misspelled value such as
-`env = staging` (the built-in value is `STG`) silently became `PROD`, or, for a per-connection
-`env`, the job's environment, so lineage was recorded under the wrong environment and nothing
+an unrecognized environment with a default and only logged a warning. A misspelled value such as
+`env = staging` (the built-in value is `STG`) became `PROD`, or, for a per-connection `env`, the
+job's environment, so lineage was recorded under the wrong environment and only the agent's log
 pointed at the mistake. Now the value is used as written, in uppercase, and DataHub rejects the
 metadata with an error that names the environment if it is neither a built-in environment nor a
 registered custom environment. If lineage from Spark or OpenLineage stops appearing after the

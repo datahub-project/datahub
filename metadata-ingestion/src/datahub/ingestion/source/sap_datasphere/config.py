@@ -43,8 +43,8 @@ class ConnectionPlatformConfig(ConfigModel):
         default=None,
         description=(
             "Optional environment override (PROD/DEV/STAGING/...). Falls back to "
-            "the connector's top-level `env` when None. Must be a valid DataHub "
-            "FabricType."
+            "the connector's top-level `env` when None. Must be a built-in DataHub "
+            "environment or a custom environment id."
         ),
     )
     enabled: bool = Field(

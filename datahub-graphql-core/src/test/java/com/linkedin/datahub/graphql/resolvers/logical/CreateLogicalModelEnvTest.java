@@ -7,7 +7,7 @@ import com.linkedin.datahub.graphql.generated.CreateLogicalModelInput;
 import com.linkedin.datahub.graphql.generated.FabricType;
 import org.testng.annotations.Test;
 
-/** N10: createLogicalModel takes a custom env in envName; env keeps its old meaning. */
+/** CreateLogicalModel takes a custom env in envName; env keeps its old meaning. */
 public class CreateLogicalModelEnvTest {
 
   @Test

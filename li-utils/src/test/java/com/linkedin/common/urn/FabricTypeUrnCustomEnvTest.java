@@ -10,7 +10,7 @@ import java.net.URISyntaxException;
 import java.util.List;
 import org.testng.annotations.Test;
 
-/** C2: URN classes keep a custom env exactly; the FabricType view of it is $UNKNOWN. */
+/** URN classes keep a custom env exactly; the FabricType view of it is $UNKNOWN. */
 public class FabricTypeUrnCustomEnvTest {
 
   private static final DataPlatformUrn HIVE = new DataPlatformUrn("hive");

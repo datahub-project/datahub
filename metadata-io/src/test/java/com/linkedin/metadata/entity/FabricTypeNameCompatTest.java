@@ -148,7 +148,7 @@ public class FabricTypeNameCompatTest {
     entityRegistry = opContext.getEntityRegistry();
   }
 
-  /** M1: stored JSON for every built-in env round-trips unchanged and passes validation. */
+  /** Stored JSON for every built-in env round-trips unchanged and passes validation. */
   @Test
   public void testStoredAspectsRoundTripForEveryBuiltInEnv() {
     for (Case c : CASES) {

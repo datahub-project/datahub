@@ -16,8 +16,8 @@ import java.util.Optional;
 import org.testng.annotations.Test;
 
 /**
- * C7: the config's env is held as a string. The FabricType builder methods and getters behave as
- * before for built-in values; a custom environment can be set explicitly with env(String).
+ * The config's env is held as a string. The FabricType builder methods and getters behave as before
+ * for built-in values; a custom environment can be set explicitly with env(String).
  */
 public class CustomEnvConfigTest {
 

@@ -34,8 +34,8 @@ import java.util.Map;
 import org.testng.annotations.Test;
 
 /**
- * C1: for every built-in env, origin maps to the same GraphQL FabricType as before and env holds
- * its name. A custom env maps to origin OTHER, with the actual value in env.
+ * For every built-in env, origin maps to the same GraphQL FabricType as before and env holds its
+ * name. A custom env maps to origin OTHER, with the actual value in env.
  */
 public class FabricTypeEnvMappingTest {
 

@@ -22,7 +22,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.testng.annotations.Test;
 
-/** A7: who may deprecate a custom environment, without widening it for other entities. */
+/** Who may deprecate a custom environment, without widening it for other entities. */
 public class DeprecationUtilsTest {
 
   private static final Urn ENVIRONMENT = UrnUtils.getUrn("urn:li:customFabricType:MY_ENV");

@@ -204,8 +204,9 @@ public class SparkConfigParser {
   }
 
   /**
-   * The env of emitted datasets: a FabricType value or the id of a registered customFabricType,
-   * upper-cased. A malformed value falls back to PROD, as an unknown value always has.
+   * The env of emitted datasets: a FabricType value or a custom environment id, upper-cased. A
+   * custom id is used as written; DataHub checks that it is registered when metadata is written. A
+   * malformed value falls back to PROD, as an unknown value always has.
    */
   public static String getCommonEnv(Config datahubConfig) {
     String envString =

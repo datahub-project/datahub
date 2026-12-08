@@ -92,8 +92,8 @@ public class AuthUtilTest {
   }
 
   /**
-   * A2: every operation on a customFabricType is allowed by Manage Environments, or by the matching
-   * entity privilege on that environment.
+   * Create, update and delete on a customFabricType are allowed by Manage Environments, or by the
+   * matching entity privilege on that environment.
    */
   @Test
   public void testCustomFabricTypeApiPrivileges() {
