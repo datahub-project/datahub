@@ -172,11 +172,11 @@ The server id is a fingerprint: an identity that survives a change of address. R
 a grant on some platforms; without it the claim is still made, and the run report says why it has
 no fingerprint.
 
-| Platform | Server id                         | Grant                                              |
-| -------- | --------------------------------- | -------------------------------------------------- |
-| Postgres | The cluster's system identifier   | `pg_monitor`                                       |
-| MySQL    | The server UUID                   | None                                               |
-| Oracle   | The database id                   | `SELECT` on `V_$DATABASE` or `SELECT_CATALOG_ROLE` |
+| Platform | Server id                       | Grant                                              |
+| -------- | ------------------------------- | -------------------------------------------------- |
+| Postgres | The cluster's system identifier | `pg_monitor`                                       |
+| MySQL    | The server UUID                 | None                                               |
+| Oracle   | The database id                 | `SELECT` on `V_$DATABASE` or `SELECT_CATALOG_ROLE` |
 
 A shared fingerprint never merges two claims on its own. It is recorded for an operator to confirm
 a match later.
@@ -316,8 +316,12 @@ remove the alias with `datahub platform-instance alias remove <address>` to let 
 - **A Tableau server without a port resolves at the default port.** Tableau looks a server up at
   the port it reports for it. When Tableau reports none, it uses the platform's default port; for
   a server on another port, add an alias for the host or map the instance in the Tableau recipe.
-- **Some platforms have no address.** BigQuery and other sources that are not reached through a
-  server address are not claimed and keep using configured mappings.
+- **Platforms without platform instances need no claim.** BigQuery, Dataplex and SnapLogic never
+  put a platform instance in their dataset URNs; BigQuery uses the project id as the top-level
+  container instead. A consumer that finds no claim for them builds the right URN already.
+- **Object stores have no server address to claim.** S3, GCS, Azure Blob Storage and Delta Lake
+  tables are identified by path, not by a server. Map their instance in the consumer's recipe, for
+  Spark with `path_spec_list`.
 - **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60
   seconds (`PLATFORM_INSTANCE_REGISTRY_CACHE_REFRESH_INTERVAL_SECONDS`), so a new claim or alias
   reaches a consumer on its next run, or Spark within 15 minutes.
