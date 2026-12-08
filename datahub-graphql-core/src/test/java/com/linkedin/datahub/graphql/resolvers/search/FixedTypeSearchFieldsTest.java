@@ -38,42 +38,33 @@ public class FixedTypeSearchFieldsTest {
   @DataProvider(name = "fixedTypeFields")
   public Object[][] fixedTypeFields() {
     return new Object[][] {
-      {"searchUsers", field((c, v) -> new SearchUsersResolver(c, v, mock(FormService.class)))},
-      {"versionsSearch", field(VersionsSearchResolver::new)},
-      {"SemanticModel.entities", field((c, v) -> new ListSemanticModelEntitiesResolver(c))},
-      {"siblingsSearch", field((c, v) -> new SiblingsSearchResolver(c, v, null))},
-      {"glossaryChildrenSearch", field(GlossaryChildrenSearchResolver::new)},
-      {"childDataProducts", field(DataProductChildrenResolver::new)},
-      {"childMetrics", field(MetricChildMetricsResolver::new)},
-      {"SemanticModel.metrics", field(SemanticModelMetricsResolver::new)},
+      {
+        "searchUsers",
+        field((c, v) -> new SearchUsersResolver(c, v, mock(FormService.class))),
+        searchInput()
+      },
+      {"versionsSearch", field(VersionsSearchResolver::new), searchInput()},
+      {
+        "SemanticModel.entities",
+        field((c, v) -> new ListSemanticModelEntitiesResolver(c)),
+        searchInput()
+      },
+      {"siblingsSearch", field((c, v) -> new SiblingsSearchResolver(c, v, null)), scrollInput()},
+      {"glossaryChildrenSearch", field(GlossaryChildrenSearchResolver::new), scrollInput()},
+      {"childDataProducts", field(DataProductChildrenResolver::new), scrollInput()},
+      {"childMetrics", field(MetricChildMetricsResolver::new), scrollInput()},
+      {"SemanticModel.metrics", field(SemanticModelMetricsResolver::new), scrollInput()},
     };
   }
 
   @Test(dataProvider = "fixedTypeFields")
   public void testRejectsEntityTypeNames(
       final String fieldName,
-      final BiFunction<EntityClient, ViewService, DataFetcher<?>> resolverFactory)
+      final BiFunction<EntityClient, ViewService, DataFetcher<?>> resolverFactory,
+      final Object input)
       throws Exception {
     final EntityClient entityClient = mock(EntityClient.class);
     final DataFetcher<?> resolver = resolverFactory.apply(entityClient, mock(ViewService.class));
-    final boolean scroll =
-        resolver instanceof SiblingsSearchResolver
-            || resolver instanceof GlossaryChildrenSearchResolver
-            || resolver instanceof DataProductChildrenResolver
-            || resolver instanceof MetricChildMetricsResolver
-            || resolver instanceof SemanticModelMetricsResolver;
-    final Object input;
-    if (scroll) {
-      final ScrollAcrossEntitiesInput scrollInput = new ScrollAcrossEntitiesInput();
-      scrollInput.setQuery("*");
-      scrollInput.setEntityTypeNames(List.of("dataset"));
-      input = scrollInput;
-    } else {
-      final SearchAcrossEntitiesInput searchInput = new SearchAcrossEntitiesInput();
-      searchInput.setQuery("*");
-      searchInput.setEntityTypeNames(List.of("dataset"));
-      input = searchInput;
-    }
     final QueryContext context = getMockAllowContext();
     final DataFetchingEnvironment environment = mock(DataFetchingEnvironment.class);
     when(environment.getArgument(eq("input"))).thenReturn(input);
@@ -82,6 +73,20 @@ public class FixedTypeSearchFieldsTest {
 
     assertThrows(ValidationException.class, () -> resolver.get(environment));
     verifyNoInteractions(entityClient);
+  }
+
+  private static SearchAcrossEntitiesInput searchInput() {
+    final SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();
+    input.setQuery("*");
+    input.setEntityTypeNames(List.of("dataset"));
+    return input;
+  }
+
+  private static ScrollAcrossEntitiesInput scrollInput() {
+    final ScrollAcrossEntitiesInput input = new ScrollAcrossEntitiesInput();
+    input.setQuery("*");
+    input.setEntityTypeNames(List.of("dataset"));
+    return input;
   }
 
   private static BiFunction<EntityClient, ViewService, DataFetcher<?>> field(
