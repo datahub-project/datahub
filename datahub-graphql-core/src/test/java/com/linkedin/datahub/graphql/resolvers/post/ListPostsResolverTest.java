@@ -220,21 +220,26 @@ public class ListPostsResolverTest {
   }
 
   @Test
-  public void testLastModifiedFilterMapsToSystemModifiedTimeOnlyForSearchV3() throws Exception {
-    assertEquals(filteredField(new ListPostsResolver(_entityClient)), LAST_MODIFIED_FIELD_NAME);
+  public void testAuditTimeFiltersMapToSystemFieldsOnlyForSearchV3() throws Exception {
+    ListPostsResolver searchV2Resolver = new ListPostsResolver(_entityClient);
+    assertEquals(filteredField(searchV2Resolver, "lastModified"), "lastModified");
+    assertEquals(filteredField(searchV2Resolver, "created"), "created");
 
     EntityIndexConfiguration searchV3 =
         EntityIndexConfiguration.builder()
             .v2(EntityIndexVersionConfiguration.builder().enabled(false).build())
             .v3(EntityIndexVersionConfiguration.builder().enabled(true).build())
             .build();
+    ListPostsResolver searchV3Resolver = new ListPostsResolver(_entityClient, searchV3);
     assertEquals(
-        filteredField(new ListPostsResolver(_entityClient, searchV3)),
+        filteredField(searchV3Resolver, "lastModified"),
         MappingConstants.SYSTEM_MODIFIED_TIME_FIELD);
+    assertEquals(
+        filteredField(searchV3Resolver, "created"), MappingConstants.SYSTEM_CREATED_TIME_FIELD);
   }
 
-  /** Lists posts with a lastModified filter and returns the field the search was sent. */
-  private String filteredField(ListPostsResolver resolver) throws Exception {
+  /** Lists posts filtered on the given field and returns the field the search was sent. */
+  private String filteredField(ListPostsResolver resolver, String field) throws Exception {
     QueryContext mockContext = getMockAllowContext();
     when(_dataFetchingEnvironment.getContext()).thenReturn(mockContext);
     when(mockContext.getAuthentication()).thenReturn(_authentication);
@@ -245,10 +250,7 @@ public class ListPostsResolverTest {
             new AndFilterInput(
                 List.of(
                     new FacetFilterInput(
-                        LAST_MODIFIED_FIELD_NAME,
-                        List.of("1700000000000"),
-                        false,
-                        FilterOperator.GREATER_THAN)))));
+                        field, List.of("1700000000000"), false, FilterOperator.GREATER_THAN)))));
     when(_dataFetchingEnvironment.getArgument("input")).thenReturn(input);
 
     clearInvocations(_entityClient);
