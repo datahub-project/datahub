@@ -13,6 +13,8 @@ import com.linkedin.data.template.StringArray;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.exception.ValidationException;
 import com.linkedin.datahub.graphql.generated.AutoCompleteMultipleInput;
+import com.linkedin.datahub.graphql.generated.AutoCompleteMultipleResults;
+import com.linkedin.datahub.graphql.generated.AutoCompleteResultForEntity;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.types.SearchableEntityType;
 import com.linkedin.datahub.graphql.types.dashboard.DashboardType;
@@ -292,7 +294,40 @@ public class AutoCompleteForMultipleResolverTest {
     }
   }
 
-  private static void autoComplete(
+  @Test
+  public static void testResultGroupsNameTheirRegistryType() throws Exception {
+    // Every plugin-defined type reports OTHER; entityName tells the groups apart.
+    final EntityClient mockClient = Mockito.mock(EntityClient.class);
+    final AutoCompleteResult hit =
+        new AutoCompleteResult()
+            .setQuery("test")
+            .setEntities(new AutoCompleteEntityArray())
+            .setSuggestions(new StringArray(ImmutableList.of("test suggestion")));
+    Mockito.when(mockClient.autoComplete(any(), anyString(), anyString(), any(), any(), any()))
+        .thenReturn(hit);
+    Mockito.when(mockClient.autoComplete(any(), anyString(), anyString(), any(), any()))
+        .thenReturn(hit);
+
+    final AutoCompleteMultipleResults results =
+        autoComplete(
+            mockClient,
+            initMockViewService(null, null),
+            pluginRegistryContext(),
+            ImmutableList.of(Constants.DATASET_ENTITY_NAME, "pluginThing"));
+
+    final java.util.Map<String, EntityType> groups =
+        results.getSuggestions().stream()
+            .collect(
+                java.util.stream.Collectors.toMap(
+                    AutoCompleteResultForEntity::getEntityName,
+                    AutoCompleteResultForEntity::getType));
+    Assert.assertEquals(
+        groups,
+        java.util.Map.of(
+            Constants.DATASET_ENTITY_NAME, EntityType.DATASET, "pluginThing", EntityType.OTHER));
+  }
+
+  private static AutoCompleteMultipleResults autoComplete(
       EntityClient mockClient,
       ViewService viewService,
       QueryContext context,
@@ -308,7 +343,7 @@ public class AutoCompleteForMultipleResolverTest {
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
     Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(input);
     Mockito.when(mockEnv.getContext()).thenReturn(context);
-    resolver.get(mockEnv).join();
+    return resolver.get(mockEnv).join();
   }
 
   private static ViewService viewServiceFor(String entityName) {

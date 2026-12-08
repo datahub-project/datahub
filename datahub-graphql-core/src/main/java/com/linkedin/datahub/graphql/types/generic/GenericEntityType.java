@@ -110,7 +110,8 @@ public class GenericEntityType
     return new Named(entityClient, entityName);
   }
 
-  private static final class Named extends GenericEntityType
+  /** A plugin-defined type to autocomplete over, by its registry name. */
+  public static final class Named extends GenericEntityType
       implements SearchableEntityType<GenericEntity, String> {
     private final EntityClient entityClient;
     private final String entityName;
@@ -119,6 +120,11 @@ public class GenericEntityType
       super(entityClient);
       this.entityClient = entityClient;
       this.entityName = entityName;
+    }
+
+    @Nonnull
+    public String getEntityName() {
+      return entityName;
     }
 
     @Override

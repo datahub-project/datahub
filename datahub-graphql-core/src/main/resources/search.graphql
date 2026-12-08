@@ -1354,6 +1354,12 @@ type AutoCompleteResultForEntity {
   A list of entities to render in autocomplete
   """
   entities: [Entity!]!
+
+  """
+  The entity type's name in the entity registry. Types a model plugin defines all have type OTHER;
+  this tells their groups apart.
+  """
+  entityName: String
 }
 
 """
