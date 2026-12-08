@@ -65,6 +65,8 @@ public final class PlatformInstanceRegistryLoader {
     private final AtomicBoolean refreshing = new AtomicBoolean();
     final PlatformInstanceRegistry view =
         (platform, connectionId) -> current().get(platform, connectionId);
+    // Kept for the life of the JVM and never closed: its HTTP client runs on daemon
+    // threads, so it does not keep a finished driver alive.
     private RestEmitter emitter;
     private volatile PlatformInstanceRegistry registry;
     private volatile String etag;

@@ -152,6 +152,18 @@ class PlatformInstanceRegistryLoaderTest {
     assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
   }
 
+  @Test
+  void theLoadersHttpClientDoesNotKeepTheJvmAlive() {
+    PlatformInstanceRegistryLoader.load(config());
+
+    var httpThreads =
+        Thread.getAllStackTraces().keySet().stream()
+            .filter(thread -> thread.getName().startsWith("httpclient-"))
+            .toList();
+    assertTrue(!httpThreads.isEmpty());
+    assertTrue(httpThreads.stream().allMatch(Thread::isDaemon), httpThreads::toString);
+  }
+
   private String awaitInstance(PlatformInstanceRegistry registry) throws InterruptedException {
     for (int i = 0; i < 200; i++) {
       var claim = registry.lookup(PG, "postgres");
