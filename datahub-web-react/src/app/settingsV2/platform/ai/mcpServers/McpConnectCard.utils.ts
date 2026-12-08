@@ -1,3 +1,5 @@
+import { copyTextToClipboard } from '@app/utils/copyTextToClipboard';
+
 export enum McpClient {
     ClaudeCode = 'claude-code',
     ClaudeConnector = 'claude-connector',
@@ -100,15 +102,31 @@ export function isPublicHttpsUrl(url: string): boolean {
         return false;
     }
     if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    // IPv6 literals come bracketed. Loopback, link-local and unique-local ranges are private.
+    // Trailing dots make a name absolute (`localhost.`) without changing what it resolves to.
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    // IPv6 literals come bracketed. Loopback, link-local and unique-local ranges are private, and
+    // so is the IPv4-mapped range (`::ffff:10.0.0.1` parses as `::ffff:a00:1`), which is not
+    // decoded here.
     if (host.startsWith('[')) {
         const v6 = host.slice(1, -1);
-        return !(v6 === '::1' || v6 === '::' || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6));
+        return !(v6 === '::1' || v6 === '::' || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6) || v6.startsWith('::ffff:'));
     }
     if (isIpv4(host)) return !isPrivateIpv4(host);
     if (host === 'localhost' || !host.includes('.')) return false;
     return !PRIVATE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
+
+/**
+ * Copies `value` to the clipboard, with the `execCommand` fallback for plain-HTTP deployments.
+ * False when the browser refuses the copy.
+ */
+export async function writeToClipboard(value: string): Promise<boolean> {
+    try {
+        await copyTextToClipboard(value);
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /**

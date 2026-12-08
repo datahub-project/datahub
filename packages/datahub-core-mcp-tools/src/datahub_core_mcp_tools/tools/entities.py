@@ -983,10 +983,10 @@ class SchemaFieldsTool:
             Field(validation_alias=arg_validation.KEYWORDS_ALIASES),
         ] = None,
         limit: Annotated[
-            int, Field(validation_alias=arg_validation.SIZE_ALIASES)
+            int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=1)
         ] = 100,
         offset: Annotated[
-            int, Field(validation_alias=arg_validation.OFFSET_ALIASES)
+            int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)
         ] = 0,
     ) -> dict:
         """Explore a dataset's columns, ranking keyword matches first.

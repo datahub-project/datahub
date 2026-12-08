@@ -154,7 +154,32 @@ def parse_filter_string(s: str) -> Filter:
 
     tokens = _tokenize(s.strip())
     parser = _Parser(tokens)
-    return parser.parse()
+    parsed = parser.parse()
+    if _compiled_clause_count(parsed) > MAX_COMPILED_CLAUSES:
+        raise ValueError(
+            f"Filter expands to more than {MAX_COMPILED_CLAUSES} OR clauses: each "
+            "AND of OR groups multiplies them. Use field IN (a, b, ...) instead of "
+            "OR between values of one field."
+        )
+    return parsed
+
+
+# A filter compiles to OR clauses of ANDed conditions, so an AND of OR groups
+# multiplies out: ten "(a = 1 OR b = 2)" groups make 1,024 clauses. Counted before
+# compiling, so a filter that would expand without bound fails fast instead.
+MAX_COMPILED_CLAUSES = 500
+
+
+def _compiled_clause_count(filter: Filter) -> int:
+    if isinstance(filter, _And):
+        count = 1
+        for child in filter.and_:
+            # Stop multiplying once over the limit: the exact excess doesn't matter.
+            count = min(count * _compiled_clause_count(child), MAX_COMPILED_CLAUSES + 1)
+        return count
+    if isinstance(filter, _Or):
+        return sum(_compiled_clause_count(child) for child in filter.or_)
+    return len(filter.compile())
 
 
 # ---------------------------------------------------------------------------
