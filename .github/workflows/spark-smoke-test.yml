@@ -72,7 +72,7 @@ jobs:
           files: ./build/coverage-reports/metadata-integration/java/acryl-spark-lineage/jacoco-acryl-spark-lineage.xml
           disable_search: true
           fail_ci_if_error: false
-          flags: metadata-integration
+          flags: spark-lineage
           name: spark-smoke-test
           verbose: true
       - name: Smoke test
