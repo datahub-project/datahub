@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
@@ -39,8 +40,17 @@ BINDING_SEPARATOR = ",\n"
 # How much of an unrecognised member is kept for the report context.
 FAILED_MEMBER_EXCERPT = 80
 
-# M identifiers may start with any Unicode letter or an underscore.
-_PLAIN_IDENTIFIER = re.compile(r"[^\W\d][\w.]*")
+# Unicode categories of the M identifier grammar: a name starts with a letter
+# or an underscore, and continues with letters, digits, connecting
+# punctuation, combining marks (Hindi and Thai vowel signs, for example) or
+# formatting characters. `re` has no class for combining marks, so plain
+# identifiers are scanned by category instead of matched with a pattern.
+_IDENTIFIER_START_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nl"})
+_IDENTIFIER_PART_CATEGORIES = _IDENTIFIER_START_CATEGORIES | frozenset(
+    {"Nd", "Pc", "Mn", "Mc", "Cf"}
+)
+IDENTIFIER_UNDERSCORE = "_"
+IDENTIFIER_DOT = "."
 _QUOTED_IDENTIFIER = re.compile(r'#"((?:[^"]|"")*)"')
 
 
@@ -234,12 +244,13 @@ def _parse_member(statement: str) -> Optional[SectionMember]:
         if match is None:
             return None
         name = match.group(1).replace(STRING_QUOTE * 2, STRING_QUOTE)
+        rest = rest[match.end() :].lstrip()
     else:
-        match = _PLAIN_IDENTIFIER.match(rest)
-        if match is None:
+        end = _plain_identifier_length(rest)
+        if end == 0:
             return None
-        name = match.group(0)
-    rest = rest[match.end() :].lstrip()
+        name = rest[:end]
+        rest = rest[end:].lstrip()
     if not rest.startswith(ASSIGNMENT):
         return None
     expression = rest[len(ASSIGNMENT) :].strip()
@@ -252,10 +263,43 @@ def quote_identifier(name: str) -> str:
     return f'{QUOTED_IDENTIFIER_PREFIX}{name.replace(STRING_QUOTE, STRING_QUOTE * 2)}"'
 
 
-def _reference_pattern(name: str) -> "re.Pattern[str]":
-    quoted = re.escape(quote_identifier(name))
-    plain = rf"(?<![\w.#]){re.escape(name)}(?![\w.])"
-    return re.compile(f"{quoted}|{plain}")
+def _is_identifier_start(char: str) -> bool:
+    return (
+        char == IDENTIFIER_UNDERSCORE
+        or unicodedata.category(char) in _IDENTIFIER_START_CATEGORIES
+    )
+
+
+def _is_identifier_part(char: str) -> bool:
+    return (
+        char == IDENTIFIER_DOT
+        or unicodedata.category(char) in _IDENTIFIER_PART_CATEGORIES
+    )
+
+
+def _plain_identifier_length(text: str) -> int:
+    if not text or not _is_identifier_start(text[0]):
+        return 0
+    end = 1
+    while end < len(text) and _is_identifier_part(text[end]):
+        end += 1
+    return end
+
+
+def _references(expression: str, name: str) -> bool:
+    if quote_identifier(name) in expression:
+        return True
+    start = expression.find(name)
+    while start != -1:
+        end = start + len(name)
+        before = expression[start - 1] if start > 0 else ""
+        after = expression[end] if end < len(expression) else ""
+        if not (before and (before == "#" or _is_identifier_part(before))) and not (
+            after and _is_identifier_part(after)
+        ):
+            return True
+        start = expression.find(name, start + 1)
+    return False
 
 
 def bindings_used_by(bindings: Dict[str, str], target: str) -> Dict[str, str]:
@@ -264,13 +308,12 @@ def bindings_used_by(bindings: Dict[str, str], target: str) -> Dict[str, str]:
     per-entity parse proportional to what the entity reads rather than to the
     whole mashup. A name that only appears inside a string literal is kept as
     well; an extra binding is harmless, a missing one loses lineage."""
-    patterns = {name: _reference_pattern(name) for name in bindings}
     reached = {target}
     pending = [target]
     while pending:
         expression = bindings[pending.pop()]
-        for name, pattern in patterns.items():
-            if name not in reached and pattern.search(expression):
+        for name in bindings:
+            if name not in reached and _references(expression, name):
                 reached.add(name)
                 pending.append(name)
     return {name: bindings[name] for name in bindings if name in reached}
