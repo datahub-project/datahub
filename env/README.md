@@ -13,8 +13,12 @@ env/
   extensions/<name>/   one launcher extension's values, with the same common/ and docker-free/
                        folders, plus any conditional folders the extension adds
 smoke-test/env/              job layer for the pytest smoke tests (--job smoke-test)
-e2e-test/ui/playwright/env/  job layer for Playwright (--job playwright)
+e2e-test/ui/playwright/env/  job layer for Playwright (--job playwright), applied on top of smoke-test/env
 ```
+
+`--job playwright` applies `smoke-test/env` first and then `e2e-test/ui/playwright/env`, because the
+Docker quickstart boots Playwright with the same smoke env files as pytest. Put a value in the
+Playwright folder only when Playwright needs it and pytest must not get it.
 
 Each layer folder can hold `all.env` (every service) and one file per service: `gms.env`,
 `system-update.env`, and `<service>.env` for each optional service. Each layer can also have `local/` and
@@ -27,7 +31,7 @@ For one service, from lowest to highest:
 
 1. The launcher's own environment. It only passes through keys no file sets.
 2. For each layer, in the order `env/common`, `env/docker-free`, the extension's layers (below),
-   then the `--job` folder: `all.env`, then the service's files, then the same names in
+   then the `--job` folders: `all.env`, then the service's files, then the same names in
    `local/` or `ci/`.
 3. Ad-hoc files: each `--env-file [SCOPE:]PATH` in command-line order. `datahub-dev.sh env set`
    writes to one of these (`~/.datahub/local/stacks/<worktree-id>/env-overrides.env`).
