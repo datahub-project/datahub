@@ -178,6 +178,14 @@ public class DataPlatformConnectionClaimValidatorTest {
   }
 
   @Test
+  public void testLowerPrecedenceCannotTakeOverRetiredClaim() {
+    DataPlatformConnectionInfo retired = claim(PROD_A, DataPlatformConnectionClaimOrigin.OPERATOR);
+    retired.setState(DataPlatformConnectionClaimState.RETIRED);
+    assertEquals(
+        validate(claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR), retired).size(), 1);
+  }
+
+  @Test
   public void testIdMustMatchClaimedKey() {
     DataPlatformConnectionInfo proposed =
         claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR);

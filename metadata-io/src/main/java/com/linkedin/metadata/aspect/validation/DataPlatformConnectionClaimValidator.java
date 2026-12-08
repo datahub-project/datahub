@@ -91,8 +91,11 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
     if (precedence(proposed.getOrigin()) > precedence(previous.getOrigin())) {
       return null;
     }
+    // A retired claim may be taken over, but not by a lower-precedence origin: clients never retire
+    // an operator's claim, and the server must not rely on that.
     if (previous.getState() == DataPlatformConnectionClaimState.RETIRED
-        && proposed.getState() == DataPlatformConnectionClaimState.ACTIVE) {
+        && proposed.getState() == DataPlatformConnectionClaimState.ACTIVE
+        && precedence(proposed.getOrigin()) >= precedence(previous.getOrigin())) {
       return null;
     }
     if (precedence(proposed.getOrigin()) == precedence(previous.getOrigin())

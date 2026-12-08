@@ -174,6 +174,7 @@ public class PlatformInstanceRegistryController {
                     .key(c.getKey())
                     .instance(c.getInstance())
                     .env(c.getEnv())
+                    .state(c.getState())
                     .build())
         .toList();
   }
@@ -185,7 +186,7 @@ public class PlatformInstanceRegistryController {
         claims.stream()
             .filter(c -> c.getClaimedBy().contains(pipeline))
             .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
-            .map(c -> new ClaimedConnection(c.getUrn().toString(), c.getPlatform()))
+            .map(c -> new ClaimedConnection(c.getUrn().toString(), c.getPlatform(), c.getState()))
             .sorted(Comparator.comparing(ClaimedConnection::getUrn))
             .toList());
   }
@@ -206,7 +207,9 @@ public class PlatformInstanceRegistryController {
           .append('|')
           .append(e.getInstance() == null ? "" : e.getInstance())
           .append('|')
-          .append(e.getEnv() == null ? "" : e.getEnv());
+          .append(e.getEnv() == null ? "" : e.getEnv())
+          .append('|')
+          .append(e.getState());
     }
     return Snapshot.builder()
         .version(ConnectionKeys.sha256Hex(canonical.toString()).substring(0, 16))
@@ -234,6 +237,7 @@ public class PlatformInstanceRegistryController {
   public static class ClaimedConnection {
     String urn;
     String platform;
+    String state;
   }
 
   @Value
@@ -248,5 +252,8 @@ public class PlatformInstanceRegistryController {
     @Nullable String instance;
 
     @Nullable String env;
+
+    /** ACTIVE, or RETIRED: no pipeline presents it, but it still resolves until replaced. */
+    String state;
   }
 }
