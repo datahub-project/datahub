@@ -93,6 +93,30 @@ _SNOWFLAKE_DOMAIN = re.compile(r"\.snowflakecomputing\.(?:com|cn)$")
 # Oracle's thin driver URL, jdbc:oracle:thin:..., has no :// before the address.
 _ORACLE_THIN_PREFIX = "oracle:thin:"
 _ORACLE_THIN_HOST_PORT = re.compile(r"([^:/?#;@]+)(?::(\d+))?")
+_AUTHORITY_END = re.compile(r"[/?#;]")
+# A key is only ever a plain host[:port] list: host names (international ones too), IPv4,
+# bracketed IPv6, and an MSSQL named instance. Anything else is an address this module did
+# not take apart as intended (a driver's key-value host syntax, an unencoded password) and
+# could carry credentials, so it gets no key. URL syntax characters are what rule it out.
+_HOST_CHARS = r"[^\s@/?#;=()%&,:\[\]\\'\"<>{}|^`*+!$~]+"
+_HOST = rf"(?:{_HOST_CHARS}(?:\\{_HOST_CHARS})?|\[[0-9a-f:.]+\])"
+_PLAIN_AUTHORITY = re.compile(rf"{_HOST}(?::[0-9]+)?(?:,{_HOST}(?::[0-9]+)?)*")
+# Spanner's OpenLineage namespace is {project}:{instance}; no port follows the colon. Both
+# follow GCP's id syntax, which also keeps a user:password pair from passing for one.
+_SPANNER_AUTHORITY = re.compile(
+    r"[a-z][a-z0-9-]{4,28}[a-z0-9]:[a-z](?:[a-z0-9-]{0,62}[a-z0-9])?"
+)
+_PORT = re.compile(r":([0-9]+)(?=,|$)")
+# Azure storage account names: 3 to 24 lowercase letters and digits.
+_ABS_ACCOUNT = re.compile(r"[a-z0-9]{3,24}")
+# A parameter whose value legitimately holds an @: a user name that is an email address,
+# or a Kerberos principal (principal=hive/_HOST@REALM). Only these keys explain an @ after
+# the host; any other could be an unencoded password that happens to hold "=".
+_PARAM_VALUE_AT = re.compile(
+    r"(?:^|[?&;,(/#])\s*(?:user|username|uid|userid|principal|krbprincipal|kerberosprincipal)"
+    r"\s*=[^?&;,(#@]*@",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -155,7 +179,9 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
         resolved_oracle = hint or "oracle"
         authority = _oracle_thin_authority(raw[len(_ORACLE_THIN_PREFIX) :])
         authority = _normalize_authority(resolved_oracle, authority)
-        return f"{resolved_oracle}://{authority}" if authority else None
+        if not authority or not _is_plain_authority(resolved_oracle, authority):
+            return None
+        return f"{resolved_oracle}://{authority}"
 
     scheme_platform: Optional[str] = None
     rest = raw
@@ -169,34 +195,73 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
     if resolved is None or resolved in _NO_KEY_PLATFORMS:
         return None
 
+    stripped = False
     if resolved != "abs":
         # Azure storage writes {container}@{account}; elsewhere @ ends user:password.
-        rest = _strip_userinfo(rest)
-    authority = re.split(r"[/?#;]", rest, maxsplit=1)[0]
+        cut = _userinfo_end(rest)
+        stripped = cut > 0
+        rest = rest[cut:]
+    end = _AUTHORITY_END.search(rest)
+    authority = rest[: end.start()] if end else rest
+    if end and _unexplained_at(rest[end.start() :], stripped):
+        return None
     authority = _normalize_authority(resolved, authority)
-    if not authority:
+    if not authority or not _is_plain_authority(resolved, authority):
         return None
     return f"{resolved}://{authority}"
 
 
-def _strip_userinfo(rest: str) -> str:
-    """Drops ``user[:password]@`` from the front of an address. The userinfo ends at the
-    last ``@`` before any query or parameters, not at the first ``/``: passwords written
-    unencoded often contain ``/``, and cutting there would keep part of them."""
+def _is_plain_authority(platform: str, authority: str) -> bool:
+    if platform == "spanner":
+        return bool(_SPANNER_AUTHORITY.fullmatch(authority))
+    if platform == "glue":
+        # {region}:{account id}: the twelve digits are an account, not a port.
+        return bool(_GLUE_AUTHORITY.fullmatch(authority))
+    if not _PLAIN_AUTHORITY.fullmatch(authority):
+        return False
+    return all(int(port) <= 65535 for port in _PORT.findall(authority))
+
+
+def _userinfo_end(rest: str) -> int:
+    """Where ``user[:password]@`` at the front of an address ends, or 0. The userinfo
+    ends at the last ``@`` before any query or parameters, not at the first ``/``:
+    passwords written unencoded often contain ``/``, and cutting there would keep part
+    of them."""
     head = re.split(r"[?#;]", rest, maxsplit=1)[0]
-    return rest[head.rfind("@") + 1 :]
+    return head.rfind("@") + 1
+
+
+def _unexplained_at(tail: str, stripped: bool) -> bool:
+    """Whether an ``@`` after the authority means the address was cut in the wrong place,
+    as with a password holding ``@`` and then ``?``, ``#`` or ``;`` unencoded. The part
+    taken for the host would then be a piece of the password, so the address gets no
+    key. Without userinfo, an ``@`` in a parameter value (``user=me@corp.com``) is
+    expected; after userinfo, any further ``@`` is ambiguous. So is one in a query that
+    starts right after the host, where ``user:1234?k=v@host`` would otherwise pass for a
+    host and port; JDBC properties (``;user=me@corp.com``) and queries after a path keep
+    their ``@``."""
+    if "@" not in tail:
+        return False
+    if stripped or tail[0] in "?#":
+        return True
+    return tail.count("@") != len(_PARAM_VALUE_AT.findall(tail))
 
 
 def _oracle_thin_authority(rest: str) -> str:
     """The host and port of an Oracle thin URL body, which has no ``://``:
     ``[user/password]@host:port:SID`` or ``[user/password]@//host[:port]/service``.
     A TNS descriptor (``@(DESCRIPTION=...)``) can list several addresses, so it gets no
-    key rather than one picked at random."""
-    rest = _strip_userinfo(rest).removeprefix("//")
+    key rather than one picked at random. The driver requires the ``@`` before the host;
+    without one ahead of any parameters the body may be just ``user/password``, so it
+    gets no key. The userinfo is cut as for any other address."""
+    cut = _userinfo_end(rest)
+    if cut == 0:
+        return ""
+    rest = rest[cut:].removeprefix("//")
     if rest.startswith("("):
         return ""
     match = _ORACLE_THIN_HOST_PORT.match(rest)
-    if not match:
+    if not match or _unexplained_at(rest[match.end() :], stripped=cut > 1):
         return ""
     host, port = match.groups()
     return f"{host}:{port}" if port else host
@@ -260,7 +325,8 @@ def _normalize_authority(platform: str, authority: str) -> str:
         # Postgres. abfss, wasbs and https reach one account through the dfs and blob
         # endpoints.
         host = authority.rpartition("@")[2]
-        return host.split(".", 1)[0]
+        account = host.split(".", 1)[0]
+        return account if _ABS_ACCOUNT.fullmatch(account) else ""
 
     if platform == "snowflake":
         host, _ = _split_host_port(authority)

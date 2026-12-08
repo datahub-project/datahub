@@ -35,6 +35,18 @@ def test_normalize_namespace(vector: Dict[str, Any]) -> None:
     )
 
 
+def test_no_vector_lets_a_credential_into_a_key() -> None:
+    # Vectors write credentials as etl_user / etl_pass. A key is stored in clear text on
+    # the claim, so no expected key may carry either, whatever the address looks like.
+    with_credentials = [
+        v for v in _NAMESPACES if "etl_user" in v["input"] or "etl_pass" in v["input"]
+    ]
+    assert len(with_credentials) >= 10
+    for vector in with_credentials:
+        key = vector["expected"] or ""
+        assert "etl_user" not in key and "etl_pass" not in key, vector
+
+
 @pytest.mark.parametrize("vector", _KEYS, ids=[v["id"][:8] for v in _KEYS])
 def test_key_id_matches_server_hash(vector: Dict[str, Any]) -> None:
     # The same ids are asserted by DataPlatformConnectionClaimValidatorTest in GMS.

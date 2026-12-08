@@ -481,6 +481,109 @@
       "input": "https://acmelake.blob.core.windows.net/raw/sales/orders.parquet",
       "platform": "abs",
       "expected": "abs://acmelake"
+    },
+    {
+      "input": "jdbc:mysql://address=(host=mysql.internal)(port=3306)(user=etl_user)(password=etl_pass)/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:mysql://(host=mysql.internal,port=3306,user=etl_user,password=etl_pass)/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user/etl_pass",
+      "expected": null
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user/etl@pass@ora.internal:1522/orclpdb",
+      "expected": "oracle://ora.internal:1522"
+    },
+    {
+      "input": "postgresql://etl_user:test_password@x?etl_pass@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:test_password@x#etl_pass@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:test_password@x;y=etl_pass@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:test_password?etl_pass@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:etl_pass/x?y@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:etl_pass",
+      "expected": null
+    },
+    {
+      "input": "https://etl_user:etl_pass/x@myaccount.blob.core.windows.net/container",
+      "platform": "abs",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:etl/pass@pg.internal:5432/app",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal:1433;user=etl_user@corp.example;password=etl_pass",
+      "expected": "mssql://mssql.internal:1433"
+    },
+    {
+      "input": "jdbc:postgresql://pg.internal:5432/app?user=etl_user@corp.example&password=etl_pass",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal\\reporting:1433;user=etl_user;password=etl_pass",
+      "expected": "mssql://mssql.internal\\reporting:1433"
+    },
+    {
+      "input": "jdbc:oracle:thin:@//ora.internal:1521/orclpdb?x=test_password@etl_pass",
+      "expected": null
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user/test_password@//ora.internal:1521/orclpdb?x=y@etl_pass",
+      "expected": null
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user/test_password?x@ora.internal:1521/orclpdb",
+      "expected": null
+    },
+    {
+      "input": "spanner://etl_user:etl_pass",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:5432?x=test_password@pg.internal/app",
+      "expected": null
+    },
+    {
+      "input": "pg.internal:99999",
+      "platform": "postgres",
+      "expected": null
+    },
+    {
+      "input": "jdbc:mysql://mysql.internal:3306/app?user=etl_user@corp.example&password=etl_pass",
+      "expected": "mysql://mysql.internal:3306"
+    },
+    {
+      "input": "jdbc:hive2://hive.internal:10000/default;principal=hive/_HOST@EXAMPLE.COM",
+      "platform": "hive",
+      "expected": "hive://hive.internal:10000"
+    },
+    {
+      "input": "postgresql://etl_user:1234;a=test_password@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:oracle:thin:@//ora.internal:1521/orclpdb?user=etl_user@corp.example",
+      "expected": "oracle://ora.internal:1521"
     }
   ],
   "keys": [
