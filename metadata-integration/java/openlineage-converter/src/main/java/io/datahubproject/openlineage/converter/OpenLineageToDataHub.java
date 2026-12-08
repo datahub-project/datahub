@@ -268,15 +268,15 @@ public class OpenLineageToDataHub {
     // Resolve the per-connection detail once; both platform_instance and env key off it.
     ConnectionInstanceDetail connectionDetail =
         connectionKey == null ? null : mappingConfig.getConnectionInstanceMap().get(connectionKey);
-    if (!mappingConfig.getConnectionInstanceMap().isEmpty()) {
+    if (!mappingConfig.getConnectionInstanceMap().isEmpty() && log.isDebugEnabled()) {
       // Surface every connection-key lookup so a configured `connections` entry that never matches
       // an emitted namespace (trailing slash, omitted port, sqlserver:// vs mssql, case when
       // lowerCaseUrns is off, or an authority-less namespace like hive/bigquery) is diagnosable —
       // otherwise the URN silently falls back to the global platform_instance/env and dangles.
+      // The raw namespace can carry user:password@, so only its normalized key is logged.
       log.debug(
-          "Connection-instance lookup: namespace={} -> key={} -> matched={}",
-          namespace,
-          connectionKey,
+          "Connection-instance lookup: {} -> matched={}",
+          loggableNamespace(namespace, platform),
           connectionDetail != null);
     }
     String platformInstance = getPlatformInstance(mappingConfig, platform, connectionDetail);
@@ -334,8 +334,9 @@ public class OpenLineageToDataHub {
       PlatformInstanceRegistry registry, String namespace, String platform) {
     try {
       return registry.lookup(namespace, platform);
-    } catch (RuntimeException e) {
-      // The registry only ever adds an instance; failing to read it must not fail the dataset.
+    } catch (RuntimeException | LinkageError e) {
+      // The registry only ever adds an instance; failing to read it must not fail the dataset. A
+      // LinkageError too: a broken agent jar must cost lookups, not every dataset URN.
       log.warn(
           "Platform instance registry lookup failed for {}: {}",
           loggableNamespace(namespace, platform),
@@ -350,7 +351,7 @@ public class OpenLineageToDataHub {
     try {
       String normalized = ConnectionKeys.normalizeNamespace(namespace, platform);
       return normalized != null ? normalized : "<namespace without a connection key>";
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | LinkageError e) {
       return "<unparseable namespace>";
     }
   }
