@@ -1054,6 +1054,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "systemUpdate.ingestionSourceRunEvents.enabled",
           "systemUpdate.ingestionSourceRunEvents.reprocess.enabled",
           "systemUpdate.initialBackOffMs",
+          "systemUpdate.lifecycleStagesDataContracts.reprocess.enabled",
           "systemUpdate.maxBackOffs",
           "systemUpdate.ownershipTypes.batchSize",
           "systemUpdate.ownershipTypes.enabled",

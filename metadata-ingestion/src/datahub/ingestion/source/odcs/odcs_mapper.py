@@ -46,6 +46,7 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     ASSERTION_SLA_LATENCY,
     AUTHDEF_TYPE_BUSINESS_DEFINITION,
     CLASSIFICATION_TERM_PREFIX,
+    CONTRACT_LIFECYCLE_STAGES,
     CONTRACT_STATUS_ACTIVE,
     CONTRACT_STATUS_DEPRECATED,
     CONTRACT_STATUS_RETIRED,
@@ -1290,6 +1291,12 @@ def _contract_status(contract: ODCSContract) -> str:
 
 def is_contract_active(contract: ODCSContract) -> bool:
     return _contract_status(contract) == CONTRACT_STATUS_ACTIVE
+
+
+def contract_lifecycle_stage(contract: ODCSContract) -> Optional[str]:
+    """The DataHub lifecycle stage urn a contract's ODCS `status` maps to, or
+    None for an `active` contract or any status without one."""
+    return CONTRACT_LIFECYCLE_STAGES.get(_contract_status(contract))
 
 
 def is_contract_retired(contract: ODCSContract) -> bool:
@@ -2813,6 +2820,7 @@ def odcs_to_data_contract_mcps(
     freshness_assertion_urns: List[str],
     contract_urn: Optional[str] = None,
     raw_contract: Optional[str] = None,
+    lifecycle_stage: Optional[str] = None,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit a native DataHub `dataContract` on `entity_urn`.
 
@@ -2823,7 +2831,9 @@ def odcs_to_data_contract_mcps(
     mirrors ODCS `status` (`active` and `deprecated` -> ACTIVE, otherwise
     PENDING); the caller emits no contract for a `retired` one. Returns
     (None, []) when the entry produced no assertions worth pinning a contract to.
-    `contract_urn` defaults to the urn keyed on `entity_urn`.
+    `contract_urn` defaults to the urn keyed on `entity_urn`. `lifecycle_stage`
+    is the stage the caller found the server accepts for the contract's status;
+    the `status` aspect is written whole, so None clears an earlier stage.
     """
     schema_contracts = (
         [SchemaContractClass(assertion=schema_assertion_urn)]
@@ -2841,7 +2851,7 @@ def odcs_to_data_contract_mcps(
 
     contract_urn = contract_urn or odcs_data_contract_urn(entity_urn)
     # A deprecated contract is still in force until it is retired, so it is
-    # active; DataHub has no deprecated contract state.
+    # active; its Deprecated lifecycle stage says it is on its way out.
     state = (
         DataContractStateClass.ACTIVE
         if _contract_status(contract) in CONTRACT_STATUSES_IN_FORCE
@@ -2858,7 +2868,7 @@ def odcs_to_data_contract_mcps(
                     freshness=freshness_contracts or None,
                     rawContract=raw_contract,
                 ),
-                StatusClass(removed=False),
+                StatusClass(removed=False, lifecycleStage=lifecycle_stage),
                 DataContractStatusClass(state=state),
             ],
         )

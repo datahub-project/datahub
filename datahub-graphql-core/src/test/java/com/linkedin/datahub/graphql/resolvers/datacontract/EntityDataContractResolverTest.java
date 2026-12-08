@@ -64,6 +64,7 @@ public class EntityDataContractResolverTest {
   private static final Urn REMOVED_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:a-removed");
   private static final Urn LIVE_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:b-live");
   private static final Urn OTHER_CONTRACT_URN = UrnUtils.getUrn("urn:li:dataContract:c-other");
+  private static final Urn DRAFT_STAGE = UrnUtils.getUrn("urn:li:lifecycleStageType:DRAFT");
 
   @Test
   public void testGetSuccessOneContract() throws Exception {
@@ -221,16 +222,35 @@ public class EntityDataContractResolverTest {
   }
 
   private static EntityResponse contractResponse(final Urn urn, final boolean removed) {
+    return contractResponse(urn, removed, null, null);
+  }
+
+  private static EntityResponse contractResponse(
+      final Urn urn, final Urn stage, final DataContractState state) {
+    return contractResponse(urn, false, stage, state);
+  }
+
+  private static EntityResponse contractResponse(
+      final Urn urn, final boolean removed, final Urn stage, final DataContractState state) {
     final EntityResponse response = keyOnlyResponse(urn);
     final Map<String, EnvelopedAspect> aspects = new HashMap<>(response.getAspects());
     aspects.put(
         Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME,
         new EnvelopedAspect()
             .setValue(new Aspect(new DataContractProperties().setEntity(TEST_DATASET_URN).data())));
-    if (removed) {
+    if (removed || stage != null) {
+      final Status status = new Status().setRemoved(removed);
+      if (stage != null) {
+        status.setLifecycleStage(stage);
+      }
       aspects.put(
-          Constants.STATUS_ASPECT_NAME,
-          new EnvelopedAspect().setValue(new Aspect(new Status().setRemoved(true).data())));
+          Constants.STATUS_ASPECT_NAME, new EnvelopedAspect().setValue(new Aspect(status.data())));
+    }
+    if (state != null) {
+      aspects.put(
+          Constants.DATA_CONTRACT_STATUS_ASPECT_NAME,
+          new EnvelopedAspect()
+              .setValue(new Aspect(new DataContractStatus().setState(state).data())));
     }
     return response.setAspects(new EnvelopedAspectMap(aspects));
   }
@@ -348,5 +368,76 @@ public class EntityDataContractResolverTest {
     contracts.put(LIVE_CONTRACT_URN, contractResponse(LIVE_CONTRACT_URN, false));
 
     assertEquals(resolve(contracts).getUrn(), LIVE_CONTRACT_URN.toString());
+  }
+
+  @Test
+  public void testArchivedContractSkipped() throws Exception {
+    // A retired contract is archived rather than soft-deleted, and keeps its ContractFor edge.
+    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
+    contracts.put(
+        REMOVED_CONTRACT_URN,
+        contractResponse(REMOVED_CONTRACT_URN, ARCHIVED_STAGE, DataContractState.ACTIVE));
+    contracts.put(LIVE_CONTRACT_URN, contractResponse(LIVE_CONTRACT_URN, false));
+
+    assertEquals(resolve(contracts).getUrn(), LIVE_CONTRACT_URN.toString());
+  }
+
+  @Test
+  public void testOnlyArchivedContractsResolveToNull() throws Exception {
+    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
+    contracts.put(
+        REMOVED_CONTRACT_URN,
+        contractResponse(REMOVED_CONTRACT_URN, ARCHIVED_STAGE, DataContractState.ACTIVE));
+
+    assertNull(resolve(contracts));
+  }
+
+  @Test
+  public void testActiveContractWinsOverItsDeprecatedPredecessor() throws Exception {
+    // The deprecated contract sorts first by urn, but its replacement is shown.
+    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
+    contracts.put(
+        LIVE_CONTRACT_URN,
+        contractResponse(LIVE_CONTRACT_URN, DEPRECATED_STAGE, DataContractState.ACTIVE));
+    contracts.put(
+        OTHER_CONTRACT_URN, contractResponse(OTHER_CONTRACT_URN, null, DataContractState.ACTIVE));
+
+    assertEquals(resolve(contracts).getUrn(), OTHER_CONTRACT_URN.toString());
+  }
+
+  @Test
+  public void testPublishedCountsAsNoStage() throws Exception {
+    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
+    contracts.put(
+        OTHER_CONTRACT_URN, contractResponse(OTHER_CONTRACT_URN, null, DataContractState.ACTIVE));
+    contracts.put(
+        LIVE_CONTRACT_URN,
+        contractResponse(LIVE_CONTRACT_URN, PUBLISHED_STAGE, DataContractState.ACTIVE));
+
+    assertEquals(resolve(contracts).getUrn(), LIVE_CONTRACT_URN.toString());
+  }
+
+  @Test
+  public void testDeprecatedContractWinsOverADraft() throws Exception {
+    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
+    contracts.put(
+        LIVE_CONTRACT_URN,
+        contractResponse(LIVE_CONTRACT_URN, DRAFT_STAGE, DataContractState.PENDING));
+    contracts.put(
+        OTHER_CONTRACT_URN,
+        contractResponse(OTHER_CONTRACT_URN, DEPRECATED_STAGE, DataContractState.ACTIVE));
+
+    assertEquals(resolve(contracts).getUrn(), OTHER_CONTRACT_URN.toString());
+  }
+
+  @Test
+  public void testActiveContractWinsOverAPendingOne() throws Exception {
+    final Map<Urn, EntityResponse> contracts = new LinkedHashMap<>();
+    contracts.put(
+        LIVE_CONTRACT_URN, contractResponse(LIVE_CONTRACT_URN, null, DataContractState.PENDING));
+    contracts.put(
+        OTHER_CONTRACT_URN, contractResponse(OTHER_CONTRACT_URN, null, DataContractState.ACTIVE));
+
+    assertEquals(resolve(contracts).getUrn(), OTHER_CONTRACT_URN.toString());
   }
 }

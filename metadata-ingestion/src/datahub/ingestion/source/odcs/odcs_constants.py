@@ -53,6 +53,8 @@ SYNONYM_STATUS_DEPRECATED = "deprecated"  # RFC 0041: a former name
 
 # ODCS contract `status` values with their own handling; `proposed` and
 # `draft` map to a pending contract.
+CONTRACT_STATUS_PROPOSED = "proposed"
+CONTRACT_STATUS_DRAFT = "draft"
 CONTRACT_STATUS_ACTIVE = "active"
 CONTRACT_STATUS_DEPRECATED = "deprecated"
 CONTRACT_STATUS_RETIRED = "retired"
@@ -60,6 +62,19 @@ CONTRACT_STATUS_RETIRED = "retired"
 CONTRACT_STATUSES_IN_FORCE = frozenset(
     (CONTRACT_STATUS_ACTIVE, CONTRACT_STATUS_DEPRECATED)
 )
+
+# DataHub's built-in lifecycle stages that ODCS contract statuses map to. An
+# `active` contract, or one with any other status, has no stage.
+LIFECYCLE_STAGE_DRAFT = "urn:li:lifecycleStageType:DRAFT"
+LIFECYCLE_STAGE_IN_REVIEW = "urn:li:lifecycleStageType:IN_REVIEW"
+LIFECYCLE_STAGE_DEPRECATED = "urn:li:lifecycleStageType:DEPRECATED"
+LIFECYCLE_STAGE_ARCHIVED = "urn:li:lifecycleStageType:ARCHIVED"
+CONTRACT_LIFECYCLE_STAGES = {
+    CONTRACT_STATUS_PROPOSED: LIFECYCLE_STAGE_IN_REVIEW,
+    CONTRACT_STATUS_DRAFT: LIFECYCLE_STAGE_DRAFT,
+    CONTRACT_STATUS_DEPRECATED: LIFECYCLE_STAGE_DEPRECATED,
+    CONTRACT_STATUS_RETIRED: LIFECYCLE_STAGE_ARCHIVED,
+}
 # RFC 0050 variable reference: `${VAR}` / `${VAR:-default}`.
 VARIABLE_MARKER = "${"
 
