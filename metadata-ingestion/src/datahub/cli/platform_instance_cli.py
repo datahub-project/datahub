@@ -3,10 +3,13 @@ instance a consumer (Spark, Tableau, LookML, ...) resolves for an address."""
 
 import json
 from dataclasses import asdict, dataclass
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import click
 
+from datahub.configuration.common import OperationalError
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.rest_emitter import EmitMode
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
@@ -20,6 +23,7 @@ from datahub.ingestion.graph.client import (
 )
 from datahub.ingestion.graph.config import ClientMode
 from datahub.metadata.schema_classes import (
+    DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionInfoClass,
     StatusClass,
 )
@@ -39,6 +43,8 @@ class ClaimRow:
     claimed_by: List[str]
     fingerprints: List[str]
     deleted: bool
+    # The connection this address is an alias of; it resolves to that claim's instance.
+    alias_of: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +91,7 @@ def _claim_row(
         claimed_by=list(info.claimedBy),
         fingerprints=list(info.fingerprints),
         deleted=deleted,
+        alias_of=info.aliasOf,
     )
 
 
@@ -179,6 +186,12 @@ def _verdict(
         return (
             "The claim is soft-deleted: consumers ignore it and connectors do not "
             "recreate it. Hard-delete it to let the next run claim the address again."
+        )
+    if claim is not None and claim.alias_of:
+        return (
+            f"This address is an alias of {claim.alias_of}, which resolves to nothing: "
+            "that claim is missing or soft-deleted, or GMS has not refreshed its claim "
+            "cache yet."
         )
     if claim is not None:
         return (
@@ -282,6 +295,10 @@ def _echo_claim(row: ClaimRow) -> None:
     state_color = "green" if row.state == "ACTIVE" else "yellow"
     deleted = click.style("  (soft-deleted)", fg="red") if row.deleted else ""
     click.echo(click.style(row.namespace, bold=True) + deleted)
+    if row.alias_of:
+        click.echo(f"  alias of      {row.alias_of}")
+        click.echo(click.style(f"  {row.urn}", dim=True))
+        return
     click.echo(f"  instance      {row.instance or '-'}   env {row.env or '-'}")
     click.echo(
         f"  state         {click.style(row.state, fg=state_color)}   origin {row.origin}"
@@ -317,3 +334,157 @@ def _echo_resolution(resolution: Resolution) -> None:
 def _normalizer_mismatch(snapshot: Optional[PlatformInstanceSnapshot]) -> Optional[int]:
     version = snapshot.get("normalizerVersion") if snapshot else None
     return version if version is not None and version != NORMALIZER_VERSION else None
+
+
+class AliasError(Exception):
+    """An alias that cannot be added or removed; the message says why."""
+
+
+def _key_or_raise(address: str, platform: Optional[str]) -> ConnectionKey:
+    key = make_connection_key(address, platform)
+    if key is None:
+        raise AliasError(
+            f"No connection key can be built from {address!r}. Pass --platform for a "
+            "bare host."
+        )
+    return key
+
+
+def add_alias(
+    graph: DataHubGraph, address: str, target: str, platform: Optional[str]
+) -> str:
+    """Makes ADDRESS resolve to whatever TARGET's claim resolves to. Returns what changed."""
+    key = _key_or_raise(address, platform)
+    target_key = _key_or_raise(target, platform or key.platform)
+    if target_key.platform != key.platform:
+        raise AliasError(
+            f"{key.namespace} and {target_key.namespace} are different platforms."
+        )
+    if target_key.id == key.id:
+        raise AliasError(f"Both addresses normalize to {key.namespace}.")
+
+    target_info = graph.get_aspect(target_key.urn, DataPlatformConnectionInfoClass)
+    if target_info is None:
+        raise AliasError(
+            f"{target_key.namespace} is not claimed. Name the address a connector "
+            "claimed: see `datahub platform-instance list`."
+        )
+    if target_info.aliasOf:
+        raise AliasError(
+            f"{target_key.namespace} is itself an alias of {target_info.aliasOf}; "
+            "name that connection instead."
+        )
+    target_status = graph.get_aspect(target_key.urn, StatusClass)
+    if target_status is not None and target_status.removed:
+        raise AliasError(f"The claim of {target_key.namespace} is soft-deleted.")
+
+    existing, version = graph.get_aspect_with_version(
+        key.urn, DataPlatformConnectionInfoClass
+    )
+    if existing is not None and not existing.aliasOf:
+        raise AliasError(
+            f"{key.namespace} is claimed in its own right, for "
+            f"{_instance_id(existing.instance) or 'no instance'} by "
+            f"{', '.join(existing.claimedBy) or existing.origin}. An alias cannot "
+            "replace it."
+        )
+    status = graph.get_aspect(key.urn, StatusClass)
+    restoring = status is not None and status.removed
+    if existing is not None and existing.aliasOf == target_key.urn and not restoring:
+        return f"{key.namespace} is already an alias of {target_key.namespace}."
+
+    alias = DataPlatformConnectionInfoClass(
+        platform=key.platform_urn,
+        connectionNamespace=key.namespace,
+        origin=DataPlatformConnectionClaimOriginClass.MANUAL,
+        aliasOf=target_key.urn,
+    )
+    mcp = MetadataChangeProposalWrapper(entityUrn=key.urn, aspect=alias)
+    # Refuses the write if a connector claimed the address since it was read above.
+    mcp.headers = {"If-Version-Match": version}
+    try:
+        graph.emit_mcp(mcp, emit_mode=EmitMode.SYNC_PRIMARY)
+        if restoring:
+            graph.emit_mcp(
+                MetadataChangeProposalWrapper(
+                    entityUrn=key.urn, aspect=StatusClass(removed=False)
+                ),
+                emit_mode=EmitMode.SYNC_PRIMARY,
+            )
+    except OperationalError as e:
+        raise AliasError(f"DataHub refused the alias: {e}") from e
+
+    if existing is not None and existing.aliasOf != target_key.urn:
+        return (
+            f"{key.namespace} is now an alias of {target_key.namespace} "
+            f"(was {existing.aliasOf})."
+        )
+    return f"{key.namespace} is now an alias of {target_key.namespace}."
+
+
+def remove_alias(graph: DataHubGraph, address: str, platform: Optional[str]) -> str:
+    key = _key_or_raise(address, platform)
+    existing = graph.get_aspect(key.urn, DataPlatformConnectionInfoClass)
+    if existing is None:
+        raise AliasError(f"{key.namespace} has no claim.")
+    if not existing.aliasOf:
+        raise AliasError(
+            f"{key.namespace} is a claim, not an alias; this command only removes aliases."
+        )
+    # Hard-deleted, so a connector that later reaches the server here can claim it anew.
+    graph.hard_delete_entity(key.urn)
+    return f"{key.namespace} is no longer an alias of {existing.aliasOf}."
+
+
+@platform_instance.group("alias")
+def alias() -> None:
+    """Make another address of a claimed server resolve to that server's instance.
+
+    For an address a consumer connects through but no recipe uses, such as a load
+    balancer or a DNS alias. The alias follows the server's claim: rename the
+    instance in the recipe and the alias resolves to the new one.
+    """
+
+
+@alias.command("add")
+@click.argument("address")
+@click.option(
+    "--to",
+    "target",
+    required=True,
+    help="An address of the claimed server, as `list` shows it or as a recipe uses it.",
+)
+@click.option(
+    "--platform",
+    help="DataHub platform of the addresses, e.g. postgres. Needed for bare hosts.",
+)
+@upgrade.check_upgrade
+def alias_add_command(address: str, target: str, platform: Optional[str]) -> None:
+    """Make ADDRESS an alias of the server claimed at --to."""
+    _run_alias(lambda graph: add_alias(graph, address, target, platform))
+
+
+@alias.command("remove")
+@click.argument("address")
+@click.option(
+    "--platform",
+    help="DataHub platform of the address, e.g. postgres. Needed for a bare host.",
+)
+@upgrade.check_upgrade
+def alias_remove_command(address: str, platform: Optional[str]) -> None:
+    """Remove the alias at ADDRESS. Claims made by connectors are left alone."""
+    _run_alias(lambda graph: remove_alias(graph, address, platform))
+
+
+def _run_alias(action: Callable[[DataHubGraph], str]) -> None:
+    graph = get_default_graph(ClientMode.CLI)
+    try:
+        message = action(graph)
+    except AliasError as e:
+        click.secho(str(e), fg="red")
+        raise SystemExit(1) from e
+    click.echo(message)
+    click.echo(
+        "Consumers see the change once GMS refreshes its claim cache; check with "
+        "`datahub platform-instance resolve`."
+    )

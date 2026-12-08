@@ -644,6 +644,13 @@ def _claim_one(
         outranked.clear()
         env_conflicts.clear()
         unchanged = False
+        if existing is not None and existing.aliasOf:
+            # The server refuses this too: only a manual claim replaces an alias.
+            rejected.append(
+                f"{claim.key.namespace}: it was made an alias of "
+                f"{existing.aliasOf}; remove the alias to claim it for this recipe"
+            )
+            return None
         desired = _desired_claim(claim, existing, pipeline_name, origin)
         if (
             existing is not None

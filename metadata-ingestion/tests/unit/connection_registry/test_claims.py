@@ -286,6 +286,27 @@ def test_connector_cannot_move_a_manual_claim_it_is_listed_on() -> None:
     assert graph.store[_claim("prod_a").key.urn][0].instance == stored.instance
 
 
+def test_connector_never_overwrites_a_manual_alias() -> None:
+    graph = _FakeGraph()
+    alias = _claim(None, host="acme-lb.snowflakecomputing.com")
+    graph.store[alias.key.urn] = (
+        DataPlatformConnectionInfoClass(
+            platform=alias.key.platform_urn,
+            connectionNamespace=alias.key.namespace,
+            origin=DataPlatformConnectionClaimOriginClass.MANUAL,
+            aliasOf=_claim("prod_a").key.urn,
+        ),
+        1,
+    )
+
+    claimed = _run(graph, _claim("prod_a", host="acme-lb.snowflakecomputing.com"))
+    without_instance = _run(graph, _claim(None, host="acme-lb.snowflakecomputing.com"))
+
+    assert len(claimed.claims_rejected) == 1
+    assert list(without_instance.addresses_without_instance) == ["snowflake://acme-lb"]
+    assert graph.writes == []
+
+
 def test_claim_shared_with_another_pipeline_cannot_be_moved() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a"), pipeline="sf-prod")

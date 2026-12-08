@@ -1464,6 +1464,19 @@ datahub platform-instance resolve pg.internal --platform postgres
 
 Both commands accept `--format json`.
 
+`alias add` covers a consumer that reaches a claimed server through another address, such as a
+load balancer or a DNS alias that no recipe uses. The alias points at the server's claim and
+resolves to that claim's current instance and env, so it follows a renamed instance. A server
+can have any number of aliases. An alias cannot replace a claim a connector made, and cannot
+point at another alias. `alias remove` deletes an alias and leaves connector claims alone.
+
+```shell
+datahub platform-instance alias add pg-lb.prod:5432 --to pg.internal:5432 --platform postgres
+datahub platform-instance alias remove pg-lb.prod:5432 --platform postgres
+```
+
+Consumers see an alias once GMS refreshes its claim cache.
+
 ### migrate
 
 The `migrate` group of commands allows you to perform certain kinds of migrations.
