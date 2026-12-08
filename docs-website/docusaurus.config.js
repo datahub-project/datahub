@@ -316,9 +316,10 @@ module.exports = {
             },
           }),
           numberPrefixParser: false,
-          // TODO: make these work correctly with the doc generation
+          // Dates come from generateDocsDir.ts (last_update front matter from each
+          // source file's git history); the footer shows the date, not the author.
           showLastUpdateAuthor: false,
-          showLastUpdateTime: false,
+          showLastUpdateTime: true,
           // Exclude internal files from public docs
           // Note: We must include Docusaurus defaults since providing exclude overrides them
           exclude: [

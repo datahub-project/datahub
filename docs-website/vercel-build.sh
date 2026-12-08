@@ -15,6 +15,15 @@ set -euxo pipefail
 
 cd "$(dirname "$0")/.."
 
+# Page "last updated" dates come from git history (generateDocsDir.ts), and
+# Vercel's checkout is shallow. Fetch the full history; if that fails, the build
+# continues and pages show no date rather than a wrong one.
+if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+  git fetch --unshallow --no-tags --quiet \
+    "https://github.com/${VERCEL_GIT_REPO_OWNER:-datahub-project}/${VERCEL_GIT_REPO_SLUG:-datahub}.git" \
+    || echo "Could not fetch full git history; pages get no last-updated date."
+fi
+
 ./gradlew -PuseSystemNode=true :docs-website:yarnGenerate
 ./gradlew --stop
 
