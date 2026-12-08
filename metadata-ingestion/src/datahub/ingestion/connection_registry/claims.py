@@ -6,6 +6,7 @@ through the recipe's sink: the connector has to know whether it won before consu
 rely on it, and a Kafka or file sink would hide a rejection.
 """
 
+import ipaddress
 import logging
 from dataclasses import dataclass, field
 from typing import (
@@ -21,6 +22,7 @@ from typing import (
     Type,
     Union,
 )
+from urllib.parse import urlsplit
 
 from typing_extensions import LiteralString
 
@@ -110,6 +112,10 @@ class ConnectionClaimReport(Report):
     claims_deleted: LossyList[str] = field(default_factory=LossyList)
     claims_failed: LossyList[str] = field(default_factory=LossyList)
     claims_skipped: Optional[str] = None
+    # Addresses not claimed because they name a different server on each network
+    # (loopback, or a single-label host such as a docker-compose service name). The
+    # source's other addresses are still claimed.
+    addresses_not_claimed: LossyList[str] = field(default_factory=LossyList)
     # Why the server's own identity could not be read. The claim is still made, without
     # the fingerprint that would let a renamed server be recognized later.
     fingerprint_unavailable: Optional[str] = None
@@ -247,10 +253,15 @@ def claim_platform_instance_connections(
     report: _ClaimingSourceReport,
     build_claims: Callable[[], Sequence[ConnectionClaim]],
     platform_name: str,
+    *,
+    enabled: bool,
 ) -> None:
-    """What a source calls to claim its connections. ``build_claims`` may query the
+    """What a source calls to claim its connections. ``enabled`` is the source's
+    ``claim_platform_instance_connections`` option. ``build_claims`` may query the
     source system (e.g. for a fingerprint); it is not called without a DataHub
     connection, and a claim it cannot build is reported, never raised."""
+    if not enabled:
+        return
     claims_report = report.platform_instance_claims
     claims: Sequence[ConnectionClaim] = []
     if ctx.graph is not None:
@@ -285,6 +296,35 @@ def claim_platform_instance_connections(
             "claim it again: restore it, or hard-delete it so the next run claims it anew.",
             context=str(list(claims_report.claims_deleted)),
         )
+
+
+def names_one_server(namespace: str) -> bool:
+    """Whether a host-based address means the same server to every client.
+    ``localhost:5432`` and a container name such as ``postgres:5432`` are reused by
+    every local and docker-compose setup; claiming one would point unrelated jobs at
+    this recipe's instance. Only for platforms keyed on a host: a Snowflake account
+    or a Glue region is a single label by design."""
+    host = urlsplit(namespace).hostname
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return "." in host and host != "localhost" and not host.endswith(".localhost")
+    return not (ip.is_loopback or ip.is_unspecified)
+
+
+def drop_shared_addresses(
+    claims: Sequence[ConnectionClaim], report: ConnectionClaimReport
+) -> List[ConnectionClaim]:
+    """The claims whose address names one server; the others are reported."""
+    kept: List[ConnectionClaim] = []
+    for claim in claims:
+        if names_one_server(claim.key.namespace):
+            kept.append(claim)
+        else:
+            report.addresses_not_claimed.append(claim.key.namespace)
+    return kept
 
 
 def read_fingerprint_or_report(

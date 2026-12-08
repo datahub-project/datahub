@@ -9,7 +9,11 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine.url import make_url
 
-from datahub.ingestion.connection_registry.claims import ConnectionClaim
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    ConnectionClaimReport,
+    drop_shared_addresses,
+)
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.source.sql.sql_config import BasicSQLAlchemyConfig
 
@@ -54,18 +58,23 @@ def connection_address(config: BasicSQLAlchemyConfig) -> str:
 def build_sql_connection_claims(
     config: BasicSQLAlchemyConfig,
     platform: str,
+    report: ConnectionClaimReport,
     fingerprints: Sequence[str] = (),
 ) -> List[ConnectionClaim]:
     """One claim for the whole server, whichever databases the recipe reads: a platform
-    instance is the server, and dataset names already tell its databases apart."""
+    instance is the server, and dataset names already tell its databases apart. A
+    loopback or single-label host is not claimed (see ``names_one_server``)."""
     key = make_connection_key(connection_address(config), platform=platform)
     if key is None:
         return []
-    return [
-        ConnectionClaim(
-            key=key,
-            instance=config.platform_instance,
-            env=config.env,
-            fingerprints=tuple(fingerprints),
-        )
-    ]
+    return drop_shared_addresses(
+        [
+            ConnectionClaim(
+                key=key,
+                instance=config.platform_instance,
+                env=config.env,
+                fingerprints=tuple(fingerprints),
+            )
+        ],
+        report,
+    )

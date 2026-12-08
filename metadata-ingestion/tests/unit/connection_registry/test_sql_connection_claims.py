@@ -1,4 +1,7 @@
+import pytest
+
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
 from datahub.ingestion.source.redshift.config import RedshiftConfig
 from datahub.ingestion.source.sql.hive.hive_metastore_config import HiveMetastore
 from datahub.ingestion.source.sql.mysql import MySQLConfig, MySQLSource
@@ -12,10 +15,24 @@ from tests.unit.connection_registry.test_claims import _FakeGraph
 def test_claim_is_the_server_with_instance_and_env() -> None:
     config = MySQLConfig(host_port="DB.internal", platform_instance="core", env="DEV")
 
-    [claim] = build_sql_connection_claims(config, "mysql")
+    [claim] = build_sql_connection_claims(config, "mysql", ConnectionClaimReport())
 
     assert claim.key.namespace == "mysql://db.internal:3306"
     assert (claim.instance, claim.env) == ("core", "DEV")
+
+
+@pytest.mark.parametrize(
+    "host_port", ["localhost:5432", "127.0.0.1:5432", "[::1]:5432", "postgres:5432"]
+)
+def test_an_address_every_local_setup_shares_is_not_claimed(host_port: str) -> None:
+    report = ConnectionClaimReport()
+
+    claims = build_sql_connection_claims(
+        PostgresConfig(host_port=host_port), "postgres", report
+    )
+
+    assert claims == []
+    assert len(report.addresses_not_claimed) == 1
 
 
 def test_sqlalchemy_uri_host_wins_over_host_port() -> None:
@@ -24,7 +41,7 @@ def test_sqlalchemy_uri_host_wins_over_host_port() -> None:
         sqlalchemy_uri="postgresql+psycopg2://etl_user:pw@pg.internal:6432/app",
     )
 
-    [claim] = build_sql_connection_claims(config, "postgres")
+    [claim] = build_sql_connection_claims(config, "postgres", ConnectionClaimReport())
 
     assert claim.key.namespace == "postgres://pg.internal:6432"
 
@@ -33,8 +50,12 @@ def test_single_database_recipe_claims_the_whole_server() -> None:
     every_database = PostgresConfig(host_port="pg.internal:5432")
     one_database = PostgresConfig(host_port="pg.internal:5432", database="App")
 
-    [all_claim] = build_sql_connection_claims(every_database, "postgres")
-    [one_claim] = build_sql_connection_claims(one_database, "postgres")
+    [all_claim] = build_sql_connection_claims(
+        every_database, "postgres", ConnectionClaimReport()
+    )
+    [one_claim] = build_sql_connection_claims(
+        one_database, "postgres", ConnectionClaimReport()
+    )
 
     assert one_claim.key == all_claim.key
 
@@ -45,7 +66,7 @@ def test_redshift_claims_the_cluster() -> None:
         database="dev",
     )
 
-    [claim] = build_sql_connection_claims(config, "redshift")
+    [claim] = build_sql_connection_claims(config, "redshift", ConnectionClaimReport())
 
     assert claim.key.namespace == "redshift://main.us-east-1:5439"
 

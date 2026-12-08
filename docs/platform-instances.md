@@ -198,6 +198,9 @@ replaces an operator's claim, even a retired one.
 - **Different addresses do not match on their own.** A consumer that reaches a server through a
   DNS alias, a load balancer, a private endpoint or another port finds no claim. Map the instance
   in the consumer's recipe.
+- **Local addresses are not claimed.** `localhost`, loopback IPs and single-label hosts such as a
+  docker-compose service name (`postgres:5432`) mean a different server on every network, so a
+  source connecting through one claims nothing and says so in the run report.
 - **Tableau knows the host name, not the port.** A Tableau connection resolves to the claim at the
   platform's default port. For a server on another port, map the instance in the Tableau recipe.
 - **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60
