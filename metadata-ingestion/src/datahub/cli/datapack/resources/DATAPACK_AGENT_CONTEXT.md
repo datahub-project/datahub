@@ -22,7 +22,9 @@ datahub datapack load my-pack --url https://example.com/data.json --trust-custom
 # Load from a local file
 datahub datapack load my-pack --url file:///path/to/data.json --trust-custom
 
-# Validate without writing: record counts, dropped aspects, references, time shift
+# Validate without writing: skipped Cloud-only files, record counts, dropped
+# aspects and entity types, records that would stop the load, references, time shift.
+# Exits non-zero if the load would stop before writing.
 datahub datapack load showcase-ecommerce --dry-run
 
 # Remove loaded pack data
@@ -34,7 +36,10 @@ datahub datapack unload showcase-ecommerce
 - **Data packs** are curated collections of MCPs (Metadata Change Proposals) that populate a DataHub instance with sample or reference metadata.
 - **Registry**: Packs are discovered from a JSON registry (remote with local cache, bundled fallback for offline use).
 - **Trust tiers**: `verified` (loads freely), `community` (requires `--trust-community`), `custom` (requires `--trust-custom`).
-- **Schema downshift**: Automatically filters out MCPs with aspects unsupported by the target server (prevents batch poisoning).
+- **Schema downshift**: Automatically filters out MCPs whose entity type or aspect the target server does not register, with counts (prevents batch poisoning).
+- **Cloud-only files**: An index may list `cloud_files` next to `files`. They load last and only on DataHub Cloud; elsewhere, or when the server kind cannot be read, each is skipped with one line. Older CLIs ignore the list and load only `files`. `publish --cloud-entity-type TYPE` (repeatable) moves records of TYPE, and records referencing it, to waited Cloud-only files under `cloud_files`: `05-cloud-prerequisites.json` (platforms, lifecycle stages), `05-cloud-definitions.json` (structured properties, ownership types) and `05-cloud.json` (everything else).
+- **Records sent as written**: MCP aspects go to the server as the JSON in the pack (no typed round trip), so fields and aspects this CLI does not model are kept; the server decides. MCE (`proposedSnapshot`) records are still parsed. `publish` reads raw aspects and keeps unmodeled fields; aspects the CLI does not model are left out unless `--include-unmodeled-aspects` (check them for sensitive content first).
+- **Pre-flight**: Before the first write (and before the load record), a load stops and lists the file, record index, URN and aspect of the records (up to ten per kind of problem, then a count of the rest) that reference an entity type the server does not register, or that the CLI cannot parse (usually an unknown enum value). Nothing is written then. In a Cloud-only file, a record the CLI cannot parse is sent as written with a warning instead. Fix: move the record to a Cloud-only file, or use a newer CLI.
 - **Time-shifting**: Rebases timestamps so historical data appears fresh relative to the current time.
 - **Load tracking**: Each load records its `run_id` and server before ingesting, so a load that fails partway can still be unloaded. Reloading into a server the pack is already recorded for reuses that load's run ID (GMS re-stamps unchanged rows with a new run ID without updating the index rollback reads, so two run IDs could not both be rolled back). A soft unload keeps the run as `soft_unloaded`, so `unload --hard` can follow it; a reload after a soft unload leaves entities soft-deleted unless the pack sets their `status`, so run `unload --hard` before loading again. Unload rolls back every run recorded for the server it is connected to and leaves runs of other servers recorded.
 - **Reloading structured properties**: A search index keeps a deleted structured property's field, so after an unload DataHub rejects re-creating the property until a reindex. The loader then creates it as `<id>_reload<N>` (qualified name likewise) and rewrites the pack's exact references to it (URNs, URN components, JSON-string aspects, `structuredProperties.<id>` and `structuredProperties._versioned.<name>.<version>.<type>` filter fields and their subfields; not free text). It prints one line per rename; `datahub datapack info NAME` lists them per run and server; `--dry-run` reports likely renames from reads only. Later loads from any caller reuse the copy found on the server. URNs differ after a rename and each cycle leaves one unused search field until a reindex. A real conflict (another live property, or one in the pack, whose qualified name differs only by `.` vs `_`) fails the load. `--no-rename-colliding-properties` fails instead of renaming; to keep original URNs, unload, reindex with the SystemUpdate job, and load again.
@@ -101,7 +106,8 @@ Writes `index.json`, `01-prerequisites.json` (custom platforms and lifecycle sta
 - **SHA256 mismatch**: Hard error, cannot override. Re-download with `--no-cache`.
 - **Schema incompatibility**: Handled automatically by downshift filter. Filtered MCPs are logged.
 - **Dangling references**: Warnings are informational. Data loads successfully; some UI links may not resolve.
-- **Load failed partway**: Run `datahub datapack unload NAME --hard` to remove what was written, then load again.
+- **Load stopped by the pre-flight**: Nothing was written and no unload is needed. Fix the records it names.
+- **Load failed partway**: Run `datahub datapack unload NAME --hard` to remove what was written, then load again. The pipeline summary blames every record of a rejected sink batch; the loader prints the distinct server errors after it. Read those.
 - **Structured property field already exists**: Renamed automatically when the field is left over from a delete (see above). If the load fails naming another property, give one of the two a different qualified name.
 
 ## Ingestion Source

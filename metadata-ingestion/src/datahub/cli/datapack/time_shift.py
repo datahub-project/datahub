@@ -6,6 +6,7 @@ captured in the past, this module shifts temporal fields so the pack appears
 """
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from typing import (
@@ -18,6 +19,7 @@ from typing import (
     Mapping,
     Optional,
     Set,
+    Tuple,
 )
 
 from datahub.metadata.schema_classes import ASPECT_NAME_MAP
@@ -108,8 +110,72 @@ _FORWARD_LOOKING_PATHS: Dict[str, FrozenSet[str]] = {
     "datasetDeprecation": frozenset({"decommissionTime"}),
 }
 
+# Extra timestamp paths a pack declares in its index, for fields this CLI's
+# table does not know: {"<aspectName>": ["dotted.path", ...]}, with the same
+# grammar as ASPECT_TIMESTAMP_PATHS (field names joined by dots, list levels
+# skipped). The loader applies them on top of the built-in rules and the
+# exporter counts them when it derives reference_timestamp.
+TIME_SHIFT_PATHS_FIELD = "time_shift_paths"
+AspectPaths = Mapping[str, FrozenSet[str]]
+_PATH_SEGMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+@dataclass(frozen=True)
+class ParsedTimeShiftPaths:
+    paths: Dict[str, FrozenSet[str]]
+    # Human-readable problems with entries that were ignored.
+    problems: List[str]
+
+
+def parse_time_shift_path(value: str) -> Tuple[str, str]:
+    """Split "<aspectName>:<dotted.path>"; ValueError if malformed."""
+    aspect, sep, path = value.partition(":")
+    if not sep or not is_valid_aspect_path(aspect, path):
+        raise ValueError(
+            f"{value!r} is not <aspectName>:<dotted.path>, e.g. "
+            "exampleAspect:result.example.createdAt"
+        )
+    return aspect, path
+
+
+def is_valid_aspect_path(aspect: object, path: object) -> bool:
+    return (
+        isinstance(aspect, str)
+        and _PATH_SEGMENT.fullmatch(aspect) is not None
+        and isinstance(path, str)
+        and all(_PATH_SEGMENT.fullmatch(part) for part in path.split("."))
+    )
+
+
+def parse_time_shift_paths(value: object) -> ParsedTimeShiftPaths:
+    """Validate an index's time_shift_paths; invalid entries are left out and listed."""
+    if value is None:
+        return ParsedTimeShiftPaths({}, [])
+    if not isinstance(value, dict):
+        return ParsedTimeShiftPaths(
+            {}, [f"{TIME_SHIFT_PATHS_FIELD} must be an object, got {value!r}"]
+        )
+    paths: Dict[str, FrozenSet[str]] = {}
+    problems: List[str] = []
+    for aspect, items in value.items():
+        if not isinstance(items, list):
+            problems.append(f"{aspect}: expected a list of paths, got {items!r}")
+            continue
+        good = set()
+        for path in items:
+            if is_valid_aspect_path(aspect, path):
+                good.add(path)
+            else:
+                problems.append(f"{aspect}: invalid path {path!r}")
+        if good:
+            paths[aspect] = frozenset(good)
+    return ParsedTimeShiftPaths(paths, problems)
+
+
 # MCP records name their aspect; MCE snapshots key each aspect by its record
 # class (com.linkedin.pegasus2avro.<namespace>.<Name>), so map the class name.
+# Only aspects with built-in paths are mapped, so a pack's time_shift_paths
+# reach MCE snapshots for those aspects only.
 _MCP_ASPECT_NAME_FIELD = "aspectName"
 _MCP_ASPECT_FIELD = "aspect"
 _MCP_JSON_FIELD = "json"
@@ -147,8 +213,12 @@ class _AspectScope:
         )
 
 
-def _scope_for(aspect_name: str) -> _AspectScope:
+def _scope_for(
+    aspect_name: str, aspect_paths: Optional[AspectPaths] = None
+) -> _AspectScope:
     paths = ASPECT_TIMESTAMP_PATHS.get(aspect_name, frozenset())
+    extra = (aspect_paths or {}).get(aspect_name, frozenset())
+    paths = paths | extra
     # An aspect this CLI does not know, such as a DataHub Cloud timeseries
     # aspect, cannot be ruled out, so its partition start moves too.
     if aspect_name in _TIMESERIES_ASPECTS or aspect_name not in ASPECT_NAME_MAP:
@@ -201,11 +271,13 @@ def _is_serialized_value(obj: Mapping[str, object], key: str, value: object) -> 
     )
 
 
-def _mce_aspect_scope(key: str) -> Optional[_AspectScope]:
+def _mce_aspect_scope(
+    key: str, aspect_paths: Optional[AspectPaths] = None
+) -> Optional[_AspectScope]:
     if not key.startswith(_MCE_CLASS_PREFIX):
         return None
     aspect_name = _ASPECT_NAME_BY_CLASS_NAME.get(key.rsplit(".", 1)[-1])
-    return _scope_for(aspect_name) if aspect_name is not None else None
+    return _scope_for(aspect_name, aspect_paths) if aspect_name is not None else None
 
 
 def _walk_serialized_json(
@@ -213,6 +285,7 @@ def _walk_serialized_json(
     visit: _Visit,
     shift_fields: Set[str],
     scope: Optional[_AspectScope],
+    aspect_paths: Optional[AspectPaths] = None,
 ) -> str:
     """Walk a JSON-encoded aspect payload.
 
@@ -223,7 +296,7 @@ def _walk_serialized_json(
         decoded = json.loads(value)
     except json.JSONDecodeError:
         return value
-    shifted = _walk(decoded, visit, shift_fields, scope)
+    shifted = _walk(decoded, visit, shift_fields, scope, aspect_paths)
     if shifted == decoded:
         return value
     # Default separators match how the Python emitter serializes aspect values.
@@ -235,18 +308,21 @@ def _walk_mcp_aspect(
     visit: _Visit,
     shift_fields: Set[str],
     aspect_name: str,
+    aspect_paths: Optional[AspectPaths] = None,
 ) -> Dict[str, object]:
     """Walk an MCP's aspect, whose payload sits under json or a JSON string."""
-    scope = _scope_for(aspect_name)
+    scope = _scope_for(aspect_name, aspect_paths)
     result: Dict[str, object] = {}
     for key, value in envelope.items():
         if key == _MCP_JSON_FIELD:
-            result[key] = _walk(value, visit, shift_fields, scope)
+            result[key] = _walk(value, visit, shift_fields, scope, aspect_paths)
         elif _is_serialized_value(envelope, key, value):
             assert isinstance(value, str)
-            result[key] = _walk_serialized_json(value, visit, shift_fields, scope)
+            result[key] = _walk_serialized_json(
+                value, visit, shift_fields, scope, aspect_paths
+            )
         else:
-            result[key] = _walk(value, visit, shift_fields, None)
+            result[key] = _walk(value, visit, shift_fields, None, aspect_paths)
     return result
 
 
@@ -255,6 +331,7 @@ def _walk(
     visit: _Visit,
     shift_fields: Set[str],
     scope: Optional[_AspectScope],
+    aspect_paths: Optional[AspectPaths] = None,
 ) -> object:
     """A copy of a JSON-like structure with visit applied to every timestamp.
 
@@ -262,7 +339,7 @@ def _walk(
     on which fields are timestamps.
     """
     if isinstance(obj, list):
-        return [_walk(item, visit, shift_fields, scope) for item in obj]
+        return [_walk(item, visit, shift_fields, scope, aspect_paths) for item in obj]
     if not isinstance(obj, dict):
         return obj
 
@@ -278,23 +355,31 @@ def _walk(
             result[key] = visit(int(value), forward_looking)
         elif _is_serialized_value(obj, key, value):
             assert isinstance(value, str)
-            result[key] = _walk_serialized_json(value, visit, shift_fields, scope)
+            result[key] = _walk_serialized_json(
+                value, visit, shift_fields, scope, aspect_paths
+            )
         elif (
             key == _MCP_ASPECT_FIELD
             and isinstance(aspect_name, str)
             and isinstance(value, dict)
         ):
-            result[key] = _walk_mcp_aspect(value, visit, shift_fields, aspect_name)
+            result[key] = _walk_mcp_aspect(
+                value, visit, shift_fields, aspect_name, aspect_paths
+            )
         else:
             child_scope = (
-                scope.child(key) if scope is not None else _mce_aspect_scope(key)
+                scope.child(key)
+                if scope is not None
+                else _mce_aspect_scope(key, aspect_paths)
             )
-            result[key] = _walk(value, visit, shift_fields, child_scope)
+            result[key] = _walk(value, visit, shift_fields, child_scope, aspect_paths)
     return result
 
 
 def iter_shifted_timestamps(
-    obj: object, extra_fields: Optional[Set[str]] = None
+    obj: object,
+    extra_fields: Optional[Set[str]] = None,
+    aspect_paths: Optional[AspectPaths] = None,
 ) -> Iterator[int]:
     """Every value shift_timestamps would move, before shifting.
 
@@ -308,7 +393,7 @@ def iter_shifted_timestamps(
             found.append(value)
         return value
 
-    _walk(obj, collect, TIMESTAMP_FIELDS | (extra_fields or set()), None)
+    _walk(obj, collect, TIMESTAMP_FIELDS | (extra_fields or set()), None, aspect_paths)
     return iter(found)
 
 
@@ -316,6 +401,7 @@ def _walk_and_shift(
     obj: Any,
     delta_ms: int,
     extra_fields: Optional[Set[str]] = None,
+    aspect_paths: Optional[AspectPaths] = None,
 ) -> Any:
     """Recursively walk a JSON-like structure and shift timestamp fields.
 
@@ -329,6 +415,7 @@ def _walk_and_shift(
         lambda value, _forward_looking: _shift_value(value, delta_ms),
         TIMESTAMP_FIELDS | (extra_fields or set()),
         None,
+        aspect_paths,
     )
 
 
@@ -342,7 +429,13 @@ def compute_delta_ms(
 
 
 def shift_timestamps(
-    data: object, delta_ms: int, extra_fields: Optional[Set[str]] = None
+    data: object,
+    delta_ms: int,
+    extra_fields: Optional[Set[str]] = None,
+    aspect_paths: Optional[AspectPaths] = None,
 ) -> object:
-    """A copy of parsed pack data with every timestamp moved by delta_ms."""
-    return _walk_and_shift(data, delta_ms, extra_fields)
+    """A copy of parsed pack data with every timestamp moved by delta_ms.
+
+    aspect_paths adds per-aspect timestamp paths (a pack's time_shift_paths).
+    """
+    return _walk_and_shift(data, delta_ms, extra_fields, aspect_paths)
