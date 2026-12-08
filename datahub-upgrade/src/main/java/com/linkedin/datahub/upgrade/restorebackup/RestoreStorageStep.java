@@ -249,6 +249,7 @@ public class RestoreStorageStep implements UpgradeStep {
 
       // 3. Create record from json aspect
       final RecordTemplate aspectRecord;
+      final SystemMetadata rowSystemMetadata;
       final boolean isFromNewerVersion;
       try {
         final SystemAspect systemAspect =
@@ -258,6 +259,7 @@ public class RestoreStorageStep implements UpgradeStep {
                     aspect.toEntityAspect())
                 .get();
         aspectRecord = systemAspect.getRecordTemplate();
+        rowSystemMetadata = systemAspect.getSystemMetadata();
         isFromNewerVersion = systemAspect.isFromNewerVersion();
       } catch (Exception e) {
         context
@@ -298,7 +300,8 @@ public class RestoreStorageStep implements UpgradeStep {
       // 5. Write the row back using the EntityService
       final long version = aspect.getKey().getVersion();
       final AuditStamp auditStamp = toAuditStamp(aspect);
-      final SystemMetadata storedSystemMetadata = SystemUpdateMetadata.forRestoredRow(aspect);
+      final SystemMetadata storedSystemMetadata =
+          SystemUpdateMetadata.forRestoredRow(urn, aspectName, rowSystemMetadata);
       pendingWrites.add(
           new PendingWrite(
               urn,
