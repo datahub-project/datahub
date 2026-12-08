@@ -194,6 +194,8 @@ def test_symlink_skipped_by_default(tmp_path: pathlib.Path) -> None:
     assert str(real) in found
     assert str(link) not in found
     assert len(src.report.warnings) >= 1
+    # Always skipped, so it holds nothing an earlier run wrote.
+    assert src._unread_inputs == []
 
 
 def test_symlink_followed_when_inside_root(tmp_path: pathlib.Path) -> None:
@@ -244,8 +246,11 @@ def test_glob_skips_files_reached_through_a_symlinked_directory(
     found = {str(p) for p in src._resolve_paths()}
 
     assert str(contracts / "real.odcs.yaml") in found
-    assert str(contracts / "linked" / "via_link.odcs.yaml") not in found
+    via_link = str(contracts / "linked" / "via_link.odcs.yaml")
+    assert via_link not in found
     assert any(w.title == "Skipping ODCS symlink" for w in src.report.warnings)
+    # Earlier releases read it, so stale removal holds what it wrote.
+    assert via_link in src._unread_inputs
 
 
 def test_wildcard_only_glob_skips_files_reached_through_a_symlinked_directory(
@@ -281,6 +286,7 @@ def test_glob_whose_root_is_a_symlink_follows_the_symlink_policy(
     assert (str(link / "c.odcs.yaml") in found) is follow
     skipped = any(w.title == "Skipping ODCS symlink" for w in src.report.warnings)
     assert skipped is not follow
+    assert (str(link) in src._unread_inputs) is not follow
 
 
 @pytest.mark.parametrize(
@@ -300,11 +306,13 @@ def test_followed_symlinked_directory_must_stay_inside_the_glob_root(
     )
     found = {str(p) for p in src._resolve_paths()}
 
-    assert (str(contracts / "linked" / "via_link.odcs.yaml") in found) is kept
+    via_link = str(contracts / "linked" / "via_link.odcs.yaml")
+    assert (via_link in found) is kept
     escaped = any(
         w.title == "ODCS symlink escapes configured root" for w in src.report.warnings
     )
     assert escaped is not kept
+    assert (via_link in src._unread_inputs) is not kept
 
 
 # ---------------------------------------------------------------------------
