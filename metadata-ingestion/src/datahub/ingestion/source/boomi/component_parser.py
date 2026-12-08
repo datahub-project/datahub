@@ -1,5 +1,5 @@
 import re
-from typing import Dict, Iterator, List, Optional
+from typing import Dict, Iterable, Iterator, List, Optional
 from xml.etree.ElementTree import Element
 
 import defusedxml.ElementTree
@@ -308,12 +308,12 @@ def parse_operation_component(xml_text: str) -> OperationComponent:
 
 
 def _profile_fields(
-    element: Element,
+    children: Iterable[Element],
     path: List[str],
     depth: int,
     fields: Dict[str, ProfileField],
 ) -> None:
-    for child in element:
+    for child in children:
         name = _attr(child, XML_ATTR_NAME)
         key = _attr(child, XML_ATTR_KEY)
         child_path = path + [name] if name else path
@@ -338,7 +338,19 @@ def parse_profile_component(xml_text: str) -> ProfileComponent:
     fields: Dict[str, ProfileField] = {}
     data_elements = _find_local(root, XML_ELEMENT_DATA_ELEMENTS)
     if data_elements is not None:
-        _profile_fields(data_elements, [], 0, fields)
+        # table_name and sql come from the first statement, so only its fields
+        # are read; another statement's columns would land on the wrong table.
+        _profile_fields(
+            [
+                child
+                for child in data_elements
+                if local_name(child.tag) != XML_ELEMENT_DB_STATEMENT
+                or child is statement
+            ],
+            [],
+            0,
+            fields,
+        )
     return ProfileComponent(
         component_type=_attr(root, XML_ATTR_TYPE),
         table_name=_attr(statement, XML_ATTR_TABLE_NAME),

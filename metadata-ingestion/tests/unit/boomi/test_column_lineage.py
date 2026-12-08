@@ -193,6 +193,26 @@ def test_parse_profile_fields(
     assert parse_profile_component(_xml(component_id)).fields == expected
 
 
+def test_profile_fields_come_from_the_first_statement_only() -> None:
+    second_statement = (
+        '<DBStatement isNode="true" key="20" name="Other" statementType="select" '
+        'tableName="other_table"><DBFields isNode="true" key="21" name="Fields" '
+        'type="result_set"><DatabaseElement isMappable="true" isNode="true" '
+        'key="22" name="other_col"/></DBFields><sql>SELECT other_col FROM '
+        "other_table</sql></DBStatement></DataElements>"
+    )
+    xml = _xml(MY_TABLE_PROFILE).replace("</DataElements>", second_statement, 1)
+
+    profile = parse_profile_component(xml)
+
+    assert "22" not in profile.fields
+    assert {field.name for field in profile.fields.values()} == {
+        "rna_db_id",
+        "rna_db_label",
+        "loaded_at",
+    }
+
+
 def test_parse_process_map_shape_and_operation_profiles() -> None:
     info = parse_process_component(_xml(RNA_PROCESS))
     assert info.map_shapes == [MapShape(shape_name="shape3", map_id=RNA_MAP)]
@@ -513,6 +533,35 @@ def test_map_edges_skipped_when_write_sql_columns_are_unknown(sql: str) -> None:
         edge for edge in lineage.column_lineage if RNA_TABLE in str(edge.upstreams)
     ]
     assert report.column_lineage_fields_skipped["unmapped_sql_write"] >= 1
+
+
+def test_update_reading_a_subquery_keeps_map_edges() -> None:
+    # The subquery only filters rows; the SET parameters still come from the
+    # mapped document, so the Map edges into those columns are kept.
+    components = _components(
+        **{
+            MY_TABLE_PROFILE: {
+                "INSERT INTO my_table (rna_db_id, rna_db_label, loaded_at) VALUES (?, ?, ?)": (
+                    "UPDATE my_table SET rna_db_id = ?, rna_db_label = ?, loaded_at = ? "
+                    "WHERE rna_db_id IN (SELECT id FROM staging_orders)"
+                ),
+                'statementType="dynamicinsert"': 'statementType="standardupdate"',
+            }
+        }
+    )
+
+    lineage, report = _resolve(RNA_PROCESS, components)
+
+    assert SOURCE in lineage.input_datasets
+    assert lineage.column_lineage == [
+        _edge([(RNA_TABLE, "id")], (MY_TABLE, "rna_db_id"), "IDENTITY"),
+        _edge(
+            [(RNA_TABLE, "descr"), (RNA_TABLE, "display_name")],
+            (MY_TABLE, "rna_db_label"),
+            "StringConcat",
+        ),
+    ]
+    assert "unmapped_sql_write" not in report.column_lineage_fields_skipped
 
 
 SHAPE4_SEND = 'operationId="a061ed55-80de-4cfe-9fe5-073ca8cb2370" parameter-profile="EMBEDDED|databaseparameterchooser|9edcf033-37ff-409d-8a92-c4382f5d6689|a061ed55-80de-4cfe-9fe5-073ca8cb2370"'

@@ -188,9 +188,18 @@ def select_has_star(sql: str, platform: str) -> bool:
     return isinstance(statement, sqlglot.exp.Select) and statement.is_star
 
 
-def insert_column_list(sql: str, platform: str) -> Dict[str, str]:
-    # Lowercased name -> column, for each column an INSERT lists.
+def write_column_list(sql: str, platform: str) -> Dict[str, str]:
+    # Lowercased name -> column, for each column an INSERT lists or an UPDATE
+    # sets from a parameter. Those are the columns a document field can fill.
     statement = _parse_sql(sql, platform)
+    if isinstance(statement, sqlglot.exp.Update):
+        return {
+            assignment.this.name.lower(): assignment.this.name
+            for assignment in statement.expressions
+            if isinstance(assignment, sqlglot.exp.EQ)
+            and isinstance(assignment.this, sqlglot.exp.Column)
+            and isinstance(assignment.expression, sqlglot.exp.Placeholder)
+        }
     if not isinstance(statement, sqlglot.exp.Insert) or not isinstance(
         statement.this, sqlglot.exp.Schema
     ):
@@ -692,7 +701,11 @@ class BoomiLineageResolver:
             and not insert.is_merge
             and (not insert.is_insert or bool(insert.by_target))
         )
-        if shape_name and reads_tables and not columns_known:
+        # Only an INSERT or MERGE fills the target's columns from the tables it
+        # reads. An UPDATE that reads other tables in a subquery still takes
+        # its SET values from the document, so its Map edges stay.
+        fills_from_tables = not insert.parsed or insert.is_insert or insert.is_merge
+        if shape_name and reads_tables and fills_from_tables and not columns_known:
             edges.sql_owned_writes.add(shape_name)
         if not written:
             return
@@ -976,9 +989,10 @@ class BoomiLineageResolver:
         dataset_urn: str,
     ) -> _FieldColumns:
         # Fields bind to the statement's parameters, not to columns, so only a
-        # field named in the INSERT's column list is taken as that column.
+        # field named in the INSERT's column list, or set from a parameter by
+        # an UPDATE, is taken as that column.
         columns = _FieldColumns()
-        listed = insert_column_list(sql, shape.target.platform)
+        listed = write_column_list(sql, shape.target.platform)
         for key, profile_field in profile.fields.items():
             if not self._is_record_field(profile, profile_field):
                 columns.skipped[key] = ColumnSkipReason.NESTED_FIELD
