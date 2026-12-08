@@ -21,6 +21,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import org.slf4j.LoggerFactory;
 
 /**
  * Connection keys shared by GMS and the Java clients. Python computes the same values in {@code
@@ -31,17 +32,28 @@ import javax.annotation.Nullable;
 public final class ConnectionKeys {
 
   /**
+   * Version of the namespace normalization rules. A client whose normalizer reports another version
+   * warns, because its keys may silently stop matching. Equals {@code normalizerVersion} in
+   * metadata-ingestion's {@code connection_platforms.json}; {@code ConnectionKeysTest} checks it.
+   */
+  public static final int NORMALIZER_VERSION = 1;
+
+  /**
    * The per-platform facts (scheme aliases, default ports, host-only and no-key platforms), read
    * from metadata-ingestion's {@code connection_platforms.json}, which the Python normalizer reads
    * too. li-utils copies it onto its classpath at build time. Only the algorithms are code.
+   *
+   * <p>Loaded on first use, not with this class: a missing or unreadable file must only stop keys
+   * from being built. An error while loading the class would fail every caller, including a
+   * converter that only wanted to try a registry lookup.
    */
-  private static final PlatformData PLATFORMS = PlatformData.load();
+  private static final class Platforms {
+    static final PlatformData DATA = PlatformData.loadOrNull();
+  }
 
-  /**
-   * Version of the namespace normalization rules, from {@code connection_platforms.json}. A client
-   * whose normalizer reports another version warns, because its keys may silently stop matching.
-   */
-  public static final int NORMALIZER_VERSION = PLATFORMS.normalizerVersion();
+  private static PlatformData platforms() {
+    return Platforms.DATA;
+  }
 
   private static final Set<String> SNOWFLAKE_CLOUDS = Set.of("aws", "gcp", "azure");
 
@@ -146,7 +158,7 @@ public final class ConnectionKeys {
   @Nullable
   public static String normalizeNamespace(@Nullable String raw, @Nullable String platform) {
     raw = raw == null ? "" : raw.strip();
-    if (raw.isEmpty()) {
+    if (raw.isEmpty() || platforms() == null) {
       return null;
     }
     String hint = platform != null ? platformId(platform) : null;
@@ -177,13 +189,13 @@ public final class ConnectionKeys {
     if (separator >= 0) {
       String scheme = raw.substring(0, separator).toLowerCase(Locale.ROOT);
       rest = raw.substring(separator + 3);
-      if (!PLATFORMS.transportSchemes().contains(scheme)) {
+      if (!platforms().transportSchemes().contains(scheme)) {
         schemePlatform = platformId(scheme);
       }
     }
 
     String resolved = hint != null ? hint : schemePlatform;
-    if (resolved == null || PLATFORMS.noKeyPlatforms().contains(resolved)) {
+    if (resolved == null || platforms().noKeyPlatforms().contains(resolved)) {
       return null;
     }
 
@@ -291,7 +303,7 @@ public final class ConnectionKeys {
     if (name.startsWith("urn:li:dataplatform:")) {
       name = name.substring("urn:li:dataplatform:".length());
     }
-    return PLATFORMS.schemeAliases().getOrDefault(name, name);
+    return platforms().schemeAliases().getOrDefault(name, name);
   }
 
   private static String normalizeAuthority(String platform, String authority) {
@@ -331,12 +343,12 @@ public final class ConnectionKeys {
       }
     }
 
-    if (PLATFORMS.hostOnlyPlatforms().contains(platform)) {
+    if (platforms().hostOnlyPlatforms().contains(platform)) {
       return host;
     }
 
     if (port == null) {
-      port = PLATFORMS.defaultPorts().get(platform);
+      port = platforms().defaultPorts().get(platform);
     }
     return port != null ? host + ":" + port : host;
   }
@@ -409,7 +421,18 @@ public final class ConnectionKeys {
 
     private static final String RESOURCE = "connection_platforms.json";
 
-    static PlatformData load() {
+    @Nullable
+    static PlatformData loadOrNull() {
+      try {
+        return load();
+      } catch (RuntimeException | LinkageError e) {
+        LoggerFactory.getLogger(ConnectionKeys.class)
+            .error("Cannot load {}: no connection keys will be built", RESOURCE, e);
+        return null;
+      }
+    }
+
+    private static PlatformData load() {
       try (InputStream in = ConnectionKeys.class.getResourceAsStream(RESOURCE)) {
         if (in == null) {
           throw new IllegalStateException(RESOURCE + " is missing from the classpath");

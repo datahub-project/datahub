@@ -67,6 +67,24 @@ public class PlatformInstanceRegistryTest {
   }
 
   @Test
+  public void testABrokenRegistryLeavesTheUrnAsWithoutOne() {
+    // A LinkageError, as from a ConnectionKeys class that cannot load in a broken agent jar, must
+    // cost the lookup only, never the dataset.
+    DatasetUrn urn =
+        urn(
+            PG,
+            "app.public.orders",
+            DatahubOpenlineageConfig.builder()
+                .platformInstanceRegistry(
+                    (platform, connectionId) -> {
+                      throw new NoClassDefFoundError("ConnectionKeys");
+                    }));
+
+    assertEquals(
+        urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:postgres,app.public.orders,PROD)");
+  }
+
+  @Test
   public void testConfiguredInstanceWinsOverAClaim() {
     Map<String, ConnectionInstanceDetail> connections =
         Map.of(
