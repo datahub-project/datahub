@@ -6079,7 +6079,8 @@ def test_server_checks_need_no_introspection(tmp_path: pathlib.Path) -> None:
     "uri, shown",
     [
         (
-            "https://user:p/w@contracts.example.com/c.odcs.yaml",
+            # No port, so it is fetched: from host `tok`, which fails.
+            "https://tok/en@contracts.example.com/c.odcs.yaml",
             "https://<redacted>@contracts.example.com/c.odcs.yaml",
         ),
         (
@@ -6265,7 +6266,7 @@ def test_git_links_carry_no_credentials_or_repo_query(
         (
             # `user:1234` parses as a host and port.
             "https://user:1234/ss@contracts.example.com/c.odcs.yaml",
-            "https://***@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
         ),
     ],
 )
