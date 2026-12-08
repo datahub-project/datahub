@@ -179,7 +179,7 @@ JSON
 
 ### Details
 
-- **Defaults this page relies on:** `emit_assertions`, `emit_schema_assertion` and `emit_data_contract` are on by default. Turning one off leaves out the quality and freshness assertions, the schema assertion, or the contract, and the steps above don't apply to what's left out.
+- **Defaults this page relies on:** `emit_assertions`, `emit_schema_assertion` and `emit_data_contract` are on by default. Turning one off leaves out the quality and freshness assertions, the schema assertion, or the contract, and the steps above don't apply to what's left out. A schema entry with no assertions gets no contract, so turning off both assertion settings also leaves out the contract. Cleaning up a retired contract also needs `emit_data_contract` on.
 - **Versions and validation:** the source reads v3.0.0, v3.0.1, v3.0.2, v3.1.0, and v3.2.0, checking all three v3.0 releases against the v3.0.2 schema. Other versions, including v2, are skipped with a warning. This recipe skips invalid files; without `strict_validation: true`, it proceeds with warnings.
 - **Binding:** the first mappable `servers[]` entry supplies `database.schema.table`, using the schema entry's `physicalName` (else `name`) and source `env` (`PROD` here). `account` does not take part. `MY_DB.MY_SCHEMA.ORDERS` binds to `my_db.my_schema.orders`, matching Snowflake ingestion's default lowercasing. Set `lowercase_physical_urns: false` only when Snowflake ingestion uses `convert_urns_to_lowercase: false`.
 - **Platform instance:** if Snowflake ingestion sets `platform_instance`, match it with `server_overrides: [{server: production, env: PROD, platform_instance: your_instance}]` in the ODCS config. Match its `env` too.
