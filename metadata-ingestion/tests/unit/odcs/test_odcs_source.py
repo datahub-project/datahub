@@ -6179,6 +6179,11 @@ def test_git_links_carry_no_credentials_or_repo_query(
             "https://contracts.example.com?x=@evil.example&tok=s3cr3t",
             "https://***@evil.example",
         ),
+        (
+            # `user:1234` parses as a host and port.
+            "https://user:1234/ss@contracts.example.com/c.odcs.yaml",
+            "https://***@contracts.example.com/c.odcs.yaml",
+        ),
     ],
 )
 def test_contract_url_whose_host_cannot_be_told_is_skipped_unfetched(
@@ -6205,15 +6210,22 @@ def test_contract_url_whose_host_cannot_be_told_is_skipped_unfetched(
     assert src.report.files_skipped == [masked]
 
 
-def test_contract_url_with_an_at_in_its_path_is_fetched(
-    tmp_path: pathlib.Path,
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://contracts.example.com/@team/c.odcs.yaml",
+        "https://contracts.example.com:8443/c.odcs.yaml?owner=@team",
+    ],
+)
+def test_contract_url_with_an_at_outside_its_userinfo_is_fetched(
+    tmp_path: pathlib.Path, uri: str
 ) -> None:
     src = _make_source(tmp_path)
 
     with patch.object(
         odcs_source, "read_file_as_bytes", side_effect=OSError("offline")
     ) as read:
-        list(src._process_uri("https://contracts.example.com/@team/c.odcs.yaml"))
+        list(src._process_uri(uri))
 
     read.assert_called_once()
     assert not any(
