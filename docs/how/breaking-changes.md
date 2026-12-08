@@ -291,7 +291,8 @@ points at the tables the source ingested instead of at empty placeholder dataset
   credentials that can read connections (admin). Without them the mapping is used as
   before. The same call lets a mapped instance be compared with the database recipe.
 - The upstream tables also take the database recipe's `env` when the Tableau or LookML
-  recipe does not set `env` itself. A recipe that sets `env` keeps it.
+  recipe does not set `env` itself, so their URNs can move from `PROD` to, for example,
+  `DEV`. A recipe that sets `env` keeps it.
 - To make the database recipe's instance win over one mapped in the Tableau or LookML
   recipe, set `registry_overrides_config: true` there.
 - To keep the old behavior, set `resolve_platform_instances_from_registry: false` in

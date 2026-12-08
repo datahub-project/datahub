@@ -183,7 +183,10 @@ a match later.
 
 An instance configured in the consumer's own recipe always wins. When it disagrees with the claim,
 the run report shows the difference as drift and the configured instance is kept, unless the recipe
-sets `registry_overrides_config: true`. A consumer reads the claims once per run. If DataHub cannot be reached, URNs are built exactly as
+sets `registry_overrides_config: true`. A consumer that does not set `env` itself takes the
+claim's env, so resolved upstreams can move from `PROD` to the env of the recipe that claimed the
+server. LookML also checks connections it maps in `connection_to_platform_map` when its Looker API
+credentials can read connections. A consumer reads the claims once per run. If DataHub cannot be reached, URNs are built exactly as
 before.
 
 The run report names a connection that did not resolve, or that drifted, by the consumer's own
