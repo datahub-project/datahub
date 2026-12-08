@@ -90,6 +90,9 @@ _REDSHIFT_ENDPOINT = re.compile(
     r"^([^.]+)\.[^.]+\.([^.]+)\.redshift(?:-serverless)?\.amazonaws\.com$"
 )
 _SNOWFLAKE_DOMAIN = re.compile(r"\.snowflakecomputing\.(?:com|cn)$")
+# Oracle's thin driver URL, jdbc:oracle:thin:..., has no :// before the address.
+_ORACLE_THIN_PREFIX = "oracle:thin:"
+_ORACLE_THIN_HOST_PORT = re.compile(r"([^:/?#;@]+)(?::(\d+))?")
 
 
 @dataclass(frozen=True)
@@ -165,6 +168,12 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
     if raw.lower().startswith("jdbc:"):
         raw = raw[len("jdbc:") :]
 
+    if raw.lower().startswith(_ORACLE_THIN_PREFIX):
+        resolved_oracle = hint or "oracle"
+        authority = _oracle_thin_authority(raw[len(_ORACLE_THIN_PREFIX) :])
+        authority = _normalize_authority(resolved_oracle, authority)
+        return f"{resolved_oracle}://{authority}" if authority else None
+
     scheme_platform: Optional[str] = None
     rest = raw
     if "://" in raw:
@@ -177,14 +186,37 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
     if resolved is None or resolved in _NO_KEY_PLATFORMS:
         return None
 
-    authority = re.split(r"[/?#;]", rest, maxsplit=1)[0]
     if resolved != "abs":
         # Azure storage writes {container}@{account}; elsewhere @ ends user:password.
-        authority = authority.rsplit("@", 1)[-1]
+        rest = _strip_userinfo(rest)
+    authority = re.split(r"[/?#;]", rest, maxsplit=1)[0]
     authority = _normalize_authority(resolved, authority)
     if not authority:
         return None
     return f"{resolved}://{authority}"
+
+
+def _strip_userinfo(rest: str) -> str:
+    """Drops ``user[:password]@`` from the front of an address. The userinfo ends at the
+    last ``@`` before any query or parameters, not at the first ``/``: passwords written
+    unencoded often contain ``/``, and cutting there would keep part of them."""
+    head = re.split(r"[?#;]", rest, maxsplit=1)[0]
+    return rest[head.rfind("@") + 1 :]
+
+
+def _oracle_thin_authority(rest: str) -> str:
+    """The host and port of an Oracle thin URL body, which has no ``://``:
+    ``[user/password]@host:port:SID`` or ``[user/password]@//host[:port]/service``.
+    A TNS descriptor (``@(DESCRIPTION=...)``) can list several addresses, so it gets no
+    key rather than one picked at random."""
+    rest = _strip_userinfo(rest).removeprefix("//")
+    if rest.startswith("("):
+        return ""
+    match = _ORACLE_THIN_HOST_PORT.match(rest)
+    if not match:
+        return ""
+    host, port = match.groups()
+    return f"{host}:{port}" if port else host
 
 
 def _platform_id(name: str) -> str:

@@ -276,6 +276,30 @@
       "expected": "oracle://ora.internal:1521"
     },
     {
+      "input": "jdbc:oracle:thin:etl_user/etl_pass@ORA.internal:1522:ORCL",
+      "expected": "oracle://ora.internal:1522"
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user/etl_pass@//ora.internal:1522/orclpdb",
+      "expected": "oracle://ora.internal:1522"
+    },
+    {
+      "input": "jdbc:oracle:thin:@//ora.internal/orclpdb",
+      "expected": "oracle://ora.internal:1521"
+    },
+    {
+      "input": "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=ora.internal)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=orclpdb)))",
+      "expected": null
+    },
+    {
+      "input": "postgres://etl_user:pa/ss@pg.internal:5433/app",
+      "expected": "postgres://pg.internal:5433"
+    },
+    {
+      "input": "jdbc:sqlserver://db.corp:1433;user=etl_user@corp;password=x",
+      "expected": "mssql://db.corp:1433"
+    },
+    {
       "input": "postgres://pg.internal:5432",
       "expected": "postgres://pg.internal:5432"
     },
