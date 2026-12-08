@@ -69,7 +69,7 @@ Property business definitions such as `term:order_line` are no longer reported a
 
 **Now:** those files are skipped with a warning, like a symlinked file. While one is skipped, stale removal removes nothing, so what an earlier run wrote from it stays.
 
-**Action:** to keep reading them, set `follow_symlinks: true` with the link's target inside the glob root, or point `path` at the real directory.
+**Action:** to keep reading them, set `follow_symlinks: true`, or point `path` at the real directory. With it on, a link inside the glob must point inside the glob's root; a glob that starts at a link is read wherever the link points.
 
 ### Dremio: glossary terms from Dremio tags no longer replace other terms on a dataset ([#21760](https://github.com/datahub-project/datahub/pull/21760))
 
