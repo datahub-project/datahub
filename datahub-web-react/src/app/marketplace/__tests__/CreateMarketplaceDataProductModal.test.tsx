@@ -67,6 +67,33 @@ describe('CreateMarketplaceDataProductModal', () => {
         await waitFor(() => expect(mutationResult).toHaveBeenCalled());
     });
 
+    it('keeps Create disabled for a blank name and sends a trimmed name', async () => {
+        const mutationResult = vi.fn(() => ({ data: { createDataProduct: null } }));
+        const mocks = [
+            {
+                request: { query: CreateDataProductDocument },
+                variableMatcher: (variables: { input: { properties?: { name?: string } } }) =>
+                    variables.input.properties?.name === 'My data product',
+                result: mutationResult,
+            },
+        ];
+
+        render(
+            <MockedProvider mocks={mocks}>
+                <TestPageContainer>
+                    <CreateMarketplaceDataProductModal open onClose={vi.fn()} onCreateDataProduct={vi.fn()} />
+                </TestPageContainer>
+            </MockedProvider>,
+        );
+
+        fireEvent.change(screen.getByTestId('name-input'), { target: { value: '   ' } });
+        expect(screen.getByTestId('submit-button')).toBeDisabled();
+
+        fireEvent.change(screen.getByTestId('name-input'), { target: { value: '  My data product  ' } });
+        fireEvent.click(screen.getByTestId('submit-button'));
+        await waitFor(() => expect(mutationResult).toHaveBeenCalled());
+    });
+
     it('sends the selected domain urn when a domain is chosen', async () => {
         const mutationResult = vi.fn(() => ({ data: { createDataProduct: null } }));
         const mocks = [
