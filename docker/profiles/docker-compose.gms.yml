@@ -55,12 +55,11 @@ x-gcloud-config-mount: &gcloud-config-mount "${DATAHUB_DEV_GCLOUD_DIR:-${HOME}/.
 # resolves unchanged. Unset, this mounts an empty file instead.
 x-gcp-credentials-file-mount: &gcp-credentials-file-mount "${GOOGLE_APPLICATION_CREDENTIALS:-./empty.env}:${GOOGLE_APPLICATION_CREDENTIALS:-/tmp/gcp-credentials-unset}:ro"
 
+# The other LocalStack values live in env/docker/variants/localstack/. AWS_REGION stays here: it
+# beats the bare AWS_REGION pass-through of the host session only through merge order, and as an
+# env file a shell AWS_REGION would win instead.
 x-localstack-env: &localstack-env
-  AWS_ENDPOINT_URL: ${DATAHUB_AWS_ENDPOINT_URL:-http://localstack:4566}
-  AWS_ACCESS_KEY_ID: ${DATAHUB_AWS_ACCESS_KEY_ID:-test}
-  AWS_SECRET_ACCESS_KEY: ${DATAHUB_AWS_ACCESS_KEY_ID:-test}
   AWS_REGION: ${DATAHUB_AWS_REGION:-us-east-1}
-  DATAHUB_EXECUTOR_ROLE_ARN: ${DATAHUB_EXECUTOR_ROLE_ARN:-arn:aws:iam::000000000000:role/test-role}
 
 # These stay in environment: because other compose values interpolate them (PLAY_HTTP_CONTEXT,
 # the schema registry URLs, the AI service's GMS URL), and interpolation never sees env_file values.
@@ -84,7 +83,7 @@ x-datahub-system-update-service: &datahub-system-update-service
     - -u
     - SystemUpdate
   # Layer order and variables: env/README.md, section "Docker stack".
-  env_file: &datahub-system-update-env-files
+  env_file:
     - path: ../../env/docker/all.env
       required: false
     - ../../env/docker/system-update.env
@@ -175,9 +174,8 @@ x-datahub-system-update-service-dev: &datahub-system-update-service-dev
     - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
   environment: &datahub-system-update-dev-env
     <<: [*datahub-system-update-env, *datahub-dev-aws-env, *datahub-dev-gcp-env, *datahub-dev-vertex-env, *datahub-dev-bedrock-region-env]
-    REPROCESS_DEFAULT_BROWSE_PATHS_V2: ${REPROCESS_DEFAULT_BROWSE_PATHS_V2:-false}
+    # Tied to the debug port this service maps.
     JAVA_TOOL_OPTIONS: '-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5003'
-    ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
   volumes:
     - ../../datahub-upgrade/build/libs/:/datahub/datahub-upgrade/bin/
     - ../../metadata-models/src/main/resources/:/datahub/datahub-gms/resources
@@ -198,7 +196,7 @@ x-datahub-gms-service: &datahub-gms-service
     - ${DATAHUB_MAPPED_GMS_MANAGEMENT_PORT:-4319}:4319
   expose:
     - 4319
-  env_file: &datahub-gms-env-files
+  env_file:
     - path: ../../env/docker/all.env
       required: false
     - ../../env/docker/gms.env
@@ -270,27 +268,40 @@ x-datahub-gms-service-dev: &datahub-gms-service-dev
     - ${DATAHUB_MAPPED_GMS_DEBUG_PORT:-5001}:5001
     - ${DATAHUB_MAPPED_GMS_PORT:-8080}:8080
     - ${DATAHUB_MAPPED_GMS_MANAGEMENT_PORT:-4319}:4319
-  env_file: *datahub-gms-env-files
+  env_file:
+    - path: ../../env/docker/all.env
+      required: false
+    - ../../env/docker/gms.env
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
+      required: false
+    - path: ../../env/docker/variants/debug/gms.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/gms.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/gms.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/gms.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/gms.env
+      required: false
+    - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+    - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
   environment: &datahub-gms-dev-env
     <<: [*datahub-gms-env, *datahub-dev-aws-env, *datahub-dev-gcp-env, *datahub-dev-vertex-env, *datahub-dev-bedrock-region-env]
+    # The base environment sets this key, so variants/debug cannot change its default.
     DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-dev}
+    # Tied to the debug port this service maps.
     JAVA_TOOL_OPTIONS: '-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5001 -Dlogging.appender.debug_file.level=${GMS_LOGGING_APPENDER_DEBUG_FILE_LEVEL:-DEBUG}'
-    SEARCH_SERVICE_ENABLE_CACHE: false
-    LINEAGE_SEARCH_CACHE_ENABLED: false
-    SHOW_BROWSE_V2: true
-    ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
-    METADATA_SERVICE_AUTH_ENABLED: ${METADATA_SERVICE_AUTH_ENABLED:-true}
-    # DataHub's built-in MCP server (/mcp, settings page, home module); off until released.
-    MCP_SERVER_ENABLED: ${MCP_SERVER_ENABLED:-false}
-    DEV_TOOLING_ENABLED: ${DEV_TOOLING_ENABLED:-false}
-    DATAHUB_VALIDATION_ASPECT_SIZE_PRE_PATCH_ENABLED: ${DATAHUB_VALIDATION_ASPECT_SIZE_PRE_PATCH_ENABLED:-true}
-    DATAHUB_VALIDATION_ASPECT_SIZE_PRE_PATCH_WARN_SIZE_BYTES: ${DATAHUB_VALIDATION_ASPECT_SIZE_PRE_PATCH_WARN_SIZE_BYTES:-1048576}
-    DATAHUB_VALIDATION_ASPECT_SIZE_PRE_PATCH_MAX_SIZE_BYTES: ${DATAHUB_VALIDATION_ASPECT_SIZE_PRE_PATCH_MAX_SIZE_BYTES:-1572864}
-    DATAHUB_VALIDATION_ASPECT_SIZE_PRE_PATCH_OVERSIZED_REMEDIATION: ${DATAHUB_VALIDATION_ASPECT_SIZE_PRE_PATCH_OVERSIZED_REMEDIATION:-IGNORE}
-    DATAHUB_VALIDATION_ASPECT_SIZE_POST_PATCH_ENABLED: ${DATAHUB_VALIDATION_ASPECT_SIZE_POST_PATCH_ENABLED:-true}
-    DATAHUB_VALIDATION_ASPECT_SIZE_POST_PATCH_WARN_SIZE_BYTES: ${DATAHUB_VALIDATION_ASPECT_SIZE_POST_PATCH_WARN_SIZE_BYTES:-1048576}
-    DATAHUB_VALIDATION_ASPECT_SIZE_POST_PATCH_MAX_SIZE_BYTES: ${DATAHUB_VALIDATION_ASPECT_SIZE_POST_PATCH_MAX_SIZE_BYTES:-1572864}
-    DATAHUB_VALIDATION_ASPECT_SIZE_POST_PATCH_OVERSIZED_REMEDIATION: ${DATAHUB_VALIDATION_ASPECT_SIZE_POST_PATCH_OVERSIZED_REMEDIATION:-IGNORE}
   volumes:
     - ./datahub-gms/start.sh:/datahub/datahub-gms/scripts/start.sh
     - ./monitoring/client-prometheus-config.yaml:/datahub/datahub-gms/scripts/prometheus-config.yaml
@@ -383,7 +394,6 @@ x-datahub-mae-consumer-service-dev: &datahub-mae-consumer-service-dev
     - ${DATAHUB_LOCAL_MAE_ENV:-empty2.env}
   environment: &datahub-mae-consumer-dev-env
     <<: [*datahub-mae-consumer-env, *datahub-dev-aws-env, *datahub-dev-gcp-env, *datahub-dev-vertex-env, *datahub-dev-bedrock-region-env]
-    ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
   volumes:
     - ./datahub-mae-consumer/start.sh:/datahub/datahub-mae-consumer/scripts/start.sh
     - ../../metadata-models/src/main/resources/:/datahub/datahub-mae-consumer/resources
@@ -450,8 +460,8 @@ x-datahub-mce-consumer-service-dev: &datahub-mce-consumer-service-dev
     - ${DATAHUB_MAPPED_MCE_DEBUG_PORT:-5009}:5009
   environment: &datahub-mce-consumer-env-dev
     <<: [*datahub-mce-consumer-env, *datahub-dev-gcp-env, *datahub-dev-vertex-env, *datahub-dev-bedrock-region-env]
+    # The base environment sets this key; JAVA_TOOL_OPTIONS is tied to the debug port.
     DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-dev}
-    ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
     JAVA_TOOL_OPTIONS: "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5009"
   volumes:
     - ./datahub-mce-consumer/start.sh:/datahub/datahub-mce-consumer/scripts/start.sh
@@ -614,6 +624,36 @@ x-env-files-system-update-neo4j-debug: &env-files-system-update-neo4j-debug
     required: false
   - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
   - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
+x-env-files-system-update-localstack-debug: &env-files-system-update-localstack-debug
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/system-update.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ../../env/docker/variants/localstack/system-update.env
+    required: false
+  - path: ../../env/docker/variants/debug/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/system-update.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
 x-env-files-gms-postgres: &env-files-gms-postgres
   - path: ../../env/docker/all.env
     required: false
@@ -623,6 +663,66 @@ x-env-files-gms-postgres: &env-files-gms-postgres
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
     required: false
   - path: ../../env/docker/variants/postgres/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/gms.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
+x-env-files-gms-postgres-debug: &env-files-gms-postgres-debug
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/gms.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ../../env/docker/variants/postgres/gms.env
+    required: false
+  - path: ../../env/docker/variants/debug/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/gms.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
+x-env-files-gms-localstack-debug: &env-files-gms-localstack-debug
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/gms.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ../../env/docker/variants/localstack/gms.env
+    required: false
+  - path: ../../env/docker/variants/debug/gms.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
@@ -672,7 +772,7 @@ x-env-files-gms-cassandra-neo4j: &env-files-gms-cassandra-neo4j
     required: false
   - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
   - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
-x-env-files-gms-cassandra: &env-files-gms-cassandra
+x-env-files-gms-cassandra-debug: &env-files-gms-cassandra-debug
   - path: ../../env/docker/all.env
     required: false
   - ../../env/docker/gms.env
@@ -681,6 +781,8 @@ x-env-files-gms-cassandra: &env-files-gms-cassandra
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
     required: false
   - path: ../../env/docker/variants/cassandra/gms.env
+    required: false
+  - path: ../../env/docker/variants/debug/gms.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
@@ -700,7 +802,7 @@ x-env-files-gms-cassandra: &env-files-gms-cassandra
     required: false
   - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
   - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
-x-env-files-gms-neo4j: &env-files-gms-neo4j
+x-env-files-gms-neo4j-debug: &env-files-gms-neo4j-debug
   - path: ../../env/docker/all.env
     required: false
   - ../../env/docker/gms.env
@@ -709,6 +811,8 @@ x-env-files-gms-neo4j: &env-files-gms-neo4j
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
     required: false
   - path: ../../env/docker/variants/neo4j/gms.env
+    required: false
+  - path: ../../env/docker/variants/debug/gms.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
@@ -978,6 +1082,7 @@ services:
         condition: service_healthy
   system-update-debug-aws: &system-update-debug-aws
     <<: *datahub-system-update-service-dev
+    env_file: *env-files-system-update-localstack-debug
     environment:
       # LocalStack first: in a merge list the first mapping wins, so its endpoint, keys, and region
       # beat the host session. Same order as datahub-gms-debug-aws.
@@ -1247,6 +1352,7 @@ services:
         condition: service_completed_successfully
   datahub-gms-debug-aws:
     <<: *datahub-gms-service-dev
+    env_file: *env-files-gms-localstack-debug
     environment:
       <<: [*localstack-env, *datahub-gms-dev-env]
     profiles:
@@ -1265,7 +1371,7 @@ services:
         condition: service_completed_successfully
   datahub-gms-debug-postgres:
     <<: *datahub-gms-service-dev
-    env_file: *env-files-gms-postgres
+    env_file: *env-files-gms-postgres-debug
     profiles:
       - debug-postgres
     environment:
@@ -1277,7 +1383,7 @@ services:
         condition: service_completed_successfully
   datahub-gms-debug-postgres-consumers:
     <<: *datahub-gms-service-dev
-    env_file: *env-files-gms-postgres
+    env_file: *env-files-gms-postgres-debug
     profiles:
       - debug-postgres-consumers
     environment:
@@ -1291,7 +1397,7 @@ services:
         condition: service_completed_successfully
   datahub-gms-debug-postgres-cdc:
     <<: *datahub-gms-service-dev
-    env_file: *env-files-gms-postgres
+    env_file: *env-files-gms-postgres-debug
     profiles:
       - debug-postgres-cdc
     environment:
@@ -1309,7 +1415,7 @@ services:
         condition: service_completed_successfully
   datahub-gms-debug-cassandra:
     <<: *datahub-gms-service-dev
-    env_file: *env-files-gms-cassandra
+    env_file: *env-files-gms-cassandra-debug
     profiles:
       - debug-cassandra
     environment:
@@ -1341,7 +1447,7 @@ services:
         condition: service_completed_successfully
   datahub-gms-debug-neo4j:
     <<: *datahub-gms-service-dev
-    env_file: *env-files-gms-neo4j
+    env_file: *env-files-gms-neo4j-debug
     profiles:
       - debug-neo4j
     environment:
