@@ -187,8 +187,8 @@ before.
 - **An operator soft-deletes a claim.** Consumers stop resolving it and connectors do not claim it
   again. Hard-delete it to let the next run claim the address anew.
 
-Claims made by an operator take precedence over claims made by connectors. A connector never
-replaces an operator's claim, even a retired one.
+A claim written with origin `OPERATOR` takes precedence over claims made by connectors: a
+connector's claim never replaces it, even a retired one.
 
 ### Known limitations
 
@@ -201,6 +201,10 @@ replaces an operator's claim, even a retired one.
 - **Local addresses are not claimed.** `localhost`, loopback IPs and single-label hosts such as a
   docker-compose service name (`postgres:5432`) mean a different server on every network, so a
   source connecting through one claims nothing and says so in the run report.
+- **Operator precedence is not a permission.** Any user or token that may edit a
+  `dataPlatformConnection` entity can write a claim with origin `OPERATOR`; DataHub does not check
+  that the writer is an operator. The precedence holds only as far as edit rights on these entities
+  are restricted.
 - **Tableau knows the host name, not the port.** A Tableau connection resolves to the claim at the
   platform's default port. For a server on another port, map the instance in the Tableau recipe.
 - **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60
