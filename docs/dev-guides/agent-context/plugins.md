@@ -5,7 +5,7 @@ Give Claude, ChatGPT, or Codex access to your enterprise data context in DataHub
 - **The DataHub MCP server.** You sign in with your DataHub account, so there are no tokens to manage.
 - **Skills** for search, lineage, data quality, and SQL.
 
-To install it, search for **DataHub** in the plugins section of Claude, ChatGPT, or Codex. You can also open it directly in the [Claude marketplace](https://claude.com/plugins/datahub-cloud) or the [ChatGPT plugin directory](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88). The plugin can only see and change what your DataHub account can.
+To install it, search for **DataHub** in the plugins of [Claude](https://claude.com/plugins/datahub-cloud), [ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88), or Codex. The plugin can only see and change what your DataHub account can.
 
 ## Prerequisites
 
@@ -16,7 +16,7 @@ To install it, search for **DataHub** in the plugins section of Claude, ChatGPT,
 
 Works in Claude on the web and desktop, in Cowork, and in Claude Code.
 
-1. In Claude, go to **Customize → Plugins** and search for **DataHub**. In Claude Code, run `/plugin` and search for **DataHub**. Or open the [DataHub Cloud plugin](https://claude.com/plugins/datahub-cloud) in the Claude marketplace.
+1. In Claude, open **Settings → Plugins** and search for **DataHub** ([direct link](https://claude.com/plugins/datahub-cloud)). In Claude Code, run `/plugin` instead.
 2. Click **Install**. On Team and Enterprise plans, an owner can install it for everyone.
 3. The first time you use it, click **Connect**, enter your DataHub domain (e.g. `<tenant>` for `https://<tenant>.acryl.io`), and sign in. In Claude Code, run `/mcp`, select `datahub`, and choose **Authenticate** instead.
 
@@ -34,7 +34,7 @@ Using Claude Code without signing in to a Claude account (for example, with an A
 
 ### ChatGPT
 
-1. In ChatGPT, open the plugins section and search for **DataHub**. Or open the [DataHub Cloud plugin](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88) directly.
+1. In ChatGPT, open **Plugins** in the sidebar and search for **DataHub** ([direct link](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88)).
 2. Click **Add**. On Team and Enterprise plans, an admin may need to turn it on first.
 3. Enter your DataHub domain (e.g. `<tenant>` for `https://<tenant>.acryl.io`) and sign in.
 
