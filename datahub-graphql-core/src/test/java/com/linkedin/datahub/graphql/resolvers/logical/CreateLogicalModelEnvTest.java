@@ -23,6 +23,12 @@ public class CreateLogicalModelEnvTest {
   }
 
   @Test
+  public void testBlankEnvNameIsOmitted() {
+    assertEquals(CreateLogicalModelResolver.resolveEnv(input(FabricType.DEV, "")), "DEV");
+    assertEquals(CreateLogicalModelResolver.resolveEnv(input(null, " ")), "PROD");
+  }
+
+  @Test
   public void testOtherIsNotAnEnvironment() {
     assertThrows(
         IllegalArgumentException.class,

@@ -110,6 +110,8 @@ public class FabricTypeValidatorTest {
     assertTrue(validator.shouldApply(ChangeType.CREATE, DATASET, "datasetKey"));
     assertTrue(validator.shouldApply(ChangeType.UPSERT, DATA_FLOW, "dataFlowInfo"));
     assertTrue(validator.shouldApply(ChangeType.PATCH, DATA_FLOW, "dataFlowInfo"));
+    // UPDATE is a full write any API caller can send, so it is checked like UPSERT.
+    assertTrue(validator.shouldApply(ChangeType.UPDATE, DATA_FLOW, "dataFlowInfo"));
     assertFalse(validator.shouldApply(ChangeType.RESTATE, DATASET, "datasetKey"));
     assertFalse(validator.shouldApply(ChangeType.RESTATE, DATA_FLOW, "dataFlowInfo"));
     assertFalse(validator.shouldApply(ChangeType.UPSERT, ACTOR, "corpUserInfo"));

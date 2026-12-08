@@ -1140,7 +1140,7 @@ public class SpringStandardPluginConfiguration {
             AspectPluginConfig.builder()
                 .className(CustomFabricTypeKeyValidator.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT))
+                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()
@@ -1160,7 +1160,7 @@ public class SpringStandardPluginConfiguration {
                 .className(CustomFabricTypeDeleteValidator.class.getName())
                 .enabled(true)
                 // RESTATE is left out so restoring a backup in any order is not blocked.
-                .supportedOperations(List.of(DELETE, UPSERT, CREATE, PATCH))
+                .supportedOperations(List.of(DELETE, UPSERT, UPDATE, CREATE, PATCH))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()

@@ -45,9 +45,12 @@ public class CreateLogicalModelResolver implements DataFetcher<CompletableFuture
 
   private final EntityClient _entityClient;
 
-  /** envName (any value) takes precedence over env (built-in only); the default is PROD. */
+  /**
+   * envName (any value) takes precedence over env (built-in only); the default is PROD. A blank
+   * envName counts as omitted, as forms often send "" for an empty field.
+   */
   static String resolveEnv(CreateLogicalModelInput input) {
-    if (input.getEnvName() != null) {
+    if (input.getEnvName() != null && !input.getEnvName().isBlank()) {
       return input.getEnvName();
     }
     if (input.getEnv() == null) {

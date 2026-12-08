@@ -38,6 +38,13 @@ public class DeprecationUtils {
 
   public static boolean isAuthorizedToUpdateDeprecationForEntity(
       @Nonnull QueryContext context, Urn entityUrn) {
+    // Deprecating an environment blocks new assets from using it, so it is a management action:
+    // the same privileges as updating it over REST (Edit Entity or Manage Environments), and not
+    // Edit Deprecation.
+    if (Constants.CUSTOM_FABRIC_TYPE_ENTITY_NAME.equals(entityUrn.getEntityType())) {
+      return AuthUtil.isAuthorizedEntityUrns(
+          context.getOperationContext(), ApiOperation.UPDATE, List.of(entityUrn));
+    }
     final DisjunctivePrivilegeGroup orPrivilegeGroups =
         new DisjunctivePrivilegeGroup(
             ImmutableList.of(
@@ -45,13 +52,8 @@ public class DeprecationUtils {
                 new ConjunctivePrivilegeGroup(
                     ImmutableList.of(PoliciesConfig.EDIT_ENTITY_DEPRECATION_PRIVILEGE.getType()))));
 
-    // Manage Environments can deprecate an environment, as it can update one over REST. Other
-    // entity types keep the groups above.
     return AuthorizationUtils.isAuthorized(
-            context, entityUrn.getEntityType(), entityUrn.toString(), orPrivilegeGroups)
-        || (Constants.CUSTOM_FABRIC_TYPE_ENTITY_NAME.equals(entityUrn.getEntityType())
-            && AuthUtil.isAuthorizedEntityUrns(
-                context.getOperationContext(), ApiOperation.UPDATE, List.of(entityUrn)));
+        context, entityUrn.getEntityType(), entityUrn.toString(), orPrivilegeGroups);
   }
 
   public static void updateDeprecationForResources(

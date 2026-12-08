@@ -47,13 +47,21 @@ public class DeprecationUtilsTest {
     assertFalse(DeprecationUtils.isAuthorizedToUpdateDeprecationForEntity(context, SECRET));
   }
 
+  /** Edit Deprecation still covers other entities, but not environments, as over REST. */
   @Test
-  public void editDeprecationStillWorksForAnyEntity() {
+  public void editDeprecationDoesNotDeprecateEnvironments() {
     QueryContext context =
         contextGranting(PoliciesConfig.EDIT_ENTITY_DEPRECATION_PRIVILEGE.getType());
 
-    assertTrue(DeprecationUtils.isAuthorizedToUpdateDeprecationForEntity(context, ENVIRONMENT));
+    assertFalse(DeprecationUtils.isAuthorizedToUpdateDeprecationForEntity(context, ENVIRONMENT));
     assertTrue(DeprecationUtils.isAuthorizedToUpdateDeprecationForEntity(context, DATASET));
+  }
+
+  @Test
+  public void editEntityDeprecatesEnvironments() {
+    QueryContext context = contextGranting(PoliciesConfig.EDIT_ENTITY_PRIVILEGE.getType());
+
+    assertTrue(DeprecationUtils.isAuthorizedToUpdateDeprecationForEntity(context, ENVIRONMENT));
   }
 
   @Test

@@ -87,7 +87,8 @@ public class FabricTypeValidator extends AspectPayloadValidator {
             AspectPluginConfig.builder()
                 .className(FabricTypeValidator.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of("CREATE", "CREATE_ENTITY", "UPSERT", "PATCH"))
+                .supportedOperations(
+                    List.of("CREATE", "CREATE_ENTITY", "UPSERT", "UPDATE", "PATCH"))
                 .supportedEntityAspectNames(scope)
                 .build());
   }
