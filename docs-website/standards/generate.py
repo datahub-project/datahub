@@ -269,14 +269,18 @@ class _UniqueKeyLoader(yaml.SafeLoader):
     """SafeLoader that rejects duplicate mapping keys, so the validated document matches the displayed file."""
 
 
-def _construct_unique_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False) -> dict:
+def _construct_unique_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode):  # type: ignore[no-untyped-def]
     seen: set = set()
     for key_node, _ in node.value:
-        key = loader.construct_object(key_node, deep=deep)
+        # `<<` merge keys are expanded by SafeLoader; only the mapping's own keys must be unique.
+        if key_node.tag == "tag:yaml.org,2002:merge":
+            continue
+        key = loader.construct_object(key_node, deep=True)
         if key in seen:
             raise ValueError(f"Duplicate key {key!r} at line {key_node.start_mark.line + 1}")
         seen.add(key)
-    return loader.construct_mapping(node, deep=deep)
+    # Delegate to SafeLoader's two-phase constructor so merges and self-referencing aliases still work.
+    yield from yaml.SafeLoader.construct_yaml_map(loader, node)
 
 
 _UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping)

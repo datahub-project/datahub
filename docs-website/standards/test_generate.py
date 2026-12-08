@@ -98,6 +98,12 @@ class GenerationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             generate.load_example('{"name": "a", "name": "b"}', "json")
         self.assertEqual(generate.load_example("name: a\nother: b\n", "yaml"), {"name": "a", "other": "b"})
+        merged = generate.load_example("base: &b {x: 1, y: 2}\nchild:\n  <<: *b\n  y: 3\n", "yaml")
+        self.assertEqual(merged["child"], {"x": 1, "y": 3})
+        node = generate.load_example("a: &self\n  name: n\n  me: *self\n", "yaml")
+        self.assertIs(node["a"]["me"], node["a"])
+        with self.assertRaises(ValueError):
+            generate.load_example("child:\n  <<: {x: 1}\n  y: 2\n  y: 3\n", "yaml")
 
     def test_page_marker_without_a_generator_fails(self) -> None:
         page = generate.REPO / "docs/standards/apache-ossie.md"
