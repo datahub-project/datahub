@@ -62,9 +62,12 @@ are the one addition (see [Glossary terms](#glossary-terms)).
   entry keeps one: an unbound entry, a table not found or whose lookup failed, and the entries
   of a contract with no servers or several. When an entry stops having one, a `logicalParent`
   link an earlier run wrote from the table to it is cleared.
-- Give every quality rule an `id`. Rules without one are reported, because their assertion
-  history only survives while the rule's name (or, without one, its position), kind and column
-  stay the same.
+- A rule without an `id` is keyed on the table and what it checks (its schema entry, column
+  and check, without its name, description or annotations), so renaming or reordering it keeps
+  its history, but changing the check starts a new one. A text rule's description is its check.
+  Rules in one schema entry that check the same thing are numbered in order, so each keeps its
+  own assertion, and a warning names them.
+  These rules are reported; give each an `id` to keep one history through any edit.
 - `bind_to_physical_dataset` requires `data_contract_urn: id`, so the contract can't replace a
   hand-written one on the table, and `emit_logical_parent`, the switch for writing onto
   physical datasets.
@@ -294,7 +297,8 @@ whether or not a physical table resolves.
 - Assertion urns come from the contract id, the rule's `id` and the target dataset, so
   renaming or reordering rules keeps them. A rule without an `id` is keyed on its name, kind
   and column instead (on its position when it has no name), so renaming it, or reordering
-  unnamed rules, gives it a new urn.
+  unnamed rules, gives it a new urn; with physical binding it is keyed on what it checks (see
+  [Choosing a mapping](#choosing-a-mapping)).
 - Uniqueness is only checked through a rule (`metric: duplicateValues` with `mustBe: 0`);
   property `unique: true` isn't mapped.
 

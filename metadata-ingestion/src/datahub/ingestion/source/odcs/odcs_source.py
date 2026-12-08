@@ -1789,10 +1789,10 @@ class ODCSSource(StatefulIngestionSourceBase):
         if unnamed:
             self.report.warning(
                 title="ODCS quality rules without an id on a physically bound contract",
-                message="Results posted to these assertions keep one history only "
-                "while the rule's name, kind and column stay the same, and an "
-                "unnamed rule also its position. Give each rule an `id` so "
-                "editing the rule keeps its history.",
+                message="These assertions are keyed on what each rule checks, so a "
+                "rename or reorder keeps their history but changing the check "
+                "starts a new one. Give each rule an `id` to keep one history "
+                "through any edit.",
                 context=f"file={source_uri} contract={contract.id} "
                 f"schema={binding.schema_entry.name} rules={', '.join(unnamed)}",
             )
@@ -2620,6 +2620,19 @@ class ODCSSource(StatefulIngestionSourceBase):
             column_paths=column_paths,
         )
         self.report.rules_routed_to_custom.extend(trace.routed_to_custom)
+        if trace.repeated_rule_checks:
+            self.report.warning(
+                title="ODCS quality rules without an id that repeat a check",
+                message="These rules check the same thing as an earlier rule in the "
+                "same schema entry, so each gets its own assertion numbered by its "
+                "order among them. Reordering them can swap their histories; give "
+                "each an `id`, or remove the duplicate.",
+                context=(
+                    f"file={source_uri} contract={contract.id} "
+                    f"schema={schema_entry.name} "
+                    f"rules={', '.join(trace.repeated_rule_checks)}"
+                ),
+            )
         if trace.deprecated_rule_key:
             self.report.info(
                 title="ODCS quality rules use the deprecated `rule` key",
