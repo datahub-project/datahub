@@ -19,8 +19,10 @@ import javax.annotation.Nonnull;
 import lombok.RequiredArgsConstructor;
 
 /**
- * Deletes a custom environment. CustomFabricTypeDeleteValidator rejects the delete while any entity
- * still uses it, so nothing is left pointing at a deleted environment.
+ * Deletes a custom environment. CustomFabricTypeDeleteValidator rejects the delete while a search
+ * finds an entity that still uses it. Environment fields that are not searchable are not checked,
+ * and entities written within the indexing lag can be missed; reads tolerate a reference to a
+ * deleted environment.
  */
 @RequiredArgsConstructor
 public class DeleteCustomFabricTypeResolver implements DataFetcher<CompletableFuture<Boolean>> {
