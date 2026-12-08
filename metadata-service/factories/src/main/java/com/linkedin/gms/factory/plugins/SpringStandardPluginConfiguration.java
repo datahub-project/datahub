@@ -102,8 +102,6 @@ import com.linkedin.metadata.structuredproperties.validation.PropertyDefinitionV
 import com.linkedin.metadata.structuredproperties.validation.ShowPropertyAsBadgeValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertiesValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertyMappingLookup;
-import com.linkedin.metadata.timeline.eventgenerator.EntityChangeEventGeneratorRegistry;
-import com.linkedin.metadata.timeline.eventgenerator.SchemaMetadataChangeEventGenerator;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
@@ -238,12 +236,6 @@ public class SpringStandardPluginConfiguration {
             .supportedEntityAspectNames(supported)
             .build();
 
-    // prevent recursive dependency from using primary bean
-    final EntityChangeEventGeneratorRegistry entityChangeEventGeneratorRegistry =
-        new EntityChangeEventGeneratorRegistry();
-    entityChangeEventGeneratorRegistry.register(
-        SCHEMA_METADATA_ASPECT_NAME, new SchemaMetadataChangeEventGenerator());
-
     log.info(
         "Initialized {} (domainEnabled={}, ownershipEnabled={})",
         SchemaFieldSideEffect.class.getName(),
@@ -252,8 +244,7 @@ public class SpringStandardPluginConfiguration {
     return new SchemaFieldSideEffect()
         .setConfig(config)
         .setDomainEnabled(domainEnabled)
-        .setOwnershipEnabled(ownershipEnabled)
-        .setEntityChangeEventGeneratorRegistry(entityChangeEventGeneratorRegistry);
+        .setOwnershipEnabled(ownershipEnabled);
   }
 
   @Bean

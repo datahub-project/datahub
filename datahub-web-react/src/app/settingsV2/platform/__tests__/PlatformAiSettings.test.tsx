@@ -20,8 +20,9 @@ vi.mock('@app/useAppConfig', async (importOriginal) => ({
     useAppConfig: () => ({ config: { featureFlags: mockFlags } }),
 }));
 
+const mockMcpQuery = vi.fn();
 vi.mock('@graphql/mcpServers.generated', () => ({
-    useGetMcpServersQuery: () => ({ data: { mcpSettings: { enabled: true } } }),
+    useGetMcpServersQuery: () => mockMcpQuery(),
 }));
 
 vi.mock('@app/settingsV2/platform/ai/mcpServers/McpServersTab', () => ({
@@ -53,6 +54,7 @@ describe('PlatformAiSettings', () => {
     beforeEach(() => {
         mockCanManage.mockReturnValue(true);
         mockFlags.createMcpServersEnabled = false;
+        mockMcpQuery.mockReturnValue({ data: { mcpSettings: { enabled: true } } });
     });
 
     it('sends /settings/ai to the MCP Servers tab', () => {
@@ -74,6 +76,14 @@ describe('PlatformAiSettings', () => {
         renderAt('/settings/ai/mcp-servers');
         expect(screen.getAllByText('MCP Servers').length).toBeGreaterThan(0);
         expect(screen.getByTestId('create-mcp-server-button')).toBeInTheDocument();
+    });
+
+    it('offers Create only once the MCP settings have loaded', () => {
+        mockFlags.createMcpServersEnabled = true;
+        // Until then a create can't check the new slug against the existing servers.
+        mockMcpQuery.mockReturnValue({ data: undefined, loading: true });
+        renderAt('/settings/ai/mcp-servers');
+        expect(screen.queryByTestId('create-mcp-server-button')).not.toBeInTheDocument();
     });
 
     it('sends a user with no AI settings tab back to Settings', () => {
