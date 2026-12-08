@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.sun.net.httpserver.HttpServer;
 import com.typesafe.config.ConfigFactory;
-import datahub.client.rest.RestEmitter;
 import datahub.client.rest.RestEmitterConfig;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import java.io.IOException;
@@ -44,7 +43,7 @@ class PlatformInstanceRegistryLoaderTest {
             .getBytes(StandardCharsets.UTF_8);
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
-        RestEmitter.PLATFORM_INSTANCE_SNAPSHOT_PATH,
+        PlatformInstanceRegistryLoader.SNAPSHOT_PATH,
         exchange -> {
           requests.incrementAndGet();
           authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
