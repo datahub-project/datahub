@@ -5625,6 +5625,15 @@ _LINK = "https://git.example.com/acme/contracts/blob/main/contracts/c%20d.odcs.y
             None,
             id="raw-hash-in-password-no-link",
         ),
+        pytest.param(
+            {
+                "repo": "https://git.example.com/acme/contracts",
+                "url_template": "https://user:p#ss@git.example.com/acme/contracts"
+                "/blob/{branch}/{file_path}",
+            },
+            None,
+            id="raw-hash-in-template-password-no-link",
+        ),
     ],
 )
 def test_git_links_carry_no_credentials_or_repo_query(
@@ -5646,6 +5655,32 @@ def test_git_links_carry_no_credentials_or_repo_query(
         w.title == "Could not link ODCS contracts to their files on the git host"
         for w in src.report.warnings
     ) is (link is None)
+    assert "p#ss" not in str(src.report.warnings)
+
+
+def test_contract_url_whose_host_cannot_be_told_is_skipped_unfetched(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A raw `#` in a password: the host it would be fetched from, and the link
+    written for it, could be part of the password."""
+    src = _make_source(tmp_path)
+
+    with patch.object(
+        odcs_source, "read_file_as_bytes", side_effect=AssertionError("fetched")
+    ) as read:
+        workunits = list(
+            src._process_uri("https://user:to#ken@contracts.example.com/c.odcs.yaml")
+        )
+
+    read.assert_not_called()
+    assert workunits == []
+    assert src.report.contracts_skipped == 1
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Skipped ODCS contract URLs whose host can't be told safely"
+    ]
+    assert list(warning.context) == ["https://***@contracts.example.com/c.odcs.yaml"]
 
 
 def test_a_rules_own_link_is_kept(tmp_path: pathlib.Path) -> None:

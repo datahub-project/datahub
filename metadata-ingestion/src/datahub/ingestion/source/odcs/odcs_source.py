@@ -215,10 +215,25 @@ def _locator_url(url: str) -> str:
 
 
 def _has_at_after_host(url: str) -> bool:
-    """An `@` after the host, as a raw `#`, `?` or `/` in a password gives: a
-    parser then takes part of the password for the host, so neither the host
-    nor the credentials can be told apart safely."""
+    """An `@` after the host. A raw `#`, `?` or `/` in a password does that,
+    and a parser then reads part of the password as the host, so neither the
+    host nor the credentials can be told apart safely."""
     return "@" in url.partition("://")[2] and "@" not in urlsplit(url).netloc
+
+
+def _masked_url(url: str) -> str:
+    """A URL for reports, with everything before its last `@` masked."""
+    scheme, sep, rest = url.partition("://")
+    if not sep or "@" not in rest:
+        return url
+    return f"{scheme}://***@{rest.rpartition('@')[2]}"
+
+
+_AMBIGUOUS_URL_MESSAGE = (
+    "The URL has an `@` after its host. A raw `#`, `?` or `/` in a password does "
+    "that, and its host and credentials can't then be told apart. Percent-encode "
+    "those characters, or leave the credentials out."
+)
 
 
 def _uri_basename(uri: str) -> str:
@@ -1361,6 +1376,17 @@ class ODCSSource(StatefulIngestionSourceBase):
     def _process_uri(self, uri: str) -> Iterable[MetadataWorkUnit]:
         self.report.contracts_scanned += 1
         self.report.remote_files_scanned += 1
+        if is_http_uri(uri) and _has_at_after_host(uri):
+            # Not fetched: the host it would go to, and the link written for
+            # it, could be part of the password.
+            self.report.warning(
+                title="Skipped ODCS contract URLs whose host can't be told safely",
+                message=_AMBIGUOUS_URL_MESSAGE,
+                context=_masked_url(uri),
+            )
+            self.report.files_skipped.append(_masked_url(uri))
+            self.report.contracts_skipped += 1
+            return
         loaded = self._load_remote_yaml(uri)
         if loaded is None:
             self.report.contracts_skipped += 1
@@ -1402,22 +1428,26 @@ class ODCSSource(StatefulIngestionSourceBase):
         git_info = self.config.git_info
         if git_info is None:
             return None
-        if _has_at_after_host(git_info.repo):
-            self.report.warning(
-                title="Could not link ODCS contracts to their files on the git host",
-                message="git_info.repo has an `@` after its host, as a raw `#`, `?` "
-                "or `/` in a password gives, so its host and credentials can't be "
-                "told apart. Percent-encode the credentials, or leave them out: "
-                "the source clones over SSH.",
-                context="git_info.repo",
-            )
-            return None
-        return git_info.model_copy(
+        link_ref = git_info.model_copy(
             update={
                 "repo": _locator_url(git_info.repo),
                 "branch": quote(git_info.branch, safe="/"),
             }
         )
+        # The file path and branch are percent-encoded, so an `@` after the
+        # host of a built link can only come from the url_template.
+        for setting, url in (
+            ("git_info.repo", git_info.repo),
+            ("git_info.url_template", link_ref.get_url_for_file_path("f")),
+        ):
+            if _has_at_after_host(url):
+                self.report.warning(
+                    title="Could not link ODCS contracts to their files on the git host",
+                    message=_AMBIGUOUS_URL_MESSAGE,
+                    context=f"{setting}={_masked_url(url)}",
+                )
+                return None
+        return link_ref
 
     def _contract_source_link(
         self, file: str, source_uri: str, from_checkout: bool

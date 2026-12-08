@@ -173,9 +173,12 @@ Each contract links to its file, so people can open it from DataHub:
   `git_info`'s `repo`, `branch` and `url_template` (inferred for GitHub and GitLab). The link
   carries no credentials and none of the repo URL's own query or fragment; a query the
   `url_template` adds is kept. It follows the branch, not a commit, so a new commit leaves the
-  link unchanged. A `repo` with an `@` after its host, as a raw `#`, `?` or `/` in a password
-  gives, gets no link, and that is reported.
+  link unchanged.
 - **`http(s)://` contracts** link to their URL, without credentials, query or fragment.
+- **A URL with an `@` after its host**, such as one with a raw `#`, `?` or `/` in its password,
+  is never trusted, since part of the password could be read as the host. A `repo` or
+  `url_template` like that gives no links, and an `http(s)://` contract like that is skipped
+  without being fetched. Both are reported. Percent-encode those characters to fix it.
 - **Local files outside a checkout, and `s3://` and `gs://` files**, have no link.
 
 The link is the `externalUrl` of what the source owns: the contract's assertions (unless a
