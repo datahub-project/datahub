@@ -21,6 +21,7 @@ import com.linkedin.common.Ownership;
 import com.linkedin.common.Status;
 import com.linkedin.common.SubTypes;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.data.DataMap;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.generated.EntityType;
@@ -39,6 +40,7 @@ import com.linkedin.datahub.graphql.types.tag.mappers.GlobalTagsMapper;
 import com.linkedin.domain.Domains;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.structured.StructuredProperties;
+import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -49,19 +51,68 @@ import javax.annotation.Nullable;
  */
 public class GenericEntityMapper {
 
+  /** Maps one standard aspect onto its typed {@link GenericEntity} field. */
+  @FunctionalInterface
+  private interface TypedAspect {
+    void map(
+        @Nullable QueryContext context,
+        @Nonnull Urn urn,
+        @Nonnull GenericEntity entity,
+        @Nonnull DataMap dataMap);
+  }
+
+  /** The one registration of each typed field: what is fetched is what is mapped. */
+  private static final Map<String, TypedAspect> TYPED_ASPECTS =
+      Map.ofEntries(
+          Map.entry(
+              OWNERSHIP_ASPECT_NAME,
+              (context, urn, entity, dataMap) ->
+                  entity.setOwnership(OwnershipMapper.map(context, new Ownership(dataMap), urn))),
+          Map.entry(
+              INSTITUTIONAL_MEMORY_ASPECT_NAME,
+              (context, urn, entity, dataMap) ->
+                  entity.setInstitutionalMemory(
+                      InstitutionalMemoryMapper.map(
+                          context, new InstitutionalMemory(dataMap), urn))),
+          Map.entry(
+              DEPRECATION_ASPECT_NAME,
+              (context, urn, entity, dataMap) ->
+                  entity.setDeprecation(DeprecationMapper.map(context, new Deprecation(dataMap)))),
+          Map.entry(
+              STATUS_ASPECT_NAME,
+              (context, urn, entity, dataMap) ->
+                  entity.setStatus(StatusMapper.map(context, new Status(dataMap)))),
+          Map.entry(
+              GLOBAL_TAGS_ASPECT_NAME,
+              (context, urn, entity, dataMap) ->
+                  entity.setTags(GlobalTagsMapper.map(context, new GlobalTags(dataMap), urn))),
+          Map.entry(
+              GLOSSARY_TERMS_ASPECT_NAME,
+              (context, urn, entity, dataMap) ->
+                  entity.setGlossaryTerms(
+                      GlossaryTermsMapper.map(context, new GlossaryTerms(dataMap), urn))),
+          Map.entry(
+              DOMAINS_ASPECT_NAME,
+              (context, urn, entity, dataMap) ->
+                  entity.setDomain(
+                      DomainAssociationMapper.map(context, new Domains(dataMap), urn.toString()))),
+          Map.entry(
+              STRUCTURED_PROPERTIES_ASPECT_NAME,
+              (context, urn, entity, dataMap) ->
+                  entity.setStructuredProperties(
+                      StructuredPropertiesMapper.map(
+                          context, new StructuredProperties(dataMap), urn))),
+          Map.entry(
+              FORMS_ASPECT_NAME,
+              (context, urn, entity, dataMap) ->
+                  entity.setForms(FormsMapper.map(new Forms(dataMap), urn.toString()))),
+          Map.entry(
+              SUB_TYPES_ASPECT_NAME,
+              (context, urn, entity, dataMap) ->
+                  entity.setSubTypes(SubTypesMapper.map(context, new SubTypes(dataMap)))));
+
   /** The standard aspects {@link GenericEntity} has typed fields for. */
-  public static final Set<String> STANDARD_ASPECTS =
-      Set.of(
-          OWNERSHIP_ASPECT_NAME,
-          INSTITUTIONAL_MEMORY_ASPECT_NAME,
-          DEPRECATION_ASPECT_NAME,
-          STATUS_ASPECT_NAME,
-          GLOBAL_TAGS_ASPECT_NAME,
-          GLOSSARY_TERMS_ASPECT_NAME,
-          DOMAINS_ASPECT_NAME,
-          STRUCTURED_PROPERTIES_ASPECT_NAME,
-          FORMS_ASPECT_NAME,
-          SUB_TYPES_ASPECT_NAME);
+  public static final Set<String> STANDARD_ASPECTS = TYPED_ASPECTS.keySet();
 
   private GenericEntityMapper() {}
 
@@ -76,48 +127,10 @@ public class GenericEntityMapper {
 
     final MappingHelper<GenericEntity> mappingHelper =
         new MappingHelper<>(entityResponse.getAspects(), result);
-    mappingHelper.mapToResult(
-        OWNERSHIP_ASPECT_NAME,
-        (entity, dataMap) ->
-            entity.setOwnership(OwnershipMapper.map(context, new Ownership(dataMap), urn)));
-    mappingHelper.mapToResult(
-        INSTITUTIONAL_MEMORY_ASPECT_NAME,
-        (entity, dataMap) ->
-            entity.setInstitutionalMemory(
-                InstitutionalMemoryMapper.map(context, new InstitutionalMemory(dataMap), urn)));
-    mappingHelper.mapToResult(
-        DEPRECATION_ASPECT_NAME,
-        (entity, dataMap) ->
-            entity.setDeprecation(DeprecationMapper.map(context, new Deprecation(dataMap))));
-    mappingHelper.mapToResult(
-        STATUS_ASPECT_NAME,
-        (entity, dataMap) -> entity.setStatus(StatusMapper.map(context, new Status(dataMap))));
-    mappingHelper.mapToResult(
-        GLOBAL_TAGS_ASPECT_NAME,
-        (entity, dataMap) ->
-            entity.setTags(GlobalTagsMapper.map(context, new GlobalTags(dataMap), urn)));
-    mappingHelper.mapToResult(
-        GLOSSARY_TERMS_ASPECT_NAME,
-        (entity, dataMap) ->
-            entity.setGlossaryTerms(
-                GlossaryTermsMapper.map(context, new GlossaryTerms(dataMap), urn)));
-    mappingHelper.mapToResult(
-        DOMAINS_ASPECT_NAME,
-        (entity, dataMap) ->
-            entity.setDomain(
-                DomainAssociationMapper.map(context, new Domains(dataMap), urn.toString())));
-    mappingHelper.mapToResult(
-        STRUCTURED_PROPERTIES_ASPECT_NAME,
-        (entity, dataMap) ->
-            entity.setStructuredProperties(
-                StructuredPropertiesMapper.map(context, new StructuredProperties(dataMap), urn)));
-    mappingHelper.mapToResult(
-        FORMS_ASPECT_NAME,
-        (entity, dataMap) -> entity.setForms(FormsMapper.map(new Forms(dataMap), urn.toString())));
-    mappingHelper.mapToResult(
-        SUB_TYPES_ASPECT_NAME,
-        (entity, dataMap) ->
-            entity.setSubTypes(SubTypesMapper.map(context, new SubTypes(dataMap))));
+    TYPED_ASPECTS.forEach(
+        (name, aspect) ->
+            mappingHelper.mapToResult(
+                name, (entity, dataMap) -> aspect.map(context, urn, entity, dataMap)));
 
     if (context != null && !canView(context.getOperationContext(), urn)) {
       final GenericEntity restricted =
