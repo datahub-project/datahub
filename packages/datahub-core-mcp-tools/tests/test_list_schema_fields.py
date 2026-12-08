@@ -226,8 +226,10 @@ async def test_keyword_coercion_at_the_tool_boundary(
     assert data["matchingCount"] == 3
 
 
-@pytest.mark.parametrize("invalid", [{"offset": -1}, {"limit": -1}])
-async def test_negative_paging_is_rejected(schema_tool: Tool, invalid: dict) -> None:
+@pytest.mark.parametrize("invalid", [{"offset": -1}, {"limit": 0}])
+async def test_out_of_range_paging_is_rejected(
+    schema_tool: Tool, invalid: dict
+) -> None:
     with pytest.raises(ValidationError):
         await schema_tool.run({"urn": URN, **invalid})
 

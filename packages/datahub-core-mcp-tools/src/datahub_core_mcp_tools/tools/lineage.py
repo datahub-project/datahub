@@ -290,7 +290,7 @@ def get_lineage(
         int, Field(validation_alias=arg_validation.MAX_HOPS_ALIASES)
     ] = 1,
     max_results: Annotated[
-        int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=0)
+        int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=1)
     ] = 30,
     offset: Annotated[
         int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)

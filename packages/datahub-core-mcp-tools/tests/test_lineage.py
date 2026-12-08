@@ -601,8 +601,8 @@ def test_graphql_backend_sends_get_entity_lineage() -> None:
     assert result["downstreams"]["returned"] == 2
 
 
-@pytest.mark.parametrize("invalid", [{"offset": -1}, {"max_results": -1}])
-async def test_negative_paging_is_rejected(invalid: dict) -> None:
+@pytest.mark.parametrize("invalid", [{"offset": -1}, {"max_results": 0}])
+async def test_out_of_range_paging_is_rejected(invalid: dict) -> None:
     with pytest.raises(ValidationError):
         await Tool.from_function(get_lineage).run(
             {

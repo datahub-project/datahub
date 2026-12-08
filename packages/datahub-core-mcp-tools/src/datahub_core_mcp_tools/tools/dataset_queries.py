@@ -36,7 +36,7 @@ def get_dataset_queries(
         int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)
     ] = 0,
     count: Annotated[
-        int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=0)
+        int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=1)
     ] = 10,
 ) -> dict:
     """Get SQL queries associated with a dataset or column to understand usage patterns.

@@ -70,7 +70,9 @@ _CONNECTION_STRING_PASSWORD_RE = re.compile(
 )
 # A URI's query parameter (...?user=reader&password=...), which ends at '&' or at
 # the '#' that starts a fragment.
-_QUERY_PASSWORD_RE = re.compile(r"[?&](?:password|pwd)=([^&#]+)", re.IGNORECASE)
+_QUERY_PASSWORD_RE = re.compile(
+    r"[?&]\s*(?:password|pwd)\s*=\s*([^&#]+)", re.IGNORECASE
+)
 # Validation resolves ${...} references to this, never to this server's own
 # environment, which holds its credentials. Pydantic's lax mode reads "1" as
 # text, a number or a boolean, so a reference in a port or a switch validates

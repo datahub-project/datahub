@@ -248,8 +248,8 @@ def test_graphql_backend_sends_list_queries() -> None:
     assert result["queries"][0]["urn"] == "urn:li:query:q1"
 
 
-@pytest.mark.parametrize("invalid", [{"start": -1}, {"count": -1}])
-async def test_negative_paging_is_rejected(invalid: dict) -> None:
+@pytest.mark.parametrize("invalid", [{"start": -1}, {"count": 0}])
+async def test_out_of_range_paging_is_rejected(invalid: dict) -> None:
     with pytest.raises(ValidationError):
         await Tool.from_function(get_dataset_queries).run(
             {

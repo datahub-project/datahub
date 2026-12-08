@@ -100,6 +100,7 @@ describe('copyTextToClipboard', () => {
     const originalExecCommand = document.execCommand;
 
     afterEach(() => {
+        document.body.replaceChildren();
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard, writable: true });
         Object.defineProperty(document, 'execCommand', {
             configurable: true,
@@ -123,7 +124,6 @@ describe('copyTextToClipboard', () => {
         expect(document.querySelector('textarea')).toBeNull();
         // Focus goes back to the control the user copied from.
         expect(document.activeElement).toBe(copyControl);
-        copyControl.remove();
     });
 });
 
