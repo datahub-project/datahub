@@ -28,6 +28,8 @@ class DatasetSubTypes(StrEnum):
     QUICKSIGHT_DATASET = "Dataset"
     BIGQUERY_TABLE_SNAPSHOT = "Bigquery Table Snapshot"
     SHARDED_TABLE = "Sharded Table"
+    # A Lake Formation resource link: a local pointer to a table shared from another catalog.
+    GLUE_RESOURCE_LINK = "Resource Link"
     EXTERNAL_TABLE = "External Table"
     SIGMA_DATASET = "Sigma Dataset"
     METABASE_MODEL = "Metabase Model"

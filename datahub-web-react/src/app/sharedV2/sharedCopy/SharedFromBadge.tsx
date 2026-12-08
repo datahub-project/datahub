@@ -1,0 +1,90 @@
+import { Pill, Popover } from '@components';
+import { ShareNetwork } from '@phosphor-icons/react/dist/csr/ShareNetwork';
+import React from 'react';
+import { Trans, useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import styled from 'styled-components';
+
+import { SharedCopyOrigin, getSharedCopyOrigin } from '@app/sharedV2/sharedCopy/sharedCopy.utils';
+import { useEntityRegistry } from '@app/useEntityRegistry';
+
+import { CustomPropertiesEntry, EntityType, Maybe } from '@types';
+
+const OriginDetails = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-width: 320px;
+    font-size: 12px;
+    color: ${(props) => props.theme.colors.text};
+`;
+
+const SecondaryText = styled.span`
+    color: ${(props) => props.theme.colors.textSecondary};
+`;
+
+const OriginLink = styled(Link)`
+    font-weight: 600;
+    color: ${(props) => props.theme.colors.hyperlinks};
+    word-break: break-all;
+`;
+
+type Props = {
+    customProperties?: Maybe<CustomPropertiesEntry[]>;
+    className?: string;
+};
+
+function SharedCopyOriginDetails({ origin }: { origin: SharedCopyOrigin }) {
+    const { t } = useTranslation('entity.shared.components');
+    const entityRegistry = useEntityRegistry();
+    const originName = origin.name || origin.urn || '';
+
+    return (
+        <OriginDetails data-testid="shared-copy-origin">
+            <span>
+                {origin.urn ? (
+                    <Trans
+                        t={t}
+                        i18nKey="sharedCopy.copyOf"
+                        values={{ origin: originName }}
+                        components={{
+                            originLink: <OriginLink to={entityRegistry.getEntityUrl(EntityType.Dataset, origin.urn)} />,
+                        }}
+                    />
+                ) : (
+                    t('sharedCopy.copyOfUnlinked', { origin: originName })
+                )}
+            </span>
+            {origin.account && (
+                <SecondaryText>{t('sharedCopy.sourceAccount', { account: origin.account })}</SecondaryText>
+            )}
+            {!origin.urn && <SecondaryText>{t('sharedCopy.originNotIngested')}</SecondaryText>}
+        </OriginDetails>
+    );
+}
+
+export default function SharedFromBadge({ customProperties, className }: Props) {
+    const { t } = useTranslation('entity.shared.components');
+    const origin = getSharedCopyOrigin(customProperties);
+
+    if (!origin) {
+        return null;
+    }
+
+    return (
+        <Popover content={<SharedCopyOriginDetails origin={origin} />} placement="bottom">
+            <span>
+                <Pill
+                    label={t('sharedCopy.label')}
+                    leftIcon={ShareNetwork}
+                    size="sm"
+                    variant="outline"
+                    color="primary"
+                    clickable={false}
+                    dataTestId="shared-from-badge"
+                    className={className}
+                />
+            </span>
+        </Popover>
+    );
+}

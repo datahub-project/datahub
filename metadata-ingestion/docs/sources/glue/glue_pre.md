@@ -183,4 +183,16 @@ Either way, the link dataset is named with your own catalog's platform instance 
 - Add the owning account to `catalog_to_platform_instance` when its Glue ingestion uses a different `platform_instance` or `env` than this source. Otherwise the edge falls back to your own values and does not reach the owner's dataset.
 - If the owner uses the same values, no mapping is needed, unless your link's database and table names match the owner's. The link and the owner then resolve to the same URN, so no edge is emitted.
 
+To tell a shared copy from its origin, every resource link dataset gets the subtype `Resource Link` (listed before `Table` or `View`, so it is the type shown in search and on the entity page) and these custom properties:
+
+| Property                      | Example                                                                    | Meaning                                                                                        |
+| ----------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `shared_copy_origin_account`  | `111122223333`                                                             | The account (catalog) that owns the shared table                                               |
+| `shared_copy_origin_database` | `sales`                                                                    | The owning table's database                                                                    |
+| `shared_copy_origin_table`    | `customer_agg`                                                             | The owning table's name                                                                        |
+| `shared_copy_origin_region`   | `us-east-1`                                                                | The owning table's region, when Glue reports it                                                |
+| `shared_copy_origin_urn`      | `urn:li:dataset:(urn:li:dataPlatform:glue,acct_a.sales.customer_agg,PROD)` | The owning table's DataHub URN. Omitted when it resolves to the link's own URN, as noted above |
+
+The owning table carries none of these, so search results without the `Resource Link` type are the origins.
+
 A resource link is only a pointer, so it carries no schema of its own in the catalog. By default (`resolve_resource_link_schema: true`) the connector populates the link's schema from the owning table so its columns are visible on the ingested dataset — read from **DataHub first** (when the owning account has already been ingested, so no extra AWS call is made) and otherwise from a **cross-account `glue:GetTable`** on the target (requires `glue:GetTable` permission on the shared table). When neither source is available the link is left schemaless and its columns remain reachable through the upstream lineage edge. Set `resolve_resource_link_schema: false` to always keep resource links schemaless.

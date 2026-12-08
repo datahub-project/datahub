@@ -13,6 +13,7 @@ import { getNumberWithOrdinal } from '@app/entityV2/shared/utils';
 import VersioningBadge from '@app/entityV2/shared/versioning/VersioningBadge';
 import HealthIcon from '@app/previewV2/HealthIcon';
 import SearchTextHighlighter from '@app/searchV2/matches/SearchTextHighlighter';
+import SharedFromBadge from '@app/sharedV2/sharedCopy/SharedFromBadge';
 import { useEmbeddedProfileLinkProps } from '@app/sharedV2/useEmbeddedProfileLinkProps';
 
 import { DataPlatform, Deprecation, Health, Maybe } from '@types';
@@ -124,6 +125,7 @@ const EntityHeader: React.FC<EntityHeaderProps> = ({
                 />
             )}
             <VersioningBadge versionProperties={previewData?.versionProperties ?? undefined} showPopover={false} />
+            <SharedFromBadge customProperties={previewData?.customProperties} />
         </EntityTitleContainer>
     );
 };

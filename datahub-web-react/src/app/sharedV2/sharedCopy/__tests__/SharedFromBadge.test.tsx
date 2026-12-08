@@ -1,0 +1,69 @@
+import { MockedProvider } from '@apollo/client/testing';
+import { fireEvent, render, waitFor } from '@testing-library/react';
+import React from 'react';
+
+import SharedFromBadge from '@app/sharedV2/sharedCopy/SharedFromBadge';
+import TestPageContainer from '@utils/test-utils/TestPageContainer';
+
+import { CustomPropertiesEntry } from '@types';
+
+const LINK_URN = 'urn:li:dataset:(urn:li:dataPlatform:glue,consumer.db.orders_link,PROD)';
+const ORIGIN_URN = 'urn:li:dataset:(urn:li:dataPlatform:glue,producer.db.orders,PROD)';
+
+function properties(values: Record<string, string>): CustomPropertiesEntry[] {
+    return Object.entries(values).map(([key, value]) => ({ key, value, associatedUrn: LINK_URN }));
+}
+
+function renderBadge(customProperties: CustomPropertiesEntry[]) {
+    return render(
+        <MockedProvider mocks={[]} addTypename={false}>
+            <TestPageContainer>
+                <SharedFromBadge customProperties={customProperties} />
+            </TestPageContainer>
+        </MockedProvider>,
+    );
+}
+
+describe('SharedFromBadge', () => {
+    it('shows the origin, linked, and its account on hover', async () => {
+        const { getByTestId, findByTestId, queryByRole } = renderBadge(
+            properties({
+                shared_copy_origin_urn: ORIGIN_URN,
+                shared_copy_origin_account: '111122223333',
+                shared_copy_origin_database: 'db',
+                shared_copy_origin_table: 'orders',
+            }),
+        );
+
+        // The pill itself stays short: no account ID, and the link lives in the popover.
+        expect(getByTestId('shared-from-badge')).not.toHaveTextContent('111122223333');
+        expect(queryByRole('link')).toBeNull();
+
+        fireEvent.mouseEnter(getByTestId('shared-from-badge'));
+        const details = await findByTestId('shared-copy-origin');
+
+        expect(details).toHaveTextContent('db.orders');
+        expect(details).toHaveTextContent('111122223333');
+        await waitFor(() =>
+            expect(decodeURIComponent(details.querySelector('a')?.getAttribute('href') || '')).toContain(ORIGIN_URN),
+        );
+    });
+
+    it('names the origin without a link when its URN is unresolved', async () => {
+        const { getByTestId, findByTestId } = renderBadge(
+            properties({ shared_copy_origin_account: '111122223333', shared_copy_origin_table: 'orders' }),
+        );
+
+        fireEvent.mouseEnter(getByTestId('shared-from-badge'));
+        const details = await findByTestId('shared-copy-origin');
+
+        expect(details).toHaveTextContent('orders');
+        expect(details.querySelector('a')).toBeNull();
+    });
+
+    it('renders nothing for a dataset that is not a shared copy', () => {
+        const { queryByTestId } = renderBadge(properties({ classification: 'parquet' }));
+
+        expect(queryByTestId('shared-from-badge')).toBeNull();
+    });
+});
