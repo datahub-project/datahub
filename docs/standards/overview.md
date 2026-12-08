@@ -138,7 +138,9 @@ instead of treating a fluent explanation as a verified definition.
 
 ## Where these standards meet: DataHub's open metadata model
 
-These standards have a documented place in DataHub's [metadata model](../modeling/metadata-model.md). DCAT, AGENTS.md, and llms.txt have no DataHub integration documented here.
+These standards have a documented place in DataHub's [metadata model](../modeling/metadata-model.md).
+
+DCAT, AGENTS.md, and llms.txt have no DataHub integration documented here.
 
 | Context      | Where it lands in DataHub                                                                                                                                                                      |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
