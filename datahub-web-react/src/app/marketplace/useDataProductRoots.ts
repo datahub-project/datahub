@@ -91,9 +91,9 @@ export default function useDataProductRoots(skip = false) {
         setScrollId(nextScrollId);
     }, [inView, nextScrollId, scrollId, loading, skip]);
 
+    // Keep the current rows until the fresh first page replaces them, so a refetch never shows an empty tree.
     const refetchRoots = useCallback(() => {
         setScrollId(null);
-        setData([]);
         return refetch(buildRootScrollInput(null));
     }, [refetch]);
 
