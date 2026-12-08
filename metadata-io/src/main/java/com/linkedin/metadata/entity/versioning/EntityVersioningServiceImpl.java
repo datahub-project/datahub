@@ -315,19 +315,20 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
     SystemAspect versionSetPropertiesAspect =
         aspectRetriever.getLatestSystemAspect(
             opContext, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
-    if (versionSetPropertiesAspect == null) {
-      throw new IllegalStateException(
-          String.format(
-              "Version Set Properties must exist if entity version exists: %s", versionSetUrn));
-    }
     VersionSetProperties versionSetProperties =
-        RecordUtils.toRecordTemplate(
-            VersionSetProperties.class, versionSetPropertiesAspect.getRecordTemplate().data());
+        versionSetPropertiesAspect == null
+            ? null
+            : RecordUtils.toRecordTemplate(
+                VersionSetProperties.class, versionSetPropertiesAspect.getRecordTemplate().data());
     // HEAD and snapshots leave a set only when the whole set is deleted. HEAD is decided from the
-    // set, not from the label. Checked here because deleteAspect runs no aspect validators.
-    if (VersioningSideEffectSupport.isSnapshot(linkedVersionProperties)
-        || (versionSetProperties.hasHead()
-            && linkedVersion.equals(versionSetProperties.getHead()))) {
+    // set, not from the label. Checked before anything is deleted, so the caller gets a clear error
+    // and the set stays intact.
+    final boolean isSnapshot = VersioningSideEffectSupport.isSnapshot(linkedVersionProperties);
+    final boolean isHead =
+        versionSetProperties != null
+            && versionSetProperties.hasHead()
+            && linkedVersion.equals(versionSetProperties.getHead());
+    if (isSnapshot || isHead) {
       throw new IllegalArgumentException(
           linkedVersion + " is HEAD or a snapshot of a snapshot version set and can't be unlinked");
     }
@@ -341,6 +342,13 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
             true,
             true)
         .ifPresent(deletedAspects::add);
+    // After the delete, as before snapshots existed: a version pointing at a set without
+    // properties is still unlinked, so the caller can retry or delete the entity.
+    if (versionSetPropertiesAspect == null) {
+      throw new IllegalStateException(
+          String.format(
+              "Version Set Properties must exist if entity version exists: %s", versionSetUrn));
+    }
 
     long versionConstraint =
         versionSetPropertiesAspect

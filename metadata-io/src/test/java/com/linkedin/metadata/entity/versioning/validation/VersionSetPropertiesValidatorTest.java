@@ -19,6 +19,8 @@ import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
@@ -192,5 +194,40 @@ public class VersionSetPropertiesValidatorTest {
             .isEmpty());
     // Before commit the same change passes: there it comes from the versioning side effects.
     Assert.assertTrue(validate(OperationFingerprint.EMPTY, stored, moved).findAny().isEmpty());
+  }
+
+  @Test
+  public void testAPatchThatMovesLatestOfASetWithAHeadIsRejected() {
+    // A generic JSON patch carries no aspect on the proposal; the guard applies it to the stored
+    // set.
+    Urn setUrn = UrnUtils.getUrn("urn:li:versionSet:(snapshots,dataset)");
+    VersionSetProperties stored =
+        set()
+            .setHead(HEAD_URN)
+            .setUrnKeyField("name")
+            .setLatest(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,s2,PROD)"));
+    VersionSetProperties moved =
+        set()
+            .setHead(HEAD_URN)
+            .setUrnKeyField("name")
+            .setLatest(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,x,PROD)"));
+    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    when(aspectRetriever.getLatestAspectObject(
+            any(), eq(setUrn), eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(stored.data()));
+    RetrieverContext retrieverContext = mock(RetrieverContext.class);
+    when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    ChangeItemImpl patched = mock(ChangeItemImpl.class);
+    when(patched.getAspect(VersionSetProperties.class)).thenReturn(moved);
+    PatchItemImpl patch = mock(PatchItemImpl.class);
+    when(patch.getUrn()).thenReturn(setUrn);
+    when(patch.getChangeType()).thenReturn(ChangeType.PATCH);
+    when(patch.applyPatch(any(), any())).thenReturn(patched);
+
+    Assert.assertTrue(
+        VersionSetPropertiesValidator.validateLatestProposals(
+                OperationFingerprint.EMPTY, List.of(patch), retrieverContext)
+            .findAny()
+            .isPresent());
   }
 }

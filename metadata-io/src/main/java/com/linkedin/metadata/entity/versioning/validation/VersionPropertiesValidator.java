@@ -68,12 +68,67 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       OperationFingerprint operationContext,
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
-    return validatePropertiesProposals(
-        operationContext,
+    final List<? extends BatchItem> versionPropertiesItems =
         mcpItems.stream()
             .filter(mcpItem -> VERSION_PROPERTIES_ASPECT_NAME.equals(mcpItem.getAspectName()))
-            .filter(mcpItem -> SHOULD_VALIDATE_PROPOSED.contains(mcpItem.getChangeType()))
-            .collect(Collectors.toList()));
+            .collect(Collectors.toList());
+    return Stream.concat(
+        validatePropertiesProposals(
+            operationContext,
+            versionPropertiesItems.stream()
+                .filter(mcpItem -> SHOULD_VALIDATE_PROPOSED.contains(mcpItem.getChangeType()))
+                .collect(Collectors.toList())),
+        validateHeadDeletes(
+            operationContext,
+            versionPropertiesItems.stream()
+                .filter(mcpItem -> mcpItem.getChangeType() == ChangeType.DELETE)
+                .collect(Collectors.toList()),
+            retrieverContext));
+  }
+
+  /**
+   * Rejects deleting HEAD's versionProperties through any API: it would leave HEAD's set pointing
+   * at an entity that is no longer versioned. Only the snapshot service and the version set delete
+   * (both exempt) and system-update may do it. HEAD is identified by its label, which only those
+   * writers can set.
+   *
+   * @param operationFingerprint the write's context
+   * @param deletes versionProperties deletes
+   * @param retrieverContext reads the stored versionProperties
+   * @return one exception per rejected delete
+   */
+  @VisibleForTesting
+  public static Stream<AspectValidationException> validateHeadDeletes(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Collection<? extends BatchItem> deletes,
+      @Nonnull RetrieverContext retrieverContext) {
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    if (deletes.isEmpty() || VersionSnapshotWriters.isExempt(operationFingerprint)) {
+      return exceptions.streamAllExceptions();
+    }
+    for (BatchItem item : deletes) {
+      final boolean isSystemUpdate =
+          VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item);
+      if (!isSystemUpdate && isHead(operationFingerprint, item.getUrn(), retrieverContext)) {
+        exceptions.addException(
+            item,
+            "HEAD's versionProperties can't be deleted; delete the whole version set instead.");
+      }
+    }
+    return exceptions.streamAllExceptions();
+  }
+
+  private static boolean isHead(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Urn urn,
+      @Nonnull RetrieverContext retrieverContext) {
+    final Aspect stored =
+        retrieverContext
+            .getAspectRetriever()
+            .getLatestAspectObject(operationFingerprint, urn, VERSION_PROPERTIES_ASPECT_NAME);
+    return stored != null
+        && VersionSnapshotMarker.isHead(
+            RecordUtils.toRecordTemplate(VersionProperties.class, stored.data()));
   }
 
   @Override
@@ -84,6 +139,7 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
     final List<ChangeMCP> versionPropertiesChanges =
         changeMCPs.stream()
             .filter(changeMCP -> VERSION_PROPERTIES_ASPECT_NAME.equals(changeMCP.getAspectName()))
+            .filter(changeMCP -> changeMCP.getChangeType() != ChangeType.DELETE)
             .collect(Collectors.toList());
     return Stream.concat(
         validateReservedFields(operationContext, versionPropertiesChanges, retrieverContext),
