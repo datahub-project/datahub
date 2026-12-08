@@ -647,8 +647,7 @@ class SnowflakeV2Source(
 
         self.inspect_session_metadata(self.connection)
 
-        if self.config.claim_platform_instance_connections:
-            self._claim_platform_instance_connections()
+        self._claim_platform_instance_connections()
 
         snowsight_url_builder = None
         if self.config.include_external_url:
@@ -994,6 +993,7 @@ class SnowflakeV2Source(
                 self.report,
                 lambda: build_snowflake_connection_claims(self.config, self.connection),
                 "Snowflake account",
+                enabled=self.config.claim_platform_instance_connections,
             )
 
     def inspect_session_metadata(self, connection: SnowflakeConnection) -> None:

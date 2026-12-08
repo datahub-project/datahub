@@ -645,10 +645,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         self, inspector: Optional[Inspector] = None
     ) -> None:
         config = self.config
-        if (
-            not isinstance(config, BasicSQLAlchemyConfig)
-            or not config.claim_platform_instance_connections
-        ):
+        if not isinstance(config, BasicSQLAlchemyConfig):
             return
 
         def build_claims() -> Sequence[ConnectionClaim]:
@@ -662,10 +659,19 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                     lambda: read_fingerprint(engine, query),
                     hint=query.hint,
                 )
-            return build_sql_connection_claims(config, self.platform, fingerprints)
+            return build_sql_connection_claims(
+                config,
+                self.platform,
+                self.report.platform_instance_claims,
+                fingerprints,
+            )
 
         claim_platform_instance_connections(
-            self.ctx, self.report, build_claims, self.platform
+            self.ctx,
+            self.report,
+            build_claims,
+            self.platform,
+            enabled=config.claim_platform_instance_connections,
         )
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
