@@ -71,6 +71,8 @@ Use a skill for a procedure you want the agent to load when relevant. These mech
 
 MCP servers can also deliver skills through the [Skills Extension, merged September 13, 2026](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2640).
 
+See [Agent Skills vs AGENTS.md vs MCP](./agent-skills-vs-agents-md-vs-mcp.md) for a worked example and the protocol's prompt and skill delivery mechanisms.
+
 ## Which agents read skills, and where do I put them?
 
 The following clients document support as of **December 7, 2026**. Put `review-sql/` inside a listed directory. The format defines the folder's contents, but **does not mandate an installation path** ([client guide](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/client-implementation/adding-skills-support.mdx#L45-L63)).
