@@ -2,8 +2,8 @@
 
 The DataHub Agent Context Kit is a set of guides, SDKs, and an [MCP server](../../features/feature-guides/mcp.md) that help you build AI agents with access to the capabilities and context in your DataHub instance — business definitions, context documents, data ownership, lineage, quality signals, sample queries, and more.
 
-:::tip Quickest start: plugins for Claude and ChatGPT
-On DataHub Cloud, install the DataHub Cloud plugin for [Claude](./plugins.md#claude), [ChatGPT, or Codex](./plugins.md#chatgpt-and-codex). It includes the MCP server and skills.
+:::tip Quickest start: plugins for Claude, ChatGPT, and Codex
+On DataHub Cloud, install the DataHub Cloud plugin for [Claude](./plugins.md#claude), [ChatGPT](./plugins.md#chatgpt), or [Codex](./plugins.md#codex). It includes the MCP server and skills. Source: [datahub-cloud-ai-plugins](https://github.com/datahub-project/datahub-cloud-ai-plugins).
 :::
 
 ## What Can You Build?

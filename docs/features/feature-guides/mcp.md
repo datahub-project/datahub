@@ -29,7 +29,7 @@ Trace data flow at table and column level, upstream or downstream, across multip
 Surface real SQL queries that reference a dataset — see join patterns, common filters, and aggregation behavior — then generate new queries grounded in actual usage.
 
 **Works Where You Work** <br />
-Works with Claude, ChatGPT, Cursor, Windsurf, and any other MCP-compatible client. Claude and ChatGPT also have one-click plugins.
+Works with Claude, ChatGPT, Codex, Cursor, Windsurf, and any other MCP-compatible client. Claude, ChatGPT, and Codex also have one-click [DataHub Cloud plugins](../../dev-guides/agent-context/plugins.md) ([source](https://github.com/datahub-project/datahub-cloud-ai-plugins)).
 
 **What You Can Ask** <br />
 Once connected, try questions like:
@@ -226,7 +226,7 @@ Remote MCP connectors are configured via the Claude UI, not `claude_desktop_conf
 <details>
   <summary>Claude Code</summary>
 
-Claude Code supports OAuth-based remote MCP servers natively, including Dynamic Client Registration:
+The quickest option is the [DataHub Cloud plugin](../../dev-guides/agent-context/plugins.md#claude), which includes the MCP server and skills. To connect a scoped server instead, add it directly. Claude Code supports OAuth-based remote MCP servers natively, including Dynamic Client Registration:
 
 ```bash
 claude mcp add --transport http datahub https://mcp.datahub.com/mcp
@@ -274,6 +274,13 @@ The quickest option is the [DataHub Cloud plugin](../../dev-guides/agent-context
 2. Still under **Settings → Connectors**, click **Add custom connector** (or **Create**).
 3. Name: `DataHub`. MCP server URL: `https://mcp.datahub.com/mcp`. Authentication: **OAuth**.
 4. Save. ChatGPT walks you through the OAuth flow — enter your DataHub domain and sign in. Pick which DataHub tools to enable for the connector.
+
+</details>
+
+<details>
+  <summary>Codex</summary>
+
+Install the [DataHub Cloud plugin](../../dev-guides/agent-context/plugins.md#codex), which includes the MCP server and skills. The first time Codex uses DataHub, it asks you to sign in.
 
 </details>
 

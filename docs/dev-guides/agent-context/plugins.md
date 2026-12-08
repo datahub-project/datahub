@@ -40,10 +40,10 @@ Using Claude Code without signing in to a Claude account (for example, with an A
 
 ### Codex
 
-Install the latest [release](https://github.com/datahub-project/datahub-cloud-ai-plugins/releases) from the source repository:
+Install the plugin from the [source repository](https://github.com/datahub-project/datahub-cloud-ai-plugins):
 
 ```bash
-git clone --branch v1.0.0 https://github.com/datahub-project/datahub-cloud-ai-plugins.git
+git clone https://github.com/datahub-project/datahub-cloud-ai-plugins.git
 codex plugin marketplace add "$PWD/datahub-cloud-ai-plugins"
 codex plugin add datahub-cloud@datahub-cloud-ai-plugins
 ```
