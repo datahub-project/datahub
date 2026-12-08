@@ -3,6 +3,7 @@
 # This script runs generateQuickstartComposeConfig and fails if it modifies the output file
 
 set -euo pipefail
+# The generator sorts map keys, so the output does not depend on the local Docker Compose version.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"

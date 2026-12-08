@@ -624,7 +624,14 @@ task generateQuickstartComposeConfig {
         dumpOptions.setIndent(2)
         dumpOptions.setWidth(120)
         yaml = new Yaml(dumpOptions)
-        configOutput = yaml.dump(config)
+        // `docker compose config` key order differs between Compose versions; sort map keys
+        // (not lists) so the committed file is identical whatever Compose version generated it.
+        def sortKeys
+        sortKeys = { node ->
+            node instanceof Map ? new TreeMap(node.collectEntries { k, v -> [(k): sortKeys(v)] })
+                    : node instanceof List ? node.collect { sortKeys(it) } : node
+        }
+        configOutput = yaml.dump(sortKeys(config))
 
         // Replace port placeholders with environment variable syntax (after YAML processing)
         configOutput = configOutput.replace("published: '58080'", 'published: ${DATAHUB_MAPPED_GMS_PORT:-8080}')
