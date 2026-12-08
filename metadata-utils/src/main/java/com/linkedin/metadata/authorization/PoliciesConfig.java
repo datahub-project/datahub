@@ -791,7 +791,8 @@ public class PoliciesConfig {
           "dataProcessInstance",
           "Data Task/Pipeline Runs",
           "Data Tasks/Pipeline Runs indexed by DataHub",
-          COMMON_ENTITY_PRIVILEGES);
+          Stream.concat(COMMON_ENTITY_PRIVILEGES.stream(), Stream.of(EDIT_LINEAGE_PRIVILEGE))
+              .collect(Collectors.toList()));
 
   // Tag Privileges
   public static final ResourcePrivileges TAG_PRIVILEGES =
@@ -1055,7 +1056,20 @@ public class PoliciesConfig {
   // ML Model Privileges
   public static final ResourcePrivileges ML_MODEL_PRIVILEGES =
       ResourcePrivileges.of(
-          "mlModel", "ML Models", "ML Models indexed by DataHub", COMMON_ENTITY_PRIVILEGES);
+          "mlModel",
+          "ML Models",
+          "ML Models indexed by DataHub",
+          Stream.concat(COMMON_ENTITY_PRIVILEGES.stream(), Stream.of(EDIT_LINEAGE_PRIVILEGE))
+              .collect(Collectors.toList()));
+
+  // ML Model Group Privileges
+  public static final ResourcePrivileges ML_MODEL_GROUP_PRIVILEGES =
+      ResourcePrivileges.of(
+          "mlModelGroup",
+          "ML Model Groups",
+          "ML Model Groups indexed by DataHub",
+          Stream.concat(COMMON_ENTITY_PRIVILEGES.stream(), Stream.of(EDIT_LINEAGE_PRIVILEGE))
+              .collect(Collectors.toList()));
 
   // ML Feature Privileges
   public static final ResourcePrivileges ML_FEATURE_PRIVILEGES =
@@ -1115,6 +1129,7 @@ public class PoliciesConfig {
           APPLICATION_PRIVILEGES,
           DATAHUB_VIEW_PRIVILEGES,
           ML_MODEL_PRIVILEGES,
+          ML_MODEL_GROUP_PRIVILEGES,
           ML_FEATURE_PRIVILEGES,
           ML_FEATURE_TABLE_PRIVILEGES,
           ASSERTION_PRIVILEGES);
