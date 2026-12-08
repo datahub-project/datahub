@@ -37,6 +37,7 @@ from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
     DataPlatformConnectionInfoClass,
+    FabricTypeClass,
     StatusClass,
 )
 from datahub.utilities.lossy_collections import LossyList
@@ -100,6 +101,10 @@ class ConnectionClaimReport(Report):
     claims_written: LossyList[str] = field(default_factory=LossyList)
     claims_unchanged: int = 0
     claims_rejected: LossyList[str] = field(default_factory=LossyList)
+    # Claims for the right instance whose stored env differs from this recipe's. The
+    # stored env stays, so two recipes that disagree do not overwrite each other on
+    # every run.
+    claims_env_conflicts: LossyList[str] = field(default_factory=LossyList)
     # Connections an operator soft-deleted. They no longer resolve, and the connector
     # does not claim them again: undoing an operator's removal is the operator's call.
     claims_deleted: LossyList[str] = field(default_factory=LossyList)
@@ -147,6 +152,22 @@ def _is_only_claimant(
     return bool(existing.claimedBy) and set(existing.claimedBy) == {pipeline_name}
 
 
+def _may_replace(
+    existing: DataPlatformConnectionInfoClass,
+    pipeline_name: Optional[str],
+    origin: ClaimOrigin,
+) -> bool:
+    """Whether this run may change what the stored claim says. The same rule as the
+    server's DataPlatformConnectionClaimValidator: a higher precedence always may; a
+    retired claim may be taken at equal precedence; and at equal precedence the only
+    pipeline presenting a claim may move it."""
+    if _precedence(origin) != _precedence(existing.origin):
+        return _precedence(origin) > _precedence(existing.origin)
+    return existing.state == DataPlatformConnectionClaimStateClass.RETIRED or (
+        _is_only_claimant(existing, pipeline_name)
+    )
+
+
 def _desired_claim(
     claim: ConnectionClaim,
     existing: Optional[DataPlatformConnectionInfoClass],
@@ -164,7 +185,10 @@ def _desired_claim(
         claimed_by.add(pipeline_name)
     fingerprints = set(existing.fingerprints) if existing and same_instance else set()
     fingerprints.update(claim.fingerprints)
+    env: Optional[Union[str, FabricTypeClass]] = claim.env
     if existing is not None and same_instance:
+        if env != existing.env and not _may_replace(existing, pipeline_name, origin):
+            env = existing.env
         # Re-confirming a claim never lowers its precedence: an operator's claim that a
         # connector agrees with stays an operator claim.
         if _precedence(existing.origin) > _precedence(origin):
@@ -173,7 +197,7 @@ def _desired_claim(
         platform=claim.key.platform_urn,
         connectionNamespace=claim.key.namespace,
         instance=instance_urn,
-        env=claim.env,
+        env=env,
         claimedBy=sorted(claimed_by),
         origin=origin,
         state=DataPlatformConnectionClaimStateClass.ACTIVE,
@@ -244,6 +268,14 @@ def claim_platform_instance_connections(
             "different platform instance, by another recipe or an operator. Consumers "
             "keep resolving to that claim.",
             context=str(list(claims_report.claims_rejected)),
+        )
+    if claims_report.claims_env_conflicts:
+        report.warning(
+            title="Platform instance claim env differs",
+            message=f"This {platform_name} connection is claimed for the same platform "
+            "instance with a different env, by another recipe or an operator. The claimed "
+            "env stays, and consumers use it.",
+            context=str(list(claims_report.claims_env_conflicts)),
         )
     if claims_report.claims_deleted:
         report.warning(
@@ -367,14 +399,7 @@ def _claim_one(
         if (
             existing is not None
             and existing.instance != desired.instance
-            and existing.state == DataPlatformConnectionClaimStateClass.ACTIVE
-            and _precedence(existing.origin) >= _precedence(origin)
-            # Only at equal precedence, as on the server: a connector listed on an
-            # operator's claim it once confirmed must not move it.
-            and not (
-                _precedence(existing.origin) == _precedence(origin)
-                and _is_only_claimant(existing, pipeline_name)
-            )
+            and not _may_replace(existing, pipeline_name, origin)
         ):
             # The server would reject it too; checking first gives a clearer report.
             report.claims_rejected.append(
@@ -383,6 +408,11 @@ def _claim_one(
                 f"claims {desired.instance or 'no instance'}"
             )
             return None
+        if desired.env != claim.env:
+            report.claims_env_conflicts.append(
+                f"{claim.key.namespace}: claimed with env {desired.env}; this recipe "
+                f"uses {claim.env}"
+            )
         if existing == desired:
             report.claims_unchanged += 1
             return None
