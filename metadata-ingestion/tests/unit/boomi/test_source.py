@@ -556,13 +556,33 @@ def test_process_listing_failure_is_reported() -> None:
     ]
 
 
+def test_job_build_error_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _source(include_undeployed_processes=True)
+
+    def _raise(*args: object, **kwargs: object) -> DataJob:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(source, "_make_process_job", _raise)
+    with requests_mock.Mocker() as mock:
+        _register(mock, [_process_record("p1", "Orders Sync")])
+        mock.get(f"{BASE_URL}/Component/p1", text="<Component/>")
+        entities = list(source.get_workunits_internal())
+
+    assert [type(e) for e in entities if isinstance(e, (DataFlow, DataJob))] == [
+        DataFlow
+    ]
+    assert [f.title for f in source.get_report().failures] == [
+        "Failed to build Boomi process job"
+    ]
+
+
 def test_process_build_error_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     source = _source(include_undeployed_processes=True)
 
     def _raise(*args: object, **kwargs: object) -> List[DataFlow]:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(source, "_make_process_entities", _raise)
+    monkeypatch.setattr(source, "_make_process", _raise)
     with requests_mock.Mocker() as mock:
         _register(mock, [_process_record("p1", "Orders Sync")])
         mock.get(f"{BASE_URL}/Component/p1", text="<Component/>")

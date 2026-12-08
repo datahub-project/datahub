@@ -534,7 +534,18 @@ class BoomiSource(StatefulIngestionSourceBase, TestableSource):
                 pending.flow.urn, PROCESS_JOB_ID
             )
         for pending in pending_jobs:
-            yield self._make_process_job(pending, process_jobs)
+            try:
+                job = self._make_process_job(pending, process_jobs)
+            except Exception as e:
+                # A failure so stale entity removal keeps the job from earlier runs.
+                self.report.failure(
+                    title="Failed to build Boomi process job",
+                    message="The process job was skipped.",
+                    context=f"componentId={pending.component_id}, name={pending.display_name}",
+                    exc=e,
+                )
+                continue
+            yield job
 
     def _fetch_process_info(
         self, process: ComponentMetadata

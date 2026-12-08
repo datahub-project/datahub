@@ -172,18 +172,18 @@ class BoomiLineageResolver:
         if not shape.connection_id or not shape.operation_id:
             self._unresolved(UnresolvedReason.MISSING_OPERATION)
             return
+        # The shape names its connector type, so a connector with no dataset
+        # lineage is skipped before its connection is fetched. Otherwise a
+        # connection this token cannot read would mark the whole process
+        # incomplete and drop the lineage that did resolve.
+        if self._skip_non_dataset(shape.connection_id, shape.connector_type or ""):
+            return
         connection = self._get_connection(shape.connection_id)
         if connection is None:
             self._component_unreadable(edges)
             return
         sub_type = connection.sub_type or shape.connector_type or ""
-        mapping = self.config.connection_to_platform.get(shape.connection_id)
-        if (
-            mapping is None
-            and sub_type not in self.config.connection_type_platform_map
-            and sub_type in NON_DATASET_SUBTYPES
-        ):
-            self.report.lineage_skipped_subtypes[sub_type] += 1
+        if self._skip_non_dataset(shape.connection_id, sub_type):
             return
         target = self._resolve_target(shape.connection_id, connection, sub_type)
         if isinstance(target, UnresolvedReason):
@@ -228,6 +228,16 @@ class BoomiLineageResolver:
         )
         destination.update(urns)
         self.report.lineage_edges_resolved += len(urns)
+
+    def _skip_non_dataset(self, connection_id: str, sub_type: str) -> bool:
+        if (
+            connection_id in self.config.connection_to_platform
+            or sub_type in self.config.connection_type_platform_map
+            or sub_type not in NON_DATASET_SUBTYPES
+        ):
+            return False
+        self.report.lineage_skipped_subtypes[sub_type] += 1
+        return True
 
     def _resolve_target(
         self, connection_id: str, connection: ConnectionComponent, sub_type: str

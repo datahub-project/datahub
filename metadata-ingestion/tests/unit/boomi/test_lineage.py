@@ -218,12 +218,16 @@ def _resolver(
 
 
 def _shape(
-    connection_id: str, operation_id: Optional[str], action_type: str = "Get"
+    connection_id: str,
+    operation_id: Optional[str],
+    action_type: str = "Get",
+    connector_type: Optional[str] = None,
 ) -> ConnectorActionShape:
     return ConnectorActionShape(
         action_type=action_type,
         connection_id=connection_id,
         operation_id=operation_id,
+        connector_type=connector_type,
     )
 
 
@@ -1009,6 +1013,28 @@ def test_unreadable_connection_marks_lineage_incomplete() -> None:
 
     assert not complete.incomplete
     assert partial.incomplete
+
+
+def test_unreadable_non_dataset_connection_keeps_lineage_complete() -> None:
+    resolver, client, report = _resolver(
+        {
+            "conn-sf": SALESFORCE_CONNECTION,
+            "op-sf": _salesforce_operation("SalesforceGetAction", "Account"),
+        }
+    )
+
+    lineage = resolver.resolve_process(
+        _info(
+            _shape("conn-sf", "op-sf"),
+            _shape("conn-http-denied", "op-http", connector_type="http"),
+        )
+    )
+
+    assert not lineage.incomplete
+    assert lineage.input_datasets
+    assert dict(report.lineage_skipped_subtypes) == {"http": 1}
+    fetched = [c.args[0] for c in client.get_component_xml.call_args_list]
+    assert "conn-http-denied" not in fetched
 
 
 def test_connection_mapping_env_is_normalised() -> None:
