@@ -190,6 +190,19 @@ def test_unresolved_variable_keeps_name_and_warns_once(
     assert _titles(source) == [title]
 
 
+def test_unresolved_model_excluded_by_pattern_still_warns() -> None:
+    # A pattern written for the rendered name drops the unrendered model; the
+    # warning must still say why.
+    source, workunits = _run(
+        _repro(),
+        {"src_schema": "my_schema"},
+        config={"model_name_pattern": {"allow": [r"main\.my_schema\..*", r".*orders"]}},
+    )
+
+    assert not any("@{src_table}" in urn for urn in _sqlmesh_urns(workunits))
+    assert _titles(source) == ["Unresolved SQLMesh variable in a model name"]
+
+
 def test_render_failure_is_per_model() -> None:
     models = _repro()
     models['"main"."@{src_schema}"."broken"'] = _model(

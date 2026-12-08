@@ -438,11 +438,13 @@ class SqlmeshSource(
                 for model_name_key, model in sqlmesh_ctx.models.items():
                     model_effective = self._effective_for_model(model)
                     fqn = self._build_logical_fqn(str(model_name_key), model_effective)
+                    # Warn before filtering: a pattern written for the rendered name
+                    # would otherwise drop an unrendered model without any warning.
+                    self._warn_if_name_variables_unresolved(str(model_name_key))
                     if not self.config.model_name_pattern.allowed(fqn):
                         continue
                     if self._is_filtered_by_kind(model):
                         continue
-                    self._warn_if_name_variables_unresolved(str(model_name_key))
                     all_fqns[fqn] = model
 
                 # Print URN pairs before emitting anything so a --dry-run can

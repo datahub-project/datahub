@@ -5,7 +5,6 @@
 
 import re
 from dataclasses import dataclass, field
-from enum import Enum
 from string import Template
 from typing import TYPE_CHECKING, Dict, List, Mapping, Optional
 
@@ -14,6 +13,7 @@ from datahub.ingestion.source.sqlmesh.constants import (
     SQLMESH_NAME_PLACEHOLDER_PATTERN,
     SQLMESH_NAME_PLACEHOLDER_PREFIX,
 )
+from datahub.utilities.str_enum import StrEnum
 
 if TYPE_CHECKING:
     from sqlglot import exp
@@ -28,7 +28,7 @@ _REFERENCE = _NameTemplate.pattern
 _KEPT = "The name is used as written and won't match the table its dependents read."
 
 
-class NameVariableIssue(str, Enum):
+class NameVariableIssue(StrEnum):
     UNDEFINED = "Unresolved SQLMesh variable in a model name"
     UNUSABLE = "SQLMesh variable in a model name has no usable value"
     RENDER_FAILED = "Could not render SQLMesh variables in a model name"
