@@ -12,6 +12,7 @@ from typing import Callable, Iterator, List, Optional, Sequence
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from loguru import logger
 
+from .document_card import with_document_cards
 from .freshness import with_last_modified_dates
 from .graphql_helpers import (
     CUSTOM_PROPERTY_VALUE_HARD_LIMIT,
@@ -250,8 +251,14 @@ def cap_assertion_key_values(assertion: dict) -> None:
 
 
 def _contract_member_rank(member: object) -> int:
-    """Members that decide a contract's verdict first: failing, erroring, passing."""
+    """Members that decide a contract's verdict first: failing, erroring, passing.
+
+    Classified as the verdict is: by ``assertionStatus`` when DataHub Cloud reports
+    it, else by the latest completed run."""
     assertion = member.get("assertion") if isinstance(member, dict) else None
+    status = (assertion or {}).get("assertionStatus")
+    if status:
+        return {"FAILING": 0, "ERROR": 1, "PASSING": 2}.get(status, 3)
     runs = ((assertion or {}).get("runEvents") or {}).get("runEvents") or []
     result_type = ((runs[0] or {}).get("result") or {}).get("type") if runs else None
     return {"FAILURE": 0, "ERROR": 1, "SUCCESS": 2}.get(result_type or "", 3)
@@ -737,8 +744,9 @@ def clean_get_entities_response(
     ``edited*`` keys; selects fields by ``sort_fn`` order, ``offset``, ``limit``
     and the schema token budget (``schemaFieldsTruncated`` says when that cut);
     caps view SQL, semantic-model and metric expressions, document contents,
-    assertion key/value lists and data contract members; and turns lastModified
-    stamps into dates.
+    assertion key/value lists and data contract members; turns lastModified
+    stamps into dates; and turns ``okfProperties`` into a card
+    (``with_document_cards``).
 
     ``selected_columns`` (``get_entities(schema_columns=...)``) keeps only the
     columns those names match, chosen from the whole schema before the budget,
@@ -746,15 +754,17 @@ def clean_get_entities_response(
     record the table's width and the matches. ``column_matcher`` scores them
     (lexical matching by default).
     """
-    response = clean_gql_response(raw_response)
+    response = with_document_cards(clean_gql_response(raw_response))
     if not response:
         return response
 
     if str(response.get("urn", "")).startswith("urn:li:schemaField:"):
-        # A schemaField read by its own URN is a targeted lookup: full-length text.
+        # A schemaField read by its own URN is a targeted lookup: full-length text,
+        # and its structured properties, which the opt-in withholds only to save
+        # tokens on every column of a whole schema.
         compacted = _compact_schema_field_entity_attrs(
             response,
-            include_structured_properties=include_schema_field_entity_attrs,
+            include_structured_properties=True,
             text_max_length=DESCRIPTION_LENGTH_HARD_LIMIT,
             dropped_count=True,
         )

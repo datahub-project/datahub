@@ -722,6 +722,27 @@ class ODCSSource(StatefulIngestionSourceBase):
             return False
         return common == str(root_resolved)
 
+    def _symlinked_directory_between(
+        self, candidate: pathlib.Path, root: Optional[pathlib.Path]
+    ) -> bool:
+        """True if a directory between `root` and the candidate is a symlink.
+
+        A recursive glob descends into symlinked directories, so checking only the
+        file would let `follow_symlinks: false` read files outside the root.
+        """
+        if root is None:
+            return False
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError:
+            return False
+        current = root
+        for part in relative.parts[:-1]:
+            current = current / part
+            if current.is_symlink():
+                return True
+        return False
+
     def _accept_symlink_target(
         self, candidate: pathlib.Path, root: Optional[pathlib.Path]
     ) -> bool:
@@ -731,7 +752,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         warning and returns False when the candidate is rejected.
         """
         try:
-            is_symlink = candidate.is_symlink()
+            leaf_symlink = candidate.is_symlink()
+            via_directory = self._symlinked_directory_between(candidate, root)
         except OSError as e:
             self._unread_inputs.append(str(candidate))
             self.report.warning(
@@ -741,14 +763,14 @@ class ODCSSource(StatefulIngestionSourceBase):
                 exc=e,
             )
             return False
-        # Symlinks skipped by policy aren't unread inputs: they are skipped on every
-        # run, so they wrote no contract a held one could be waiting on.
+        is_symlink = leaf_symlink or via_directory
         if is_symlink and not self.config.follow_symlinks:
             self.report.warning(
                 title="Skipping ODCS symlink",
                 message="Symlinks are not followed by default; set follow_symlinks=true to opt in.",
                 context=str(candidate),
             )
+            self._hold_newly_skipped(candidate, leaf_symlink)
             return False
         if (
             self.config.follow_symlinks
@@ -761,8 +783,19 @@ class ODCSSource(StatefulIngestionSourceBase):
                 message="Symlink target resolves outside the configured root; skipping.",
                 context=str(candidate),
             )
+            self._hold_newly_skipped(candidate, leaf_symlink)
             return False
         return True
+
+    def _hold_newly_skipped(self, path: pathlib.Path, leaf_symlink: bool) -> None:
+        """Count a path skipped only through a symlinked directory as unread.
+
+        A symlinked file was always skipped, so it wrote nothing an earlier run
+        could be holding. Releases before the directory check read files under a
+        symlinked directory, so stale removal must not delete what they wrote.
+        """
+        if not leaf_symlink:
+            self._unread_inputs.append(str(path))
 
     def _resolve_paths(
         self, root_dir: Optional[pathlib.Path] = None
@@ -783,6 +816,14 @@ class ODCSSource(StatefulIngestionSourceBase):
                 expanded = os.path.join(str(root_dir), expanded)
             if any(ch in expanded for ch in ("*", "?", "[")):
                 glob_root = self._glob_root(expanded)
+                if glob_root.is_symlink() and not self.config.follow_symlinks:
+                    self.report.warning(
+                        title="Skipping ODCS symlink",
+                        message="The directory this glob starts from is a symlink; set follow_symlinks=true to opt in.",
+                        context=str(glob_root),
+                    )
+                    self._hold_newly_skipped(glob_root, leaf_symlink=False)
+                    continue
                 matches = sorted(glob.glob(expanded, recursive=True))
                 for m in matches:
                     p = pathlib.Path(m)

@@ -1,6 +1,7 @@
 package com.linkedin.datahub.graphql.resolvers.structuredproperties;
 
 import static com.linkedin.datahub.graphql.TestUtils.getMockAllowContext;
+import static com.linkedin.datahub.graphql.TestUtils.getMockAllowContextForResource;
 import static com.linkedin.datahub.graphql.TestUtils.getMockContextDenyingSubResource;
 import static com.linkedin.datahub.graphql.TestUtils.getMockDenyContext;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
@@ -11,6 +12,8 @@ import static org.testng.Assert.expectThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import com.linkedin.assertion.AssertionInfo;
+import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.RemoveStructuredPropertiesInput;
@@ -30,6 +33,7 @@ import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
+import javax.annotation.Nullable;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
 
@@ -150,6 +154,39 @@ public class RemoveStructuredPropertiesResolverTest {
 
     // Validate that we did NOT call ingest
     Mockito.verify(mockEntityClient, Mockito.times(0))
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
+  }
+
+  @Test(
+      dataProvider = "assertionTargets",
+      dataProviderClass = AssertionPropertyAuthorizationCases.class)
+  public void testAssertionTargetAuthorization(
+      Urn assetUrn,
+      String privilege,
+      Urn grantedOn,
+      @Nullable AssertionInfo assertionInfo,
+      boolean allowed)
+      throws Exception {
+    EntityClient mockEntityClient =
+        AssertionPropertyAuthorizationCases.entityClient(assetUrn, assertionInfo);
+    RemoveStructuredPropertiesResolver resolver =
+        new RemoveStructuredPropertiesResolver(mockEntityClient);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input")))
+        .thenReturn(
+            new RemoveStructuredPropertiesInput(
+                assetUrn.toString(), ImmutableList.of(PROPERTY_URN_1)));
+    QueryContext mockContext =
+        getMockAllowContextForResource("urn:li:corpuser:test", privilege, grantedOn);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    if (allowed) {
+      resolver.get(mockEnv).get();
+    } else {
+      assertThrows(CompletionException.class, () -> resolver.get(mockEnv).join());
+    }
+
+    Mockito.verify(mockEntityClient, Mockito.times(allowed ? 1 : 0))
         .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 

@@ -321,8 +321,7 @@ ext {
                             ':datahub-actions',
                     ],
                     additionalEnv: [
-                            'DATAHUB_LOCAL_COMMON_ENV': "${rootProject.project(':metadata-integration:java:acryl-spark-lineage').projectDir}/spark-smoke-test/smoke-gms.env",
-                            'METADATA_SERVICE_AUTH_ENABLED': 'false'
+                            'DATAHUB_ENV_JOB_DIR': "${rootProject.project(':metadata-integration:java:acryl-spark-lineage').projectDir}/spark-smoke-test/env",
                     ]
             ],
             'quickstartStorage': [
@@ -510,7 +509,6 @@ dockerCompose {
             environment.put 'DATAHUB_VERSION', System.getenv("DATAHUB_VERSION") ?: "v${version}"
             environment.put 'DATAHUB_APP_VERSION', System.getenv("DATAHUB_APP_VERSION") ?: "v${version}"
             environment.put 'DATAHUB_TELEMETRY_ENABLED', 'false'
-            environment.put "METADATA_TESTS_ENABLED", "true"
             // Debug bind-mount stacks only. Image quickstarts keep compose's default
             // (false) unless a task sets DEV_TOOLING_ENABLED via additionalEnv (e.g. CI OS3).
             if (config.isDebug) {
@@ -819,9 +817,9 @@ tasks.getByName("quickstartDebugBuiltinEmbeddingComposeUp").dependsOn(
     ':datahub-upgrade:onnxBootJar')
 
 
-tasks.register('minDockerCompose2.20', Exec) {
+tasks.register('minDockerCompose2.24', Exec) {
     executable 'bash'
-    args '-c', 'echo -e "$(docker compose version | sed -E \'s/.*v([0-9.]+).*/\\1/\')\n2.20"|sort --version-sort --check=quiet --reverse'
+    args '-c', 'echo -e "$(docker compose version | sed -E \'s/.*v([0-9.]+).*/\\1/\')\n2.24"|sort --version-sort --check=quiet --reverse'
 }
 
 // Create nuke tasks for all configurations
@@ -912,7 +910,7 @@ tasks.register('quickstartLocked') {
 
 tasks.withType(ComposeUp).configureEach {
     shouldRunAfter('quickstartNuke')
-    dependsOn tasks.named("minDockerCompose2.20")
+    dependsOn tasks.named("minDockerCompose2.24")
 
     // Capture profile information to a file based on compose file name when ComposeUp runs
     doFirst {
@@ -1066,7 +1064,6 @@ tasks.register("reloadEnv", Exec) {
         environment.put 'DATAHUB_VERSION', System.getenv("DATAHUB_VERSION") ?: "v${version}"
         environment.put 'DATAHUB_APP_VERSION', System.getenv("DATAHUB_APP_VERSION") ?: "v${version}"
         environment.put 'DATAHUB_TELEMETRY_ENABLED', 'false'
-        environment.put "METADATA_TESTS_ENABLED", "true"
         if (matchingConfig.isDebug) {
             environment.put "DEV_TOOLING_ENABLED", "true"
         }

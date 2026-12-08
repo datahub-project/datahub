@@ -2,6 +2,7 @@ package com.linkedin.datahub.graphql.resolvers.settings.mcp;
 
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.*;
 
+import com.linkedin.agent.AIAgentToolRef;
 import com.linkedin.agent.AIAgentToolRefArray;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
@@ -25,6 +26,7 @@ import com.linkedin.settings.global.McpSettings;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -62,7 +64,8 @@ public class UpdateMcpSettingsResolver implements DataFetcher<CompletableFuture<
         () -> {
           if (!AuthorizationUtils.canManageGlobalSettings(context)) {
             throw new AuthorizationException(
-                "Unauthorized to perform this action. Please contact your DataHub administrator.");
+                "Unauthorized to update MCP settings. Requires the 'Manage Platform Settings'"
+                    + " privilege.");
           }
           try {
             // Read-modify-write of the single GlobalSettingsInfo aspect.
@@ -181,11 +184,13 @@ public class UpdateMcpSettingsResolver implements DataFetcher<CompletableFuture<
   }
 
   /**
-   * Skills and a domain scope are kept on update (see {@link #toServerConfig}), so an override
-   * holding them still matters.
+   * Skills, a domain scope, and a tool restriction made only of hidden refs are kept on update (see
+   * {@link #toServerConfig}), so an override holding them still matters.
    */
   private static boolean holdsValuesThisApiCannotSet(@Nonnull final McpServerConfig existing) {
-    return (existing.hasSkills() && !existing.getSkills().isEmpty()) || existing.hasDomainUrn();
+    return (existing.hasSkills() && !existing.getSkills().isEmpty())
+        || existing.hasDomainUrn()
+        || (existing.hasTools() && hiddenOnlyRestriction(existing.getTools()) != null);
   }
 
   private static boolean isBlank(@Nullable final String s) {
@@ -242,17 +247,29 @@ public class UpdateMcpSettingsResolver implements DataFetcher<CompletableFuture<
    * cannot see them; keeping them stops a load-and-save from dropping or retyping them.
    *
    * <p>No input refs means all tools, so nothing is stored: keeping the hidden refs alone would
-   * turn "all tools" into a restriction to just those.
+   * turn "all tools" into a restriction to just those. The exception is a stored restriction made
+   * only of hidden refs: it reads back as no refs, so a client saving what it loaded cannot have
+   * chosen all tools, and clearing it would silently widen the server to every tool.
    */
   @Nullable
   private static AIAgentToolRefArray mergeTools(
       @Nonnull final McpServerConfigInput input, @Nullable final AIAgentToolRefArray stored) {
     if (input.getTools() == null || input.getTools().isEmpty()) {
-      return null;
+      return hiddenOnlyRestriction(stored);
     }
     final AIAgentToolRefArray tools = AgentToolRefMapper.toGms(input.getTools());
     tools.addAll(AgentToolRefMapper.unrepresentable(stored));
     return tools;
+  }
+
+  /** The stored refs when every one is of a type GraphQL cannot represent, otherwise null. */
+  @Nullable
+  private static AIAgentToolRefArray hiddenOnlyRestriction(
+      @Nullable final AIAgentToolRefArray stored) {
+    final List<AIAgentToolRef> hidden = AgentToolRefMapper.unrepresentable(stored);
+    return !hidden.isEmpty() && hidden.size() == stored.size()
+        ? new AIAgentToolRefArray(hidden)
+        : null;
   }
 
   /**
