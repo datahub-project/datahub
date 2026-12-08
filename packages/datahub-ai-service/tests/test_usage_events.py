@@ -8,6 +8,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from helpers import FakeClientFactory, FakeGms, serve
+from loguru import logger
 
 from datahub_ai_service.app import create_app
 from datahub_ai_service.config import AiServiceConfig
@@ -290,20 +291,31 @@ async def test_gms_refusing_events_never_affects_calls(gms: FakeGms) -> None:
     assert result.data["data"]["corpUser"]["urn"] == "urn:li:corpuser:alice"
 
 
-def test_failed_sends_are_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_failed_sends_are_counted_and_warned_about_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     caller = Caller(token="t", actor_urn="urn:li:corpuser:alice", gms_auth=GmsAuth.ON)
     monkeypatch.setattr(
         "datahub_ai_service.usage_events.current_caller", lambda: caller
     )
+    # Seconds after boot: the first failure still warns while the clock is young.
+    monkeypatch.setattr("datahub_ai_service.usage_events.time.monotonic", lambda: 5.0)
 
     def refuse(event: dict[str, Any], token: Optional[str]) -> None:
         raise RuntimeError("GMS answered HTTP 500")
 
+    warnings: list[str] = []
+    handler = logger.add(warnings.append, level="WARNING", format="{message}")
     metrics = ServiceMetrics()
     sender = UsageEventSender("http://gms.invalid", metrics=metrics, post=refuse)
-    sender(_call())
-    sender(_call())
-    sender.close()
+    try:
+        sender(_call())
+        sender(_call())
+        sender.close()
+    finally:
+        logger.remove(handler)
 
     failed = metrics.registry.get_sample_value("datahub_ai_usage_events_failed_total")
     assert failed == 2
+    # A GMS that is down must not log a warning per event.
+    assert len(warnings) == 1

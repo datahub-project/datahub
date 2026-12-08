@@ -3,6 +3,7 @@ package com.linkedin.metadata.client;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertThrows;
@@ -16,6 +17,8 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.GetMode;
 import com.linkedin.data.template.RequiredFieldNotPresentException;
 import com.linkedin.domain.Domains;
+import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.entity.client.EntityClientConfig;
 import com.linkedin.events.metadata.ChangeType;
@@ -57,6 +60,7 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -93,6 +97,10 @@ public class JavaEntityClientTest {
   }
 
   private JavaEntityClient getJavaEntityClient() {
+    return getJavaEntityClient(EntityClientConfig.builder().batchGetV2Size(1).build());
+  }
+
+  private JavaEntityClient getJavaEntityClient(EntityClientConfig config) {
     return new JavaEntityClient(
         _entityService,
         _deleteEntityService,
@@ -103,8 +111,14 @@ public class JavaEntityClientTest {
         _timeseriesAspectService,
         rollbackService,
         _eventProducer,
-        EntityClientConfig.builder().batchGetV2Size(1).build(),
+        config,
         _metricUtils);
+  }
+
+  /** Each proposal is its own ingest batch. */
+  private JavaEntityClient getJavaEntityClientIngestingOneProposalPerBatch() {
+    return getJavaEntityClient(
+        EntityClientConfig.builder().batchGetV2Size(1).batchIngestSize(1).build());
   }
 
   private JavaEntityClient getJavaEntityClient(HardDeleteService hardDeleteService) {
@@ -594,6 +608,115 @@ public class JavaEntityClientTest {
         .setEntityType("container")
         .setChangeType(ChangeType.UPSERT)
         .setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+  }
+
+  @Test
+  void batchIngestProposalsReturningWrittenReportsOnlyCommittedAspects() throws Exception {
+    MetadataChangeProposal committed = containerStatus("committed");
+    MetadataChangeProposal notCommitted = containerStatus("notCommitted");
+    Urn committedUrn = committed.getEntityUrn();
+    Urn notCommittedUrn = notCommitted.getEntityUrn();
+    AuditStamp auditStamp = AuditStampUtils.createDefaultAuditStamp();
+    when(_entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), eq(false)))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(committedUrn)
+                    .request(
+                        ProposedItem.builder()
+                            .build(committed, auditStamp, opContext.getEntityRegistry()))
+                    .result(
+                        UpdateAspectResult.builder()
+                            .urn(committedUrn)
+                            .newValue(new Status().setRemoved(false))
+                            .auditStamp(auditStamp)
+                            .build())
+                    .sqlCommitted(true)
+                    .build()))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(notCommittedUrn)
+                    .request(
+                        ProposedItem.builder()
+                            .build(notCommitted, auditStamp, opContext.getEntityRegistry()))
+                    .sqlCommitted(false)
+                    .build()));
+
+    Map<Urn, EntityResponse> written =
+        getJavaEntityClientIngestingOneProposalPerBatch()
+            .batchIngestProposalsReturningWritten(opContext, List.of(committed, notCommitted));
+
+    verify(_entityService, times(2))
+        .ingestProposal(any(OperationContext.class), any(AspectsBatch.class), eq(false));
+    assertEquals(written.keySet(), Set.of(committedUrn));
+    EnvelopedAspect status = written.get(committedUrn).getAspects().get("status");
+    assertFalse(new Status(status.getValue().data()).isRemoved());
+  }
+
+  @Test
+  void batchIngestProposalsReturningWrittenKeepsAnAcceptedBatchThatWroteNothingToSql()
+      throws Exception {
+    // The first batch is rejected whole; the second is accepted but reports no SQL-committed value,
+    // as a timeseries aspect does. The call must not fail because `written` is empty.
+    MetadataChangeProposal accepted = containerStatus("timeseriesLike");
+    AuditStamp auditStamp = AuditStampUtils.createDefaultAuditStamp();
+    when(_entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), eq(false)))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(accepted.getEntityUrn())
+                    .request(
+                        ProposedItem.builder()
+                            .build(accepted, auditStamp, opContext.getEntityRegistry()))
+                    .sqlCommitted(false)
+                    .build()));
+
+    Map<Urn, EntityResponse> written =
+        getJavaEntityClientIngestingOneProposalPerBatch()
+            .batchIngestProposalsReturningWritten(
+                opContext, List.of(invalidOriginDatasetStatus(), accepted));
+
+    assertTrue(written.isEmpty());
+  }
+
+  @Test
+  void batchIngestProposalsReturningWrittenFailsWhenEveryBatchIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            getJavaEntityClientIngestingOneProposalPerBatch()
+                .batchIngestProposalsReturningWritten(
+                    opContext,
+                    List.of(invalidOriginDatasetStatus(), invalidOriginDatasetStatus())));
+    verify(_entityService, never())
+        .ingestProposal(any(OperationContext.class), any(AspectsBatch.class), anyBoolean());
+  }
+
+  @Test
+  void batchIngestProposalsReturningWrittenSkipsACommittedResultWithoutAValue() throws Exception {
+    MetadataChangeProposal proposal = containerStatus("noValue");
+    Urn urn = proposal.getEntityUrn();
+    AuditStamp auditStamp = AuditStampUtils.createDefaultAuditStamp();
+    when(_entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), eq(false)))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(urn)
+                    .request(
+                        ProposedItem.builder()
+                            .build(proposal, auditStamp, opContext.getEntityRegistry()))
+                    .result(UpdateAspectResult.builder().urn(urn).auditStamp(auditStamp).build())
+                    .sqlCommitted(true)
+                    .build()));
+
+    Map<Urn, EntityResponse> written =
+        getJavaEntityClient().batchIngestProposalsReturningWritten(opContext, List.of(proposal));
+
+    assertTrue(written.isEmpty());
   }
 
   @Test
