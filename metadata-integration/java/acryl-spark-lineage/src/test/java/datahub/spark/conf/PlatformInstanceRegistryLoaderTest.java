@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.sun.net.httpserver.HttpServer;
 import com.typesafe.config.ConfigFactory;
+import datahub.client.rest.RestEmitter;
 import datahub.client.rest.RestEmitterConfig;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import java.io.IOException;
@@ -23,10 +24,13 @@ import org.junit.jupiter.api.Test;
 class PlatformInstanceRegistryLoaderTest {
 
   private static final String PG = "postgres://pg.internal:5432";
+  private static final String ETAG = "\"v1\"";
 
   private HttpServer server;
   private final AtomicInteger requests = new AtomicInteger();
   private final AtomicReference<String> authorization = new AtomicReference<>();
+  private final AtomicReference<String> ifNoneMatch = new AtomicReference<>();
+  private final AtomicInteger notModified = new AtomicInteger();
   private volatile int status = 200;
 
   @BeforeEach
@@ -40,10 +44,21 @@ class PlatformInstanceRegistryLoaderTest {
             .getBytes(StandardCharsets.UTF_8);
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
-        PlatformInstanceRegistryLoader.SNAPSHOT_PATH,
+        RestEmitter.PLATFORM_INSTANCE_SNAPSHOT_PATH,
         exchange -> {
           requests.incrementAndGet();
           authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+          ifNoneMatch.set(exchange.getRequestHeaders().getFirst("If-None-Match"));
+          if (status == 200 && ETAG.equals(ifNoneMatch.get())) {
+            notModified.incrementAndGet();
+            exchange.getResponseHeaders().set("ETag", ETAG);
+            exchange.sendResponseHeaders(304, -1);
+            exchange.close();
+            return;
+          }
+          if (status == 200) {
+            exchange.getResponseHeaders().set("ETag", ETAG);
+          }
           exchange.sendResponseHeaders(status, status == 200 ? snapshot.length : -1);
           if (status == 200) {
             exchange.getResponseBody().write(snapshot);
@@ -118,6 +133,22 @@ class PlatformInstanceRegistryLoaderTest {
     registry.lookup(PG, "postgres");
     awaitRequests(2);
 
+    assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
+  }
+
+  @Test
+  void anUnchangedSnapshotIsRevalidatedWithItsEtag() throws InterruptedException {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
+    assertNull(ifNoneMatch.get());
+
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+    registry.lookup(PG, "postgres");
+    awaitRequests(2);
+
+    assertEquals(ETAG, ifNoneMatch.get());
+    assertEquals(1, notModified.get());
     assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
   }
 
