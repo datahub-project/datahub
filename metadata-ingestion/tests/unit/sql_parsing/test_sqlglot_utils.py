@@ -15,9 +15,12 @@ from datahub.sql_parsing.sqlglot_lineage import (
     sqlglot_lineage,
 )
 from datahub.sql_parsing.sqlglot_utils import (
+    MAX_SQL_NESTING_DEPTH,
     PLACEHOLDER_BACKWARD_FINGERPRINT_NORMALIZATION,
+    SqlNestingTooDeepError,
     _sanitize_snowflake_ddl,
     _sanitize_tsql_temp_tables,
+    check_sql_nesting_depth,
     generalize_query,
     generalize_query_fast,
     get_dialect,
@@ -652,3 +655,74 @@ def test_query_shape_is_none_when_text_does_not_tokenize(
     sql: str, platform: str
 ) -> None:
     assert get_query_shape(sql, platform) is None
+
+
+def _nested_select(depth: int) -> str:
+    return "SELECT " + "(" * depth + "1" + ")" * depth
+
+
+# Far below where sqlglot itself fails, so a broken guard shows up as a failed
+# assertion rather than a crashed test process.
+_TOO_DEEP = MAX_SQL_NESTING_DEPTH + 1
+
+
+def test_nesting_depth_at_limit_is_allowed() -> None:
+    check_sql_nesting_depth(_nested_select(MAX_SQL_NESTING_DEPTH))
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        _nested_select(_TOO_DEEP),
+        "SELECT " + "ARRAY[" * _TOO_DEEP + "1" + "]" * _TOO_DEEP,
+    ],
+    ids=["parentheses", "square-brackets"],
+)
+def test_nesting_depth_over_limit_is_rejected(sql: str) -> None:
+    with pytest.raises(SqlNestingTooDeepError):
+        check_sql_nesting_depth(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT '" + "(" * _TOO_DEEP + "' AS a",
+        "SELECT 'it''s " + "(" * _TOO_DEEP + "' AS a",
+        'SELECT "' + "(" * _TOO_DEEP + '" FROM t',
+        "SELECT `" + "(" * _TOO_DEEP + "` FROM t",
+        "SELECT 1 -- " + "(" * _TOO_DEEP + "\nFROM t",
+        "SELECT 1 /* " + "(" * _TOO_DEEP + " */ FROM t",
+        # Many brackets that do not nest.
+        "SELECT " + ", ".join(["(1)"] * (_TOO_DEEP * 2)),
+    ],
+    ids=[
+        "string",
+        "string-with-escaped-quote",
+        "double-quoted-identifier",
+        "backtick-identifier",
+        "line-comment",
+        "block-comment",
+        "not-nested",
+    ],
+)
+def test_brackets_that_do_not_nest_are_allowed(sql: str) -> None:
+    check_sql_nesting_depth(sql)
+
+
+def test_too_deep_sql_is_a_parse_failure() -> None:
+    sql = _nested_select(_TOO_DEEP)
+
+    with pytest.raises(sqlglot.errors.ParseError):
+        parse_statement(sql, dialect=get_dialect("clickhouse"))
+    with pytest.raises(sqlglot.errors.ParseError):
+        parse_statements_and_pick(sql, platform="clickhouse")
+
+    result = sqlglot_lineage(
+        sql,
+        schema_resolver=SchemaResolver(platform="clickhouse"),
+        default_db="db",
+    )
+    assert isinstance(result.debug_info.table_error, SqlNestingTooDeepError)
+
+    # Fingerprinting falls back to the raw text instead of raising.
+    assert get_query_fingerprint(sql, platform="clickhouse")
