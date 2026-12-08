@@ -21,7 +21,6 @@ import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.utils.DefaultAspectsUtil;
 import com.linkedin.metadata.boot.BootstrapStep;
 import com.linkedin.metadata.entity.EntityService;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
@@ -137,14 +136,7 @@ public class BackfillBrowsePathsV2Step implements UpgradeStep {
       return null;
     }
 
-    // Default search reaches HEAD and the latest snapshot; snapshots are immutable copies.
-    final Set<Urn> snapshots =
-        VersionSnapshotMarkers.snapshotsAmong(
-            opContext, scrollResult.getEntities().stream().map(SearchEntity::getEntity).toList());
     for (SearchEntity searchEntity : scrollResult.getEntities()) {
-      if (snapshots.contains(searchEntity.getEntity())) {
-        continue;
-      }
       try {
         ingestBrowsePathsV2(opContext, searchEntity.getEntity(), auditStamp);
       } catch (Exception e) {

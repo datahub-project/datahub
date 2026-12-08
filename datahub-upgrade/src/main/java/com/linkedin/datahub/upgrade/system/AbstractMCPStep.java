@@ -92,16 +92,6 @@ public abstract class AbstractMCPStep implements UpgradeStep {
     return false;
   }
 
-  /**
-   * Whether version snapshot rows are left out of this step. Content writers skip them (snapshots
-   * are immutable copies; a content rewrite would be rejected by the write validator and fail the
-   * whole step). Override to return {@code false} only for schema-shape migrations that must keep
-   * snapshots in line with HEAD.
-   */
-  protected boolean skipSnapshots() {
-    return true;
-  }
-
   @Override
   public Function<UpgradeContext, UpgradeStepResult> executable() {
     log.info("Starting {}", id());
@@ -152,11 +142,7 @@ public abstract class AbstractMCPStep implements UpgradeStep {
 
                       // Collect batch items first so we can track progress even on failure
                       List<ChangeItemImpl> batchItems =
-                          (skipSnapshots()
-                                  ? SnapshotRows.withoutSnapshots(
-                                      opContext, batch.collect(Collectors.toList()))
-                                      .stream()
-                                  : batch)
+                          batch
                               .<SystemAspect>flatMap(
                                   ebeanAspectV2 ->
                                       EntityUtils.toSystemAspectFromEbeanAspects(
