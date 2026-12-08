@@ -418,3 +418,36 @@ def test_odcs_v32_unresolved_variable_stays_unbound(
     assert not [m for m in mces if m.get("aspectName") == "logicalParent"]
     assert not [m for m in mces if "${" in m.get("entityUrn", "")]
     assert _aspects(mces, "datasetProperties")  # logical dataset still emitted
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_odcs_physical_binding(
+    pytestconfig: pytest.Config, tmp_path: pathlib.Path
+) -> None:
+    """Id-keyed contract, assertions and retention term on the physical table,
+    with no logical dataset for the one-server contract."""
+    test_resources_dir = pytestconfig.rootpath / "tests/integration/odcs"
+    output_path = _run_pipeline(
+        tmp_path=tmp_path,
+        test_resources_dir=test_resources_dir,
+        fixture="odcs_physical_binding.odcs.yaml",
+        output_name="odcs_physical_binding_mces.json",
+        extra_config={
+            "data_contract_urn": "id",
+            "data_contract_urn_prefix": "acme/contracts",
+            "bind_to_physical_dataset": True,
+            # Cased unlike the fixture's value: matched ignoring case.
+            "classification_glossary_term_mapping": {
+                "CONFIDENTIAL": "urn:li:glossaryTerm:Tier.Confidential"
+            },
+            "retention_glossary_terms": [
+                {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"},
+                {"min_days": 395, "term": "urn:li:glossaryTerm:Retention.13Months"},
+            ],
+        },
+    )
+    mce_helpers.check_golden_file(
+        pytestconfig,
+        output_path=output_path,
+        golden_path=test_resources_dir / "odcs_physical_binding_mces_golden.json",
+    )

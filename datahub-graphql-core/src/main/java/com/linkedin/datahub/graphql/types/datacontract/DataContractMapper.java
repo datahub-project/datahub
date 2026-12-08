@@ -16,11 +16,23 @@ import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.metadata.Constants;
 import com.linkedin.structured.StructuredProperties;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 public class DataContractMapper {
+
+  /** Every aspect a data contract response is built from. */
+  public static final Set<String> MAPPED_ASPECTS =
+      Set.of(
+          Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME,
+          Constants.STRUCTURED_PROPERTIES_ASPECT_NAME,
+          Constants.DATA_CONTRACT_STATUS_ASPECT_NAME);
+
+  /** The aspect a response cannot be built without. */
+  public static final Set<String> REQUIRED_ASPECTS =
+      Set.of(Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME);
 
   public static DataContract mapContract(
       @Nullable final QueryContext context, @Nonnull final EntityResponse entityResponse) {
