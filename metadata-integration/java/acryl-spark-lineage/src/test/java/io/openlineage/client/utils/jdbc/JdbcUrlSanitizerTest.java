@@ -33,6 +33,8 @@ class JdbcUrlSanitizerTest {
             "jdbc:unknown://etl_user:test_password ss@host.internal:5432/app",
             "jdbc:unknown://srv:1433;user=etl_user;password=test_password@ss;db=x",
             "jdbc:unknown://srv:1433;password=test_password)ss",
+            "jdbc:unknown://srv:1433;password=test_password(ss;db=x",
+            "jdbc:unknown://srv:1433;password=test_password,,ss;db=x",
             "jdbc:unknown:thin:etl_user/test_password?ss@ora.internal:1521/SVC");
     for (String url : urls) {
       String namespace = namespace(url);
@@ -47,9 +49,6 @@ class JdbcUrlSanitizerTest {
     assertEquals(
         "unknown://host.internal:5432",
         namespace("jdbc:unknown://etl_user:test_password%20ss@host.internal:5432/app"));
-    assertEquals(
-        "unknown://srv:1433",
-        namespace("jdbc:unknown://srv:1433/db?password=test_password:ss&x=1"));
   }
 
   @Test
@@ -58,6 +57,9 @@ class JdbcUrlSanitizerTest {
         "postgresql://",
         namespace("jdbc:postgresql://etl_user:test_password?ss@pg.internal:5432/app"));
     assertEquals("sqlserver://", namespace("jdbc:sqlserver://etl_user:test_password;ss@srv:1433"));
+    // The rest of a cut password can read as a second host, so the scheme alone is kept.
+    assertEquals(
+        "unknown://", namespace("jdbc:unknown://srv:1433;password=test_password,,ss;db=x"));
   }
 
   @Test

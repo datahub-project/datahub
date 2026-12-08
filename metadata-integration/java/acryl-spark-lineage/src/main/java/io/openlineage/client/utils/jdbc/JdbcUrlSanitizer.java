@@ -37,10 +37,11 @@ class JdbcUrlSanitizer {
   private static final Pattern PASSWORD_KEY = Pattern.compile("(?i)password\\s*=");
   private static final Pattern UPSTREAM_PASSWORD_PARAM =
       Pattern.compile("(?i)[,;&:]?password=[^,;&:()]+[,;&:]?");
-  // What may follow a password upstream removed whole: the end, a delimiter or the next key=.
-  // Anything else is the rest of a password that held one of upstream's delimiters.
+  // What may follow a password upstream removed whole: the end, the ")" closing its parameter
+  // group, or the next key= (upstream already consumed the delimiter before it). Anything else,
+  // including another delimiter or "(", is the rest of a password that held one of them.
   private static final Pattern CLEAN_PARAM_END =
-      Pattern.compile("$|[(,;&]|\\)(?:$|[,()/?;&])|\\s*[A-Za-z][\\w.-]*\\s*=");
+      Pattern.compile("$|\\)(?:$|[,()/?;&])|\\s*[A-Za-z][\\w.-]*\\s*=");
   // Password keys upstream does not remove at all.
   private static final Pattern OTHER_PASSWORD_KEY =
       Pattern.compile("(?i)(?:^|[?&;,(/#:])\\s*(?:pwd|passwd)\\s*=");
@@ -71,10 +72,16 @@ class JdbcUrlSanitizer {
             .replaceAll(PARAMS_USER_PASSWORD_REGEX, "")
             .replaceAll(DUPLICATED_DELIMITERS, "")
             .replaceAll(QUERY_PARAMS_REGEX, "");
-    return mayCarryCredentials(jdbcUrl) ? withoutCredentials(jdbcUrl, sanitized) : sanitized;
+    if (passwordLeftBehind(jdbcUrl)) {
+      // The rest of the password can sit anywhere after the parameter, even where it reads as a
+      // second host, so nothing past the scheme is kept.
+      return schemeOnly(jdbcUrl);
+    }
+    return hasUserinfo(jdbcUrl) ? withoutCredentials(jdbcUrl, sanitized) : sanitized;
   }
 
-  private static boolean mayCarryCredentials(String jdbcUrl) {
+  // Whether some password parameter is not removed whole by upstream's PARAMS regex.
+  private static boolean passwordLeftBehind(String jdbcUrl) {
     if (OTHER_PASSWORD_KEY.matcher(jdbcUrl).find()) {
       return true;
     }
@@ -90,9 +97,10 @@ class JdbcUrlSanitizer {
       }
       removedWhole++;
     }
-    if (removedWhole != passwordKeys) {
-      return true;
-    }
+    return removedWhole != passwordKeys;
+  }
+
+  private static boolean hasUserinfo(String jdbcUrl) {
     String rest = IDENTITY_PARAMS.matcher(jdbcUrl).replaceAll("");
     return PLAIN_PREFIX_AT.matcher(rest).replaceFirst("").indexOf('@') >= 0;
   }
