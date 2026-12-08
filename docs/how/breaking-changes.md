@@ -15,6 +15,20 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
+
+**Affected:** deployments that upgrade GMS to v1.10.0 without setting `MCP_SERVER_ENABLED`.
+
+**Now:** `MCP_SERVER_ENABLED` defaults to `true` on GMS, so the UI shows the MCP settings page under
+Settings and the Connect AI Tools home page module, and `datahub-ai-service` serves `/mcp`. Quickstart
+runs `datahub-ai-service`, so MCP works there with no extra steps. The Helm chart sets the variable
+itself, from `global.datahub.ai.enabled` and `global.datahub.ai.mcpServer.enabled`, so this default
+does not change a Helm install.
+
+**What to do:** if you deploy GMS yourself and don't run `datahub-ai-service`, either run it or set
+`MCP_SERVER_ENABLED=false` on GMS, so the UI doesn't offer an MCP address that nothing serves. Admins
+can also turn MCP off without a restart in Settings.
+
 ### Search template `clauses` can set `minimum_should_match` ([PR #21665](https://github.com/datahub-project/datahub/pull/21665))
 
 **Affected config:** custom search templates whose `clauses` set `minimum_should_match`, or add a `must` or `filter` to a body whose bool has only `should` clauses. No shipped template has either shape.
