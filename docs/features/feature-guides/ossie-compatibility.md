@@ -41,7 +41,7 @@ Use [structured properties](../../api/tutorials/structured-properties.md) to sto
 | Metric `datatype`                                       | No metric type field.                                                                                                                      |
 | Field and metric `extended_metadata`                    | No full presentation-hint mapping. A field's `default_aggregation` can inform `aggregation_function` when you explicitly assign `MEASURE`. |
 | Dataset-scoped metric identity                          | No dataset-scope field; encode scope in the ID and supply lineage explicitly.                                                              |
-| Unknown dialect names                                   | `OTHER` loses the dialect name. Do not relabel portable SQL as ANSI SQL without translating it.                                            |
+| Unknown dialect names                                   | `OTHER` loses the dialect name. The loader keeps every `nonportable_dialects` entry and portable `sql` as `OTHER` when both are present.   |
 | Dataset `ai_context`                                    | Logical datasets have no AI context aspect; move applicable guidance to the model or its fields.                                           |
 | `nonportable_extensions[]`, separate ontology documents | No automatic mapping. Define extension and glossary mappings yourself.                                                                     |
 
@@ -112,8 +112,8 @@ import os
 from pathlib import Path
 
 import yaml
-from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
 from datahub.metadata.schema_classes import DialectClass
+from datahub.metadata.urns import DatasetUrn
 from datahub.sdk import (
     AiContextInput, DataHubClient, DialectExpressionInput, Metric, SemanticFieldInput,
     SemanticModel, SemanticModelDataset, SemanticModelRelationshipInput,
@@ -124,25 +124,25 @@ env = "PROD"
 path = "analytics.PROD"
 platform_instance: str | None = None
 convert_urns_to_lowercase = True
-# Adjust warehouse type strings for your platform.
+# Check each type string with resolve_sql_type(type_string, platform) for your platform.
 types = {"String": "varchar", "Integer": "int", "Decimal": "decimal", "Float": "float",
          "Boolean": "boolean", "Date": "date", "Time": "time",
-         "DateTime": "timestamp", "DateTimeTz": "timestamp_tz"}
+         "DateTime": "timestamp_ntz", "DateTimeTz": "timestamp_tz"}
 cardinalities = {"ManyToOne": "N_ONE", "OneToMany": "ONE_N", "OneToOne": "ONE_ONE"}
 
 
 def expression(
     sql: str | None = None, nonportable_dialects: list[dict[str, str]] | None = None,
-) -> DialectExpressionInput:
-    # Prefer portable SQL (OTHER), then the first dialect. Unknown dialects use OTHER.
+) -> list[DialectExpressionInput]:
+    expressions: list[DialectExpressionInput] = []
     if sql is not None:
-        return DialectExpressionInput(expression=sql, dialect=DialectClass.OTHER)
-    assert nonportable_dialects
-    first = nonportable_dialects[0]
-    dialect = first["dialect"]
-    if dialect not in {"ANSI_SQL", "SNOWFLAKE", "MDX", "TABLEAU", "DATABRICKS", "MAQL"}:
-        dialect = DialectClass.OTHER
-    return DialectExpressionInput(expression=first["expression"], dialect=dialect)
+        expressions.append(DialectExpressionInput(expression=sql, dialect=DialectClass.OTHER))
+    for entry in nonportable_dialects or []:
+        dialect = entry["dialect"]
+        if dialect not in {"ANSI_SQL", "SNOWFLAKE", "MDX", "TABLEAU", "DATABRICKS", "MAQL"}:
+            dialect = DialectClass.OTHER
+        expressions.append(DialectExpressionInput(expression=entry["expression"], dialect=dialect))
+    return expressions
 
 
 def ai(value: object) -> AiContextInput | None:
@@ -189,8 +189,8 @@ for dataset in data.get("datasets", []):
         platform=platform, name=f"{path}.{data['name']}.{dataset['name']}", env=env,
         semantic_model=model.urn, alias=dataset["name"], schema=fields,
         description=dataset.get("description"),
-        upstreams=[make_dataset_urn_with_platform_instance(
-            platform=platform, name=source, platform_instance=platform_instance, env=env)]))
+        upstreams=[DatasetUrn.create_from_ids(
+            platform_id=platform, table_name=source, platform_instance=platform_instance, env=env)]))
 model.set_datasets(datasets)
 model.set_relationships([SemanticModelRelationshipInput(
     name=r.get("name"), from_alias=r["from"], from_columns=r["from_columns"],
