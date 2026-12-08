@@ -29,6 +29,7 @@ FILES=(
   "integration/spark/shared/src/main/java/io/openlineage|spark/agent/util/PathUtils.java"
   "integration/spark/shared/src/main/java/io/openlineage|spark/agent/util/PlanUtils.java"
   "integration/spark/shared/src/main/java/io/openlineage|spark/agent/lifecycle/plan/TopicPartitionProxy.java"
+  "client/java/src/main/java/io/openlineage|client/utils/jdbc/JdbcUrlSanitizer.java"
 )
 
 echo "Fetching OpenLineage $VERSION files from GitHub..."

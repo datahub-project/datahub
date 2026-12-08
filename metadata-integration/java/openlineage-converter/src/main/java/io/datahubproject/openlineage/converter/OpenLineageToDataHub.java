@@ -117,6 +117,11 @@ public class OpenLineageToDataHub {
   // identify the catalog — account alone isn't unique across regions.
   private static final Pattern GLUE_ARN_PATTERN =
       Pattern.compile("(?:arn:)?aws:glue:([^:]+):([^:]+)");
+  // A namespace that holds only a scheme, host names, ports and a path. OpenLineage producers do
+  // not always strip credentials (a JDBC password holding "?", "#" or ";" survives their
+  // sanitizers), so any other namespace is logged with everything after the scheme redacted.
+  private static final Pattern LOGGABLE_NAMESPACE =
+      Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*(?::[\\w.\\-\\[\\]:,/]*)?");
   public static final String WAREHOUSE_PATH_PATTERN = "/warehouse/";
   public static final String DB_SUFFIX = ".db/";
 
@@ -227,12 +232,17 @@ public class OpenLineageToDataHub {
             return Optional.of(urn);
           } catch (InstantiationException e) {
             log.warn(
-                "Unable to create urn from namespace: {} and dataset {}.", namespace, datasetName);
+                "Unable to create urn from namespace: {} and dataset {}.",
+                redactedNamespace(namespace),
+                datasetName);
             return Optional.empty();
           }
         }
       } catch (URISyntaxException e) {
-        log.warn("Unable to create URI from namespace: {} and dataset {}.", namespace, datasetName);
+        log.warn(
+            "Unable to create URI from namespace: {} and dataset {}.",
+            redactedNamespace(namespace),
+            datasetName);
         return Optional.empty();
       }
     } else {
@@ -271,14 +281,24 @@ public class OpenLineageToDataHub {
       // otherwise the URN silently falls back to the global platform_instance/env and dangles.
       log.debug(
           "Connection-instance lookup: namespace={} -> key={} -> matched={}",
-          namespace,
-          connectionKey,
+          redactedNamespace(namespace),
+          redactedNamespace(connectionKey),
           connectionDetail != null);
     }
     String platformInstance = getPlatformInstance(mappingConfig, platform, connectionDetail);
     FabricType env = getEnv(mappingConfig, platform, connectionDetail);
     DatasetUrn urn = DatahubUtils.createDatasetUrn(platform, platformInstance, datasetName, env);
     return Optional.of(urn);
+  }
+
+  /** The namespace as it may be logged: unchanged if it is plainly credential-free. */
+  public static String redactedNamespace(String namespace) {
+    if (namespace == null || LOGGABLE_NAMESPACE.matcher(namespace).matches()) {
+      return namespace;
+    }
+    int separator = namespace.indexOf(SCHEME_SEPARATOR);
+    return (separator > 0 ? namespace.substring(0, separator + SCHEME_SEPARATOR.length()) : "")
+        + "<redacted>";
   }
 
   /**

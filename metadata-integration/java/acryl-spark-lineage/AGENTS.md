@@ -119,6 +119,10 @@ Tracked via patch files in `patches/datahub-customizations/v1.55.0/`:
    "Shading vs. reflection by class name" below. Upstream's Databricks `kafkashaded.` alias is
    derived from that runtime value, so it is not a single literal either. Guarded by
    `ShadedReflectionClassNameTest` and `KafkaStreamingLineageTest` (`sparkSmoke4Test`)
+5. **`JdbcUrlSanitizer.patch`** (from `openlineage-java`, not `openlineage-spark`): upstream's
+   fallback for JDBC URLs no extractor parses only strips `[A-Za-z0-9_%]` credentials, so a
+   password holding `?`, `#`, `;` or `@` landed in the dataset namespace. Our copy keeps a plain
+   `host[:port]` or the scheme alone. Guarded by `JdbcUrlSanitizerTest`
 
 Each guard test above fails when our copy is deleted and upstream's ships instead (checked for
 the 1.55 upgrade). Repeat that check on an upgrade: delete one shadowed file, run `test`,
