@@ -11,7 +11,7 @@ the rest of their env still lives in `docker/profiles/*` and `smoke-test/smoke.*
 env/
   common/        values that are the same on every stack and job
   docker/        base env of the Docker services (`gms`, `system-update`, `frontend`, `actions`,
-                 `mae-consumer`, `mce-consumer`), read by compose only
+                 `mae-consumer`, `mce-consumer`, `ai-service`), read by compose only
   docker-free/   values for the Docker-free stack (H2, pgqueue, embedded OpenSearch, ports)
   extensions/<name>/   one launcher extension's values, with the same common/ and docker-free/
                        folders, plus any conditional folders the extension adds
