@@ -142,8 +142,8 @@ buildscript {
   // CVE-2026-0636 fixed in 1.84+; CVE-2026-13506 and CVE-2026-8763 fixed in 1.85+;
   // 1.86 is the latest 1.x (CVE-2026-17507 / 18036 / 18040 / 71885–71892 / 85515).
   ext.bouncyCastleJdk18onVersion = '1.86'
-  // gRPC protobuf/stub line from Pegasus/Rest.li transitives (not gRPC transport — grpc-netty-shaded is excluded repo-wide).
-  ext.grpcVersion = '1.81.0'
+  // gRPC protobuf/stub line from Pegasus/Rest.li transitives (aligned to 1.85.1 for Netty 4.2 compatibility; grpc-netty-shaded stays excluded repo-wide).
+  ext.grpcVersion = '1.85.1'
   // Align with Spring Boot 4.0.7 / reactor-bom 2025.0.5; io.netty transitives aligned via eachDependency + nettyVersion.
   // CVE-2026-62380 (flagged on reactor-netty 1.3.6): 1.3.8
   ext.reactorNettyVersion = '1.3.8'

@@ -4,14 +4,20 @@ import static com.linkedin.gms.factory.common.LocalEbeanConfigFactory.getListene
 
 import com.linkedin.gms.factory.common.CrossCloudIamUtils;
 import com.linkedin.gms.factory.common.EbeanPoolDefaults;
+import com.linkedin.gms.factory.common.JdbcConnectionContext;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizer;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizers;
 import com.linkedin.metadata.config.postgres.JdbcUrlParser;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import io.ebean.datasource.DataSourceConfig;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.context.annotation.Primary;
+import org.springframework.core.env.Environment;
 
 @Configuration
 public class EbeanServerConfig {
@@ -80,6 +86,12 @@ public class EbeanServerConfig {
   @Value("${INSTANCE_CONNECTION_NAME:#{null}}")
   private String instanceConnectionName;
 
+  @Autowired(required = false)
+  private ObjectProvider<JdbcConnectionCustomizer> jdbcConnectionCustomizers;
+
+  @Autowired(required = false)
+  private Environment environment;
+
   @Bean("ebeanDataSourceConfig")
   @Primary
   @DependsOn("defaultAwsCredentialsProvider")
@@ -87,15 +99,18 @@ public class EbeanServerConfig {
       @Value("${ebean.url}") String dataSourceUrl, MetricUtils metricUtils) {
     DataSourceConfig dataSourceConfig = new DataSourceConfig();
 
-    // Configure cross-cloud IAM authentication
+    // Configure cross-cloud IAM authentication (with extension customizers evaluated first)
     boolean shouldUseIam = useIamAuth || postgresUseIamAuth;
 
-    CrossCloudIamUtils.CrossCloudConfig crossCloudConfig =
-        CrossCloudIamUtils.configureCrossCloudIam(
+    JdbcConnectionContext context =
+        new JdbcConnectionContext(
+            JdbcConnectionCustomizer.PoolRole.MCE_CONSUMER,
             dataSourceUrl,
             ebeanDatasourceDriver,
             shouldUseIam,
             cloudProvider,
+            false,
+            environment,
             awsRegion,
             awsAccessKeyId,
             awsSecretAccessKey,
@@ -104,8 +119,12 @@ public class EbeanServerConfig {
             gcpProject,
             instanceConnectionName);
 
+    CrossCloudIamUtils.CrossCloudConfig crossCloudConfig =
+        JdbcConnectionCustomizers.resolve(
+            context, JdbcConnectionCustomizers.load(jdbcConnectionCustomizers));
+
     dataSourceConfig.setUsername(ebeanDatasourceUsername);
-    dataSourceConfig.setPassword(ebeanDatasourcePassword);
+    dataSourceConfig.setPassword(crossCloudConfig.clearPassword ? "" : ebeanDatasourcePassword);
     dataSourceConfig.setUrl(
         JdbcUrlParser.applyPostgresMetadataSchema(crossCloudConfig.url, postgresMetadataSchema));
     dataSourceConfig.setDriver(crossCloudConfig.driver);

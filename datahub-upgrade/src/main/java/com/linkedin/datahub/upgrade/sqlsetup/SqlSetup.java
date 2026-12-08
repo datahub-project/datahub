@@ -4,12 +4,17 @@ import com.linkedin.datahub.upgrade.Upgrade;
 import com.linkedin.datahub.upgrade.UpgradeCleanupStep;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.sqlsetup.postgres.PgQueueSchemaStep;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizer;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizers;
+import com.linkedin.gms.factory.common.SqlSetupIamUserHandler;
+import com.linkedin.gms.factory.common.SqlSetupIamUserHandlers;
 import com.linkedin.metadata.config.postgres.DatabaseType;
 import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
 import io.ebean.Database;
 import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.Nullable;
+import org.springframework.core.env.Environment;
 
 /**
  * Upgrade implementation for SQL database setup operations. Configures database tables, users, and
@@ -26,10 +31,44 @@ public class SqlSetup implements Upgrade {
    */
   public SqlSetup(@Nullable final Database server, @Nullable final SqlSetupArgs setupArgs) {
     if (server != null && setupArgs != null) {
-      _steps = buildSteps(server, setupArgs);
+      _steps =
+          buildSteps(
+              server,
+              setupArgs,
+              null,
+              null,
+              JdbcConnectionCustomizers.load(null),
+              SqlSetupIamUserHandlers.load(null));
     } else {
       _steps = List.of();
     }
+  }
+
+  private SqlSetup(
+      @Nullable final Database server,
+      @Nullable final SqlSetupArgs setupArgs,
+      @Nullable final String jdbcUrl,
+      @Nullable final Environment environment,
+      final List<JdbcConnectionCustomizer> jdbcConnectionCustomizers,
+      final List<SqlSetupIamUserHandler> iamUserHandlers) {
+    if (server != null && setupArgs != null) {
+      _steps =
+          buildSteps(
+              server, setupArgs, jdbcUrl, environment, jdbcConnectionCustomizers, iamUserHandlers);
+    } else {
+      _steps = List.of();
+    }
+  }
+
+  public static SqlSetup create(
+      @Nullable final Database server,
+      @Nullable final SqlSetupArgs setupArgs,
+      @Nullable final String jdbcUrl,
+      @Nullable final Environment environment,
+      final List<JdbcConnectionCustomizer> jdbcConnectionCustomizers,
+      final List<SqlSetupIamUserHandler> iamUserHandlers) {
+    return new SqlSetup(
+        server, setupArgs, jdbcUrl, environment, jdbcConnectionCustomizers, iamUserHandlers);
   }
 
   /**
@@ -52,7 +91,13 @@ public class SqlSetup implements Upgrade {
     return _steps;
   }
 
-  private List<UpgradeStep> buildSteps(final Database server, final SqlSetupArgs setupArgs) {
+  private List<UpgradeStep> buildSteps(
+      final Database server,
+      final SqlSetupArgs setupArgs,
+      @Nullable final String jdbcUrl,
+      @Nullable final Environment environment,
+      final List<JdbcConnectionCustomizer> jdbcConnectionCustomizers,
+      final List<SqlSetupIamUserHandler> iamUserHandlers) {
     final List<UpgradeStep> steps = new ArrayList<>();
 
     steps.add(new CreateTablesStep(server, setupArgs));
@@ -61,11 +106,13 @@ public class SqlSetup implements Upgrade {
     if (setupArgs.getDbType() == DatabaseType.POSTGRES
         && postgresProperties != null
         && postgresProperties.getPgQueue().isEnabled()) {
-      steps.add(new PgQueueSchemaStep(server, postgresProperties));
+      steps.add(
+          PgQueueSchemaStep.create(
+              server, postgresProperties, environment, jdbcConnectionCustomizers));
     }
 
     if (setupArgs.isCreateUser()) {
-      steps.add(new CreateUsersStep(server, setupArgs));
+      steps.add(CreateUsersStep.create(server, setupArgs, jdbcUrl, environment, iamUserHandlers));
     }
 
     if (setupArgs.isCdcEnabled()) {
