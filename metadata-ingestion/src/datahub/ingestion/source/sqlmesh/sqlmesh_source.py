@@ -8,6 +8,8 @@ from typing import (
     Iterable,
     List,
     Optional,
+    Set,
+    Tuple,
     Type,
     Union,
 )
@@ -61,7 +63,7 @@ from datahub.ingestion.source.sqlmesh.models import (
 )
 from datahub.ingestion.source.sqlmesh.name_variables import (
     NameContext,
-    NameVariableIssue,
+    NameVariableIssueRecord,
 )
 from datahub.ingestion.source.sqlmesh.profiling import ProfilingMixin
 from datahub.ingestion.source.sqlmesh.project_location import resolve_project_location
@@ -154,11 +156,17 @@ class SqlmeshSource(
         # _ingest_project_with_worker populates it.
         self._effective_by_gateway: Dict[str, _EffectiveProjectConfig] = {}
         self._selected_gateway: Optional[str] = None
+        # Model names that use SQLMesh variables (e.g. external models named
+        # my_db.@{schema}.@{table}), rendered once after the Context loads.
         self._rendered_names: Dict[str, str] = {}
+        self._rendered_key_by_model_key: Dict[str, str] = {}
         self._models_by_rendered_name: Dict[str, "SqlmeshModel"] = {}
-        self._name_variable_issues: Dict[str, NameVariableIssue] = {}
+        self._name_variable_issues: Dict[str, List[NameVariableIssueRecord]] = {}
+        self._shared_raw_names: Set[str] = set()
+        self._reported_unreadable_gateways: Set[str] = set()
+        self._model_keys: Set[str] = set()
         self._name_context = NameContext()
-        self._rendered_key_cache: Dict[str, Optional[str]] = {}
+        self._rendered_key_cache: Dict[Tuple[str, NameContext], Optional[str]] = {}
         # Capability probes (set after Context loads). Emitters consult these
         # to choose signal sources; e.g. pipeline-freshness prefers state but
         # falls back to engine_adapter, volume prefers engine_adapter but
@@ -435,17 +443,26 @@ class SqlmeshSource(
                 # default_catalog when qualifying its name; single-gateway projects
                 # see no difference because every lookup returns the same effective.
                 all_fqns: Dict[str, "SqlmeshModel"] = {}  # fqn → model
+                model_key_by_fqn: Dict[str, str] = {}
                 for model_name_key, model in sqlmesh_ctx.models.items():
                     model_effective = self._effective_for_model(model)
-                    fqn = self._build_logical_fqn(str(model_name_key), model_effective)
-                    # Warn before filtering: a pattern written for the rendered name
-                    # would otherwise drop an unrendered model without any warning.
-                    self._warn_if_name_variables_unresolved(str(model_name_key))
-                    if not self.config.model_name_pattern.allowed(fqn):
-                        continue
-                    if self._is_filtered_by_kind(model):
+                    fqn = self._build_logical_fqn(
+                        str(model_name_key), model_effective, model
+                    )
+                    if not self.config.model_name_pattern.allowed(
+                        fqn
+                    ) or self._is_filtered_by_kind(model):
+                        # Warn for filtered-out models too: a pattern written for
+                        # the rendered name would otherwise drop an unrendered
+                        # model without any warning.
+                        self._warn_if_name_variables_unresolved(str(model_name_key))
                         continue
                     all_fqns[fqn] = model
+                    model_key_by_fqn[fqn] = str(model_name_key)
+                # Only for the models that will be emitted: a later model with
+                # the same FQN replaces an earlier one above.
+                for model_key in model_key_by_fqn.values():
+                    self._warn_if_name_variables_unresolved(model_key)
 
                 # Print URN pairs before emitting anything so a --dry-run can
                 # validate sibling stitching without writing metadata.
@@ -539,7 +556,7 @@ class SqlmeshSource(
         # this returns the same value as the `effective` parameter.
         effective = self._effective_for_model(model)
         physical_name = physical_name_by_model.get(fqn) or physical_name_by_model.get(
-            self._build_logical_fqn(str(getattr(model, "name", fqn)), effective)
+            self._build_logical_fqn(self._model_name(model), effective, model)
         )
 
         is_embedded = self._is_embedded(model)
@@ -584,11 +601,22 @@ class SqlmeshSource(
         # definitions were emitted against — including for models on a
         # non-default gateway, whose FQN can't be rebuilt from the default
         # gateway's effective config.
-        for key in (
-            fqn,
-            str(getattr(model, "name", "") or ""),
-            str(getattr(model, "fqn", "") or ""),
+        model_key = str(getattr(model, "fqn", "") or "")
+        raw_name = str(getattr(model, "name", "") or "")
+        rendered_name = self._model_name(model)
+        names = [fqn, rendered_name, model_key]
+        # Also findable by its unrendered name, unless several models share it
+        # (the same external declared per gateway). A sharer that wasn't
+        # rendered has an FQN that spells the shared name too, so only its
+        # unique model key finds it.
+        if raw_name in self._shared_raw_names:
+            if rendered_name == raw_name:
+                names = [model_key]
+        elif raw_name == rendered_name or (
+            self._rendered_names.get(raw_name) == rendered_name
         ):
+            names.append(raw_name)
+        for key in names:
             if key:
                 self._sqlmesh_urn_by_model_key[key] = sqlmesh_urn
 

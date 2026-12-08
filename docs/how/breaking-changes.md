@@ -24,7 +24,7 @@ the one you are on and the one you are moving to, not just the target.
 together with a warehouse sibling that no warehouse connector emits, and models that read the table
 didn't link to it.
 
-**Now:** for models on the selected gateway, the name is rendered with the project's variables (e.g.
+**Now:** the name is rendered with the variables of the model's gateway and repo (e.g.
 `my_db.my_schema.events`), so the
 external model is the table it stands for and its dependents' lineage reaches it. `model_name_pattern`
 matches this rendered name too, so allow or deny patterns written against `@{...}` names must be

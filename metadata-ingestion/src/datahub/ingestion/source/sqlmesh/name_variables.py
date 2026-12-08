@@ -31,17 +31,28 @@ _KEPT = "The name is used as written and won't match the table its dependents re
 class NameVariableIssue(StrEnum):
     UNDEFINED = "Unresolved SQLMesh variable in a model name"
     UNUSABLE = "SQLMesh variable in a model name has no usable value"
+    NESTED_REFERENCE = "SQLMesh variable value contains another variable reference"
     RENDER_FAILED = "Could not render SQLMesh variables in a model name"
-    OUT_OF_SCOPE = "SQLMesh variables in a model name were not resolved"
+    COLLISION = "SQLMesh model names collide after rendering variables"
+    GATEWAY_VARIABLES_UNREADABLE = "Could not read a SQLMesh gateway's variables"
 
 
 NAME_VARIABLE_ISSUE_MESSAGES: Dict[NameVariableIssue, str] = {
-    NameVariableIssue.UNDEFINED: f"A variable isn't defined. {_KEPT}",
+    NameVariableIssue.UNDEFINED: f"A variable isn't defined for the model's gateway. {_KEPT}",
     NameVariableIssue.UNUSABLE: "A variable's value is empty, null, a list or a mapping, holds a dot or a quote, or starts or ends with whitespace (DataHub dataset names separate parts with dots). "
     + _KEPT,
-    NameVariableIssue.RENDER_FAILED: f"The name couldn't be rendered, or renders to another model's name. {_KEPT}",
-    NameVariableIssue.OUT_OF_SCOPE: f"Variables in model names are only resolved for the selected gateway in a single-repo project. {_KEPT}",
+    NameVariableIssue.NESTED_REFERENCE: "A variable's value itself references a variable. SQLMesh doesn't fill that in, so the name keeps the reference and won't match a real table.",
+    NameVariableIssue.RENDER_FAILED: f"The name couldn't be rendered. {_KEPT}",
+    NameVariableIssue.COLLISION: f"The name renders to another model's name. {_KEPT}",
+    NameVariableIssue.GATEWAY_VARIABLES_UNREADABLE: "The model's gateway variables couldn't be read, so its name was rendered with the project-level variables only.",
 }
+
+
+@dataclass
+class NameVariableIssueRecord:
+    issue: NameVariableIssue
+    detail: Optional[str] = None
+    exc: Optional[Exception] = None
 
 
 def _value_text(value: object) -> Optional[str]:
@@ -86,6 +97,22 @@ def unresolved_variables(
         elif _value_text(defined[ref]) is None:
             result.unusable.append(ref)
     return result
+
+
+def value_references_variable(name: str, variables: Mapping[object, object]) -> bool:
+    """Whether a variable the name references has a value that itself holds a
+    reference (@var / @{var}; '@@' and a '@' without a name don't count).
+    SQLMesh renders in one pass and leaves such a reference literal."""
+    values = {str(key).lower(): value for key, value in variables.items()}
+    for match in _REFERENCE.finditer(name):
+        ref = match.group("named") or match.group("braced")
+        value = values.get(ref.lower()) if ref else None
+        if isinstance(value, str) and any(
+            inner.group("named") or inner.group("braced")
+            for inner in _REFERENCE.finditer(value)
+        ):
+            return True
+    return False
 
 
 def normalize_table_name(
