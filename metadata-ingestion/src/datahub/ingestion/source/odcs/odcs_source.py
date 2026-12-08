@@ -272,6 +272,22 @@ def _reportable_url(url: str) -> str:
     return _masked_url(url)
 
 
+def _read_failure(
+    uri: str, error: BaseException, detail: str = ""
+) -> Tuple[str, Optional[BaseException]]:
+    """The context and exception to report for a failed read of `uri`. A
+    library's error repeats the URL, so for one with credentials or a query,
+    which can't be scrubbed from that text reliably, only the error's type and
+    HTTP status are reported."""
+    context = _reportable_url(uri) + detail
+    rest = uri.partition("://")[2]
+    if not any(c in rest for c in "@?#"):
+        return context, error
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    kind = type(error).__name__ + (f" status={status}" if status else "")
+    return f"{context} ({kind})", None
+
+
 def _checkout_branch(checkout_dir: pathlib.Path) -> Optional[str]:
     """The branch a clone checked out, from its HEAD. None when HEAD is
     detached or can't be read."""
@@ -1184,23 +1200,27 @@ class ODCSSource(StatefulIngestionSourceBase):
                 http_connection=self.config.http_connection,
             )
         except FileSizeExceededError as e:
+            context, exc = _read_failure(
+                uri, e, f" (limit={self.config.max_input_file_bytes})"
+            )
             self.report.warning(
                 title="ODCS file exceeds max_input_file_bytes",
                 message=(
                     "Remote file exceeds the configured limit; "
                     "skipping. Raise max_input_file_bytes to ingest larger files."
                 ),
-                context=f"{_reportable_url(uri)} (limit={self.config.max_input_file_bytes})",
-                exc=e,
+                context=context,
+                exc=exc,
             )
             self.report.files_skipped.append(_reportable_url(uri))
             return None
         except Exception as e:
+            context, exc = _read_failure(uri, e)
             self.report.warning(
                 title="Failed to read remote ODCS file",
                 message="Could not fetch file from the object store / URL; skipping",
-                context=_reportable_url(uri),
-                exc=e,
+                context=context,
+                exc=exc,
             )
             self.report.files_skipped.append(_reportable_url(uri))
             return None
@@ -4762,11 +4782,12 @@ class ODCSSource(StatefulIngestionSourceBase):
                 yield from self._process_uri(uri)
             except Exception as e:
                 # Per spec, one bad file should not crash the whole ingestion.
+                context, exc = _read_failure(uri, e)
                 self.report.warning(
                     title="Unhandled error processing ODCS file",
                     message="Skipping file due to unexpected error",
-                    context=_reportable_url(uri),
-                    exc=e,
+                    context=context,
+                    exc=exc,
                 )
                 self.report.files_skipped.append(_reportable_url(uri))
                 self.report.contracts_skipped += 1

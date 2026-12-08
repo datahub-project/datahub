@@ -6098,15 +6098,24 @@ def test_server_checks_need_no_introspection(tmp_path: pathlib.Path) -> None:
             "https://contracts.example.com/c.odcs.yaml?sig=abc",
             "https://contracts.example.com/c.odcs.yaml",
         ),
+        # Nothing to hide: the library's error is kept.
+        (
+            "https://contracts.example.com/c.odcs.yaml",
+            "https://contracts.example.com/c.odcs.yaml",
+        ),
     ],
 )
 def test_failed_remote_reads_report_no_credentials(
     tmp_path: pathlib.Path, uri: str, shown: str
 ) -> None:
+    """The library's error repeats the URL, so for one with credentials or a
+    query only the error's type is reported."""
     src = _make_source(tmp_path)
 
     with patch.object(
-        odcs_source, "read_file_as_bytes", side_effect=OSError("offline")
+        odcs_source,
+        "read_file_as_bytes",
+        side_effect=OSError(f"404 Client Error: Not Found for url: {uri}"),
     ):
         list(src._process_uri(uri))
 
@@ -6115,6 +6124,11 @@ def test_failed_remote_reads_report_no_credentials(
     ]
     assert [c.split(" ")[0] for c in warning.context] == [shown]
     assert src.report.files_skipped == [shown]
+    text = " ".join(warning.context)
+    userinfo = uri.partition("://")[2].rpartition("@")[0]
+    assert not userinfo or userinfo not in text
+    assert "sig=abc" not in text
+    assert ("Not Found" in text) is (shown == uri)
 
 
 _URL_PASSWORD = "s3cret-pass-0123"
