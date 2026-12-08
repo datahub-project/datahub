@@ -214,24 +214,34 @@ def _locator_url(url: str) -> str:
     return urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
-def _has_at_after_host(url: str) -> bool:
-    """An `@` after the host. A raw `#`, `?` or `/` in a password does that,
-    and a parser then reads part of the password as the host, so neither the
-    host nor the credentials can be told apart safely."""
-    return "@" in url.partition("://")[2] and "@" not in urlsplit(url).netloc
+def _has_ambiguous_userinfo(url: str) -> bool:
+    """A `?` or `#` before an `@`, ahead of the first `/`. A raw `?` or `#` in
+    a password does that, and a parser then ends the host inside the password,
+    so the host and the credentials can't be told apart."""
+    authority = url.partition("://")[2].partition("/")[0]
+    before_at = authority.rpartition("@")[0]
+    return "?" in before_at or "#" in before_at
+
+
+def _git_url_may_hide_credentials(url: str) -> bool:
+    """For a git repo URL or url_template, which hold no `@` in their path: a
+    raw `/` in a password also moves the rest of it into the path."""
+    return _has_ambiguous_userinfo(url) or "@" in urlsplit(url).path
 
 
 def _masked_url(url: str) -> str:
-    """A URL for reports, with everything before its last `@` masked."""
+    """A URL for reports: everything before its last `@` masked, and nothing
+    after the host and path, where tokens live."""
     scheme, sep, rest = url.partition("://")
-    if not sep or "@" not in rest:
+    if not sep:
         return url
-    return f"{scheme}://***@{rest.rpartition('@')[2]}"
+    match = re.match(r"[\w.~%/:-]*", rest.rpartition("@")[2])
+    return f"{scheme}://***@{match.group() if match else ''}"
 
 
 _AMBIGUOUS_URL_MESSAGE = (
-    "The URL has an `@` after its host. A raw `#`, `?` or `/` in a password does "
-    "that, and its host and credentials can't then be told apart. Percent-encode "
+    "A raw `#`, `?` or `/` in the URL's password makes part of it read as the "
+    "host, so its host and credentials can't be told apart. Percent-encode "
     "those characters, or leave the credentials out."
 )
 
@@ -1376,7 +1386,7 @@ class ODCSSource(StatefulIngestionSourceBase):
     def _process_uri(self, uri: str) -> Iterable[MetadataWorkUnit]:
         self.report.contracts_scanned += 1
         self.report.remote_files_scanned += 1
-        if is_http_uri(uri) and _has_at_after_host(uri):
+        if is_http_uri(uri) and _has_ambiguous_userinfo(uri):
             # Not fetched: the host it would go to, and the link written for
             # it, could be part of the password.
             self.report.warning(
@@ -1434,13 +1444,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 "branch": quote(git_info.branch, safe="/"),
             }
         )
-        # The file path and branch are percent-encoded, so an `@` after the
-        # host of a built link can only come from the url_template.
         for setting, url in (
             ("git_info.repo", git_info.repo),
-            ("git_info.url_template", link_ref.get_url_for_file_path("f")),
+            ("git_info.url_template", git_info.url_template or ""),
         ):
-            if _has_at_after_host(url):
+            if _git_url_may_hide_credentials(url):
                 self.report.warning(
                     title="Could not link ODCS contracts to their files on the git host",
                     message=_AMBIGUOUS_URL_MESSAGE,

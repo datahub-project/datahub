@@ -5619,11 +5619,28 @@ _LINK = "https://git.example.com/acme/contracts/blob/main/contracts/c%20d.odcs.y
         ),
         pytest.param(
             {
+                "repo": "https://git.example.com/acme/contracts",
+                "url_template": "{repo_url}/blob/{branch}/{file_path}",
+                "url_subdir": "@types",
+            },
+            "https://git.example.com/acme/contracts/blob/main/@types/contracts/c%20d.odcs.yaml",
+            id="at-in-url-subdir-kept",
+        ),
+        pytest.param(
+            {
                 "repo": "https://user:p#ss@git.example.com/acme/contracts",
                 "url_template": "{repo_url}/blob/{branch}/{file_path}",
             },
             None,
             id="raw-hash-in-password-no-link",
+        ),
+        pytest.param(
+            {
+                "repo": "https://user:p/ss@git.example.com/acme/contracts",
+                "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            },
+            None,
+            id="raw-slash-in-password-no-link",
         ),
         pytest.param(
             {
@@ -5656,21 +5673,37 @@ def test_git_links_carry_no_credentials_or_repo_query(
         for w in src.report.warnings
     ) is (link is None)
     assert "p#ss" not in str(src.report.warnings)
+    assert "p/ss" not in str(src.report.warnings)
 
 
+@pytest.mark.parametrize(
+    "uri, masked",
+    [
+        (
+            "https://user:to#ken@contracts.example.com/c.odcs.yaml",
+            "https://***@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://user:p?w@contracts.example.com/c.odcs.yaml?sig=s3cr3t",
+            "https://***@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://contracts.example.com?x=@evil.example&tok=s3cr3t",
+            "https://***@evil.example",
+        ),
+    ],
+)
 def test_contract_url_whose_host_cannot_be_told_is_skipped_unfetched(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, uri: str, masked: str
 ) -> None:
-    """A raw `#` in a password: the host it would be fetched from, and the link
-    written for it, could be part of the password."""
+    """A raw `#` or `?` in a password: the host it would be fetched from, and
+    the link written for it, could be part of the password."""
     src = _make_source(tmp_path)
 
     with patch.object(
         odcs_source, "read_file_as_bytes", side_effect=AssertionError("fetched")
     ) as read:
-        workunits = list(
-            src._process_uri("https://user:to#ken@contracts.example.com/c.odcs.yaml")
-        )
+        workunits = list(src._process_uri(uri))
 
     read.assert_not_called()
     assert workunits == []
@@ -5680,7 +5713,25 @@ def test_contract_url_whose_host_cannot_be_told_is_skipped_unfetched(
         for w in src.report.warnings
         if w.title == "Skipped ODCS contract URLs whose host can't be told safely"
     ]
-    assert list(warning.context) == ["https://***@contracts.example.com/c.odcs.yaml"]
+    assert list(warning.context) == [masked]
+    assert src.report.files_skipped == [masked]
+
+
+def test_contract_url_with_an_at_in_its_path_is_fetched(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _make_source(tmp_path)
+
+    with patch.object(
+        odcs_source, "read_file_as_bytes", side_effect=OSError("offline")
+    ) as read:
+        list(src._process_uri("https://contracts.example.com/@team/c.odcs.yaml"))
+
+    read.assert_called_once()
+    assert not any(
+        w.title == "Skipped ODCS contract URLs whose host can't be told safely"
+        for w in src.report.warnings
+    )
 
 
 def test_a_rules_own_link_is_kept(tmp_path: pathlib.Path) -> None:
