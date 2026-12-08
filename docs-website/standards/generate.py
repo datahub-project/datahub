@@ -70,6 +70,15 @@ def table(headers: list[str], rows: list[list[str]]) -> str:
 
 
 def versions_table(config: dict[str, Json]) -> str:
+    if config.get("checker") == "rdf":
+        documents = [mapping(item) for item in sequence(config["versions"])]
+        tables = [table(["Document", "Publication date", "W3C status", "Use it?"], [
+            [f"[{string(item['label'])}]({string(sequence(item['sources'])[0])})",
+             string(item["period"]), string(item["status"]), string(item["use"])]
+            for item in documents if bool(item.get("collapsed", False)) == collapsed
+        ]) for collapsed in (False, True)]
+        return (tables[0] + "\n\n<details>\n<summary>More W3C documents</summary>\n\n"
+                + tables[1] + "\n\n</details>")
     if config.get("checker") == "odcs":
         versions = [mapping(item) for item in sequence(config["versions"])]
         return table(["Version", "Release date", "Status", "What changed"], [
@@ -229,6 +238,28 @@ def skill_blocks(config: dict[str, Json]) -> dict[str, str]:
     return blocks
 
 
+def rdf_blocks(config: dict[str, Json]) -> dict[str, str]:
+    from checks.rdf import check_equivalent
+
+    examples = [mapping(item) for item in sequence(config["examples"])]
+    if len(examples) != 2 or {entry["format"] for entry in examples} != {"turtle", "json-ld"}:
+        raise ValueError("RDF examples need one Turtle and one JSON-LD file")
+    paths = {string(entry["format"]): ROOT / string(entry["file"]) for entry in examples}
+    shapes = mapping(config["shapes"])
+    shapes_path = ROOT / string(shapes["file"])
+    check_equivalent(paths["turtle"], paths["json-ld"], shapes_path)
+    print("PASS RDF examples: Turtle and JSON-LD are isomorphic; S13, S14, S27, language-tag policy, and SHACL conform")
+    blocks = {
+        string(entry["marker"]): fenced(
+            (ROOT / string(entry["file"])).read_text(encoding="utf-8").rstrip(),
+            "turtle" if entry["format"] == "turtle" else "json"
+        )
+        for entry in examples
+    }
+    blocks[string(shapes["marker"])] = fenced(shapes_path.read_text(encoding="utf-8").rstrip(), "turtle")
+    return blocks
+
+
 def replace_block(page: str, name: str, content: str) -> str:
     start = f"<!-- generated:{name} start -->"
     end = f"<!-- generated:{name} end -->"
@@ -273,9 +304,11 @@ def generate(standard: str, check: bool) -> bool:
         blocks.update(bundle_blocks(config))
     elif config.get("checker") == "agent_skills":
         blocks.update(skill_blocks(config))
+    elif config.get("checker") == "rdf":
+        blocks.update(rdf_blocks(config))
     elif config.get("checker") == "odcs":
         blocks.update(odcs_blocks(config, schemas))
-    for item in ([] if config.get("checker") in {"okf", "agent_skills", "odcs"} else sequence(config["examples"])):
+    for item in ([] if config.get("checker") in {"okf", "agent_skills", "rdf", "odcs"} else sequence(config["examples"])):
         example = mapping(item)
         source = (ROOT / string(example["file"])).read_text()
         # Reject YAML dates, non-finite numbers and other non-JSON values before validation.
@@ -302,12 +335,17 @@ def generate(standard: str, check: bool) -> bool:
             blocks[string(example["marker"])] = fenced(
                 display, string(example.get("display_language", language))
             )
-    spec_path = {"okf": "SPEC.md", "agent_skills": "docs/specification.mdx", "odcs": "docs/README.md"}.get(
+    spec_path = {"okf": "SPEC.md", "agent_skills": "docs/specification.mdx", "rdf": "spec/index.html", "odcs": "docs/README.md"}.get(
         string(config.get("checker", "")), "core-spec/spec.md"
     )
     blocks["checked"] = (f"Last checked against the [upstream specification]("
                          f"{config['repository']}/blob/{config['upstream_commit']}/{spec_path})"
                          f": {config['last_checked']}.")
+    if config.get("checker") == "rdf":
+        blocks["checked"] = (
+            f"Last checked against [W3C publications](https://www.w3.org/groups/wg/rdf-star/publications/) "
+            f"and the linked Recommendations: {config['last_checked']}."
+        )
     path = REPO / string(config["page"])
     original = path.read_text()
     generated = original
@@ -319,7 +357,11 @@ def generate(standard: str, check: bool) -> bool:
             return False
         path.write_text(generated)
         print(f"WROTE {config['page']}")
-    pins = f"{len(sequence(config['rulesets']))} pinned rule sets" if config.get("checker") in {"okf", "agent_skills"} else f"{len(schemas)} pinned schemas"
+    pins = (
+        "RDF parse, graph equivalence, selected SKOS checks, and SHACL validation" if config.get("checker") == "rdf"
+        else f"{len(sequence(config['rulesets']))} pinned rule sets" if config.get("checker") in {"okf", "agent_skills"}
+        else f"{len(schemas)} pinned schemas"
+    )
     print(f"PASS {standard}: {pins}; generated blocks "
           f"{'are current' if check else 'regenerated'}")
     return True

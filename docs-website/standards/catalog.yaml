@@ -1,23 +1,4 @@
 # Full-page manifests override entries with the same standard key.
-- standard: rdf
-  name: RDF / SKOS / OWL / SHACL
-  spec_url: https://www.w3.org/TR/rdf11-concepts/
-  context: Linked facts, glossaries, logical rules, and checks on graphs
-  group: format
-  steward: W3C
-  version: RDF 1.1 (2014), SKOS (2009), OWL 2 (2012), SHACL (2017)
-  status: W3C Recommendations; [RDF 1.2 in progress](https://www.w3.org/TR/rdf12-concepts/).
-  version_date: ''
-  sources:
-    - https://www.w3.org/TR/rdf11-concepts/
-    - https://www.w3.org/TR/skos-reference/
-    - https://www.w3.org/TR/owl2-overview/
-    - https://www.w3.org/TR/shacl/
-    - https://www.w3.org/TR/rdf12-concepts/
-    - https://www.w3.org/TR/rdf12-semantics/
-    - https://www.w3.org/TR/turtle12/
-    - https://www.w3.org/TR/shacl12-core/
-  last_checked: '2026-12-07'
 - standard: dcat
   name: Data Catalog Vocabulary (DCAT)
   spec_url: https://www.w3.org/TR/vocab-dcat-3/
