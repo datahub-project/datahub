@@ -110,8 +110,8 @@ traceparent: 00-00062c53a468cbd8077e7dd079846870-9199effb49910b4e-01
 
 A DataHub trace ID is 32 hex characters. The first 16 are the request time in epoch microseconds and the last 16
 are random. Tracing relies on the timestamp: it is how the Trace API locates a write in the queue and in the
-failure record, and how hook latency is measured. A timestamp counts only when it falls between 2020-01-01 and
-24 hours from now; anything else is treated as having none.
+failure record, and how hook latency is measured. For read-side parsing (the Trace API and Python emitter), a
+timestamp counts when it falls between 2020-01-01 and 24 hours from now; anything else is treated as having none.
 
 DataHub issues IDs in this format for every request, and the web UI does the same. The Python emitter can only read
 the timestamp from IDs in this format.
@@ -121,10 +121,11 @@ the timestamp from IDs in this format.
 A request can already carry a `traceparent` header, for example one added by a service mesh such as Istio or by an
 OpenTelemetry-instrumented client. Such an ID is random, so it carries no DataHub timestamp. By default DataHub
 therefore does not continue that trace. It starts a new trace with a DataHub-issued ID and records the caller's
-span as a [link](https://opentelemetry.io/docs/concepts/signals/traces/#span-links). The response `traceparent`
-header and `telemetryTraceId` carry the new ID, so use those with the Trace API. Your tracing backend shows the
-link from the new trace to the caller's span. An inbound ID that does carry a DataHub timestamp, for example one
-the web UI sends, continues as before.
+span as a [link](https://opentelemetry.io/docs/concepts/signals/traces/#span-links) while preserving the caller's
+sampling decision (`sampled=0` requests still receive a DataHub trace ID for API tracing without exporting spans).
+The response `traceparent` header and `telemetryTraceId` carry the new ID, so use those with the Trace API. Your
+tracing backend shows the link from the new trace to the caller's span. An inbound ID that carries a DataHub
+timestamp within ±1 hour of server time, for example one the web UI sends, continues as before.
 
 Set `TRACE_INGRESS_PARENT_MODE` to choose:
 

@@ -1,7 +1,9 @@
 package io.datahubproject.openapi.config;
 
+import io.datahubproject.metadata.context.IngressLinkSampler;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
 import io.datahubproject.metadata.context.TraceIdGenerator;
+import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanBuilder;
 import io.opentelemetry.api.trace.SpanContext;
@@ -15,6 +17,7 @@ import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.Nullable;
 import org.slf4j.MDC;
@@ -25,6 +28,8 @@ import org.springframework.web.servlet.AsyncHandlerInterceptor;
 
 @Component
 public class TracingInterceptor implements AsyncHandlerInterceptor {
+  private static final long INGRESS_TIMESTAMP_WINDOW_MS = TimeUnit.HOURS.toMillis(1);
+
   @Nullable private final Tracer tracer;
   @Nullable private final TextMapPropagator propagator;
   private final IngressParentMode parentMode;
@@ -38,8 +43,10 @@ public class TracingInterceptor implements AsyncHandlerInterceptor {
    */
   public enum IngressParentMode {
     /**
-     * An inbound trace ID that carries a DataHub timestamp continues. Any other is linked: the
-     * request starts a new trace with a DataHub-issued ID and records the caller's span as a link.
+     * An inbound trace ID that carries a fresh DataHub timestamp (within ±1 hour of server time)
+     * continues. Any other is linked: the request starts a new trace with a DataHub-issued ID and
+     * records the caller's span as a link, while {@link IngressLinkSampler} preserves the caller's
+     * sampling decision.
      */
     LINK,
     /** Every inbound trace ID continues, as W3C Trace Context describes. */
@@ -136,11 +143,19 @@ public class TracingInterceptor implements AsyncHandlerInterceptor {
     if (inbound == null) {
       spanBuilder.setNoParent();
     } else if (parentMode == IngressParentMode.HONOR
-        || TraceIdGenerator.getTimestampMillis(inbound.getTraceId()) != null) {
+        || isFreshDataHubTraceId(inbound.getTraceId())) {
       spanBuilder.setParent(Context.root().with(Span.wrap(inbound)));
     } else {
-      spanBuilder.setNoParent().addLink(inbound);
+      spanBuilder
+          .setNoParent()
+          .addLink(inbound, Attributes.of(IngressLinkSampler.INGRESS_LINK_ATTRIBUTE, true));
     }
+  }
+
+  private static boolean isFreshDataHubTraceId(String traceId) {
+    Long timestampMillis = TraceIdGenerator.getTimestampMillis(traceId);
+    return timestampMillis != null
+        && Math.abs(System.currentTimeMillis() - timestampMillis) <= INGRESS_TIMESTAMP_WINDOW_MS;
   }
 
   /** The caller's span context from the request headers, or null if absent or invalid. */

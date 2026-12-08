@@ -8,6 +8,7 @@ import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
+import io.datahubproject.metadata.context.IngressLinkSampler;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
 import io.datahubproject.metadata.context.TraceIdGenerator;
 import io.opentelemetry.api.trace.Span;
@@ -21,9 +22,12 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
+import io.opentelemetry.sdk.trace.samplers.Sampler;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.testng.annotations.AfterMethod;
@@ -49,6 +53,7 @@ public class TracingInterceptorIngressTest {
     tracerProvider =
         SdkTracerProvider.builder()
             .setIdGenerator(SystemTelemetryContext.TRACE_ID_GENERATOR)
+            .setSampler(IngressLinkSampler.wrap(Sampler.parentBased(Sampler.alwaysOn())))
             .addSpanProcessor(SimpleSpanProcessor.create(new CollectingExporter()))
             .build();
   }
@@ -82,6 +87,57 @@ public class TracingInterceptorIngressTest {
     assertEquals(span.getTraceId(), dataHubTraceId);
     assertEquals(span.getParentSpanContext().getSpanId(), EXTERNAL_SPAN_ID);
     assertTrue(span.getLinks().isEmpty());
+  }
+
+  @Test
+  public void linkMode_stalePastTimestampTraceId_linksInsteadOfContinuing() {
+    long twoHoursAgoMs = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(2);
+    String staleTraceId = SystemTelemetryContext.TRACE_ID_GENERATOR.generateTraceId(twoHoursAgoMs);
+    // Still a valid DataHub timestamp for read-side lookups, but too old to adopt at ingress.
+    assertNotNull(TraceIdGenerator.getTimestampMillis(staleTraceId));
+
+    RequestResult result = handle("link", traceparent(staleTraceId), null);
+
+    SpanData span = result.span;
+    assertNotNull(span);
+    assertNotEquals(span.getTraceId(), staleTraceId);
+    assertNotNull(TraceIdGenerator.getTimestampMillis(span.getTraceId()));
+    assertFalse(span.getParentSpanContext().isValid());
+    assertEquals(span.getLinks().size(), 1);
+    assertEquals(span.getLinks().get(0).getSpanContext().getTraceId(), staleTraceId);
+  }
+
+  @Test
+  public void linkMode_staleFutureTimestampTraceId_linksInsteadOfContinuing() {
+    long twoHoursAheadMs = System.currentTimeMillis() + TimeUnit.HOURS.toMillis(2);
+    String futureTraceId =
+        SystemTelemetryContext.TRACE_ID_GENERATOR.generateTraceId(twoHoursAheadMs);
+    // Accepted by read-side getTimestampMillis (+24h skew), but outside the ±1h ingress window.
+    assertNotNull(TraceIdGenerator.getTimestampMillis(futureTraceId));
+
+    RequestResult result = handle("link", traceparent(futureTraceId), null);
+
+    SpanData span = result.span;
+    assertNotNull(span);
+    assertNotEquals(span.getTraceId(), futureTraceId);
+    assertNotNull(TraceIdGenerator.getTimestampMillis(span.getTraceId()));
+    assertFalse(span.getParentSpanContext().isValid());
+    assertEquals(span.getLinks().size(), 1);
+    assertEquals(span.getLinks().get(0).getSpanContext().getTraceId(), futureTraceId);
+  }
+
+  @Test
+  public void linkMode_externalUnsampledTraceId_dropsExportButIssuesDataHubTraceId() {
+    RequestResult result = handle("link", traceparent(EXTERNAL_TRACE_ID, false), null);
+
+    assertEquals(exported.size(), 0);
+    assertNotNull(result.responseTraceparent);
+    String[] parts = result.responseTraceparent.split("-");
+    assertEquals(parts.length, 4);
+    String issuedTraceId = parts[1];
+    assertNotEquals(issuedTraceId, EXTERNAL_TRACE_ID);
+    assertNotNull(TraceIdGenerator.getTimestampMillis(issuedTraceId));
+    assertEquals(parts[3], "00");
   }
 
   @Test
@@ -153,7 +209,11 @@ public class TracingInterceptorIngressTest {
   }
 
   private static String traceparent(String traceId) {
-    return "00-" + traceId + "-" + EXTERNAL_SPAN_ID + "-01";
+    return traceparent(traceId, true);
+  }
+
+  private static String traceparent(String traceId, boolean sampled) {
+    return "00-" + traceId + "-" + EXTERNAL_SPAN_ID + "-" + (sampled ? "01" : "00");
   }
 
   private SystemTelemetryContext telemetryContext() {
@@ -183,16 +243,16 @@ public class TracingInterceptorIngressTest {
       interceptor.afterCompletion(request, response, new Object(), null);
     }
 
-    assertEquals(exported.size(), 1);
+    assertTrue(exported.size() <= 1, "Expected at most 1 exported span, got " + exported.size());
     String header = response.getHeader("traceparent");
-    return new RequestResult(exported.get(0), header);
+    return new RequestResult(exported.isEmpty() ? null : exported.get(0), header);
   }
 
   private static final class RequestResult {
-    final SpanData span;
+    @Nullable final SpanData span;
     final String responseTraceparent;
 
-    RequestResult(SpanData span, String responseTraceparent) {
+    RequestResult(@Nullable SpanData span, String responseTraceparent) {
       this.span = span;
       this.responseTraceparent = responseTraceparent;
     }
