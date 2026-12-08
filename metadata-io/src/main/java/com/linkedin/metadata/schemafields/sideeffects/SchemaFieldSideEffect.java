@@ -17,7 +17,6 @@ import com.linkedin.common.Ownership;
 import com.linkedin.common.Status;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.DataMap;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.domain.Domains;
@@ -37,14 +36,10 @@ import com.linkedin.metadata.entity.ebean.batch.DeleteItemImpl;
 import com.linkedin.metadata.key.SchemaFieldKey;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
-import com.linkedin.metadata.timeline.data.ChangeCategory;
-import com.linkedin.metadata.timeline.data.ChangeEvent;
-import com.linkedin.metadata.timeline.data.ChangeOperation;
-import com.linkedin.metadata.timeline.eventgenerator.ChangeEventGeneratorUtils;
-import com.linkedin.metadata.timeline.eventgenerator.EntityChangeEventGeneratorRegistry;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.schema.SchemaField;
+import com.linkedin.schema.SchemaFieldArray;
 import com.linkedin.schema.SchemaMetadata;
 import com.linkedin.schemafield.SchemaFieldAliases;
 import com.linkedin.util.Pair;
@@ -52,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -73,7 +69,6 @@ import lombok.extern.slf4j.Slf4j;
 @Accessors(chain = true)
 public class SchemaFieldSideEffect extends MCPSideEffect {
   @Nonnull private AspectPluginConfig config;
-  @Nonnull private EntityChangeEventGeneratorRegistry entityChangeEventGeneratorRegistry;
 
   /**
    * When true, mirror dataset {@code domains} onto each schemaField (upsert + cascade delete).
@@ -258,7 +253,7 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
                 item ->
                     mirrorStatusAspect(item, aspectData, retrieverContext.getAspectRetriever()));
 
-    Stream<ChangeMCP> removedFieldStatusSideEffects =
+    Stream<ChangeMCP> changedFieldStatusSideEffects =
         mclItems.stream()
             .filter(
                 changeMCP ->
@@ -268,8 +263,8 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
                         && changeMCP.getPreviousRecordTemplate() != null)
             .flatMap(
                 item ->
-                    buildRemovedSchemaFieldStatusAspect(
-                        item, retrieverContext.getAspectRetriever()));
+                    buildChangedSchemaFieldStatusAspects(
+                        item, aspectData, retrieverContext.getAspectRetriever()));
 
     Stream<ChangeMCP> mirroredAspectSideEffects =
         enabledMirrorPolicies().stream()
@@ -285,7 +280,7 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
     return optimizedKeyAspectMCPsConcat(
         Stream.of(schemaFieldSideEffects, statusSideEffects, mirroredAspectSideEffects)
             .flatMap(s -> s),
-        removedFieldStatusSideEffects);
+        changedFieldStatusSideEffects);
   }
 
   /**
@@ -355,68 +350,74 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
         .build(aspectRetriever);
   }
 
-  private Stream<ChangeMCP> buildRemovedSchemaFieldStatusAspect(
-      MCLItem parentDatasetSchemaMetadataItem, @Nonnull AspectRetriever aspectRetriever) {
-
-    List<ChangeEvent> changeEvents =
-        ChangeEventGeneratorUtils.generateChangeEvents(
-            entityChangeEventGeneratorRegistry,
-            parentDatasetSchemaMetadataItem.getUrn(),
-            parentDatasetSchemaMetadataItem.getEntitySpec().getName(),
-            parentDatasetSchemaMetadataItem.getAspectName(),
-            new com.linkedin.metadata.timeline.eventgenerator.Aspect<>(
-                parentDatasetSchemaMetadataItem.getPreviousAspect(SchemaMetadata.class),
-                parentDatasetSchemaMetadataItem.getPreviousSystemMetadata()),
-            new com.linkedin.metadata.timeline.eventgenerator.Aspect<>(
-                parentDatasetSchemaMetadataItem.getAspect(SchemaMetadata.class),
-                parentDatasetSchemaMetadataItem.getSystemMetadata()),
-            parentDatasetSchemaMetadataItem.getAuditStamp());
-
-    return changeEvents.stream()
-        .flatMap(
-            changeEvent ->
-                createRemovedStatusItem(
-                    changeEvent, parentDatasetSchemaMetadataItem, aspectRetriever)
-                    .stream());
-  }
-
-  private static Optional<ChangeMCP> createRemovedStatusItem(
-      @Nonnull final ChangeEvent changeEvent,
+  /**
+   * Soft-delete every schemaField whose URN the previous schemaMetadata produced but the new one no
+   * longer does, and un-delete fields that reappear when the dataset has no stored status.
+   *
+   * <p>This compares the exact (case-sensitive) schemaField URNs of both versions instead of using
+   * timeline change events: the timeline reports a renamed field, a case-only change ({@code
+   * CUSTOMER_ID} to {@code customer_id}) or a v2 field path that moved with a type change as a
+   * MODIFY, so the old schemaField entity would otherwise stay live next to the new one. Field
+   * paths that differ only by case are distinct columns in several databases (quoted identifiers),
+   * so they must never be matched case-insensitively here.
+   *
+   * <p>The v1 (downgraded) URN of every current field counts as present, because {@link
+   * SchemaFieldUtils#getSchemaFieldAliases} keeps it as an alias of the v2 field and lineage often
+   * refers to it.
+   */
+  private static Stream<ChangeMCP> buildChangedSchemaFieldStatusAspects(
       @Nonnull final MCLItem parentDatasetSchemaMetadataItem,
+      @Nonnull final Map<Urn, Map<String, Aspect>> aspectData,
       @Nonnull AspectRetriever aspectRetriever) {
+    final Urn datasetUrn = parentDatasetSchemaMetadataItem.getUrn();
+    final SchemaFieldArray currentFields =
+        parentDatasetSchemaMetadataItem.getAspect(SchemaMetadata.class).getFields();
+    final Set<Urn> previousFieldUrns =
+        parentDatasetSchemaMetadataItem.getPreviousAspect(SchemaMetadata.class).getFields().stream()
+            .map(field -> SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, field))
+            .collect(Collectors.toCollection(LinkedHashSet::new));
+    final Set<Urn> currentFieldUrns = new HashSet<>();
+    currentFields.forEach(
+        field -> {
+          currentFieldUrns.add(SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, field));
+          currentFieldUrns.add(
+              SchemaFieldUtils.generateSchemaFieldUrn(
+                  datasetUrn, SchemaFieldUtils.downgradeFieldPath(field)));
+        });
 
-    if (changeEvent.getCategory().equals(ChangeCategory.TECHNICAL_SCHEMA)) {
-      if (log.isDebugEnabled()) {
-        // Protect against expensive toString() call
-        String parameterString = "";
-        if (changeEvent.getParameters() != null) {
-          parameterString =
-              changeEvent.getParameters().entrySet().stream()
-                  .map(entry -> entry.getKey() + ":" + entry.getValue())
-                  .collect(Collectors.joining(","));
-        }
-        log.debug(
-            "Technical Schema Event: Entity: {}\nOperation: {}\nModifier: {}\nAuditStamp: {}\nParameters:{}\nCategory:{} ",
-            changeEvent.getEntityUrn(),
-            changeEvent.getOperation(),
-            changeEvent.getModifier(),
-            changeEvent.getAuditStamp(),
-            parameterString,
-            changeEvent.getCategory());
-      }
-      if (changeEvent.getOperation().equals(ChangeOperation.REMOVE)) {
-        String fieldPath = changeEvent.getModifier().toString();
-        log.debug("Creating status change proposal {} for field: {}", true, fieldPath);
-        return Optional.of(
-            buildSchemaFieldStatusMCPs(
-                UrnUtils.getUrn(fieldPath),
-                true,
-                parentDatasetSchemaMetadataItem.getAuditStamp(),
-                parentDatasetSchemaMetadataItem.getSystemMetadata(),
-                aspectRetriever));
-      }
-    }
-    return Optional.empty();
+    final Stream<Urn> removedFieldUrns =
+        previousFieldUrns.stream().filter(fieldUrn -> !currentFieldUrns.contains(fieldUrn));
+
+    // When the dataset has a status aspect, buildSchemaFieldKeyMCPsStatic mirrors it onto every
+    // current field. Without one nothing would reset a field that was soft-deleted when it left
+    // the schema and has now come back (A -> a -> A), so mark newly present fields live here.
+    final boolean datasetHasStatus =
+        aspectData.getOrDefault(datasetUrn, Map.of()).containsKey(STATUS_ASPECT_NAME);
+    final Stream<Urn> reappearedFieldUrns =
+        datasetHasStatus
+            ? Stream.empty()
+            : currentFields.stream()
+                .map(field -> SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, field))
+                .filter(fieldUrn -> !previousFieldUrns.contains(fieldUrn))
+                .distinct();
+
+    return Stream.concat(
+        removedFieldUrns.map(
+            fieldUrn ->
+                buildSchemaFieldStatusMCPs(
+                    fieldUrn,
+                    true,
+                    parentDatasetSchemaMetadataItem.getAuditStamp(),
+                    parentDatasetSchemaMetadataItem.getSystemMetadata(),
+                    aspectRetriever)),
+        reappearedFieldUrns.map(
+            fieldUrn ->
+                buildSchemaFieldStatusMCPs(
+                    fieldUrn,
+                    false,
+                    parentDatasetSchemaMetadataItem.getAuditStamp(),
+                    parentDatasetSchemaMetadataItem.getSystemMetadata(),
+                    aspectRetriever)));
   }
 
   /**

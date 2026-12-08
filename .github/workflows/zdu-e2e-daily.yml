@@ -93,7 +93,6 @@ jobs:
 
       - name: Run ZDU E2E
         env:
-          DATAHUB_LOCAL_COMMON_ENV: zdu-test.env
           # On a clean CI runner the local Docker daemon has no `:debug`
           # images for the non-ZDU services (frontend, actions, etc.) that
           # the compose stack pulls in. Pin all unbuilt services to the

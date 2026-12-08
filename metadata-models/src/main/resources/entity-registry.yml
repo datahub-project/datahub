@@ -380,6 +380,8 @@ entities:
     keyAspect: dataHubIngestionSourceKey
     aspects:
       - dataHubIngestionSourceInfo
+      - dataHubIngestionSourceRunEvent
+      - dataHubIngestionSourceRunSummary
       - ownership
   - name: dataHubSecret
     category: internal
@@ -407,6 +409,7 @@ entities:
       - status
       - globalTags
       - ownership
+      - structuredProperties
   - name: dataHubRetention
     viewUnrestricted: true
     category: internal

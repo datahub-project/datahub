@@ -10,6 +10,8 @@ import fnmatch
 import logging
 from typing import List, Protocol
 
+from datahub.ingestion.source.kafka_connect.java_regex import java_pattern_class
+
 logger = logging.getLogger(__name__)
 
 
@@ -81,9 +83,7 @@ class JavaRegexMatcher:
             True if text matches pattern, False if no match or Java unavailable
         """
         try:
-            from java.util.regex import Pattern as JavaPattern
-
-            regex_pattern = JavaPattern.compile(pattern)
+            regex_pattern = java_pattern_class().compile(pattern)
             return bool(regex_pattern.matcher(text).matches())
 
         except (ImportError, RuntimeError) as e:
@@ -110,7 +110,7 @@ class JavaRegexMatcher:
             List of texts matching at least one pattern, or empty list if Java unavailable
         """
         try:
-            from java.util.regex import Pattern as JavaPattern
+            JavaPattern = java_pattern_class()
         except (ImportError, RuntimeError) as e:
             logger.warning(
                 f"Java regex library not available for pattern matching: {e}. "

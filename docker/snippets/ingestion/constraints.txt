@@ -72,10 +72,14 @@ pyarrow>=23.0.1
 # 1.45.2). Transitive via google-cloud-logging / mlflow-skinny; the sdk and
 # semantic-conventions packages version-lock to the api, so they move together.
 opentelemetry-api>=1.45.2
+# fastmcp: GHSA-7xgj-8392-5q4r, GHSA-vqqp-x5qm-5qp4; fixed in 4.1.2. The floor is 4.2.5
+# because the MCP server code relies on 4.2.5 serving subscriptions/listen.
+fastmcp>=4.2.5,<5.0.0
 # Docker minimum; CVE-2026-112940 fixed in 4.2.1 (reachable once unstructured 0.27+
-# lifted its <4 cap). airflow-plugin accepts older filelock from Airflow 2.7.3+
-# constraints for compatibility.
-filelock>=4.2.1
+# lifted its <4 cap); CVE-2026-144334, CVE-2026-144335, CVE-2026-144340,
+# CVE-2026-144349, CVE-2026-144395 fixed in 4.3.0. airflow-plugin accepts older
+# filelock from Airflow 2.7.3+ constraints for compatibility.
+filelock>=4.3.0
 nbconvert>=7.17.0
 # pip: CVE-2026-3219, CVE-2026-6357 (fixed in 26.1); CVE-2026-8643 — path traversal via
 # console_scripts/gui_scripts entry point names; fixed in 26.1.2; CVE-2026-13346 — the URL
@@ -92,9 +96,10 @@ fonttools>=4.60.2
 langchain-core>=1.2.22
 python-multipart>=0.0.22
 # sqlparse: CVE-2026-59893, CVE-2026-54284, CVE-2026-71491, CVE-2026-59894 and a
-# quadratic-CPU DoS in format(reindent=...); all fixed in 0.6.0. Global floor here
-# also covers transitive consumers (mlflow-skinny); setup.py only bounds extras.
-sqlparse>=0.6.0
+# quadratic-CPU DoS in format(reindent=...); all fixed in 0.6.0. CVE-2026-112307
+# (OutputPHPFilter code injection); fixed in 0.6.1. Global floor here also covers
+# transitive consumers (mlflow-skinny); setup.py only bounds extras.
+sqlparse>=0.6.1
 # starlette: CVE-2026-48710, CVE-2026-48817, CVE-2026-48818,
 # CVE-2026-54282, CVE-2026-54283; fixed in 1.3.1.
 starlette>=1.3.1
@@ -114,9 +119,11 @@ langsmith>=0.6.3
 # GHSA-rwj8-pgh3-r573 fixed in 3.1.52.
 # CVE-2026-100689, CVE-2026-114145 fixed in 3.2.1. Cap major until reviewed.
 gitpython>=3.2.1,<4.0.0
-# CVE-2026-41066: lxml 6.0.x default entity resolution; fixed in 6.1.0. Major cap until reviewed.
+# CVE-2026-41066: lxml 6.0.x default entity resolution; fixed in 6.1.0.
+# CVE-2026-49825: lxml.html.defs.link_attrs missing xlink:href; fixed in 6.1.1.
+# Major cap until reviewed.
 # (unstructured / HTML parsing; bundled venvs such as datahub-documents-bundled.)
-lxml>=6.1.0,<7.0.0
+lxml>=6.1.1,<7.0.0
 # mlflow-skinny: CVE-2025-14287, CVE-2025-15031, CVE-2026-2033 (fixed >=3.9.0);
 # CVE-2026-53995 fixed in 3.17.2.
 mlflow-skinny>=3.17.2,<4.0.0
@@ -129,10 +136,11 @@ ujson>=5.12.1,<6
 Pygments>=2.20.0
 # pypdf: GHSA-4pxv-j86v-mhcw (incremental trailer /Size DoS, fixed 6.10.2);
 # CVE-2026-103000 / GHSA-w23x-9jrw-r45c (alphabetical page-label DoS, fixed 6.19.0).
+# CVE-2026-134364, CVE-2026-134366, CVE-2026-134367; fixed in 7.0.0.
 # Transitive via unstructured-client; not in setup.py. Mirrored in
 # metadata-ingestion/pyproject.toml [tool.uv] constraint-dependencies.
 # Cap major until reviewed.
-pypdf>=6.19.0,<7.0.0
+pypdf>=7.0.0,<8.0.0
 # soupsieve: CVE-2026-49476, CVE-2026-49477 (memory exhaustion / ReDoS; 2.8.4),
 # CVE-2026-85999 (ReDoS RE_WS_END), CVE-2026-86000 (ReDoS IDENTIFIER/VALUE);
 # all fixed in 2.9.0. CVE-2026-126190, CVE-2026-126191, CVE-2026-126193 are fixed

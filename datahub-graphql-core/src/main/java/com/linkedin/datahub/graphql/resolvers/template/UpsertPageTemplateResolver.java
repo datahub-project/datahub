@@ -9,14 +9,16 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.DataHubPageTemplate;
 import com.linkedin.datahub.graphql.generated.PageTemplateAssetSummaryInput;
 import com.linkedin.datahub.graphql.generated.PageTemplateRowInput;
 import com.linkedin.datahub.graphql.generated.PageTemplateScope;
 import com.linkedin.datahub.graphql.generated.PageTemplateSurfaceType;
 import com.linkedin.datahub.graphql.generated.UpsertPageTemplateInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.types.template.PageTemplateMapper;
-import com.linkedin.entity.EntityResponse;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.service.PageTemplateService;
 import com.linkedin.template.DataHubPageTemplateAssetSummary;
 import com.linkedin.template.DataHubPageTemplateRow;
@@ -27,6 +29,7 @@ import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -37,6 +40,9 @@ import lombok.extern.slf4j.Slf4j;
 @RequiredArgsConstructor
 public class UpsertPageTemplateResolver
     implements DataFetcher<CompletableFuture<DataHubPageTemplate>> {
+
+  private static final Set<String> REQUIRED_ASPECTS =
+      Set.of(com.linkedin.metadata.Constants.DATAHUB_PAGE_TEMPLATE_PROPERTIES_ASPECT_NAME);
 
   private final PageTemplateService _pageTemplateService;
 
@@ -69,10 +75,16 @@ public class UpsertPageTemplateResolver
                     com.linkedin.template.PageTemplateSurfaceType.valueOf(surfaceType.toString()),
                     mapAssetSummary(input.getAssetSummary()));
 
-            EntityResponse response =
-                _pageTemplateService.getPageTemplateEntityResponse(
-                    context.getOperationContext(), templateUrn);
-            return PageTemplateMapper.map(context, response);
+            return PageTemplateMapper.map(
+                context,
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    WrittenEntity.withoutAspects(templateUrn),
+                    REQUIRED_ASPECTS,
+                    REQUIRED_ASPECTS,
+                    _pageTemplateService::getPageTemplateEntityResponse));
+          } catch (DataHubGraphQLException e) {
+            throw e;
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format(

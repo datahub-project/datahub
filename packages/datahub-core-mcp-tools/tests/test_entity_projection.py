@@ -115,6 +115,15 @@ def test_omitted_manifest_reports_description_length_in_chars():
     assert "description (11 chars)" in out["omittedFields"]
 
 
+def test_a_top_level_description_is_listed_once_in_the_omitted_manifest():
+    entity = {"urn": DATASET_URN, "description": "hello world"}
+
+    out = project_entity(entity, None)
+
+    assert "description" not in out
+    assert out["omittedFields"] == ["description (11 chars)"]
+
+
 def test_projection_does_not_mutate_the_input_entity():
     entity: dict[str, Any] = {
         "urn": DATASET_URN,
@@ -382,7 +391,7 @@ def test_always_returned_fields_are_accepted_but_not_advertised():
 def test_invented_names_are_still_rejected():
     # Guesses must still fail, and since the schema no longer lists every accepted name,
     # the validator is the only thing left enforcing that.
-    for field in ("subtype", "logicalParent", "relationships", "usage"):
+    for field in ("subtype", "logicalParents", "relationships", "usage"):
         assert field not in _ACCEPTED_FIELDS
         with pytest.raises(ValidationError):
             _FIELD_ADAPTER.validate_python(field)
@@ -414,6 +423,11 @@ def test_always_present_set_matches_what_the_projection_actually_does():
         "subTypes": {"typeNames": ["View"]},
         "definition": {"qualifiedName": "prop"},
         "siblings": ["urn:li:dataset:(urn:li:dataPlatform:dbt,orders,PROD)"],
+        "logicalParent": {
+            "urn": "urn:li:dataset:(urn:li:dataPlatform:odcs,orders,PROD)"
+        },
+        "physicalChildren": {"total": 1, "entities": [{"urn": DATASET_URN}]},
+        "physicalChildrenUnavailable": "Physical children could not be looked up",
         "documentation": [
             {"text": "propagated table description", "origin": "propagated"}
         ],
@@ -426,6 +440,7 @@ def test_always_present_set_matches_what_the_projection_actually_does():
             "relatedAssets": [{"asset": {"urn": DATASET_URN, "type": "DATASET"}}],
             "parentDocument": {"document": {"urn": "urn:li:document:parent"}},
         },
+        "card": {"type": "Guide", "concept_id": "guides/runbook"},
     }
     unasked = set(project_entity(dataset, [])) | set(project_entity(document, []))
 
@@ -708,3 +723,41 @@ def test_data_contract_returns_its_status_assertions_and_result_by_default():
         assert out["properties"] == contract["properties"]
         assert out["result"] == contract["result"]
         assert "omittedFields" not in out
+
+
+def _structured_properties(*names: str) -> dict[str, Any]:
+    return {
+        "properties": [
+            {
+                "structuredProperty": {
+                    "urn": f"urn:li:structuredProperty:io.example.p{i}",
+                    "definition": {"displayName": name},
+                },
+                "values": [{"stringValue": "x"}],
+            }
+            for i, name in enumerate(names)
+        ]
+    }
+
+
+def test_omitted_structured_properties_are_named_with_a_count():
+    names = [f"Property {i}" for i in range(12)]
+    entity = {**FULL_DATASET, "structuredProperties": _structured_properties(*names)}
+
+    out = project_entity(entity, None, name_structured_properties=True)
+
+    assert "structuredProperties" not in out
+    assert (
+        "structuredProperties (12: " + ", ".join(names[:10]) + ", ...)"
+        in out["omittedFields"]
+    )
+
+
+def test_structured_properties_are_not_named_unless_asked():
+    # Lineage nodes project the same entities; names there would cost tokens on
+    # every node.
+    entity = {**FULL_DATASET, "structuredProperties": _structured_properties("SLA")}
+
+    out = project_entity(entity, None)
+
+    assert "structuredProperties" in out["omittedFields"]

@@ -200,6 +200,9 @@ public class SearchV3QueryBuilder {
                     rewrite(template.getClauses(), opContext, template), context),
                 removed);
     SearchTemplateJson.rejectForbidden(renderedClauses, "clauses");
+    // Only the body and clauses search: a synonym that only a score function or the rescore read
+    // matched nothing
+    List<String> searchedSynonyms = builtContext.searchedSynonyms();
     boolean mergesClauses = renderedClauses != null && !renderedClauses.isBlank();
     boolean clausesMinimum = mergesClauses && SearchTemplateJson.setsMinimum(renderedClauses);
     QueryBuilder built;
@@ -343,7 +346,8 @@ public class SearchV3QueryBuilder {
         sourceFields,
         matchTierFields,
         queriedFieldSources(opContext, queriedRoots),
-        template.getSearchType());
+        template.getSearchType(),
+        searchedSynonyms);
   }
 
   /**
@@ -366,7 +370,28 @@ public class SearchV3QueryBuilder {
     return selected;
   }
 
-  private record TemplateContext(@Nonnull Map<String, Object> values, int estimatedClauses) {}
+  /**
+   * {@code synonyms} is the capped {@code synonyms} list when a section references it. Such a body
+   * searches each word's own synonyms, which the synonym graph skips for a word inside a longer
+   * phrase, so the matched-field scan takes the list as well.
+   */
+  /**
+   * @param offered the synonyms the context offers a body to loop over
+   * @param read the synonyms a render read so far, which a branch the query does not take never
+   *     reads
+   */
+  private record TemplateContext(
+      @Nonnull Map<String, Object> values,
+      int estimatedClauses,
+      @Nonnull List<String> offered,
+      @Nonnull Set<String> read) {
+
+    /** The offered synonyms the renders so far read, in the order offered. */
+    @Nonnull
+    List<String> searchedSynonyms() {
+      return offered.stream().filter(read::contains).toList();
+    }
+  }
 
   /**
    * The write-time sample cannot see every score function on the request schema. Count the DSL that
@@ -628,10 +653,8 @@ public class SearchV3QueryBuilder {
         SearchTemplateContextVariables.FOUR_GRAM_FACTOR, exactNumber(grams.getFourGramFactor()));
     context.put(SearchTemplateContextVariables.URN_FACTOR, exactNumber(partial.getUrnFactor()));
     context.put(SearchTemplateContextVariables.PARTIAL_FACTOR, exactNumber(partial.getFactor()));
-    putQueryShape(context, shape, normalization.synonymCap());
-    if (shape.nameOnly) {
-      context.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.TRUE);
-    }
+    Set<String> readSynonyms = new LinkedHashSet<>();
+    shape.putContext(context, normalization.synonymCap(), readSynonyms);
     context.putAll(template.getParameters());
     if (template.isClasspathBridge()) {
       context.put(SearchTemplateViewer.URN, SearchTemplateViewer.urn(opContext));
@@ -656,14 +679,14 @@ public class SearchV3QueryBuilder {
               ? SearchTemplateViewer.domainListJson(opContext)
               : "[]");
     }
-    Map<String, Object> queryFlags = new LinkedHashMap<>();
-    queryFlags.put(SearchTemplateContextVariables.ALPHANUMERIC_SPLIT, shape.alphanumericSplit);
-    queryFlags.put(
-        SearchTemplateContextVariables.EXACT_NAME_LETTER_DIGIT, shape.exactNameLetterDigit());
-    context.put(SearchTemplateContextVariables.FLAGS, queryFlags);
+    context.put(SearchTemplateContextVariables.FLAGS, shape.flags());
     SearchTemplateContextVariables.requireProduced(
         context.keySet(), template.getParameters().keySet());
-    return new TemplateContext(context, estimatedClauses);
+    return new TemplateContext(
+        context,
+        estimatedClauses,
+        SearchTemplateQueryShape.capped(shape.synonyms, normalization.synonymCap()),
+        readSynonyms);
   }
 
   private static void putScoreFunctions(
@@ -849,115 +872,6 @@ public class SearchV3QueryBuilder {
         template.getClauses() == null ? "" : template.getClauses(),
         template.getFunctionScore() == null ? "" : template.getFunctionScore(),
         String.join("\n", template.getQueryFragments().values()));
-  }
-
-  private static void putQueryShape(
-      @Nonnull Map<String, Object> context,
-      @Nonnull SearchTemplateQueryShape shape,
-      int synonymCap) {
-    List<String> synonyms = shape.synonyms;
-    if (synonymCap < synonyms.size()) {
-      synonyms = synonymCap <= 0 ? List.of() : synonyms.subList(0, synonymCap);
-    }
-    if (!synonyms.isEmpty()) {
-      context.put(SearchTemplateContextVariables.SYNONYM_QUERIES, synonyms);
-      context.put(
-          SearchTemplateContextVariables.SYNONYMS,
-          SearchTemplateMustache.synonymElements(synonyms));
-    }
-    if (shape.wildcardTerm != null) {
-      context.put(SearchTemplateContextVariables.WILDCARD_TERM, shape.wildcardTerm);
-    }
-    if (shape.multiWord) {
-      context.put(SearchTemplateContextVariables.MULTI_WORD, Boolean.TRUE);
-    }
-    if (shape.longQuery) {
-      context.put(SearchTemplateContextVariables.LONG_QUERY, Boolean.TRUE);
-      context.put(SearchTemplateContextVariables.LONG_PHRASE, Boolean.TRUE);
-    }
-    if (shape.dotted) {
-      context.put(SearchTemplateContextVariables.DOTTED_QUERY, Boolean.TRUE);
-      context.put(SearchTemplateContextVariables.DOTTED, Boolean.TRUE);
-    }
-    if (shape.fullyQualifiedName) {
-      context.put(SearchTemplateContextVariables.FULLY_QUALIFIED_NAME, Boolean.TRUE);
-    }
-    if (shape.deepPath) {
-      context.put(SearchTemplateContextVariables.DEEP_PATH, Boolean.TRUE);
-    }
-    if (shape.longExactName) {
-      context.put(SearchTemplateContextVariables.LONG_EXACT_NAME, Boolean.TRUE);
-    }
-    if (shape.operatorEscaped) {
-      context.put(SearchTemplateContextVariables.OPERATOR_ESCAPED, Boolean.TRUE);
-    }
-    if (SearchTemplateQueryShape.stopOnEmptyLight(shape.raw)) {
-      context.put(SearchTemplateContextVariables.SPACELESS_IDENTIFIER, Boolean.TRUE);
-    }
-    if (shape.wholeIdentifier != null) {
-      context.put(SearchTemplateContextVariables.WHOLE_IDENTIFIER, shape.wholeIdentifier);
-    }
-    if (shape.letterDigitQuery != null) {
-      context.put(SearchTemplateContextVariables.LETTER_DIGIT_PARTS, Boolean.TRUE);
-      context.put(SearchTemplateContextVariables.LETTER_DIGIT_QUERY, shape.letterDigitQuery);
-    }
-    if (shape.fqnQuery != null) {
-      context.put(SearchTemplateContextVariables.FQN_PARTS, Boolean.TRUE);
-      context.put(SearchTemplateContextVariables.FQN_QUERY, shape.fqnQuery);
-    }
-    putSpacelessDotted(context, shape);
-  }
-
-  /**
-   * Completeness tiers for a spaceless dotted query. The full path and the qualifier prefix are
-   * each one bounded keyword match, so a deeper name does not add clauses. Patterns treat {@code
-   * *}, {@code ?}, and {@code \} as literals. The name whole-identifier clause uses the full-path
-   * patterns as a filter: the dataset key is indexed on {@code name}, and a shorter key that merely
-   * contains the same tokens would otherwise outrank the bounded path. Patterns keep the written
-   * case. A keyword-root wildcard cannot set {@code case_insensitive}: OpenSearch 3 fails that
-   * shard. {@link SearchTemplateJson#parseQuery} drops the flag and adds the lowercase pattern.
-   */
-  private static void putSpacelessDotted(
-      @Nonnull Map<String, Object> context, @Nonnull SearchTemplateQueryShape shape) {
-    if (!shape.spacelessDotted) {
-      return;
-    }
-    String terminal = shape.terminalSegment;
-    List<String> qualifiers = new ArrayList<>(shape.qualifierSegments);
-    List<String> segments = new ArrayList<>(qualifiers);
-    segments.add(terminal);
-    context.put(SearchTemplateContextVariables.SPACELESS_DOTTED, Boolean.TRUE);
-    context.put(SearchTemplateContextVariables.TERMINAL_SEGMENT, terminal);
-    putBoundedPath(
-        context,
-        String.join(".", segments),
-        SearchTemplateContextVariables.DOTTED_PATH,
-        SearchTemplateContextVariables.DOTTED_PATH_PREFIX,
-        SearchTemplateContextVariables.DOTTED_PATH_SUFFIX,
-        SearchTemplateContextVariables.DOTTED_PATH_CONTAINS);
-    // One joined prefix, not one clause set per segment. The query size stays fixed as the path
-    // gets deeper, and a single shared segment is not enough context.
-    putBoundedPath(
-        context,
-        String.join(".", qualifiers),
-        SearchTemplateContextVariables.QUALIFIER_PATH,
-        SearchTemplateContextVariables.QUALIFIER_PATH_PREFIX,
-        SearchTemplateContextVariables.QUALIFIER_PATH_SUFFIX,
-        SearchTemplateContextVariables.QUALIFIER_PATH_CONTAINS);
-  }
-
-  private static void putBoundedPath(
-      @Nonnull Map<String, Object> context,
-      @Nonnull String path,
-      @Nonnull String exact,
-      @Nonnull String prefix,
-      @Nonnull String suffix,
-      @Nonnull String contains) {
-    String literal = SearchTemplateQueryShape.wildcardLiteral(path);
-    context.put(exact, path);
-    context.put(prefix, literal + ".*");
-    context.put(suffix, "*." + literal);
-    context.put(contains, "*." + literal + ".*");
   }
 
   @Nonnull

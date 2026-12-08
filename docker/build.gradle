@@ -321,8 +321,7 @@ ext {
                             ':datahub-actions',
                     ],
                     additionalEnv: [
-                            'DATAHUB_LOCAL_COMMON_ENV': "${rootProject.project(':metadata-integration:java:acryl-spark-lineage').projectDir}/spark-smoke-test/smoke-gms.env",
-                            'METADATA_SERVICE_AUTH_ENABLED': 'false'
+                            'DATAHUB_ENV_JOB_DIR': "${rootProject.project(':metadata-integration:java:acryl-spark-lineage').projectDir}/spark-smoke-test/env",
                     ]
             ],
             'quickstartStorage': [
@@ -510,7 +509,6 @@ dockerCompose {
             environment.put 'DATAHUB_VERSION', System.getenv("DATAHUB_VERSION") ?: "v${version}"
             environment.put 'DATAHUB_APP_VERSION', System.getenv("DATAHUB_APP_VERSION") ?: "v${version}"
             environment.put 'DATAHUB_TELEMETRY_ENABLED', 'false'
-            environment.put "METADATA_TESTS_ENABLED", "true"
             // Debug bind-mount stacks only. Image quickstarts keep compose's default
             // (false) unless a task sets DEV_TOOLING_ENABLED via additionalEnv (e.g. CI OS3).
             if (config.isDebug) {
@@ -578,6 +576,7 @@ task generateQuickstartComposeConfig {
         composeExecutor.parameters.environment.put("DATAHUB_AI_MCP_ENABLED", '__AI_MCP_ENABLED__')
         composeExecutor.parameters.environment.put("MCP_SERVER_ENABLED", '__MCP_SERVER_ENABLED__')
         composeExecutor.parameters.environment.put("DATAHUB_AI_IMAGE", '__AI_IMAGE__')
+        composeExecutor.parameters.environment.put("DATAHUB_AI_VERSION", '__AI_VERSION__')
 
         def configOutput = composeExecutor.execute('config')
 
@@ -594,6 +593,10 @@ task generateQuickstartComposeConfig {
         configOutput = configOutput.replace('__AI_MCP_ENABLED__', '${DATAHUB_AI_MCP_ENABLED:-true}')
         configOutput = configOutput.replace('__MCP_SERVER_ENABLED__', '${MCP_SERVER_ENABLED:-false}')
         configOutput = configOutput.replace('__AI_IMAGE__', '${DATAHUB_AI_IMAGE:-acryldata/datahub-ai-service}')
+        // No release before v1.10.0 published acryldata/datahub-ai-service, and the default
+        // quickstart still runs v1.9.0 images, so the AI service is pinned to the v1.10.0 RC
+        // until then. Once v1.10.0 is out, make the fallback ${DATAHUB_VERSION} again.
+        configOutput = configOutput.replace('__AI_VERSION__', '${DATAHUB_AI_VERSION:-v1.10.0rc1}')
 
         // Parse configOutput as yaml and add UI_INGESTION_DEFAULT_CLI_VERSION as an env var under datahub-gms-quickstart.environment key
         // This needs to be matched with the version of the CLI used to launch quickstart
@@ -614,10 +617,6 @@ task generateQuickstartComposeConfig {
         }
         // DATAHUB_SEARCH_VOLUME=osdata must resolve to a declared volume.
         config['volumes'].putIfAbsent('osdata', [name: 'datahub_osdata'])
-        // The released quickstart doesn't run datahub-ai-service yet (see docker-compose.ai.yml).
-        // With no URL the frontend answers 404 on /mcp, as when MCP is off; with one it would
-        // proxy to a missing host and answer 503. Drop this once quickstart runs the service.
-        config['services']['frontend-quickstart']['environment'].remove('DATAHUB_AI_SERVICE_URL')
 
         // Configure YAML dump options to match Docker Compose format
         def dumpOptions = new org.yaml.snakeyaml.DumperOptions()
@@ -643,6 +642,35 @@ task generateQuickstartComposeConfig {
         outputFile.text = configOutput
 
         logger.lifecycle("quickstart Docker Compose config saved to: ${outputFile.absolutePath}")
+    }
+}
+
+// Prints, as JSON, what the compose plugin passes to `docker compose` for each quickstart_configs
+// key (or only -PconfigKey=<key>). The plugin runs compose with the process env overlaid by
+// `environment`, so for a key set in both, `environment` wins.
+// Secret values are redacted. Read by .github/scripts/compose_env_snapshot.py.
+// Usage: ./gradlew :docker:printComposeSettings [-PconfigKey=<key>] -q
+tasks.register("printComposeSettings") {
+    doLast {
+        def configKey = project.findProperty('configKey')
+        if (configKey && !quickstart_configs[configKey]) {
+            throw new GradleException("Unknown quickstart config key: ${configKey}. Valid keys: ${quickstart_configs.keySet()}")
+        }
+        def keys = configKey ? [configKey] : quickstart_configs.keySet()
+        def settings = keys.collectEntries { key ->
+            def parameters = tasks.named("${key}ComposeUp").get().getComposeExecutor().get().parameters
+            def workingDir = parameters.dockerComposeWorkingDirectory.getOrElse(parameters.projectDirectory.get())
+            [(key): [
+                    workingDir: rootProject.projectDir.toPath().relativize(workingDir.asFile.toPath()).toString(),
+                    projectName: parameters.projectName.get(),
+                    composeFiles: parameters.useComposeFiles.get(),
+                    composeAdditionalArgs: parameters.composeAdditionalArgs.get(),
+                    environment: parameters.environment.get().collectEntries { k, v ->
+                        [(k): k ==~ /.*(SECRET|SIGNING_KEY|SALT)/ ? '<redacted>' : v?.toString()]
+                    }.sort(),
+            ]]
+        }
+        println(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(settings)))
     }
 }
 
@@ -789,9 +817,9 @@ tasks.getByName("quickstartDebugBuiltinEmbeddingComposeUp").dependsOn(
     ':datahub-upgrade:onnxBootJar')
 
 
-tasks.register('minDockerCompose2.20', Exec) {
+tasks.register('minDockerCompose2.24', Exec) {
     executable 'bash'
-    args '-c', 'echo -e "$(docker compose version | sed -E \'s/.*v([0-9.]+).*/\\1/\')\n2.20"|sort --version-sort --check=quiet --reverse'
+    args '-c', 'echo -e "$(docker compose version | sed -E \'s/.*v([0-9.]+).*/\\1/\')\n2.24"|sort --version-sort --check=quiet --reverse'
 }
 
 // Create nuke tasks for all configurations
@@ -882,7 +910,7 @@ tasks.register('quickstartLocked') {
 
 tasks.withType(ComposeUp).configureEach {
     shouldRunAfter('quickstartNuke')
-    dependsOn tasks.named("minDockerCompose2.20")
+    dependsOn tasks.named("minDockerCompose2.24")
 
     // Capture profile information to a file based on compose file name when ComposeUp runs
     doFirst {
@@ -1036,7 +1064,6 @@ tasks.register("reloadEnv", Exec) {
         environment.put 'DATAHUB_VERSION', System.getenv("DATAHUB_VERSION") ?: "v${version}"
         environment.put 'DATAHUB_APP_VERSION', System.getenv("DATAHUB_APP_VERSION") ?: "v${version}"
         environment.put 'DATAHUB_TELEMETRY_ENABLED', 'false'
-        environment.put "METADATA_TESTS_ENABLED", "true"
         if (matchingConfig.isDebug) {
             environment.put "DEV_TOOLING_ENABLED", "true"
         }

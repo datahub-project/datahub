@@ -231,6 +231,27 @@ public class ReindexConfigTest {
   }
 
   @Test
+  void testClosingModelEntriesOfAnExistingSidecarIsAppliedInPlace() {
+    // A V2 sidecar built before its model entries were closed carries no dynamic parameter on
+    // them. Closing them is applied in place; it must not reindex every existing sidecar.
+    Map<String, Object> fields = Map.of("sourceTextSha256", Map.of(TYPE_KEY, "keyword"));
+    Map<String, Object> current = sidecarMappings(Map.of(PROPERTIES_KEY, fields));
+    Map<String, Object> target = sidecarMappings(Map.of("dynamic", false, PROPERTIES_KEY, fields));
+
+    ReindexConfig config = embeddingReindexConfig(TEST_INDEX_NAME, current, target, true);
+
+    Assert.assertTrue(config.requiresApplyMappings());
+    Assert.assertTrue(config.isPureMappingsAddition());
+    Assert.assertFalse(config.requiresReindex());
+  }
+
+  private static Map<String, Object> sidecarMappings(Map<String, Object> modelEntry) {
+    return Map.of(
+        PROPERTIES_KEY,
+        Map.of("embeddings", Map.of(PROPERTIES_KEY, Map.of("model_a", modelEntry))));
+  }
+
+  @Test
   void testNewEmbeddingProfileKeyOnV3RequiresReindexAndBackfill() {
     Map<String, Object> modelA = embeddingModelMapping("knn_vector");
     Map<String, Object> current = embeddingMappings(Map.of("model_a", modelA));
@@ -248,6 +269,76 @@ public class ReindexConfigTest {
     Assert.assertFalse(held.isPureMappingsAddition());
     Assert.assertFalse(held.requiresReindex());
     Assert.assertTrue(held.requiresDataBackfill());
+  }
+
+  @Test
+  void testV2BaseIndexHoldingSemanticOnlyFieldsRequiresReindex() {
+    ReindexConfig rebuilt =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), baseMappings(), true);
+
+    Assert.assertTrue(rebuilt.hasLeakedSemanticFields());
+    Assert.assertTrue(rebuilt.requiresReindex());
+    Assert.assertTrue(rebuilt.requiresApplyMappings());
+    // The target is unchanged, so only the marker lets a completed row see this as new work.
+    ReindexConfig clean =
+        embeddingReindexConfig("datasetindex_v2", baseMappings(), baseMappings(), true);
+    Assert.assertNotEquals(rebuilt.targetStateHash(), clean.targetStateHash());
+  }
+
+  @Test
+  void testV2BaseIndexHoldingSemanticOnlyFieldsWaitsForTheReindexFlag() {
+    ReindexConfig held =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), baseMappings(), false);
+
+    Assert.assertTrue(held.hasLeakedSemanticFields());
+    Assert.assertFalse(held.requiresReindex());
+  }
+
+  @Test
+  void testSemanticSidecarAndCleanOrDeclaringIndicesDoNotReindexForSemanticFields() {
+    ReindexConfig sidecar =
+        embeddingReindexConfig(
+            "datasetindex_v2_semantic", leakedBaseMappings(), baseMappings(), true);
+    Assert.assertFalse(sidecar.hasLeakedSemanticFields());
+    Assert.assertFalse(sidecar.requiresReindex());
+
+    ReindexConfig clean =
+        embeddingReindexConfig("datasetindex_v2", baseMappings(), baseMappings(), true);
+    Assert.assertFalse(clean.hasLeakedSemanticFields());
+    Assert.assertFalse(clean.requiresReindex());
+
+    ReindexConfig declared =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), leakedBaseMappings(), true);
+    Assert.assertFalse(declared.hasLeakedSemanticFields());
+    Assert.assertFalse(declared.requiresReindex());
+  }
+
+  private static Map<String, Object> baseMappings() {
+    Map<String, Object> properties = new HashMap<>();
+    properties.put("name", Map.of(TYPE_KEY, "keyword"));
+    return new HashMap<>(Map.of(PROPERTIES_KEY, properties));
+  }
+
+  /** A V2 base index as Elasticsearch 8 maps leaked vectors dynamically. */
+  private static Map<String, Object> leakedBaseMappings() {
+    Map<String, Object> mappings = baseMappings();
+    @SuppressWarnings("unchecked")
+    Map<String, Object> properties = (Map<String, Object>) mappings.get(PROPERTIES_KEY);
+    properties.put(
+        "embeddings",
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "model_a",
+                Map.of(
+                    PROPERTIES_KEY,
+                    Map.of(
+                        "chunks",
+                        Map.of(
+                            PROPERTIES_KEY,
+                            Map.of("vector", Map.of(TYPE_KEY, "dense_vector"))))))));
+    properties.put("skipReason", Map.of(TYPE_KEY, "keyword"));
+    return mappings;
   }
 
   @Test

@@ -15,6 +15,7 @@ from datahub.specific.aspect_helpers.domains import HasDomainsPatch
 from datahub.specific.aspect_helpers.ownership import HasOwnershipPatch
 from datahub.specific.aspect_helpers.tags import HasTagsPatch
 from datahub.specific.aspect_helpers.terms import HasTermsPatch
+from datahub.specific.aspect_helpers.upstream_metrics import HasUpstreamMetricsPatch
 from datahub.utilities.urns.urn import Urn
 
 
@@ -24,6 +25,7 @@ class ChartPatchBuilder(
     HasTagsPatch,
     HasTermsPatch,
     HasDomainsPatch,
+    HasUpstreamMetricsPatch,
     MetadataPatchProposal,
 ):
     def __init__(
