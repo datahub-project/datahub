@@ -2,7 +2,7 @@
 ``my_db.@{schema}.@{table}``): SQLMesh keeps the name as written but records
 the rendered table in its dependents' depends_on."""
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,6 +10,7 @@ import pytest
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.sqlmesh.name_variables import (
     NameVariableIssue,
+    normalize_table_name,
     render_model_key,
 )
 from datahub.ingestion.source.sqlmesh.sqlmesh_source import SqlmeshSource
@@ -37,11 +38,12 @@ def _model(
 
 def _run(
     models: Dict[str, MagicMock],
-    variables: Dict[str, object],
+    variables: Dict[Any, object],
     gateway_variables: Optional[Dict[str, object]] = None,
     repos: int = 1,
+    config: Optional[dict] = None,
 ) -> tuple:
-    source = _make_source()
+    source = _make_source(config)
     ctx = _make_mock_context(models, {})
     ctx.selected_gateway = "local"
     ctx.default_catalog = "main"
@@ -125,6 +127,8 @@ def test_gateway_variables_override_root_ones() -> None:
         # Expected keys are what sqlmesh 0.236.1 records in depends_on.
         ("db.@{s}.@T", {"S": "raw", "t": "events"}, "duckdb", '"db"."raw"."events"'),
         ("db.raw.a@@b", {}, "duckdb", '"db"."raw"."a@b"'),
+        # A value's '@@' is unescaped too: depends_on holds "x@y".
+        ("db.raw.@{t}", {"t": "x@@y"}, "duckdb", '"db"."raw"."x@y"'),
         ("db.@{gateway}.t", {"gateway": "local"}, "duckdb", '"db"."local"."t"'),
         ("raw.@{t}", {"t": 3}, "duckdb", '"main"."raw"."3"'),
         ("db.raw.@{t}", {"t": True}, "duckdb", '"db"."raw"."true"'),
@@ -183,10 +187,10 @@ def test_render_failure_is_per_model() -> None:
         "main.@{src_schema}.broken", kind="EXTERNAL"
     )
 
-    def render(name: str, *args: object) -> str:
+    def render(name: str, variables: dict, **kwargs: Optional[str]) -> str:
         if "broken" in name:
             raise ValueError("cannot parse")
-        return render_model_key(name, *args)  # type: ignore[arg-type]
+        return render_model_key(name, variables, **kwargs)
 
     with patch("datahub.ingestion.source.sqlmesh.base.render_model_key", render):
         source, workunits = _run(
@@ -240,3 +244,50 @@ def test_project_without_variables_in_names_is_unchanged() -> None:
         "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,main.raw.events,PROD)"
     ]
     assert _titles(source) == []
+
+
+@pytest.mark.parametrize(
+    "name, catalog, dialect, expected",
+    [
+        # sqlmesh.core.dialect.normalize_model_name's output in 0.236.1.
+        ("raw.Events", "My_Cat", "postgres", '"my_cat"."raw"."events"'),
+        ("raw.Events", "My_Cat", "databricks", '"my_cat"."raw"."events"'),
+        ("raw.Events", "My_Cat", "snowflake", '"MY_CAT"."RAW"."EVENTS"'),
+        ('"Raw".events', "MyCat", "bigquery", '"MyCat"."Raw"."events"'),
+        ("raw.events", '"Quoted Cat"', "duckdb", '"quoted cat"."raw"."events"'),
+    ],
+)
+def test_normalize_table_name_matches_sqlmesh(
+    name: str, catalog: str, dialect: str, expected: str
+) -> None:
+    assert normalize_table_name(name, catalog, dialect) == expected
+
+
+def test_name_matching_another_models_fqn_is_kept_and_warned() -> None:
+    # Distinct SQLMesh keys, but the same DataHub name once lowercased.
+    models = _repro()
+    models['"main"."my_schema"."EVENTS"'] = _model(
+        '"main"."my_schema"."EVENTS"', kind="EXTERNAL"
+    )
+    source, workunits = _run(
+        models,
+        {"src_schema": "my_schema", "src_table": "events"},
+        config={"convert_urns_to_lowercase": True},
+    )
+
+    assert _titles(source) == [NameVariableIssue.RENDER_FAILED.value]
+    assert EXTERNAL_URN in _sqlmesh_urns(workunits)
+    assert any("@{src_table}" in urn for urn in _sqlmesh_urns(workunits))
+
+
+def test_odd_config_values_do_not_stop_rendering() -> None:
+    # A non-string variable key, and a model whose gateway is "" (the
+    # selected one, as _effective_for_model treats it).
+    models = _repro()
+    models['"main"."@{src_schema}"."@{src_table}"'].gateway = ""
+    source, workunits = _run(
+        models, {1: "one", "src_schema": "my_schema", "src_table": "events"}
+    )
+
+    assert _titles(source) == []
+    assert _orders_upstreams(workunits) == [EXTERNAL_URN]

@@ -4,9 +4,10 @@ its dependents' depends_on; render_model_key renders the name the same way
 (checked with sqlmesh 0.236.1) so both sides meet."""
 
 import re
+from dataclasses import dataclass, field
 from enum import Enum
 from string import Template
-from typing import TYPE_CHECKING, Dict, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
 if TYPE_CHECKING:
     from sqlglot import exp
@@ -51,16 +52,35 @@ def _value_text(value: object) -> Optional[str]:
     return text if usable else None
 
 
+@dataclass
+class UnresolvedVariables:
+    undefined: List[str] = field(default_factory=list)
+    unusable: List[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class NameContext:
+    """What SQLMesh normalizes a model's names with."""
+
+    default_catalog: Optional[str] = None
+    dialect: Optional[str] = None
+
+
+# Variable mappings come from user config, whose keys aren't guaranteed to be
+# strings; they're compared via str(key).lower().
 def unresolved_variables(
-    name: str, variables: Mapping[str, object]
-) -> Tuple[List[str], List[str]]:
-    """(undefined, unusable) variable references in a model name."""
-    defined = {key.lower(): value for key, value in variables.items()}
+    name: str, variables: Mapping[Any, object]
+) -> UnresolvedVariables:
+    """Variable references in a model name that are undefined or unusable."""
+    defined = {str(key).lower(): value for key, value in variables.items()}
     refs = [m.group("named") or m.group("braced") for m in _REFERENCE.finditer(name)]
-    names = [ref.lower() for ref in refs if ref]
-    undefined = [ref for ref in names if ref not in defined]
-    unusable = [r for r in names if r in defined and _value_text(defined[r]) is None]
-    return undefined, unusable
+    result = UnresolvedVariables()
+    for ref in (ref.lower() for ref in refs if ref):
+        if ref not in defined:
+            result.undefined.append(ref)
+        elif _value_text(defined[ref]) is None:
+            result.unusable.append(ref)
+    return result
 
 
 def normalize_table_name(
@@ -69,8 +89,10 @@ def normalize_table_name(
     dialect: Optional[str],
     table: Optional["exp.Table"] = None,
 ) -> str:
-    """sqlmesh.core.dialect.normalize_model_name, which builds model keys and
-    depends_on entries. sqlglot isn't a base dependency, so it's imported here."""
+    """The steps of sqlmesh.core.dialect.normalize_model_name (which builds
+    model keys and depends_on entries): parse for the dialect, add the default
+    catalog (parsed without a dialect, as set_default_catalog does), normalize
+    identifiers, quote. sqlglot isn't a base dependency, so it's imported here."""
     from sqlglot import exp
     from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 
@@ -82,7 +104,7 @@ def normalize_table_name(
 
 def render_model_key(
     name: str,
-    variables: Mapping[str, object],
+    variables: Mapping[Any, object],
     default_catalog: Optional[str],
     dialect: Optional[str],
 ) -> str:
@@ -91,7 +113,9 @@ def render_model_key(
     then each part is rendered on its own and stays one identifier."""
     from sqlglot import exp
 
-    values = {key.lower(): _value_text(value) for key, value in variables.items()}
+    # A value's '@@' becomes '@' too: sqlmesh 0.236.1 records a value "x@@y"
+    # as "x@y" in depends_on.
+    values = {str(k).lower(): _value_text(v) for k, v in variables.items()}
     held: List[str] = []
 
     def hold(match: "re.Match[str]") -> str:

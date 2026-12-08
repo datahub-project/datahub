@@ -8,7 +8,6 @@ from typing import (
     Iterable,
     List,
     Optional,
-    Tuple,
     Type,
     Union,
 )
@@ -60,7 +59,10 @@ from datahub.ingestion.source.sqlmesh.models import (
     _EffectiveProjectConfig,
     _probe_capabilities,
 )
-from datahub.ingestion.source.sqlmesh.name_variables import NameVariableIssue
+from datahub.ingestion.source.sqlmesh.name_variables import (
+    NameContext,
+    NameVariableIssue,
+)
 from datahub.ingestion.source.sqlmesh.profiling import ProfilingMixin
 from datahub.ingestion.source.sqlmesh.project_location import resolve_project_location
 from datahub.ingestion.source.sqlmesh.schema import SchemaMixin
@@ -155,7 +157,7 @@ class SqlmeshSource(
         self._rendered_names: Dict[str, str] = {}
         self._models_by_rendered_name: Dict[str, "SqlmeshModel"] = {}
         self._name_variable_issues: Dict[str, NameVariableIssue] = {}
-        self._name_context: Tuple[Optional[str], Optional[str]] = (None, None)
+        self._name_context = NameContext()
         self._rendered_key_cache: Dict[str, Optional[str]] = {}
         # Capability probes (set after Context loads). Emitters consult these
         # to choose signal sources; e.g. pipeline-freshness prefers state but

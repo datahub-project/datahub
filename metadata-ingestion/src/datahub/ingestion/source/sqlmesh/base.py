@@ -5,7 +5,6 @@ from typing import (
     Dict,
     List,
     Optional,
-    Tuple,
 )
 
 from datahub.emitter.mce_builder import (
@@ -35,6 +34,7 @@ from datahub.ingestion.source.sqlmesh.models import (
 )
 from datahub.ingestion.source.sqlmesh.name_variables import (
     NAME_VARIABLE_ISSUE_MESSAGES,
+    NameContext,
     NameVariableIssue,
     normalize_table_name,
     render_model_key,
@@ -76,7 +76,7 @@ class SqlmeshSourceBase:
     _rendered_names: Dict[str, str]
     _models_by_rendered_name: Dict[str, "SqlmeshModel"]
     _name_variable_issues: Dict[str, NameVariableIssue]
-    _name_context: Tuple[Optional[str], Optional[str]]
+    _name_context: NameContext
     _rendered_key_cache: Dict[str, Optional[str]]
     _warned_column_lineage_unavailable: bool
     _warned_missing_gateways: set
@@ -409,18 +409,21 @@ class SqlmeshSourceBase:
         ]
         if not models:
             return
-        config = sqlmesh_ctx.config
-        self._name_context = (
-            getattr(sqlmesh_ctx, "default_catalog", None) or None,
-            config.model_defaults.dialect or None,
-        )
-        selected = str(getattr(sqlmesh_ctx, "selected_gateway", "") or "").lower()
         configs = getattr(sqlmesh_ctx, "configs", None)
         multi_repo = isinstance(configs, dict) and len(configs) > 1
         try:
-            # Precedence as in sqlmesh.core.loader.get_variables.
+            config = sqlmesh_ctx.config
+            self._name_context = NameContext(
+                default_catalog=getattr(sqlmesh_ctx, "default_catalog", None) or None,
+                dialect=config.model_defaults.dialect or None,
+            )
+            # SQLMesh's own value ("" without named gateways, where
+            # _selected_gateway says "default"), as get_gateway and the
+            # built-in variable use it; precedence as in
+            # sqlmesh.core.loader.get_variables.
+            selected = str(getattr(sqlmesh_ctx, "selected_gateway", "") or "").lower()
             gateway_config = config.get_gateway(selected or None)
-            variables: Dict[str, object] = {
+            variables: Dict[object, object] = {
                 **dict(config.variables or {}),
                 **dict(gateway_config.variables or {}),
                 "gateway": selected,
@@ -432,36 +435,45 @@ class SqlmeshSourceBase:
                 exc=e,
             )
             return
+        # Final names of the other models, compared after _normalize_name (e.g.
+        # lowercasing), so a rendered name never replaces another model.
+        claimed_fqns = {
+            self._build_logical_fqn(key, self._effective_for_model(model))
+            for key, model in sqlmesh_ctx.models.items()
+            if "@" not in str(getattr(model, "name", ""))
+        }
         for key, model in models:
             gateway = getattr(model, "gateway", None)
-            if multi_repo or (isinstance(gateway, str) and gateway.lower() != selected):
+            gateway_key = str(gateway).lower() if gateway else self._selected_gateway
+            if multi_repo or gateway_key != self._selected_gateway:
                 self._name_variable_issues[key] = NameVariableIssue.OUT_OF_SCOPE
                 continue
-            undefined, unusable = unresolved_variables(model.name, variables)
-            if undefined or unusable:
-                self._name_variable_issues[key] = (
-                    NameVariableIssue.UNDEFINED
-                    if undefined
-                    else NameVariableIssue.UNUSABLE
-                )
-                continue
             try:
+                unresolved = unresolved_variables(model.name, variables)
+                if unresolved.undefined or unresolved.unusable:
+                    self._name_variable_issues[key] = (
+                        NameVariableIssue.UNDEFINED
+                        if unresolved.undefined
+                        else NameVariableIssue.UNUSABLE
+                    )
+                    continue
                 catalog = getattr(model, "default_catalog", None)
                 rendered = render_model_key(
                     model.name,
                     variables,
-                    catalog if isinstance(catalog, str) and catalog else None,
-                    getattr(model, "dialect", None) or None,
+                    default_catalog=catalog if isinstance(catalog, str) else None,
+                    dialect=getattr(model, "dialect", None) or None,
                 )
-                if (
-                    rendered in sqlmesh_ctx.models
-                    or rendered in self._models_by_rendered_name
-                ):
+                fqn = self._build_logical_fqn(
+                    rendered, self._effective_for_model(model)
+                )
+                if fqn in claimed_fqns:
                     raise ValueError(f"{rendered} is another model's name")
             except Exception as e:
                 logger.debug("Could not render model name %r: %s", model.name, e)
                 self._name_variable_issues[key] = NameVariableIssue.RENDER_FAILED
                 continue
+            claimed_fqns.add(fqn)
             self._rendered_names[key] = self._rendered_names[model.name] = rendered
             self._models_by_rendered_name[rendered] = model
 
@@ -478,7 +490,11 @@ class SqlmeshSourceBase:
             return name if self._models_by_rendered_name else None
         if "@" not in name and name not in self._rendered_key_cache:
             try:
-                key: Optional[str] = normalize_table_name(name, *self._name_context)
+                key: Optional[str] = normalize_table_name(
+                    name,
+                    default_catalog=self._name_context.default_catalog,
+                    dialect=self._name_context.dialect,
+                )
             except Exception as e:
                 logger.debug("Could not normalize %r: %s", name, e)
                 key = None
