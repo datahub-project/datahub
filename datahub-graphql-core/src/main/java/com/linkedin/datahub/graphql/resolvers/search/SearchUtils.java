@@ -426,6 +426,7 @@ public class SearchUtils {
       final EntityClient _entityClient,
       final ViewService _viewService,
       List<EntityType> inputEntityTypes,
+      @Nullable List<String> entityTypeNames,
       String inputQuery,
       Filter baseFilter,
       String viewUrn,
@@ -436,7 +437,7 @@ public class SearchUtils {
       String className) {
 
     final List<String> entityNames =
-        getSearchEntityNames(inputContext.getOperationContext(), inputEntityTypes, null);
+        getSearchEntityNames(inputContext.getOperationContext(), inputEntityTypes, entityTypeNames);
 
     // escape forward slash since it is a reserved character in Elasticsearch, default to * if
     // blank/empty

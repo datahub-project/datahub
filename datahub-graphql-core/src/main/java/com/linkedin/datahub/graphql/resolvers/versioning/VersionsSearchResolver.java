@@ -3,8 +3,10 @@ package com.linkedin.datahub.graphql.resolvers.versioning;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.bindArgument;
 import static com.linkedin.metadata.Constants.*;
 
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.Entity;
+import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.SearchAcrossEntitiesInput;
 import com.linkedin.datahub.graphql.generated.SearchFlags;
 import com.linkedin.datahub.graphql.generated.SearchResults;
@@ -47,7 +49,6 @@ public class VersionsSearchResolver implements DataFetcher<CompletableFuture<Sea
     final QueryContext context = environment.getContext();
     final SearchAcrossEntitiesInput input =
         bindArgument(environment.getArgument("input"), SearchAcrossEntitiesInput.class);
-    SearchUtils.rejectEntityTypeNames(input.getEntityTypeNames());
 
     final Criterion versionSetFilter =
         CriterionUtils.buildCriterion(VERSION_SET_FIELD_NAME, Condition.EQUAL, entity.getUrn());
@@ -72,21 +73,19 @@ public class VersionsSearchResolver implements DataFetcher<CompletableFuture<Sea
     SearchFlags searchFlags = Optional.ofNullable(input.getSearchFlags()).orElse(new SearchFlags());
     searchFlags.setFilterNonLatestVersions(false);
 
-    // When the caller doesn't constrain entity types, scope the search to the version
-    // set's own entity type (parsed from the versionSet urn's key: (id, entityType)).
-    // Otherwise searchAcrossEntities falls back to the default searchable-type set,
-    // which omits entity types like aiAgent and silently returns no versions.
-    List<com.linkedin.datahub.graphql.generated.EntityType> searchTypes = input.getTypes();
-    if (searchTypes == null || searchTypes.isEmpty()) {
+    // Types and names the caller gives are searched as given, together. When it gives neither,
+    // scope the search to the version set's own entity type, the second part of its urn key
+    // (id, entityType). That is a registry name, so it also reaches types a model plugin defines,
+    // which have no EntityType value. Without it searchAcrossEntities falls back to the default
+    // searchable-type set, which omits entity types like aiAgent and silently returns no versions.
+    final List<EntityType> searchTypes = input.getTypes();
+    List<String> searchNames = input.getEntityTypeNames();
+    if ((searchTypes == null || searchTypes.isEmpty())
+        && (searchNames == null || searchNames.isEmpty())) {
       try {
-        final String entityName =
-            com.linkedin.common.urn.UrnUtils.getUrn(entity.getUrn()).getEntityKey().get(1);
-        searchTypes =
-            List.of(
-                com.linkedin.datahub.graphql.types.entitytype.EntityTypeMapper.getType(entityName));
+        searchNames = List.of(UrnUtils.getUrn(entity.getUrn()).getEntityKey().get(1));
       } catch (Exception e) {
         log.warn("Could not derive entity type from version set urn {}", entity.getUrn(), e);
-        searchTypes = input.getTypes();
       }
     }
 
@@ -95,6 +94,7 @@ public class VersionsSearchResolver implements DataFetcher<CompletableFuture<Sea
         _entityClient,
         _viewService,
         searchTypes,
+        searchNames,
         input.getQuery(),
         FilterUtils.combineFilters(inputFilter, baseFilter),
         input.getViewUrn(),

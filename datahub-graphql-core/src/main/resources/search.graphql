@@ -416,9 +416,9 @@ input SearchAcrossEntitiesInput {
   a model plugin defines, which return GenericEntity. Other names are rejected. Searched together
   with types; when only entityTypeNames is given, only those types are searched, not the defaults.
   A view's entity types still apply.
-  Honoured by searchAcrossEntities, semanticSearchAcrossEntities, listDataProductAssets and
-  DataProduct.entities. Fields that search a fixed set of types (searchUsers, versionsSearch,
-  SemanticModel.entities) reject a non-empty value.
+  Honoured by searchAcrossEntities, semanticSearchAcrossEntities, listDataProductAssets,
+  DataProduct.entities and VersionSet.versionsSearch. Fields that search a fixed set of types
+  (searchUsers, SemanticModel.entities) reject a non-empty value.
   """
   entityTypeNames: [String!]
 

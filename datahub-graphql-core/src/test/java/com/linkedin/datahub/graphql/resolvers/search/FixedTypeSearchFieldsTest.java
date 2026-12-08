@@ -18,7 +18,6 @@ import com.linkedin.datahub.graphql.resolvers.metrics.MetricChildMetricsResolver
 import com.linkedin.datahub.graphql.resolvers.metrics.SemanticModelMetricsResolver;
 import com.linkedin.datahub.graphql.resolvers.siblings.SiblingsSearchResolver;
 import com.linkedin.datahub.graphql.resolvers.user.SearchUsersResolver;
-import com.linkedin.datahub.graphql.resolvers.versioning.VersionsSearchResolver;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.service.FormService;
 import com.linkedin.metadata.service.ViewService;
@@ -43,7 +42,6 @@ public class FixedTypeSearchFieldsTest {
         field((c, v) -> new SearchUsersResolver(c, v, mock(FormService.class))),
         searchInput()
       },
-      {"versionsSearch", field(VersionsSearchResolver::new), searchInput()},
       {
         "SemanticModel.entities",
         field((c, v) -> new ListSemanticModelEntitiesResolver(c)),
