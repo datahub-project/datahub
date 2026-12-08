@@ -187,13 +187,6 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
           RecordUtils.toRecordTemplate(
               VersionSetProperties.class, versionSetPropertiesAspect.getRecordTemplate().data());
 
-      // Reserved labels (HEAD, latest) are only meaningful in a set with a head, and members of
-      // such a set are all managed by the server, so this one check covers them.
-      if (versionSetProperties.hasHead()) {
-        throw new IllegalArgumentException(
-            versionSet
-                + " is a snapshot version set with a HEAD; its members are managed by the server");
-      }
       if (handling().toleratesUnknownEnum()
           && versionSetProperties.getVersioningScheme() == VersioningScheme.$UNKNOWN) {
         // Written by a newer version (e.g. read after a rollback); say so instead of the generic
@@ -298,13 +291,8 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
     SystemAspect linkedVersionPropertiesAspect =
         aspectRetriever.getLatestSystemAspect(
             opContext, linkedVersion, VERSION_PROPERTIES_ASPECT_NAME);
-    // Not currently versioned, do nothing. A snapshot row whose versionProperties is gone is still
-    // not unlinkable.
+    // Not currently versioned, do nothing
     if (linkedVersionPropertiesAspect == null) {
-      if (VersionSnapshotMarkers.isSnapshot(opContext, linkedVersion)) {
-        throw new IllegalArgumentException(
-            linkedVersion + " is a snapshot of a snapshot version set and can't be unlinked");
-      }
       return deletedAspects;
     }
     VersionProperties linkedVersionProperties =
@@ -336,7 +324,7 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
         RecordUtils.toRecordTemplate(
             VersionSetProperties.class, versionSetPropertiesAspect.getRecordTemplate().data());
     // HEAD and snapshots leave a set only when the whole set is deleted. HEAD is decided from the
-    // set, not from the label.
+    // set, not from the label. Checked here because deleteAspect runs no aspect validators.
     if (VersioningSideEffectSupport.isSnapshot(linkedVersionProperties)
         || (versionSetProperties.hasHead()
             && linkedVersion.equals(versionSetProperties.getHead()))) {

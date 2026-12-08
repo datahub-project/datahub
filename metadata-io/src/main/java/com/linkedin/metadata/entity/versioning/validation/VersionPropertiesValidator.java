@@ -204,8 +204,9 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
                 + versionSetKey.getEntityType());
       }
 
-      final boolean serverWriter = VersionSnapshotWriters.isServerWriter(operationFingerprint);
-      if (!serverWriter && aspects != null) {
+      if (aspects != null
+          && !VersionSnapshotWriters.isExempt(operationFingerprint)
+          && !VersionSnapshotWriters.isSystemUpdate(operationFingerprint, mcpItem)) {
         checkSnapshotSetIntegrity(mcpItem, versionProperties, aspects, exceptions);
       }
 
@@ -292,9 +293,10 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
   }
 
   /**
-   * In a set that has a HEAD (a snapshot set) only HEAD and snapshots belong; HEAD's own
-   * versionProperties is changed by the server only (an identical re-write passes). Sets without a
-   * HEAD are untouched.
+   * In a set that has a HEAD (a snapshot set) only HEAD and snapshots belong, and HEAD's own
+   * versionProperties is changed by the snapshot service only (an identical re-write passes). Sets
+   * without a HEAD are untouched. Snapshot rows never reach this check: plugins skip them and the
+   * snapshot write validator guards them, so any other URN here is an outsider joining the set.
    *
    * @param item the versionProperties write
    * @param proposed its value

@@ -433,10 +433,9 @@ public class VersionPropertiesValidatorTest {
         .setVersion(new VersionTag().setVersionTag(label));
   }
 
-  private static OperationFingerprint systemWriter() {
-    OperationFingerprint ctx = Mockito.mock(OperationFingerprint.class);
-    when(ctx.isSystemAuth()).thenReturn(true);
-    return ctx;
+  private static OperationFingerprint snapshotService() {
+    return VersionSnapshotWriters.markExempt(
+        TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
   }
 
   @Test
@@ -453,7 +452,7 @@ public class VersionPropertiesValidatorTest {
         1);
     Assert.assertEquals(
         VersionPropertiesValidator.validatePropertiesUpserts(
-                systemWriter(),
+                snapshotService(),
                 TestMCP.ofOneMCP(TEST_ENTITY_URN, member, new TestEntityRegistry()),
                 retrieverContext)
             .count(),
@@ -485,7 +484,7 @@ public class VersionPropertiesValidatorTest {
         "an identical re-write passes");
     Assert.assertEquals(
         VersionPropertiesValidator.validatePropertiesUpserts(
-                systemWriter(),
+                snapshotService(),
                 TestMCP.ofOneMCP(HEAD_URN, head, changedHead, new TestEntityRegistry()),
                 retrieverContext)
             .count(),
