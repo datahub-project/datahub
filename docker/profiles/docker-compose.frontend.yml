@@ -6,12 +6,34 @@ x-datahub-frontend-service: &datahub-frontend-service
     - ${DATAHUB_MAPPED_FRONTEND_PORT:-9002}:9002
   expose:
     - 4319
+  # Layer order and variables: env/README.md, section "Docker stack".
   env_file:
-    - datahub-frontend/env/docker.env
+    - path: ../../env/docker/all.env
+      required: false
+    - ../../env/docker/frontend.env
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/frontend.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/frontend.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/frontend.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/frontend.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/frontend.env
+      required: false
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_FRONTEND_ENV:-empty2.env}
   environment: &datahub-frontend-service-env
-    KAFKA_BOOTSTRAP_SERVER: broker:29092
     DATAHUB_GMS_HOST: ${DATAHUB_GMS_HOST:-datahub-gms}
     DATAHUB_SYSTEM_CLIENT_SECRET: ${DATAHUB_SYSTEM_CLIENT_SECRET:-JohnSnowKnowsNothing}
     # Play 3 maps this to play.http.secret.key; HS256 requires >=256 bits (see ApplicationSecret).
@@ -19,6 +41,7 @@ x-datahub-frontend-service: &datahub-frontend-service
     DATAHUB_SECRET: ${DATAHUB_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
     THEME_V2_DEFAULT: ${THEME_V2_DEFAULT:-true}
     PLAY_HTTP_CONTEXT: ${DATAHUB_BASE_PATH:-/}
+    # The base paths stay here so they always match PLAY_HTTP_CONTEXT above.
     DATAHUB_BASE_PATH: ${DATAHUB_BASE_PATH:-/}
     DATAHUB_GMS_BASE_PATH: ${DATAHUB_GMS_BASE_PATH:-/}
     LOG_AGGREGATOR_ENDPOINT: ${LOG_AGGREGATOR_ENDPOINT:-}
