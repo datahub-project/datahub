@@ -152,6 +152,13 @@ graphs:
       strategy: LAZY
       rebuildExecution: BACKGROUND
       intervalSeconds: 600
+    invalidation:
+      # The first read after a write starts a rebuild. Dropping the graph at write time would let
+      # that rebuild scroll the index before its refresh and keep the pre-write graph for the whole
+      # interval, so keep the cached graph until the write is searchable instead.
+      visibility: SUBMIT_BOUND
+      marginSeconds: 1
+      maxWalkSeconds: 120
     bounds:
       # Data products plus the domains they belong to; raise via ENTITY_GRAPH_CACHE_CONFIG_JSON
       maxVertices: 5000

@@ -121,6 +121,27 @@ public class EntityGraphCacheFactoryTest {
   }
 
   @Test
+  public void testBundledDomainDataProductGraphWaitsForWritesToBeSearchable() {
+    withHazelcast()
+        .run(
+            context -> {
+              assertThat(context).hasNotFailed();
+              EntityGraphCacheProperties properties =
+                  context.getBean(
+                      "effectiveEntityGraphCacheProperties", EntityGraphCacheProperties.class);
+              // LAZY graph: the first read after a write rebuilds it, so dropping at write time
+              // can republish the pre-write graph built before the index refresh.
+              assertThat(
+                      properties
+                          .getGraphs()
+                          .get(KnownEntityGraph.DOMAIN_DATA_PRODUCT.getConfigKey())
+                          .getInvalidation()
+                          .getVisibility())
+                  .isEqualTo(EntityGraphCacheProperties.InvalidationVisibility.SUBMIT_BOUND);
+            });
+  }
+
+  @Test
   public void testJsonOverlayMergesIntoTheBundledGraph() {
     withHazelcast()
         .withPropertyValues(
