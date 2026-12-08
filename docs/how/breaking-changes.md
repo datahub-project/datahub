@@ -41,10 +41,10 @@ change again, because repeating a create can make a duplicate.
 
 - The built-in Draft, In Review, Deprecated and Archived lifecycle stages apply to data contracts. New instances get this from the default stages. On existing instances a one-time, non-blocking system update adds `dataContract` to those four stages and records what it did per stage. A stage set to apply to every entity type or to none, or deleted, is left as it is.
 - A dataset's contract is the most current one: an active contract over a deprecated one, and either over a draft or one in review. An archived or soft-deleted contract is never picked.
-- ODCS sets the stage from the contract's `status`: `proposed` → In Review, `draft` → Draft, `deprecated` → Deprecated, `retired` → Archived, and `active` clears it. The file decides, so a stage set in DataHub on an ODCS contract lasts until the next run.
-- A `retired` ODCS contract's data contract is archived instead of soft-deleted: hidden from search and from its dataset, but kept. Stale removal soft-deletes it once its file is gone. Where the server doesn't accept a stage on data contracts, ODCS writes the contract without it and soft-deletes a retired one as before, with an info in the run report.
+- ODCS sets the stage from the contract's `status`: `proposed` → In Review, `draft` → Draft, `deprecated` → Deprecated, `retired` → Archived, and `active` clears it. The file decides, so a stage set in DataHub on an ODCS contract lasts until the next run, unless a transition policy an admin added to the stage refuses the move.
+- With `emit_data_contract` on (the default), a `retired` ODCS contract's data contract is archived instead of soft-deleted: hidden from default search and from its dataset, but kept. Stale removal soft-deletes it once its file is gone. Where the server doesn't accept a stage on data contracts, ODCS writes the contract without it and soft-deletes a retired one as before, with an info in the run report.
 
-**Action:** none. To skip the system update, set `SYSTEM_UPDATE_LIFECYCLE_STAGES_DATA_CONTRACTS_ENABLED=false`; ODCS then writes contracts without a stage until you add `dataContract` to the stages yourself.
+**Action:** none. To skip the system update, set `SYSTEM_UPDATE_LIFECYCLE_STAGES_DATA_CONTRACTS_ENABLED=false`; ODCS then uses only stages that already apply to data contracts, so on an existing instance it writes contracts without a stage until you add `dataContract` to the stages yourself.
 
 ### ODCS: deprecated and retired contracts ([#21893](https://github.com/datahub-project/datahub/pull/21893))
 

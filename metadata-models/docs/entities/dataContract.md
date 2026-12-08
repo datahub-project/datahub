@@ -122,7 +122,7 @@ Like documents and glossary terms, a contract can have a lifecycle stage in its 
 
 - A **Draft** or **In Review** contract is being written or reviewed. Like other entities in those stages, it's hidden from default search.
 - A **Deprecated** contract is still in force, but due to be replaced.
-- An **Archived** contract is retired. It's hidden from search and never the contract a dataset is shown with, but it's kept, and clearing its stage restores it.
+- An **Archived** contract is retired. It's hidden from default search and browse, and never the contract a dataset is shown with, but it's kept. Clearing its stage restores it, unless it's also soft-deleted.
 
 When a dataset has several contracts, it's shown with the most current one: an active contract before a pending one, and within each, no stage (or Published) before Deprecated before any other stage. Soft-deleted and archived contracts are skipped.
 

@@ -169,8 +169,8 @@ contracts, one of DataHub's built-in lifecycle stages:
 A retired contract, with `emit_data_contract` on:
 
 - The data contract an earlier run emitted moves to the Archived stage, which hides it from
-  search and from its dataset but keeps it. One an earlier run soft-deleted is archived too, and
-  one already archived isn't sent again. Each is reported at the end of the run.
+  default search and from its dataset but keeps it. One an earlier run soft-deleted is archived
+  too. Each move is reported; one already archived isn't sent again or reported.
 - It stays in the stale-removal state while its file says retired, so stale removal
   soft-deletes it once the file is gone.
 - Where the server doesn't accept Archived on data contracts, it's soft-deleted instead: right
@@ -194,9 +194,11 @@ How the stage is written:
   stage, the contract gets only its state, and a retired one is soft-deleted; an info names the
   stage.
 - ODCS doesn't set `lifecycleLastUpdated`. Stamping it on every run would add a version each
-  time; the contract's timeline records who changed the stage and when.
-- A stage whose transition policy (`allowedPreviousStages`) doesn't allow the move is kept as it
-  was by DataHub, without an error.
+  time; the contract's timeline records who changed the stage and when. A stamp set in DataHub
+  is cleared by the next run, with the rest of the aspect.
+- The built-in stages have no transition policy. Where an admin added one
+  (`allowedPreviousStages`) and it doesn't allow the move, DataHub keeps the stage as it was,
+  without an error.
 
 An active contract sharing the logical dataset with a deprecated or retired one in the same
 run wins without reading DataHub, unless its own schema entry sets `deprecated: true`. It
