@@ -114,7 +114,8 @@ trace IDs encode when the request was made; trace IDs from outside DataHub don't
 can tell you:
 
 - A write is found only by its trace ID, in both primary storage and search. A match is reported as
-  `ACTIVE_STATE` (or `NO_OP`); anything else is `UNKNOWN`.
+  `ACTIVE_STATE` (or `NO_OP`); anything else is `UNKNOWN`. Timeseries aspects are reported as for any
+  other trace ID.
 - Failures, overwrites and ordering aren't detected. A write that fails before it reaches primary storage stays
   `UNKNOWN`, so `ASYNC_WAIT` keeps polling until its `wait_timeout`.
 - One trace can span several requests. If it includes more than one write to the same aspect, the first write
