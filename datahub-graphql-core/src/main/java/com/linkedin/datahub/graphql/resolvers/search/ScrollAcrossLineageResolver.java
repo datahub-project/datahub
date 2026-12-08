@@ -51,7 +51,7 @@ public class ScrollAcrossLineageResolver
     final LineageDirection lineageDirection = input.getDirection();
 
     List<String> entityNames =
-        SearchUtils.getSearchEntityNames(context.getOperationContext(), input.getTypes());
+        SearchUtils.getSearchEntityNames(context.getOperationContext(), input.getTypes(), null);
 
     // escape forward slash since it is a reserved character in Elasticsearch
     final String sanitizedQuery =
