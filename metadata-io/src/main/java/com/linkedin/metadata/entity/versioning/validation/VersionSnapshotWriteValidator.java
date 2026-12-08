@@ -17,8 +17,10 @@ import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.versioning.SnapshotRule;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
+import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
+import java.net.URISyntaxException;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -42,10 +44,13 @@ import lombok.extern.slf4j.Slf4j;
  *       the snapshot's own URN.
  *   <li>An existing snapshot is one whose stored key row carries the marker. Writing or deleting an
  *       aspect of it is rejected unless the writer is a named exempt writer ({@link
- *       VersionSnapshotWriters}), the write is a system-update migration rewrite, or the aspect is
- *       the key aspect (an entity delete) or one of the configured writable aspects ({@code status}
- *       by default). Timeseries aspects are never writable. A schemaField whose parent is a
- *       snapshot is treated the same way, even before its own row exists.
+ *       VersionSnapshotWriters}), the write comes from system-update, or the aspect is the key
+ *       aspect (callers can't set it; deleting it deletes the entity) or one of the configured
+ *       writable aspects ({@code status} by default). Timeseries aspects are never writable, even
+ *       if the policy lists them. A schemaField whose parent is a snapshot is treated the same way,
+ *       even before its own row exists.
+ *   <li>System-update steps are trusted: they may write any aspect to a snapshot, so a step that
+ *       iterates over snapshots must skip them itself.
  *   <li>A user can create an entity whose URN merely looks like a snapshot (names may contain
  *       {@code ~}). Without the marker on its key row it is an ordinary entity.
  * </ul>
@@ -236,20 +241,21 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
     final boolean isDelete = item.getChangeType() == ChangeType.DELETE;
     final boolean isKeyAspect = aspectName.equals(item.getEntitySpec().getKeyAspectName());
     // Pre-commit only: the versioning side effects (flip isLatest on the previous latest snapshot,
-    // e.g. after a user soft-deletes a snapshot) generate versionProperties items that carry the
-    // snapshot's own marker. A caller's write of the same aspect was already rejected at proposal
-    // time; by pre-commit the marker mutator has marked it too, so the marker alone does not tell
-    // them apart here.
-    final boolean isSideEffectVersionUpdate =
-        preCommit
-            && !isDelete
-            && VERSION_PROPERTIES_ASPECT_NAME.equals(aspectName)
-            && VersionSnapshotMarker.isSnapshotRow(item);
+    // e.g. after a user soft-deletes a snapshot) generate versionProperties updates. By pre-commit
+    // a caller's write of the same aspect carries the marker too (the marker mutator added it), so
+    // nothing here tells them apart; the proposal check is what rejects the caller.
+    final boolean isPreCommitVersionPropertiesUpdate =
+        preCommit && !isDelete && VERSION_PROPERTIES_ASPECT_NAME.equals(aspectName);
     // The URN is already known to be a marked snapshot, so only the source needs checking.
     final boolean isSystemUpdateRewrite =
         !isDelete && VersionSnapshotWriters.isSystemUpdate(fingerprint, item);
-    if (isKeyAspect || isSideEffectVersionUpdate || isSystemUpdateRewrite) {
+    if (isKeyAspect || isPreCommitVersionPropertiesUpdate || isSystemUpdateRewrite) {
       return true;
+    }
+    final AspectSpec aspectSpec = item.getEntitySpec().getAspectSpec(aspectName);
+    final boolean isTimeseriesAspect = aspectSpec != null && aspectSpec.isTimeseries();
+    if (isTimeseriesAspect) {
+      return false;
     }
     // Last, because it may read the snapshot policy.
     return writableAspects(item.getUrn()).contains(aspectName);
@@ -268,7 +274,7 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
   private static Urn parentOf(@Nonnull Urn schemaFieldUrn) {
     try {
       return Urn.createFromString(schemaFieldUrn.getEntityKey().get(0));
-    } catch (java.net.URISyntaxException e) {
+    } catch (URISyntaxException e) {
       return null;
     }
   }
