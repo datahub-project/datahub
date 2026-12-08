@@ -26,6 +26,9 @@ import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.entity.versioning.SnapshotRule;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -76,12 +79,18 @@ public class VersionSnapshotWriteValidatorTest {
     EntitySpec fieldSpec = entitySpec(SCHEMA_FIELD_KEY, false);
     when(registry.findEntitySpec("schemaField")).thenReturn(Optional.of(fieldSpec));
     when(registry.getEntitySpec("schemaField")).thenReturn(fieldSpec);
-    validator = validatorWith(VersionSnapshotWritableAspects.STATUS_ONLY);
+    validator = validatorWith(rulesWith(Set.of("status")));
   }
 
-  private static VersionSnapshotWriteValidator validatorWith(
-      VersionSnapshotWritableAspects writable) {
-    return new VersionSnapshotWriteValidator(writable)
+  private static VersionSnapshotRules rulesWith(Set<String> writableAspects) {
+    VersionSnapshotRules rules = mock(VersionSnapshotRules.class);
+    when(rules.rule("dataset"))
+        .thenReturn(Optional.of(new SnapshotRule("name", Set.of(), null, writableAspects)));
+    return rules;
+  }
+
+  private static VersionSnapshotWriteValidator validatorWith(VersionSnapshotRules rules) {
+    return new VersionSnapshotWriteValidator(() -> rules)
         .setConfig(
             AspectPluginConfig.builder()
                 .className(VersionSnapshotWriteValidator.class.getName())
@@ -194,11 +203,32 @@ public class VersionSnapshotWriteValidatorTest {
   @Test
   public void testConfiguredWritableAspectsReplaceTheDefault() {
     storeSnapshots(SNAPSHOT);
-    validator = validatorWith(urn -> Set.of("status", "domains"));
+    validator = validatorWith(rulesWith(Set.of("status", "domains")));
     OperationContext user = context(false, null);
 
     assertTrue(proposed(user, item(SNAPSHOT, "domains")).isEmpty());
     assertEquals(proposed(user, item(SNAPSHOT, "globalTags")).size(), 1);
+  }
+
+  @Test
+  public void testUncoveredTypeOrUnreadablePolicyLeavesOnlyStatusWritable() {
+    storeSnapshots(SNAPSHOT);
+    OperationContext user = context(false, null);
+
+    VersionSnapshotRules uncovered = mock(VersionSnapshotRules.class);
+    when(uncovered.rule("dataset")).thenReturn(Optional.empty());
+    validator = validatorWith(uncovered);
+    assertTrue(proposed(user, item(SNAPSHOT, "status")).isEmpty());
+    assertEquals(proposed(user, item(SNAPSHOT, "domains")).size(), 1);
+
+    VersionSnapshotRules broken = mock(VersionSnapshotRules.class);
+    when(broken.rule("dataset"))
+        .thenThrow(
+            new VersionSnapshotException(
+                VersionSnapshotException.Code.INVALID_SNAPSHOT_POLICY, "unknown aspect"));
+    validator = validatorWith(broken);
+    assertTrue(proposed(user, item(SNAPSHOT, "status")).isEmpty());
+    assertEquals(proposed(user, item(SNAPSHOT, "domains")).size(), 1);
   }
 
   @Test

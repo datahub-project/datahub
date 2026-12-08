@@ -26,7 +26,6 @@ import lombok.experimental.Accessors;
 @Getter
 @Accessors(chain = true)
 public class CreateIfNotExistsValidator extends AspectPayloadValidator {
-
   public static final String FILTER_EXCEPTION_HEADER = "If-None-Match";
   public static final String FILTER_EXCEPTION_VALUE = "*";
 

@@ -45,7 +45,6 @@ import lombok.experimental.Accessors;
 @Getter
 @Accessors(chain = true)
 public class ConditionalWriteValidator extends AspectPayloadValidator {
-
   public static final String UNVERSIONED_ASPECT_VERSION = "-1";
   public static final long DEFAULT_LAST_MODIFIED_TIME = Long.MIN_VALUE;
   public static final String HTTP_HEADER_IF_VERSION_MATCH = "If-Version-Match";

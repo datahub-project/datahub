@@ -6,9 +6,7 @@ import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.events.metadata.ChangeType;
-import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
-import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
@@ -16,6 +14,8 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.entity.versioning.SnapshotRule;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -61,7 +62,7 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
 
   @Getter @Setter @Nonnull private AspectPluginConfig config;
 
-  private final VersionSnapshotWritableAspects writableAspectsSource;
+  private final Supplier<VersionSnapshotRules> snapshotRules;
 
   // Opts in: this validator is the guard for snapshot rows.
   @Override
@@ -70,11 +71,11 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
   }
 
   /**
-   * @param writableAspectsSource aspects non-system callers may write; column copies ignore it
+   * @param snapshotRules supplies the snapshot rules (writable aspects) on first use: they read
+   *     through the entity client, which is built after the plugins
    */
-  public VersionSnapshotWriteValidator(
-      @Nonnull VersionSnapshotWritableAspects writableAspectsSource) {
-    this.writableAspectsSource = writableAspectsSource;
+  public VersionSnapshotWriteValidator(@Nonnull Supplier<VersionSnapshotRules> snapshotRules) {
+    this.snapshotRules = snapshotRules;
   }
 
   @Override
@@ -97,7 +98,7 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
             item, "The versionSnapshot system metadata marker is set by the server only.");
       }
     }
-    checkImmutability(operationContext, mcpItems, retrieverContext, exceptions, false);
+    checkImmutability(operationContext, mcpItems, exceptions, false);
     return exceptions.streamAllExceptions();
   }
 
@@ -107,7 +108,7 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
     final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
-    checkImmutability(operationContext, changeMCPs, retrieverContext, exceptions, true);
+    checkImmutability(operationContext, changeMCPs, exceptions, true);
     return exceptions.streamAllExceptions();
   }
 
@@ -121,7 +122,6 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
   private void checkImmutability(
       @Nonnull OperationFingerprint fingerprint,
       @Nonnull Collection<? extends BatchItem> items,
-      @Nonnull RetrieverContext retrieverContext,
       @Nonnull ValidationExceptionCollection exceptions,
       boolean preCommit) {
     if (!(fingerprint instanceof OperationContext opContext)
@@ -165,7 +165,6 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
     if (snapshots.isEmpty()) {
       return;
     }
-    final Map<Urn, SystemMetadata> keyRows = new HashMap<>();
     for (BatchItem item : all) {
       final Urn urn = item.getUrn();
       if (!snapshots.contains(urn)) {
@@ -186,14 +185,10 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
           && VersionSnapshotMarker.isSnapshotRow(item)) {
         continue;
       }
-      if (fingerprint.isSystemAuth() && item.getChangeType() != ChangeType.DELETE) {
-        final SystemMetadata keyRow =
-            keyRows.computeIfAbsent(
-                urn,
-                u -> keyRowSystemMetadata(opContext, retrieverContext.getAspectRetriever(), u));
-        if (VersionSnapshotWriters.isSystemUpdateWriteToSnapshot(fingerprint, item, keyRow)) {
-          continue;
-        }
+      // A system-update migration rewrite (urn is already known to be a marked snapshot).
+      if (item.getChangeType() != ChangeType.DELETE
+          && VersionSnapshotWriters.isSystemUpdate(fingerprint, item)) {
+        continue;
       }
       exceptions.addException(
           item,
@@ -206,7 +201,7 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
   private static boolean isEntityDeleteOrStatus(@Nonnull BatchItem item) {
     return item.getChangeType() == ChangeType.DELETE
         && (item.getAspectName().equals(item.getEntitySpec().getKeyAspectName())
-            || VersionSnapshotWritableAspects.STATUS_ONLY_ASPECTS.contains(item.getAspectName()));
+            || SnapshotRule.IMPLICIT_WRITABLE_ASPECTS.contains(item.getAspectName()));
   }
 
   @Nullable
@@ -219,34 +214,28 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
   }
 
   /**
-   * Aspects a non-system caller may write to this snapshot. Column copies only accept {@code
-   * status}; a failing lookup falls back to {@code status}, so a broken source makes snapshots more
+   * Aspects a non-system caller may write to this snapshot, from the version snapshot policy.
+   * Column copies only accept {@code status}. A type the policy doesn't cover, or a policy that
+   * can't be read, also gets only {@code status}, so a broken policy makes snapshots more
    * read-only, never less.
    */
   @Nonnull
   private Set<String> writableAspects(@Nonnull Urn urn) {
     if (SCHEMA_FIELD_ENTITY_NAME.equals(urn.getEntityType())) {
-      return VersionSnapshotWritableAspects.STATUS_ONLY_ASPECTS;
+      return SnapshotRule.IMPLICIT_WRITABLE_ASPECTS;
     }
     try {
-      return writableAspectsSource.writableAspects(urn);
+      return snapshotRules
+          .get()
+          .rule(urn.getEntityType())
+          .map(SnapshotRule::writableAspects)
+          .orElse(SnapshotRule.IMPLICIT_WRITABLE_ASPECTS);
     } catch (RuntimeException e) {
       log.warn(
-          "Could not read the writable aspects of version snapshots; only status is writable on {}: {}",
+          "Could not read the version snapshot policy; only status is writable on {}: {}",
           urn,
           e.getMessage());
-      return VersionSnapshotWritableAspects.STATUS_ONLY_ASPECTS;
+      return SnapshotRule.IMPLICIT_WRITABLE_ASPECTS;
     }
-  }
-
-  @Nullable
-  private static SystemMetadata keyRowSystemMetadata(
-      @Nonnull OperationContext opContext, @Nonnull AspectRetriever retriever, @Nonnull Urn urn) {
-    final String keyAspect =
-        opContext.getEntityRegistry().getEntitySpec(urn.getEntityType()).getKeyAspectName();
-    final Map<Urn, Map<String, SystemAspect>> stored =
-        retriever.getLatestSystemAspects(opContext, Map.of(urn, Set.of(keyAspect)));
-    final SystemAspect key = stored.getOrDefault(urn, Map.of()).get(keyAspect);
-    return key == null ? null : key.getSystemMetadata();
   }
 }
