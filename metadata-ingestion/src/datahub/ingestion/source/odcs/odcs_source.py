@@ -9,12 +9,13 @@ import tempfile
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Dict, Generator, Iterable, List, Optional, Set, Tuple, Type, Union
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import jsonschema
 import yaml
 from pydantic import BaseModel, ValidationError
 
+from datahub.configuration.git import GitInfo
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -145,9 +146,11 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
 )
 from datahub.metadata.schema_classes import (
     AiContextClass,
+    AssertionInfoClass,
     DataContractPropertiesClass,
     DataProductPropertiesClass,
     DatasetKeyClass,
+    DatasetPropertiesClass,
     DeprecationClass,
     DomainPropertiesClass,
     DomainsClass,
@@ -190,6 +193,57 @@ _MODEL_FIELDS_CACHE: Dict[type, Set[str]] = {}
 
 def _is_remote_uri(raw: str) -> bool:
     return is_s3_uri(raw) or is_gcs_uri(raw) or is_http_uri(raw)
+
+
+def _without_userinfo(url: str) -> str:
+    """A URL without the credentials before its host; its query and fragment
+    are kept. Non-URL values pass through."""
+    parts = urlsplit(url)
+    if not parts.scheme or "@" not in parts.netloc:
+        return url
+    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
+def _locator_url(url: str) -> str:
+    """A URL as stored in a locator: without userinfo, query or fragment, where
+    tokens and presigned signatures live. Non-URL values pass through."""
+    parts = urlsplit(url)
+    if not parts.scheme or not parts.netloc:
+        return url
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+def _has_ambiguous_userinfo(url: str) -> bool:
+    """A `?` or `#` before an `@`, ahead of the first `/`. A raw `?` or `#` in
+    a password does that, and a parser then ends the host inside the password,
+    so the host and the credentials can't be told apart."""
+    authority = url.partition("://")[2].partition("/")[0]
+    before_at = authority.rpartition("@")[0]
+    return "?" in before_at or "#" in before_at
+
+
+def _git_url_may_hide_credentials(url: str) -> bool:
+    """For a git repo URL or url_template, which hold no `@` in their path: a
+    raw `/` in a password also moves the rest of it into the path."""
+    return _has_ambiguous_userinfo(url) or "@" in urlsplit(url).path
+
+
+def _masked_url(url: str) -> str:
+    """A URL for reports: everything before its last `@` masked, and nothing
+    after the host and path, where tokens live."""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        return url
+    match = re.match(r"[\w.~%/:-]*", rest.rpartition("@")[2])
+    return f"{scheme}://***@{match.group() if match else ''}"
+
+
+_AMBIGUOUS_URL_MESSAGE = (
+    "A raw `#`, `?` or `/` in the URL's password makes part of it read as the "
+    "host, so its host and credentials can't be told apart. Percent-encode "
+    "those characters, or leave the credentials out."
+)
 
 
 def _uri_basename(uri: str) -> str:
@@ -405,6 +459,8 @@ class _HeldContract:
     raw_contract: Optional[str]
     # Its urn keyed on the entry's name: its old key once it gained an id.
     name_urn: Optional[str] = None
+    # Its contract file's link, since it is written after the file is done.
+    source_link: Optional[str] = None
 
 
 class _ContractAssertions(BaseModel):
@@ -577,6 +633,14 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Id-keyed contract urn -> the file and schema entry that emitted it this
         # run, to warn when two entries collapse onto one contract.
         self._seen_contract_urns: Dict[str, str] = {}
+        # Contract file -> the configured root it was found under, and the git
+        # checkout; then the attribution detail and link of the contract being read.
+        self._path_roots: Dict[str, pathlib.Path] = {}
+        self._checkout_dir: Optional[pathlib.Path] = None
+        self._source_detail: Dict[str, str] = {}
+        self._source_link: Optional[str] = None
+        self._git_link_ref = self._git_link_reference()
+        self._contract_url_supported: Optional[bool] = None
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
         self._existing_contracts_unchecked_reported = False
@@ -834,6 +898,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     if not self._accept_symlink_target(p, glob_root):
                         continue
                     seen.add(str(p))
+                    self._path_roots[str(p)] = glob_root
                     yield p
                 continue
             p = pathlib.Path(expanded)
@@ -847,6 +912,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             if p.is_file():
                 if str(p) not in seen:
                     seen.add(str(p))
+                    self._path_roots[str(p)] = p.parent
                     yield p
             elif p.is_dir():
                 root = p
@@ -858,6 +924,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     if not self._accept_symlink_target(child, root):
                         continue
                     seen.add(str(child))
+                    self._path_roots[str(child)] = root
                     yield child
             else:
                 self._unread_inputs.append(str(p))
@@ -1308,23 +1375,186 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
         raw_text, raw_dict = loaded
         yield from self._process_document(
-            raw_dict, raw_text, source_uri=str(file_path), source_file=file_path.name
+            raw_dict,
+            raw_text,
+            source_uri=str(file_path),
+            source_file=file_path.name,
+            locator_file=self._locator_file(file_path),
+            from_checkout=self._in_checkout(file_path),
         )
 
     def _process_uri(self, uri: str) -> Iterable[MetadataWorkUnit]:
         self.report.contracts_scanned += 1
         self.report.remote_files_scanned += 1
+        if is_http_uri(uri) and _has_ambiguous_userinfo(uri):
+            # Not fetched: the host it would go to, and the link written for
+            # it, could be part of the password.
+            self.report.warning(
+                title="Skipped ODCS contract URLs whose host can't be told safely",
+                message=_AMBIGUOUS_URL_MESSAGE,
+                context=_masked_url(uri),
+            )
+            self.report.files_skipped.append(_masked_url(uri))
+            self.report.contracts_skipped += 1
+            return
         loaded = self._load_remote_yaml(uri)
         if loaded is None:
             self.report.contracts_skipped += 1
             return
         raw_text, raw_dict = loaded
         yield from self._process_document(
-            raw_dict, raw_text, source_uri=uri, source_file=_uri_basename(uri)
+            raw_dict,
+            raw_text,
+            source_uri=uri,
+            source_file=_uri_basename(uri),
+            locator_file=_locator_url(uri),
+            from_checkout=False,
         )
 
+    def _in_checkout(self, file_path: pathlib.Path) -> bool:
+        return self._checkout_dir is not None and file_path.is_relative_to(
+            self._checkout_dir
+        )
+
+    def _locator_file(self, file_path: pathlib.Path) -> str:
+        """The contract file as people know it: relative to the repository for a
+        file in the git checkout, else to the configured path it was found
+        under, never an absolute path on the machine that ran ingestion."""
+        root = (
+            self._checkout_dir
+            if self._in_checkout(file_path)
+            else self._path_roots.get(str(file_path))
+        )
+        if root is None:
+            return file_path.name
+        relative = pathlib.Path(os.path.relpath(file_path, root))
+        return file_path.name if ".." in relative.parts else relative.as_posix()
+
+    def _git_link_reference(self) -> Optional[GitInfo]:
+        """`git_info` as the file links are built from: the repo without its
+        credentials, query or fragment, and the branch percent-encoded like
+        the file path. None, with a warning, when the repo URL can't be
+        cleaned safely."""
+        git_info = self.config.git_info
+        if git_info is None:
+            return None
+        link_ref = git_info.model_copy(
+            update={
+                "repo": _locator_url(git_info.repo),
+                "branch": quote(git_info.branch, safe="/"),
+            }
+        )
+        for setting, url in (
+            ("git_info.repo", git_info.repo),
+            ("git_info.url_template", git_info.url_template or ""),
+        ):
+            if _git_url_may_hide_credentials(url):
+                self.report.warning(
+                    title="Could not link ODCS contracts to their files on the git host",
+                    message=_AMBIGUOUS_URL_MESSAGE,
+                    context=f"{setting}={_masked_url(url)}",
+                )
+                return None
+        return link_ref
+
+    def _contract_source_link(
+        self, file: str, source_uri: str, from_checkout: bool
+    ) -> Optional[str]:
+        """Where people can open the contract file: on the git host for a file
+        in the checkout, as `git_info` builds the link (its branch, so the link
+        doesn't change with every commit), or the URL of a remote contract."""
+        if from_checkout:
+            if self._git_link_ref is None:
+                return None
+            # Only credentials are removed from the built link: a url_template
+            # may put the path or branch in the query or fragment.
+            return _without_userinfo(
+                self._git_link_ref.get_url_for_file_path(quote(file, safe="/"))
+            )
+        if is_http_uri(source_uri):
+            return _locator_url(source_uri)
+        return None
+
+    def _contract_source_detail(
+        self, contract: ODCSContract, file: str, link: Optional[str]
+    ) -> Dict[str, str]:
+        """The contract's attribution `sourceDetail` on terms and descriptions.
+        Nothing in it changes with a commit, so an unchanged contract rewrites
+        nothing on the tables it touches."""
+        detail = {"odcs.id": contract.id, "odcs.file": file}
+        if contract.version:
+            detail["odcs.version"] = contract.version
+        if link:
+            detail["odcs.url"] = link
+        return detail
+
+    def _link_to_source(
+        self, wu: MetadataWorkUnit, link: Optional[str]
+    ) -> MetadataWorkUnit:
+        """Sets `externalUrl` to the contract file's link on the aspects this
+        source owns (assertions, logical datasets and data contracts) when it
+        is not already set, such as by a rule's `authoritativeDefinitions`."""
+        mcp = wu.metadata
+        if link is None or not isinstance(mcp, MetadataChangeProposalWrapper):
+            return wu
+        aspect = mcp.aspect
+        if isinstance(aspect, AssertionInfoClass) or (
+            isinstance(aspect, DatasetPropertiesClass)
+            and (mcp.entityUrn or "").startswith(_LOGICAL_DATASET_URN_PREFIX)
+        ):
+            if not aspect.externalUrl:
+                aspect.externalUrl = link
+        elif (
+            isinstance(aspect, DataContractPropertiesClass)
+            and not aspect.externalUrl
+            and self._server_has_contract_url()
+        ):
+            aspect.externalUrl = link
+        return wu
+
+    def _server_has_contract_url(self) -> bool:
+        """Whether the DataHub server stores a data contract's `externalUrl`.
+        Older servers reject the field, so it is only sent once the server's
+        schema lists it; the contract's assertions carry the link either way."""
+        if self._contract_url_supported is None:
+            supported = False
+            graph = self.ctx.graph
+            if graph is not None:
+                try:
+                    result = graph.execute_graphql(
+                        '{ __type(name: "DataContractProperties") { fields { name } } }'
+                    )
+                    names = {
+                        entry.get("name")
+                        for entry in ((result.get("__type") or {}).get("fields") or [])
+                    }
+                    supported = "externalUrl" in names
+                except Exception as e:
+                    self.report.warning(
+                        title="Could not read DataHub's data contract fields",
+                        message="Data contracts are written without a link to their "
+                        "file this run; their assertions still have it.",
+                        exc=e,
+                    )
+            if not supported:
+                self.report.info(
+                    title="ODCS data contracts written without a link to their file",
+                    message="The DataHub server (or a run without one) does not "
+                    "advertise a data contract's externalUrl, so it is left out; the "
+                    "contract's assertions still link to the file.",
+                )
+            self._contract_url_supported = supported
+        return self._contract_url_supported
+
     def _process_document(
-        self, raw_dict: dict, raw_text: str, *, source_uri: str, source_file: str
+        self,
+        raw_dict: dict,
+        raw_text: str,
+        *,
+        source_uri: str,
+        source_file: str,
+        locator_file: str,
+        from_checkout: bool,
     ) -> Iterable[MetadataWorkUnit]:
         # Recorded before validation, so a skipped contract's server_overrides
         # aren't reported as naming no contract.
@@ -1401,9 +1631,16 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
 
         self.report.contracts_parsed += 1
-        yield from self._emit_bindings(
-            contract, bindings, raw_text, source_uri, source_file
+        self._source_link = self._contract_source_link(
+            locator_file, source_uri, from_checkout
         )
+        self._source_detail = self._contract_source_detail(
+            contract, locator_file, self._source_link
+        )
+        for wu in self._emit_bindings(
+            contract, bindings, raw_text, source_uri, source_file
+        ):
+            yield self._link_to_source(wu, self._source_link)
 
     def _emit_bindings(
         self,
@@ -1923,7 +2160,6 @@ class ODCSSource(StatefulIngestionSourceBase):
                 target_urn,
                 [term] if term else [],
                 attribution,
-                contract,
                 source_uri,
                 # The logical dataset is ODCS's own, so its patch counts toward
                 # its status and stale removal like its other aspects.
@@ -1939,15 +2175,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         entity_urn: str,
         term_urns: List[str],
         attribution: str,
-        contract: ODCSContract,
         source_uri: str,
         primary: bool = False,
     ) -> Iterable[MetadataWorkUnit]:
         # An empty list removes the terms this contract gave the entity before.
         self._warn_missing_terms(term_urns, entity_urn, source_uri)
-        detail = {"odcs.id": contract.id}
-        if contract.version:
-            detail["odcs.version"] = contract.version
+        detail = dict(self._source_detail)
         self._term_state.record(
             TermTarget(entity_urn=entity_urn, attribution=attribution)
         )
@@ -2045,7 +2278,6 @@ class ODCSSource(StatefulIngestionSourceBase):
                 make_schema_field_urn(physical_urn, field_path),
                 terms,
                 attribution,
-                contract,
                 source_uri,
             )
         if unmatched:
@@ -3028,6 +3260,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     assertions=assertions,
                     raw_contract=raw_contract,
                     name_urn=name_urn,
+                    source_link=self._source_link,
                 ),
             )
             if replaced is None:
@@ -3247,7 +3480,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
             elif held.blockers:
                 self._report_written_once_free(contract_urn, held, stale, gone)
-            yield from workunits
+            for wu in workunits:
+                yield self._link_to_source(wu, held.source_link)
             for urn in sorted(gone):
                 removed.add(urn)
                 self.report.data_contracts_replaced += 1
@@ -4178,6 +4412,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 tmp_dir = stack.enter_context(tempfile.TemporaryDirectory("odcs_git"))
                 checkout_dir = self.config.git_info.clone(tmp_path=tmp_dir)
                 self.report.git_checkout = str(checkout_dir)
+                self._checkout_dir = checkout_dir
 
             for file_path in self._resolve_paths(checkout_dir):
                 try:

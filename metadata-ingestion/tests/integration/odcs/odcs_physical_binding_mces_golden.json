@@ -253,6 +253,7 @@
                                 "source": "urn:li:dataContract:acme/contracts/orders-contract/orders",
                                 "sourceDetail": {
                                     "odcs.id": "orders-contract",
+                                    "odcs.file": "odcs_physical_binding.odcs.yaml",
                                     "odcs.version": "2.0.0"
                                 }
                             }
