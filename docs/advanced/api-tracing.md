@@ -73,7 +73,9 @@ DataHub's asynchronous APIs provide trace ID information through two distinct me
   `telemetryTraceId` property within systemMetadata
 
 While these two trace ID formats differ structurally—with the `traceparent` adhering to W3C's Trace Context
-specification—both formats are fully compatible with the Trace API for operation tracking purposes.
+specification—both work with the Trace API. Full write-status tracking needs a trace ID that DataHub issued,
+because it encodes when the request was made. See
+[Trace IDs from outside DataHub](#trace-ids-from-outside-datahub) for what is reported for other trace IDs.
 
 Header Example:
 
