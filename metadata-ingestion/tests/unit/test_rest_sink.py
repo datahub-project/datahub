@@ -425,6 +425,7 @@ def test_failed_batch_reports_each_record_under_its_own_urn(as_warnings: bool) -
     sink = DatahubRestSink.__new__(DatahubRestSink)
     sink.report = DataHubRestSinkReport()
     sink.treat_errors_as_warnings = as_warnings
+    sink.config = MagicMock(mode=RestSinkMode.ASYNC_BATCH)
     stack_trace = "line 1\nline 2\nline 3\nline 4"
     error = OperationalError(
         "rejected",
@@ -451,6 +452,7 @@ def test_failed_record_without_stack_trace_still_names_its_urn() -> None:
     sink = DatahubRestSink.__new__(DatahubRestSink)
     sink.report = DataHubRestSinkReport()
     sink.treat_errors_as_warnings = False
+    sink.config = MagicMock(mode=RestSinkMode.ASYNC_BATCH)
     error = OperationalError("rejected", {"status": 500})
     urns = ["urn:li:tag:a", "urn:li:tag:b"]
 
