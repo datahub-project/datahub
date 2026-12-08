@@ -335,6 +335,7 @@ public class OpenLineageToDataHub {
       // otherwise the URN silently falls back to the global platform_instance/env and dangles.
       // A matched key equals a configured one, so it is logged whole. An unmatched key may hold
       // credentials, so the configured keys with its scheme are logged next to it instead.
+      // The raw namespace can carry user:password@, so only its normalized key is logged.
       log.debug(
           "Connection-instance lookup: namespace={} -> key={} -> matched={}{}",
           redactedNamespace(namespace),
@@ -431,8 +432,9 @@ public class OpenLineageToDataHub {
       PlatformInstanceRegistry registry, String namespace, String platform) {
     try {
       return registry.lookup(namespace, platform);
-    } catch (RuntimeException e) {
-      // The registry only ever adds an instance; failing to read it must not fail the dataset.
+    } catch (RuntimeException | LinkageError e) {
+      // The registry only ever adds an instance; failing to read it must not fail the dataset. A
+      // LinkageError too: a broken agent jar must cost lookups, not every dataset URN.
       log.warn(
           "Platform instance registry lookup failed for {}: {}",
           loggableNamespace(namespace, platform),
@@ -447,7 +449,7 @@ public class OpenLineageToDataHub {
     try {
       String normalized = ConnectionKeys.normalizeNamespace(namespace, platform);
       return normalized != null ? normalized : "<namespace without a connection key>";
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | LinkageError e) {
       return "<unparseable namespace>";
     }
   }
