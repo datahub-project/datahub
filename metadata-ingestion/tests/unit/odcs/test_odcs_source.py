@@ -5552,6 +5552,13 @@ def _graph_storing_contract_urls(stores: bool = True) -> Any:
     return graph
 
 
+_NO_LINKS = {
+    "AssertionInfoClass": {None},
+    "DatasetPropertiesClass": {None},
+    "DataContractPropertiesClass": {None},
+}
+
+
 def test_a_contract_writes_nothing_into_system_metadata(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -5561,7 +5568,7 @@ def test_a_contract_writes_nothing_into_system_metadata(
     assert workunits
     assert _system_properties(workunits) == []
     # A local file outside a git checkout has no link.
-    assert all(urls == {None} for urls in _external_urls(workunits).values())
+    assert _external_urls(workunits) == _NO_LINKS
 
 
 def _git_run(
@@ -5840,7 +5847,7 @@ def test_file_outside_the_checkout_has_no_link(tmp_path: pathlib.Path) -> None:
 
     _, workunits = _git_run(tmp_path, tmp_path / "repo", path=str(outside))
 
-    assert all(urls == {None} for urls in _external_urls(workunits).values())
+    assert _external_urls(workunits) == _NO_LINKS
 
 
 def _documentation_ops(workunits: List) -> List[Dict[str, Any]]:

@@ -188,7 +188,8 @@ The link is the `externalUrl` of what the source owns: the contract's assertions
 rule's `authoritativeDefinitions` already set one), its logical datasets, and its data
 contract. The data contract's `externalUrl` needs a DataHub server that has the field, which the
 source checks over GraphQL; on an older server, or without a connection, it is left out and
-reported. Physical tables belong to their own source, so they get no link.
+reported. With physical binding, the assertions and data contract on a table link to the file
+too, but the table's own `datasetProperties` belongs to its source and gets no link.
 
 Glossary-term and description attributions carry the same details in their `sourceDetail`:
 
