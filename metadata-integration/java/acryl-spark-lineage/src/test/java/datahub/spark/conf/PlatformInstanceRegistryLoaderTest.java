@@ -14,6 +14,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -83,6 +84,61 @@ class PlatformInstanceRegistryLoaderTest {
     PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
 
     assertTrue(registry.lookup(PG, "postgres").isEmpty());
+  }
+
+  @Test
+  void aFailedFetchIsRetriedLater() throws InterruptedException {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    status = 500;
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
+    assertTrue(registry.lookup(PG, "postgres").isEmpty());
+
+    status = 200;
+    now.addAndGet(PlatformInstanceRegistryLoader.RETRY_AFTER_MILLIS);
+
+    assertEquals("pg_core", awaitInstance(registry));
+    assertEquals(2, requests.get());
+  }
+
+  @Test
+  void aLoadedSnapshotIsRefreshedAndKeptWhenARefreshFails() throws InterruptedException {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
+    assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
+
+    // Before the snapshot is due nothing is fetched again.
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS - 1);
+    registry.lookup(PG, "postgres");
+    assertEquals(1, requests.get());
+
+    status = 500;
+    now.addAndGet(1);
+    registry.lookup(PG, "postgres");
+    awaitRequests(2);
+
+    assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
+  }
+
+  private String awaitInstance(PlatformInstanceRegistry registry) throws InterruptedException {
+    for (int i = 0; i < 200; i++) {
+      var claim = registry.lookup(PG, "postgres");
+      if (claim.isPresent()) {
+        return claim.get().instance();
+      }
+      Thread.sleep(10);
+    }
+    return null;
+  }
+
+  private void awaitRequests(int expected) throws InterruptedException {
+    for (int i = 0; i < 200 && requests.get() < expected; i++) {
+      Thread.sleep(10);
+    }
+    // Let the refresh store its result before the caller reads it.
+    Thread.sleep(50);
+    assertEquals(expected, requests.get());
   }
 
   @Test
