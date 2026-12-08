@@ -198,9 +198,9 @@ connector's claim never replaces it, even a retired one.
 - **Different addresses do not match on their own.** A consumer that reaches a server through a
   DNS alias, a load balancer, a private endpoint or another port finds no claim. Map the instance
   in the consumer's recipe.
-- **Local addresses are not claimed.** `localhost`, loopback IPs and single-label hosts such as a
-  docker-compose service name (`postgres:5432`) mean a different server on every network, so a
-  source connecting through one claims nothing and says so in the run report.
+- **Local addresses are not claimed.** A source connecting through `localhost` or a loopback IP
+  claims nothing for it, because that address means a different server on every machine. The run
+  report warns about it.
 - **Operator precedence is not a permission.** Any user or token that may edit a
   `dataPlatformConnection` entity can write a claim with origin `OPERATOR`; DataHub does not check
   that the writer is an operator. The precedence holds only as far as edit rights on these entities

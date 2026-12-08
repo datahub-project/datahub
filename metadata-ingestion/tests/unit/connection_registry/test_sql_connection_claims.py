@@ -22,9 +22,9 @@ def test_claim_is_the_server_with_instance_and_env() -> None:
 
 
 @pytest.mark.parametrize(
-    "host_port", ["localhost:5432", "127.0.0.1:5432", "[::1]:5432", "postgres:5432"]
+    "host_port", ["localhost:5432", "127.0.0.1:5432", "[::1]:5432"]
 )
-def test_an_address_every_local_setup_shares_is_not_claimed(host_port: str) -> None:
+def test_a_local_address_is_not_claimed(host_port: str) -> None:
     report = ConnectionClaimReport()
 
     claims = build_sql_connection_claims(
@@ -33,6 +33,18 @@ def test_an_address_every_local_setup_shares_is_not_claimed(host_port: str) -> N
 
     assert claims == []
     assert len(report.addresses_not_claimed) == 1
+
+
+def test_a_single_label_host_is_claimed() -> None:
+    # Bare hostnames are how many on-prem servers are reached on a corporate network.
+    report = ConnectionClaimReport()
+
+    [claim] = build_sql_connection_claims(
+        PostgresConfig(host_port="SQLPROD01:5432"), "postgres", report
+    )
+
+    assert claim.key.namespace == "postgres://sqlprod01:5432"
+    assert not report.addresses_not_claimed
 
 
 def test_sqlalchemy_uri_host_wins_over_host_port() -> None:
@@ -104,3 +116,17 @@ def test_source_run_without_datahub_connection_skips_claims() -> None:
     source._claim_platform_instance_connections()
 
     assert source.report.platform_instance_claims.claims_skipped is not None
+
+
+def test_a_run_through_localhost_warns_that_nothing_was_claimed() -> None:
+    graph = _FakeGraph()
+    source = MySQLSource(
+        MySQLConfig(host_port="localhost:3306"),
+        PipelineContext(run_id="t", pipeline_name="mysql-local"),
+    )
+    source.ctx.graph = graph  # type: ignore[assignment]
+
+    source._claim_platform_instance_connections()
+
+    assert graph.store == {}
+    assert len(source.report.warnings) == 1
