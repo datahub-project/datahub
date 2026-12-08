@@ -226,7 +226,7 @@ Each contract links to its file, so people can open it from DataHub:
 - **`http(s)://` contracts** link to their URL, without credentials, query or fragment.
 - **A raw `#`, `?` or `/` in a URL's password** can make part of the password read as the host,
   so such URLs are never trusted. A `repo` or `url_template` with one gives no links, and an
-  `http(s)://` contract with a raw `#` or `?` in its password is skipped without being fetched.
+  `http(s)://` contract with a raw `#`, `?` or `/` in its password is skipped without being fetched.
   Both are reported, with the credentials and query masked. Percent-encode those characters to
   fix it.
 - **Local files outside a checkout, and `s3://` and `gs://` files**, have no link.
