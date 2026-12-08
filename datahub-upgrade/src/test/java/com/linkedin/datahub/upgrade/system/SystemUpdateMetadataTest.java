@@ -2,16 +2,17 @@ package com.linkedin.datahub.upgrade.system;
 
 import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
+import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
-import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.mxe.SystemMetadata;
-import java.sql.Timestamp;
 import org.testng.annotations.Test;
 
 public class SystemUpdateMetadataTest {
@@ -37,56 +38,48 @@ public class SystemUpdateMetadataTest {
     assertTrue(!stored.getProperties().containsKey(APP_SOURCE));
   }
 
-  @Test
-  public void restoredMarkedRowKeepsItsMarkerAndGetsSystemUpdateSource() {
-    final EbeanAspectV2 row =
-        new EbeanAspectV2(
-            "urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)",
-            "status",
-            0,
-            "{\"removed\":false}",
-            new Timestamp(0),
-            "urn:li:corpuser:test",
-            null,
-            "{\"runId\":\"r1\",\"properties\":{\""
-                + VersionSnapshotMarker.SYSTEM_METADATA_KEY
-                + "\":\"true\"}}");
+  private static final Urn SNAPSHOT =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)");
+  private static final Urn HEAD =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)");
 
-    final SystemMetadata sm = SystemUpdateMetadata.forRestoredRow(row);
+  private static SystemMetadata storedWithMarker(Urn markerUrn) {
+    final StringMap props = new StringMap();
+    props.put(VersionSnapshotMarker.SYSTEM_METADATA_KEY, markerUrn.toString());
+    return new SystemMetadata().setRunId("r1").setProperties(props);
+  }
+
+  @Test
+  public void restoredSnapshotRowKeepsItsMarkerAndGetsSystemUpdateSource() {
+    final SystemMetadata sm =
+        SystemUpdateMetadata.forRestoredRow(SNAPSHOT, "status", storedWithMarker(SNAPSHOT));
 
     assertEquals(sm.getRunId(), "r1");
-    assertTrue(VersionSnapshotMarker.hasMarker(sm));
+    assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, sm));
     assertEquals(sm.getProperties().get(APP_SOURCE), SYSTEM_UPDATE_SOURCE);
   }
 
   @Test
-  public void restoredUnmarkedRowStaysNullLikeBeforeSnapshots() {
-    final EbeanAspectV2 row =
-        new EbeanAspectV2(
-            "urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)",
-            "status",
-            0,
-            "{\"removed\":false}",
-            new Timestamp(0),
-            "urn:li:corpuser:test",
-            null,
-            null);
-    assertNull(SystemUpdateMetadata.forRestoredRow(row));
+  public void restoredRowWithAnotherUrnsMarkerStaysNull() {
+    assertNull(SystemUpdateMetadata.forRestoredRow(HEAD, "status", storedWithMarker(SNAPSHOT)));
   }
 
   @Test
-  public void restoredRowWithMetadataButNoMarkerStaysNull() {
-    final EbeanAspectV2 row =
-        new EbeanAspectV2(
-            "urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)",
-            "status",
-            0,
-            "{\"removed\":false}",
-            new Timestamp(0),
-            "urn:li:corpuser:test",
-            null,
-            "{\"runId\":\"r1\"}");
-    assertNull(SystemUpdateMetadata.forRestoredRow(row));
+  public void restoredPlainRowStaysNullLikeBeforeSnapshots() {
+    assertNull(SystemUpdateMetadata.forRestoredRow(HEAD, "status", null));
+    assertNull(
+        SystemUpdateMetadata.forRestoredRow(HEAD, "status", new SystemMetadata().setRunId("r1")));
+  }
+
+  @Test
+  public void restoredHeadVersionPropertiesIsASystemUpdateWithoutAMarker() {
+    // HEAD's label is reserved: only a system-update write may set it on an empty database.
+    final SystemMetadata sm =
+        SystemUpdateMetadata.forRestoredRow(
+            HEAD, VERSION_PROPERTIES_ASPECT_NAME, new SystemMetadata().setRunId("r1"));
+
+    assertEquals(sm.getProperties().get(APP_SOURCE), SYSTEM_UPDATE_SOURCE);
+    assertTrue(!VersionSnapshotMarker.hasMarker(sm));
   }
 
   @Test

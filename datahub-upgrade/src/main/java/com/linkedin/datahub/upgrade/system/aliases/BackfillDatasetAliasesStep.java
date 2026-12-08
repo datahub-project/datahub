@@ -219,17 +219,13 @@ public class BackfillDatasetAliasesStep implements UpgradeStep {
 
   private void emitPage(Collection<SearchEntity> entities, AuditStamp auditStamp, RunStats stats) {
     List<MetadataChangeProposal> proposals = new ArrayList<>(entities.size());
-    // Snapshots are immutable copies and a copied aliases aspect would break lineage resolution:
-    // they are scanned (this scroll includes every version) but never written.
-    final Set<Urn> snapshots =
-        VersionSnapshotMarkers.snapshotsAmong(
-            opContext, entities.stream().map(SearchEntity::getEntity).toList());
-    for (SearchEntity entity : entities) {
-      if (snapshots.contains(entity.getEntity())) {
-        continue;
-      }
-      buildProposal(entity.getEntity(), stats).ifPresent(proposals::add);
-    }
+    // Version snapshots are read-only copies, and system-update writes pass the snapshot write
+    // guard, so this scroll (which includes every version) must skip them itself.
+    final List<Urn> urns = entities.stream().map(SearchEntity::getEntity).toList();
+    final Set<Urn> snapshots = VersionSnapshotMarkers.snapshotsAmong(opContext, urns);
+    urns.stream()
+        .filter(urn -> !snapshots.contains(urn))
+        .forEach(urn -> buildProposal(urn, stats).ifPresent(proposals::add));
     if (proposals.isEmpty()) {
       return;
     }

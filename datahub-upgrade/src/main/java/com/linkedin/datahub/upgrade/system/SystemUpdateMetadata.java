@@ -1,25 +1,32 @@
 package com.linkedin.datahub.upgrade.system;
 
 import static com.linkedin.metadata.Constants.APP_SOURCE;
+import static com.linkedin.metadata.Constants.SNAPSHOT_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
+import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 
+import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
-import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.SystemMetadata;
+import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 /**
- * The one place upgrade steps build system metadata for writes. Every result carries {@code
- * appSource=systemUpdate}, the signal that lets a model migration rewrite a version snapshot row
- * (the write validator admits it and GMS re-stamps the snapshot marker from the key row).
- *
- * <p>Upgrade steps must not call {@code new SystemMetadata()} or {@code
- * createDefaultSystemMetadata()} directly for writes.
+ * Builds the system metadata upgrade steps attach to their writes. Every result carries {@code
+ * appSource=systemUpdate}, which validators use to recognise a system-update rewrite (for example
+ * of a version snapshot row, or of server-managed versioning fields).
  */
 public final class SystemUpdateMetadata {
+
+  private static final Set<String> SERVER_MANAGED_VERSIONING_ASPECTS =
+      Set.of(
+          VERSION_PROPERTIES_ASPECT_NAME,
+          VERSION_SET_PROPERTIES_ASPECT_NAME,
+          SNAPSHOT_PROPERTIES_ASPECT_NAME);
 
   private SystemUpdateMetadata() {}
 
@@ -46,18 +53,31 @@ public final class SystemUpdateMetadata {
   }
 
   /**
-   * System metadata for restoring a backup row. Null (exactly as before snapshots existed) unless
-   * the row's stored system metadata carries the snapshot marker; then the stored metadata is
-   * passed through with {@code appSource=systemUpdate} so the write validator admits the rewrite
-   * and the marker survives. It is never looked up, because the key row may not be restored yet.
+   * System metadata for restoring a backup row; null (exactly as before snapshots existed) for most
+   * rows.
+   *
+   * <ul>
+   *   <li>A version snapshot row (its stored marker names its own URN) keeps its stored metadata,
+   *       so the marker survives. It is never looked up, because the key row may not be restored
+   *       yet.
+   *   <li>A server-managed versioning aspect (HEAD's label, a set's head and latest, snapshot
+   *       properties) gets fresh metadata, because only system-update writes may set those fields.
+   * </ul>
+   *
+   * @param urn the restored row's URN
+   * @param aspectName the restored row's aspect
+   * @param stored the row's stored system metadata, already parsed; null when it has none
    */
   @Nullable
-  public static SystemMetadata forRestoredRow(@Nonnull EbeanAspectV2 row) {
-    if (row.getSystemMetadata() == null || row.getSystemMetadata().isEmpty()) {
-      return null;
+  public static SystemMetadata forRestoredRow(
+      @Nonnull Urn urn, @Nonnull String aspectName, @Nullable SystemMetadata stored) {
+    final boolean isSnapshotRow = VersionSnapshotMarker.isSnapshotWrite(urn, stored);
+    if (isSnapshotRow) {
+      return fromStored(stored);
     }
-    final SystemMetadata stored = SystemMetadataUtils.parseSystemMetadata(row.getSystemMetadata());
-    return stored != null && VersionSnapshotMarker.hasMarker(stored) ? fromStored(stored) : null;
+    final boolean isServerManagedVersioningAspect =
+        SERVER_MANAGED_VERSIONING_ASPECTS.contains(aspectName);
+    return isServerManagedVersioningAspect ? fresh() : null;
   }
 
   @Nonnull
