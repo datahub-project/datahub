@@ -192,12 +192,12 @@ reported. Physical tables belong to their own source, so they get no link.
 
 Glossary-term and description attributions carry the same details in their `sourceDetail`:
 
-| Key            | Value                                                                                                                                                   |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `odcs.id`      | The contract's `id`                                                                                                                                     |
+| Key            | Value                                                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `odcs.id`      | The contract's `id`                                                                                                                                                |
 | `odcs.file`    | The file, relative to the git repository or to the configured `path` it was found under, or the URL without credentials, query or fragment. Never an absolute path |
-| `odcs.version` | The contract's `version`, when set                                                                                                                      |
-| `odcs.url`     | The link above, when there is one                                                                                                                       |
+| `odcs.version` | The contract's `version`, when set                                                                                                                                 |
+| `odcs.url`     | The link above, when there is one                                                                                                                                  |
 
 None of these change with a commit, so re-ingesting an unchanged contract rewrites nothing on
 the tables it touches.
