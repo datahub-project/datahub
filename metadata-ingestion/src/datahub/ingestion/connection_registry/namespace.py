@@ -9,78 +9,56 @@ so all normalization lives here and is pinned by ``namespace_test_vectors.json``
 """
 
 import hashlib
+import importlib.resources
+import json
 import re
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Dict, FrozenSet, Optional, Tuple
 
 from datahub.emitter.mce_builder import make_data_platform_urn
 
-# Bump when a rule below changes the key built for some input: GMS reports the version
-# it expects in the snapshot, and a mismatched client warns instead of missing silently.
-NORMALIZER_VERSION = 1
-
 CONNECTION_ENTITY_TYPE = "dataPlatformConnection"
 
-# OpenLineage and URL schemes that are not DataHub platform ids.
-_SCHEME_TO_PLATFORM: Dict[str, str] = {
-    "awsathena": "athena",
-    "sqlserver": "mssql",
-    "postgresql": "postgres",
-    "unitycatalog": "databricks",
-    "gs": "gcs",
-    "s3a": "s3",
-    "s3n": "s3",
-    "mariadb": "mysql",
-    # Same mapping as the Java converter's HdfsPlatform: every Azure storage scheme is abs.
-    "abfs": "abs",
-    "abfss": "abs",
-    "wasb": "abs",
-    "wasbs": "abs",
-}
 
-# Schemes that say how to reach a host but not what platform it is; the caller's
-# platform decides.
-_TRANSPORT_SCHEMES = frozenset({"http", "https", "tcp", "jdbc"})
+@dataclass(frozen=True)
+class _PlatformData:
+    """Per-platform facts from ``connection_platforms.json``, which the Java normalizer
+    reads too. Only the algorithms below are code."""
 
-_DEFAULT_PORTS: Dict[str, int] = {
-    "postgres": 5432,
-    "mysql": 3306,
-    "oracle": 1521,
-    "mssql": 1433,
-    "redshift": 5439,
-    "kafka": 9092,
-    "hive": 10000,
-    "trino": 8080,
-    "presto": 8080,
-    "clickhouse": 8123,
-    "teradata": 1025,
-    "vertica": 5433,
-    "db2": 50000,
-    "cassandra": 9042,
-    "milvus": 19530,
-    "oceanbase": 2881,
-    "hdfs": 8020,
-    "fabric-warehouse": 1433,
-    "cockroachdb": 26257,
-    "timescaledb": 5432,
-    "tidb": 4000,
-    "starrocks": 9030,
-    "doris": 9030,
-    "druid": 8082,
-    # crate:// is CrateDB's HTTP client scheme; its PostgreSQL wire port comes as postgres.
-    "crate": 4200,
-}
+    normalizer_version: int
+    scheme_aliases: Dict[str, str]
+    transport_schemes: FrozenSet[str]
+    default_ports: Dict[str, int]
+    host_only_platforms: FrozenSet[str]
+    no_key_platforms: FrozenSet[str]
 
-# Platforms that get no key. BigQuery and Pub/Sub put the project in the dataset name and
-# in-memory datasets have no connection, so none of them needs an instance. Box, FileNet
-# and SharePoint name the tenant in the path of a shared host: a host-only key would map
-# every tenant to one instance.
-_NO_KEY_PLATFORMS = frozenset(
-    {"bigquery", "pubsub", "inmemory", "box", "filenet", "mssharepoint"}
-)
 
-# Platforms keyed by host alone: the port is not part of their identity.
-_HOST_ONLY_PLATFORMS = frozenset({"snowflake", "databricks", "athena", "s3", "gcs"})
+def _load_platform_data() -> _PlatformData:
+    raw = json.loads(
+        importlib.resources.files(__package__)
+        .joinpath("connection_platforms.json")
+        .read_text(encoding="utf-8")
+    )
+    return _PlatformData(
+        normalizer_version=int(raw["normalizerVersion"]),
+        scheme_aliases={
+            str(k): str(v) for k, v in raw["schemeAliases"]["values"].items()
+        },
+        transport_schemes=frozenset(raw["transportSchemes"]["values"]),
+        default_ports={
+            str(k): int(v) for k, v in raw["defaultPorts"]["values"].items()
+        },
+        host_only_platforms=frozenset(raw["hostOnlyPlatforms"]["values"]),
+        no_key_platforms=frozenset(raw["noKeyPlatforms"]["values"]),
+    )
+
+
+_PLATFORMS = _load_platform_data()
+
+# Bumped in connection_platforms.json when a rule changes the key built for some input:
+# GMS reports the version it expects in the snapshot, and a mismatched client warns
+# instead of missing silently.
+NORMALIZER_VERSION = _PLATFORMS.normalizer_version
 
 _GLUE_ARN = re.compile(r"^(?:arn:)?aws:glue:([^:]+):(\d+)", re.IGNORECASE)
 # A Glue catalog is one per account and region, so a key needs both. A bare account id gets
@@ -188,11 +166,11 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
     if "://" in raw:
         scheme, rest = raw.split("://", 1)
         scheme = scheme.lower()
-        if scheme not in _TRANSPORT_SCHEMES:
+        if scheme not in _PLATFORMS.transport_schemes:
             scheme_platform = _platform_id(scheme)
 
     resolved = hint or scheme_platform
-    if resolved is None or resolved in _NO_KEY_PLATFORMS:
+    if resolved is None or resolved in _PLATFORMS.no_key_platforms:
         return None
 
     stripped = False
@@ -271,7 +249,7 @@ def _platform_id(name: str) -> str:
     name = name.strip().lower()
     if name.startswith("urn:li:dataplatform:"):
         name = name[len("urn:li:dataplatform:") :]
-    return _SCHEME_TO_PLATFORM.get(name, name)
+    return _PLATFORMS.scheme_aliases.get(name, name)
 
 
 def _split_host_port(authority: str) -> Tuple[str, Optional[int]]:
@@ -344,9 +322,9 @@ def _normalize_authority(platform: str, authority: str) -> str:
         if match:
             host = f"{match.group(1)}.{match.group(2)}"
 
-    if platform in _HOST_ONLY_PLATFORMS:
+    if platform in _PLATFORMS.host_only_platforms:
         return host
 
     if port is None:
-        port = _DEFAULT_PORTS.get(platform)
+        port = _PLATFORMS.default_ports.get(platform)
     return f"{host}:{port}" if port is not None else host

@@ -15,7 +15,8 @@ public final class ConnectionKeys {
 
   /**
    * Version of the namespace normalization rules. A client whose normalizer reports another version
-   * warns, because its keys may silently stop matching.
+   * warns, because its keys may silently stop matching. Equals {@code normalizerVersion} in
+   * metadata-ingestion's {@code connection_platforms.json}, which holds the per-platform data.
    */
   public static final int NORMALIZER_VERSION = 1;
 
