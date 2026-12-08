@@ -81,7 +81,6 @@ import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValid
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotMarkerMutator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotPolicyInfoValidator;
-import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotPolicyWritableAspects;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriteValidator;
 import com.linkedin.metadata.forms.validation.FormPromptValidator;
 import com.linkedin.metadata.ingestion.IngestionMetricsEmitter;
@@ -596,8 +595,7 @@ public class SpringStandardPluginConfiguration {
   public AspectPayloadValidator versionSnapshotWriteValidator(
       ObjectProvider<VersionSnapshotRules> snapshotRules) {
     // Resolved on first use: the rules read through the entity client, built after plugins.
-    return new VersionSnapshotWriteValidator(
-            new VersionSnapshotPolicyWritableAspects(snapshotRules::getObject))
+    return new VersionSnapshotWriteValidator(snapshotRules::getObject)
         .setConfig(
             AspectPluginConfig.builder()
                 .className(VersionSnapshotWriteValidator.class.getName())
