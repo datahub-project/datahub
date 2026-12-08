@@ -1,43 +1,37 @@
 package datahub.spark.conf;
 
+import datahub.client.rest.RestEmitter;
 import datahub.client.rest.RestEmitterConfig;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import io.datahubproject.openlineage.registry.SnapshotPlatformInstanceRegistry;
-import java.io.IOException;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
-import java.security.cert.X509Certificate;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
-import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 import lombok.extern.slf4j.Slf4j;
 
 /**
  * Keeps DataHub's platform instance registry snapshot per JVM and server. Fails open: when the
  * snapshot cannot be read the job emits the URNs it emits without the registry.
  *
- * <p>The first load of a server is synchronous, so an application's first events already resolve.
- * After that a snapshot older than {@link #REFRESH_AFTER_MILLIS} is replaced in the background
- * while lookups keep using it: on a long-lived cluster (Databricks, Livy, streaming) claims made
- * later still arrive, and one failed fetch at startup does not turn the registry off for good.
+ * <p>The snapshot is fetched through a {@link RestEmitter} built from the job's emitter config, so
+ * its TLS, proxy and header settings apply. The first load of a server is synchronous, so an
+ * application's first events already resolve. After that a snapshot older than {@link
+ * #REFRESH_AFTER_MILLIS} is revalidated in the background with {@code If-None-Match}, while lookups
+ * keep using it: on a long-lived cluster (Databricks, Livy, streaming) claims made later still
+ * arrive, an unchanged snapshot costs a 304, and one failed fetch at startup does not turn the
+ * registry off for good.
  */
 @Slf4j
 public final class PlatformInstanceRegistryLoader {
 
-  static final String SNAPSHOT_PATH = "/openapi/v3/platform-instances/snapshot";
   // Short, because the first load delays application start.
-  private static final int CONNECT_TIMEOUT_MILLIS = 3_000;
-  private static final int READ_TIMEOUT_MILLIS = 5_000;
+  static final long FETCH_TIMEOUT_MILLIS = 8_000L;
   static final long REFRESH_AFTER_MILLIS = 15 * 60_000L;
   // A failed fetch is retried sooner, but not on every lookup.
   static final long RETRY_AFTER_MILLIS = 60_000L;
@@ -53,12 +47,17 @@ public final class PlatformInstanceRegistryLoader {
           });
 
   static volatile LongSupplier clock = System::currentTimeMillis;
+  static volatile Function<RestEmitterConfig, RestEmitter> emitterFactory = RestEmitter::new;
 
   private PlatformInstanceRegistryLoader() {}
 
   /** A registry for this server, shared by every application in the JVM. */
   public static PlatformInstanceRegistry load(RestEmitterConfig config) {
-    return LOADED.computeIfAbsent(config.getServer(), server -> new Entry(config)).view;
+    // The map only creates the entry; the fetch runs outside its lock, so a slow server does not
+    // block lookups of other servers.
+    Entry entry = LOADED.computeIfAbsent(config.getServer(), server -> new Entry(config));
+    entry.ensureLoaded();
+    return entry.view;
   }
 
   private static final class Entry {
@@ -66,12 +65,26 @@ public final class PlatformInstanceRegistryLoader {
     private final AtomicBoolean refreshing = new AtomicBoolean();
     final PlatformInstanceRegistry view =
         (platform, connectionId) -> current().get(platform, connectionId);
+    private RestEmitter emitter;
     private volatile PlatformInstanceRegistry registry;
+    private volatile String etag;
     private volatile long expiresAt;
 
     Entry(RestEmitterConfig config) {
       this.config = config;
-      store(fetch(config));
+    }
+
+    // Applications starting together wait for one fetch rather than each making their own. Checked
+    // before locking too, so a later application does not wait behind a background refresh.
+    void ensureLoaded() {
+      if (registry != null) {
+        return;
+      }
+      synchronized (this) {
+        if (registry == null) {
+          refresh();
+        }
+      }
     }
 
     PlatformInstanceRegistry current() {
@@ -80,7 +93,7 @@ public final class PlatformInstanceRegistryLoader {
           REFRESHER.execute(
               () -> {
                 try {
-                  store(fetch(config));
+                  refresh();
                 } finally {
                   refreshing.set(false);
                 }
@@ -89,96 +102,75 @@ public final class PlatformInstanceRegistryLoader {
           refreshing.set(false);
         }
       }
-      return registry;
+      PlatformInstanceRegistry loaded = registry;
+      return loaded != null ? loaded : EMPTY;
     }
 
-    private void store(Fetched fetched) {
-      // A failed refresh keeps the last good snapshot: a claim does not stop being true because
-      // GMS was briefly unreachable.
-      if (fetched.registry() != null) {
-        registry = fetched.registry();
-      } else if (registry == null) {
+    private synchronized void refresh() {
+      boolean ok = fetch();
+      if (registry == null) {
         registry = EMPTY;
       }
-      expiresAt =
-          clock.getAsLong()
-              + (fetched.registry() != null ? REFRESH_AFTER_MILLIS : RETRY_AFTER_MILLIS);
+      expiresAt = clock.getAsLong() + (ok ? REFRESH_AFTER_MILLIS : RETRY_AFTER_MILLIS);
     }
-  }
 
-  /** A fetched snapshot, or a null registry when the fetch failed and should be retried. */
-  private record Fetched(PlatformInstanceRegistry registry) {}
-
-  private static Fetched fetch(RestEmitterConfig config) {
-    String url = stripTrailingSlash(config.getServer()) + SNAPSHOT_PATH;
-    try {
-      HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-      connection.setConnectTimeout(CONNECT_TIMEOUT_MILLIS);
-      connection.setReadTimeout(READ_TIMEOUT_MILLIS);
-      connection.setRequestProperty("Accept", "application/json");
-      config.getExtraHeaders().forEach(connection::setRequestProperty);
-      if (config.getToken() != null) {
-        connection.setRequestProperty("Authorization", "Bearer " + config.getToken());
-      }
-      if (config.isDisableSslVerification() && connection instanceof HttpsURLConnection https) {
-        trustEverything(https);
-      }
-      int status = connection.getResponseCode();
-      if (status == HttpURLConnection.HTTP_NOT_FOUND) {
-        // An older server: nothing to retry soon, so it is kept like a loaded snapshot.
-        log.info("DataHub at {} does not serve the platform instance registry", config.getServer());
-        return new Fetched(EMPTY);
-      }
-      if (status != HttpURLConnection.HTTP_OK) {
-        log.warn(
-            "Could not load the platform instance registry (HTTP {}); continuing without it",
-            status);
-        return new Fetched(null);
-      }
-      try (InputStream body = connection.getInputStream()) {
-        SnapshotPlatformInstanceRegistry registry =
-            SnapshotPlatformInstanceRegistry.fromJson(
-                new String(body.readAllBytes(), StandardCharsets.UTF_8));
-        log.info("Loaded {} platform instance registry claims", registry.size());
-        return new Fetched(registry);
-      }
-    } catch (IOException | RuntimeException | GeneralSecurityException e) {
-      log.warn(
-          "Could not load the platform instance registry; continuing without it: {}", e.toString());
-      return new Fetched(null);
-    }
-  }
-
-  private static String stripTrailingSlash(String server) {
-    return server.endsWith("/") ? server.substring(0, server.length() - 1) : server;
-  }
-
-  // Only when the emitter itself was told to skip verification, so the snapshot reaches the
-  // same server the lineage goes to.
-  private static void trustEverything(HttpsURLConnection connection)
-      throws GeneralSecurityException {
-    TrustManager[] trustAll = {
-      new X509TrustManager() {
-        @Override
-        public void checkClientTrusted(X509Certificate[] chain, String authType) {}
-
-        @Override
-        public void checkServerTrusted(X509Certificate[] chain, String authType) {}
-
-        @Override
-        public X509Certificate[] getAcceptedIssuers() {
-          return new X509Certificate[0];
+    /**
+     * Fetches the snapshot and stores it. Returns false when the fetch failed and should be retried
+     * soon; a failed refresh keeps the last good snapshot, because a claim does not stop being true
+     * when GMS is briefly unreachable.
+     */
+    private boolean fetch() {
+      RestEmitter.PlatformInstanceSnapshotResponse response;
+      try {
+        if (emitter == null) {
+          emitter = emitterFactory.apply(config);
         }
+        response = emitter.fetchPlatformInstanceSnapshot(etag, FETCH_TIMEOUT_MILLIS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return false;
+      } catch (ExecutionException | TimeoutException | RuntimeException e) {
+        log.warn(
+            "Could not load the platform instance registry; continuing without it: {}",
+            e.toString());
+        return false;
       }
-    };
-    SSLContext context = SSLContext.getInstance("TLS");
-    context.init(null, trustAll, null);
-    connection.setSSLSocketFactory(context.getSocketFactory());
-    connection.setHostnameVerifier((host, session) -> true);
+      switch (response.status()) {
+        case 200:
+          try {
+            SnapshotPlatformInstanceRegistry loaded =
+                SnapshotPlatformInstanceRegistry.fromJson(response.body());
+            registry = loaded;
+            etag = response.etag();
+            log.info("Loaded {} platform instance registry claims", loaded.size());
+            return true;
+          } catch (RuntimeException e) {
+            log.warn(
+                "Could not read the platform instance registry; continuing without it: {}",
+                e.toString());
+            return false;
+          }
+        case 304:
+          return true;
+        case 404:
+          // An older server: nothing to retry soon, so it is kept like a loaded snapshot.
+          log.info(
+              "DataHub at {} does not serve the platform instance registry", config.getServer());
+          registry = EMPTY;
+          etag = null;
+          return true;
+        default:
+          log.warn(
+              "Could not load the platform instance registry (HTTP {}); continuing without it",
+              response.status());
+          return false;
+      }
+    }
   }
 
   static void clearForTesting() {
     LOADED.clear();
     clock = System::currentTimeMillis;
+    emitterFactory = RestEmitter::new;
   }
 }
