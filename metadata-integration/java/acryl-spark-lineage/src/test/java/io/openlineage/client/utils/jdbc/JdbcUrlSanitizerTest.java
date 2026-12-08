@@ -39,6 +39,7 @@ class JdbcUrlSanitizerTest {
             "jdbc:unknown://srv:1433;password=test_password;db=ss",
             "jdbc:unknown://(host=srv,port=1433,password=test_password),ss",
             "jdbc:unknown://etl_user:test_password,ss@h1.internal:5432",
+            "jdbc:unknown://abc:pwd=test_password,ss:1234",
             "jdbc:unknown:thin:etl_user/test_password?ss@ora.internal:1521/SVC");
     for (String url : urls) {
       String namespace = namespace(url);
@@ -62,6 +63,10 @@ class JdbcUrlSanitizerTest {
     assertEquals(
         "unknown://srv:1433",
         namespace("jdbc:unknown://srv:1433/db?password=test_password:ss&x=1"));
+    // Opaque forms: which ":" tokens are the driver's cannot be told from a user name.
+    assertEquals(
+        "unknown://ora.internal:1521",
+        namespace("jdbc:unknown:thin:etluser:test_password@ora.internal:1521/SVC"));
     assertEquals(
         "unknown://h1:5432,h2:5432",
         namespace("jdbc:unknown://etl_user:test_password@h1:5432,etl_user:test_password@h2:5432"));

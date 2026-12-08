@@ -28,11 +28,12 @@ class JdbcUrlSanitizer {
   private static final Pattern SCHEME = Pattern.compile("^([A-Za-z][A-Za-z0-9+.-]*):");
   private static final Pattern AUTHORITY_END = Pattern.compile("[/?#;]");
   private static final Pattern TRAILING_DELIMITERS = Pattern.compile("[:,]+$");
-  private static final String HOST = "(?:[A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+]|[0-9A-Fa-f:.]+)";
+  // A host name or IPv4 address, or a bracketed IPv6 address. Unbracketed IPv6 is not accepted:
+  // its hex-and-colon shape also fits what removing a parameter can leave, e.g. "abc:,beef:1".
+  private static final String HOST = "(?:[A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+])";
   private static final Pattern PLAIN_AUTHORITY =
       Pattern.compile(HOST + "(?::[0-9]{1,5})?(?:," + HOST + "(?::[0-9]{1,5})?)*");
   // oracle:thin:@host... - an "@" right after the driver prefix separates no credentials.
-  private static final Pattern PLAIN_PREFIX = Pattern.compile("^[A-Za-z0-9]+(?::[A-Za-z0-9]+)*:");
   private static final Pattern PLAIN_PREFIX_AT =
       Pattern.compile("^[A-Za-z0-9]+(?::[A-Za-z0-9]+)*:@");
   private static final Pattern PASSWORD_KEY = Pattern.compile("(?i)(?:password|pwd|passwd)\\s*=");
@@ -80,6 +81,10 @@ class JdbcUrlSanitizer {
     String scheme = schemeOnly(jdbcUrl);
     int separator = original.indexOf("://");
     if (separator >= 0) {
+      if (passwordInAuthority(jdbcUrl)) {
+        // What removing it left behind would sit among the hosts.
+        return scheme;
+      }
       // scheme://[userinfo@]authority[/;?#...]: an "@" before the authority ends separates the
       // userinfo. One after it means the authority was cut inside the credentials.
       String rest = original.substring(separator + 3);
@@ -92,16 +97,24 @@ class JdbcUrlSanitizer {
           ? scheme + authority
           : scheme;
     }
-    // Opaque forms such as oracle:thin:user/password@host:port/service: the credentials sit
-    // between the driver prefix and the last "@".
-    Matcher prefix = PLAIN_PREFIX.matcher(original);
+    // Opaque forms such as oracle:thin:user/password@host:port/service: the credentials end at
+    // the last "@". Which of the ":"-separated tokens before them belong to the driver cannot be
+    // told from a user name, so the namespace takes the scheme://host form instead.
     int at = original.lastIndexOf('@');
-    if (!prefix.find() || at < prefix.end()) {
+    if (at < 0) {
       return scheme;
     }
     String rest = original.substring(at + 1);
     String authority = rest.substring(0, authorityEnd(rest));
-    return PLAIN_AUTHORITY.matcher(authority).matches() ? prefix.group() + "@" + authority : scheme;
+    return PLAIN_AUTHORITY.matcher(authority).matches() ? scheme + authority : scheme;
+  }
+
+  // Whether a password parameter starts before the authority of a scheme://authority URL ends.
+  private static boolean passwordInAuthority(String jdbcUrl) {
+    int start = jdbcUrl.indexOf("://") + 3;
+    int end = start + authorityEnd(jdbcUrl.substring(start));
+    Matcher key = PASSWORD_KEY.matcher(jdbcUrl).region(start, jdbcUrl.length());
+    return key.find() && key.start() < end;
   }
 
   // host1[:port],host2[:port] with any userinfo removed, e.g. user:pw@h1:5432,user:pw@h2:5432.
