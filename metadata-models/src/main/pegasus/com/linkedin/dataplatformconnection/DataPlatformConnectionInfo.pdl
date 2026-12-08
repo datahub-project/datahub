@@ -5,7 +5,7 @@ import com.linkedin.common.FabricType
 
 /**
  * A claim: which platform instance a connection belongs to. Written by the connector that
- * ingests the platform (or an operator); read by consumers such as BI sources, Spark and
+ * ingests the platform (or by hand); read by consumers such as BI sources, Spark and
  * Airflow, so they can build the same dataset URNs without their own instance mapping.
  */
 @Aspect = {

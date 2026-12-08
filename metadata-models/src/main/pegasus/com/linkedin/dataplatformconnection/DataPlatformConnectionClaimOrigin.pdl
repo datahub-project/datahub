@@ -1,8 +1,9 @@
 namespace com.linkedin.dataplatformconnection
 
 /**
- * Who made a connection claim. Decides which claim wins when two disagree:
- * OPERATOR beats CONNECTOR and FINGERPRINT_MATCH, which beat LEGACY_MAP_IMPORT.
+ * How a connection claim was made. Decides which claim wins when two disagree:
+ * MANUAL beats CONNECTOR and FINGERPRINT_MATCH, which beat LEGACY_MAP_IMPORT. The origin is
+ * what the writer declares; DataHub does not check who wrote a MANUAL claim.
  */
 enum DataPlatformConnectionClaimOrigin {
   /**
@@ -16,9 +17,9 @@ enum DataPlatformConnectionClaimOrigin {
   FINGERPRINT_MATCH
 
   /**
-   * Written by an operator.
+   * Written by hand, through the CLI or the API, rather than by an ingestion run.
    */
-  OPERATOR
+  MANUAL
 
   /**
    * Imported from a consumer's legacy per-connection instance map.

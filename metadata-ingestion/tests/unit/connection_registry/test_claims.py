@@ -201,7 +201,7 @@ def test_recipe_can_move_its_own_claim_to_another_instance() -> None:
     assert info.claimedBy == ["sf-prod"]
 
 
-def test_connector_cannot_move_an_operator_claim_it_is_listed_on() -> None:
+def test_connector_cannot_move_a_manual_claim_it_is_listed_on() -> None:
     graph = _FakeGraph()
     report = ConnectionClaimReport()
     claim_connections(
@@ -209,12 +209,12 @@ def test_connector_cannot_move_an_operator_claim_it_is_listed_on() -> None:
         [_claim("prod_a")],
         report,
         pipeline_name=None,
-        origin=DataPlatformConnectionClaimOriginClass.OPERATOR,
+        origin=DataPlatformConnectionClaimOriginClass.MANUAL,
     )
-    # Confirming the operator's claim lists the connector on it and keeps its origin.
+    # Confirming the manual claim lists the connector on it and keeps its origin.
     _run(graph, _claim("prod_a"))
     stored = graph.store[_claim("prod_a").key.urn][0]
-    assert stored.origin == DataPlatformConnectionClaimOriginClass.OPERATOR
+    assert stored.origin == DataPlatformConnectionClaimOriginClass.MANUAL
     assert stored.claimedBy == ["sf-prod"]
 
     report = _run(graph, _claim("prod_b"))
@@ -305,7 +305,7 @@ def test_retired_claim_of_higher_precedence_is_not_taken_over() -> None:
         [_claim("prod_a")],
         ConnectionClaimReport(),
         pipeline_name=None,
-        origin=DataPlatformConnectionClaimOriginClass.OPERATOR,
+        origin=DataPlatformConnectionClaimOriginClass.MANUAL,
     )
     stored = graph.store[_claim("prod_a").key.urn][0]
     stored.state = DataPlatformConnectionClaimStateClass.RETIRED
@@ -316,7 +316,7 @@ def test_retired_claim_of_higher_precedence_is_not_taken_over() -> None:
     assert graph.store[_claim("prod_a").key.urn][0].instance == stored.instance
 
 
-def test_operator_claim_stays_active_when_its_connector_moves_on() -> None:
+def test_manual_claim_stays_active_when_its_connector_moves_on() -> None:
     graph = _FakeGraph()
     old = _claim("prod_a", host=_OLD_HOST)
     claim_connections(
@@ -324,7 +324,7 @@ def test_operator_claim_stays_active_when_its_connector_moves_on() -> None:
         [old],
         ConnectionClaimReport(),
         pipeline_name=None,
-        origin=DataPlatformConnectionClaimOriginClass.OPERATOR,
+        origin=DataPlatformConnectionClaimOriginClass.MANUAL,
     )
     _run(graph, old)
 

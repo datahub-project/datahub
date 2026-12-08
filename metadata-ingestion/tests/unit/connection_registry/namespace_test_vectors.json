@@ -1,7 +1,7 @@
 {
   "normalizerVersion": 1,
   "claimPrecedence": {
-    "OPERATOR": 3,
+    "MANUAL": 3,
     "CONNECTOR": 2,
     "FINGERPRINT_MATCH": 2,
     "LEGACY_MAP_IMPORT": 1
