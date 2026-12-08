@@ -11,7 +11,13 @@ cd "$DIR" && test -r ../../env/docker/system-update.env && docker pull "${IMAGE}
 services:
   upgrade:
     image: ${IMAGE}
-    env_file: ../../env/docker/system-update.env
+    # Same files, in the same order, as the system-update env_file list in docker/profiles/.
+    env_file:
+      - ../../env/docker/shared/datastore.env
+      - ../../env/docker/shared/search.env
+      - ../../env/docker/shared/neo4j.env
+      - ../../env/docker/shared/indexing.env
+      - ../../env/docker/system-update.env
     networks: [datahub_network]
 networks:
   datahub_network:
