@@ -9,9 +9,8 @@ import tempfile
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Dict, Generator, Iterable, List, Optional, Set, Tuple, Type, Union
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
-import git
 import jsonschema
 import yaml
 from pydantic import BaseModel, ValidationError
@@ -148,9 +147,11 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
 )
 from datahub.metadata.schema_classes import (
     AiContextClass,
+    AssertionInfoClass,
     DataContractPropertiesClass,
     DataProductPropertiesClass,
     DatasetKeyClass,
+    DatasetPropertiesClass,
     DeprecationClass,
     DocumentationAssociationClass,
     DocumentationClass,
@@ -162,7 +163,6 @@ from datahub.metadata.schema_classes import (
     OwnershipClass,
     SchemaMetadataClass,
     StatusClass,
-    SystemMetadataClass,
 )
 from datahub.metadata.urns import (
     DataContractUrn,
@@ -401,18 +401,6 @@ def _term_target_dataset(entity_urn: str) -> Optional[str]:
     return None
 
 
-def _with_locator(wu: MetadataWorkUnit, locator: Dict[str, str]) -> MetadataWorkUnit:
-    system_metadata = wu.metadata.systemMetadata or SystemMetadataClass()
-    system_metadata.properties = {**(system_metadata.properties or {}), **locator}
-    wu.metadata.systemMetadata = system_metadata
-    return wu
-
-
-class _RetiredContract(BaseModel):
-    context: str
-    locator: Dict[str, str]
-
-
 def _contract_urn_owner_prefix(contract_urn: str) -> str:
     """The part of an id-keyed contract urn every schema entry of one ODCS
     contract shares: `[prefix/]<id>/`."""
@@ -435,8 +423,8 @@ class _HeldContract:
     raw_contract: Optional[str]
     # Its urn keyed on the entry's name: its old key once it gained an id.
     name_urn: Optional[str] = None
-    # Its contract file's locator, since it is written after the file is done.
-    locator: Dict[str, str] = field(default_factory=dict)
+    # Its contract file's link, since it is written after the file is done.
+    source_link: Optional[str] = None
 
 
 class _ContractAssertions(BaseModel):
@@ -595,7 +583,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._deprecated_this_run: Set[str] = set()
         # Contract urns of retired contracts -> context, soft-deleted at the end
         # of the run unless a contract in force wrote the urn.
-        self._retired_contracts: Dict[str, _RetiredContract] = {}
+        self._retired_contracts: Dict[str, str] = {}
         self._shared_retired_contracts: Dict[str, str] = {}
         self._emitted_contract_urns: Set[str] = set()
         # Physical URNs already claimed by a logicalParent link this run:
@@ -611,12 +599,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Id-keyed contract urn -> the file and schema entry that emitted it this
         # run, to warn when two entries collapse onto one contract.
         self._seen_contract_urns: Dict[str, str] = {}
-        # Contract file -> the configured root it was found under, the git
-        # checkout and its commit, and the locator of the contract being read.
+        # Contract file -> the configured root it was found under, and the git
+        # checkout; then the attribution detail and link of the contract being read.
         self._path_roots: Dict[str, pathlib.Path] = {}
         self._checkout_dir: Optional[pathlib.Path] = None
-        self._git_commit: Optional[str] = None
-        self._locator: Dict[str, str] = {}
+        self._source_detail: Dict[str, str] = {}
+        self._source_link: Optional[str] = None
+        self._contract_url_supported: Optional[bool] = None
         self._descriptions_cleared: Set[TermTarget] = set()
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
@@ -1377,18 +1366,6 @@ class ODCSSource(StatefulIngestionSourceBase):
             from_checkout=False,
         )
 
-    def _checkout_commit(self, checkout_dir: pathlib.Path) -> Optional[str]:
-        try:
-            return git.Repo(checkout_dir).head.commit.hexsha
-        except Exception as e:
-            self.report.warning(
-                title="Could not read the commit of the ODCS git checkout",
-                message="Contracts are recorded without their commit this run.",
-                context=str(checkout_dir),
-                exc=e,
-            )
-            return None
-
     def _in_checkout(self, file_path: pathlib.Path) -> bool:
         return self._checkout_dir is not None and file_path.is_relative_to(
             self._checkout_dir
@@ -1408,17 +1385,90 @@ class ODCSSource(StatefulIngestionSourceBase):
         relative = pathlib.Path(os.path.relpath(file_path, root))
         return file_path.name if ".." in relative.parts else relative.as_posix()
 
-    def _contract_locator(
-        self, contract: ODCSContract, file: str, from_checkout: bool
-    ) -> Dict[str, str]:
-        locator = {"odcs.file": file}
-        if contract.version:
-            locator["odcs.version"] = contract.version
+    def _contract_source_link(
+        self, file: str, source_uri: str, from_checkout: bool
+    ) -> Optional[str]:
+        """Where people can open the contract file: on the git host for a file
+        in the checkout, as `git_info` builds the link (its branch, so the link
+        doesn't change with every commit), or the URL of a remote contract."""
         if from_checkout and self.config.git_info is not None:
-            locator["odcs.repo"] = _locator_url(str(self.config.git_info.repo))
-            if self._git_commit:
-                locator["odcs.commit"] = self._git_commit
-        return locator
+            return _locator_url(
+                self.config.git_info.get_url_for_file_path(quote(file, safe="/"))
+            )
+        if is_http_uri(source_uri):
+            return _locator_url(source_uri)
+        return None
+
+    def _contract_source_detail(
+        self, contract: ODCSContract, file: str, link: Optional[str]
+    ) -> Dict[str, str]:
+        """The contract's attribution `sourceDetail` on terms and descriptions.
+        Nothing in it changes with a commit, so an unchanged contract rewrites
+        nothing on the tables it touches."""
+        detail = {"odcs.id": contract.id, "odcs.file": file}
+        if contract.version:
+            detail["odcs.version"] = contract.version
+        if link:
+            detail["odcs.url"] = link
+        return detail
+
+    def _link_to_source(
+        self, wu: MetadataWorkUnit, link: Optional[str]
+    ) -> MetadataWorkUnit:
+        """Sets `externalUrl` to the contract file's link on the aspects this
+        source owns (assertions, logical datasets and data contracts) when it
+        is not already set, such as by a rule's `authoritativeDefinitions`."""
+        mcp = wu.metadata
+        if link is None or not isinstance(mcp, MetadataChangeProposalWrapper):
+            return wu
+        aspect = mcp.aspect
+        if isinstance(aspect, AssertionInfoClass) or (
+            isinstance(aspect, DatasetPropertiesClass)
+            and (mcp.entityUrn or "").startswith(_LOGICAL_DATASET_URN_PREFIX)
+        ):
+            if not aspect.externalUrl:
+                aspect.externalUrl = link
+        elif (
+            isinstance(aspect, DataContractPropertiesClass)
+            and not aspect.externalUrl
+            and self._server_has_contract_url()
+        ):
+            aspect.externalUrl = link
+        return wu
+
+    def _server_has_contract_url(self) -> bool:
+        """Whether the DataHub server stores a data contract's `externalUrl`.
+        Older servers reject the field, so it is only sent once the server's
+        schema lists it; the contract's assertions carry the link either way."""
+        if self._contract_url_supported is None:
+            supported = False
+            graph = self.ctx.graph
+            if graph is not None:
+                try:
+                    result = graph.execute_graphql(
+                        '{ __type(name: "DataContractProperties") { fields { name } } }'
+                    )
+                    names = {
+                        entry.get("name")
+                        for entry in ((result.get("__type") or {}).get("fields") or [])
+                    }
+                    supported = "externalUrl" in names
+                except Exception as e:
+                    self.report.warning(
+                        title="Could not read DataHub's data contract fields",
+                        message="Data contracts are written without a link to their "
+                        "file this run; their assertions still have it.",
+                        exc=e,
+                    )
+            if not supported:
+                self.report.info(
+                    title="ODCS data contracts written without a link to their file",
+                    message="The DataHub server (or a run without one) does not "
+                    "advertise a data contract's externalUrl, so it is left out; the "
+                    "contract's assertions still link to the file.",
+                )
+            self._contract_url_supported = supported
+        return self._contract_url_supported
 
     def _process_document(
         self,
@@ -1505,12 +1555,16 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
 
         self.report.contracts_parsed += 1
-        self._locator = self._contract_locator(contract, locator_file, from_checkout)
-        # Where the contract came from travels with everything it emits.
+        self._source_link = self._contract_source_link(
+            locator_file, source_uri, from_checkout
+        )
+        self._source_detail = self._contract_source_detail(
+            contract, locator_file, self._source_link
+        )
         for wu in self._emit_bindings(
             contract, bindings, raw_text, source_uri, source_file
         ):
-            yield _with_locator(wu, self._locator)
+            yield self._link_to_source(wu, self._source_link)
 
     def _emit_bindings(
         self,
@@ -2034,7 +2088,6 @@ class ODCSSource(StatefulIngestionSourceBase):
                 target_urn,
                 [term] if term else [],
                 attribution,
-                contract,
                 source_uri,
                 # The logical dataset is ODCS's own, so its patch counts toward
                 # its status and stale removal like its other aspects.
@@ -2062,7 +2115,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                         time=0,
                         actor=ODCS_ACTOR,
                         source=attribution,
-                        sourceDetail={"odcs.id": contract.id, **self._locator},
+                        sourceDetail=dict(self._source_detail),
                     ),
                 )
             )
@@ -2109,13 +2162,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         entity_urn: str,
         term_urns: List[str],
         attribution: str,
-        contract: ODCSContract,
         source_uri: str,
         primary: bool = False,
     ) -> Iterable[MetadataWorkUnit]:
         # An empty list removes the terms this contract gave the entity before.
         self._warn_missing_terms(term_urns, entity_urn, source_uri)
-        detail = {"odcs.id": contract.id, **self._locator}
+        detail = dict(self._source_detail)
         self._term_state.record(
             TermTarget(entity_urn=entity_urn, attribution=attribution)
         )
@@ -2213,7 +2265,6 @@ class ODCSSource(StatefulIngestionSourceBase):
                 make_schema_field_urn(physical_urn, field_path),
                 terms,
                 attribution,
-                contract,
                 source_uri,
             )
         if unmatched:
@@ -2977,19 +3028,17 @@ class ODCSSource(StatefulIngestionSourceBase):
                 self._shared_retired_contracts.setdefault(
                     odcs_data_contract_urn(physical_urn), context
                 )
-        self._retired_contracts.setdefault(
-            owned_urn, _RetiredContract(context=context, locator=self._locator)
-        )
+        self._retired_contracts.setdefault(owned_urn, context)
 
     def _finish_retired_contracts(self) -> Iterable[MetadataWorkUnit]:
         unread = self._unread_input_names()
-        to_delete: Dict[str, _RetiredContract] = {}
-        for urn, retired in self._retired_contracts.items():
+        to_delete: Dict[str, str] = {}
+        for urn, context in self._retired_contracts.items():
             if urn in self._emitted_contract_urns:
                 self.report.info(
                     title="Retired ODCS contract shares its urn with one in force",
                     message="The contract in force was kept.",
-                    context=f"{retired.context} urn={urn}",
+                    context=f"{context} urn={urn}",
                     log=False,
                 )
             elif (
@@ -3003,7 +3052,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     title="Retired ODCS contract's urn kept by a contract not written",
                     message="Another schema entry with this urn wasn't written in "
                     "this run, so the data contract an earlier run wrote is kept.",
-                    context=f"{retired.context} urn={urn}",
+                    context=f"{context} urn={urn}",
                     log=False,
                 )
             elif unread:
@@ -3015,19 +3064,18 @@ class ODCSSource(StatefulIngestionSourceBase):
                     title="Retired ODCS contract's data contract kept: part of the run unread",
                     message="Part of this run couldn't be read, and it may still use "
                     "this urn, so the data contract an earlier run wrote is kept.",
-                    context=f"{retired.context} urn={urn} "
-                    f"unread={', '.join(unread[:5])}",
+                    context=f"{context} urn={urn} unread={', '.join(unread[:5])}",
                     log=False,
                 )
             else:
-                to_delete[urn] = retired
+                to_delete[urn] = context
         shared = {
             urn: context
             for urn, context in self._shared_retired_contracts.items()
             if urn not in self._emitted_contract_urns
         }
         live = self._live_data_contracts([*to_delete, *shared])
-        for urn, retired in to_delete.items():
+        for urn, context in to_delete.items():
             # Only a live contract is deleted: none is created just to be
             # removed, one already deleted isn't sent again, and a failed read
             # deletes nothing.
@@ -3039,16 +3087,13 @@ class ODCSSource(StatefulIngestionSourceBase):
                 "contract an earlier run wrote was soft-deleted. Restoring it in "
                 "DataHub lasts until the next run; set the status to active to "
                 "bring it back.",
-                context=f"{retired.context} urn={urn}",
+                context=f"{context} urn={urn}",
                 log=False,
             )
             # Not primary, so the deleted urn leaves the run's stale-removal state.
-            yield _with_locator(
-                MetadataChangeProposalWrapper(
-                    entityUrn=urn, aspect=StatusClass(removed=True)
-                ).as_workunit(is_primary_source=False),
-                retired.locator,
-            )
+            yield MetadataChangeProposalWrapper(
+                entityUrn=urn, aspect=StatusClass(removed=True)
+            ).as_workunit(is_primary_source=False)
         for urn, context in shared.items():
             if urn in live:
                 self.report.warning(
@@ -3250,7 +3295,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     assertions=assertions,
                     raw_contract=raw_contract,
                     name_urn=name_urn,
-                    locator=dict(self._locator),
+                    source_link=self._source_link,
                 ),
             )
             if replaced is None:
@@ -3471,16 +3516,13 @@ class ODCSSource(StatefulIngestionSourceBase):
             elif held.blockers:
                 self._report_written_once_free(contract_urn, held, stale, gone)
             for wu in workunits:
-                yield _with_locator(wu, held.locator)
+                yield self._link_to_source(wu, held.source_link)
             for urn in sorted(gone):
                 removed.add(urn)
                 self.report.data_contracts_replaced += 1
-                yield _with_locator(
-                    MetadataChangeProposalWrapper(
-                        entityUrn=urn, aspect=StatusClass(removed=True)
-                    ).as_workunit(is_primary_source=False),
-                    held.locator,
-                )
+                yield MetadataChangeProposalWrapper(
+                    entityUrn=urn, aspect=StatusClass(removed=True)
+                ).as_workunit(is_primary_source=False)
         yield from self._finish_unwritten(writing, failed, held_back, unread, removed)
 
     def _report_written_once_free(
@@ -4406,7 +4448,6 @@ class ODCSSource(StatefulIngestionSourceBase):
                 checkout_dir = self.config.git_info.clone(tmp_path=tmp_dir)
                 self.report.git_checkout = str(checkout_dir)
                 self._checkout_dir = checkout_dir
-                self._git_commit = self._checkout_commit(checkout_dir)
 
             for file_path in self._resolve_paths(checkout_dir):
                 try:

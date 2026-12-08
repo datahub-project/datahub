@@ -1057,10 +1057,13 @@ def test_shared_urn_held_first_and_not_written_says_so(tmp_path: pathlib.Path) -
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
-def test_contract_written_at_the_end_of_the_run_carries_its_locator(
+def test_contract_written_at_the_end_of_the_run_links_to_its_file(
     tmp_path: pathlib.Path,
 ) -> None:
     datahub = FakeDataHub()
+    datahub.graph.execute_graphql.return_value = {
+        "__type": {"fields": [{"name": "externalUrl"}]}
+    }
     with (
         patch(
             "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
@@ -1070,27 +1073,23 @@ def test_contract_written_at_the_end_of_the_run_carries_its_locator(
             "datahub_ingestion_checkpointing_provider.DataHubGraph",
             return_value=datahub.graph,
         ),
+        patch.object(
+            ODCSSource,
+            "_contract_source_link",
+            lambda self, file, source_uri, from_checkout: f"https://git.example/{file}",
+        ),
     ):
         _run(tmp_path, datahub, 0, Run({"c.yaml": _contract()}))
         # d's contract waits on c's, written by the previous run, so it is
         # written once the run knows c's is gone.
         _run(tmp_path, datahub, 1, Run({"d.yaml": _contract(contract_id="d")}))
 
-    records = json.loads((tmp_path / "run1.json").read_text())
-    contract_writes = {
-        (r["entityUrn"], r["aspectName"]): (r.get("systemMetadata") or {}).get(
-            "properties", {}
-        )
-        for r in records
-        if r.get("entityUrn", "").startswith("urn:li:dataContract:")
-    }
     assert (
-        contract_writes[("urn:li:dataContract:d/orders", "dataContractProperties")][
-            "odcs.file"
-        ]
-        == "d.yaml"
+        datahub.contracts["urn:li:dataContract:d/orders"][
+            "dataContractProperties"
+        ].externalUrl
+        == "https://git.example/d.yaml"
     )
-    assert contract_writes[(OURS, "status")]["odcs.file"] == "d.yaml"
 
 
 def test_retired_contract_keeps_a_urn_a_held_back_contract_keeps(

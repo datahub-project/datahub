@@ -176,19 +176,31 @@ only reported, never written onto the table. The status itself is kept in `odcs.
 
 #### Where a contract came from
 
-Everything a contract emits carries its location in its system metadata properties, and its
-glossary-term attributions carry the same details:
+Each contract links to its file, so people can open it from DataHub:
 
-| Property       | Value                                                                                                                                      |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `odcs.file`    | The file, relative to the git repository or to the configured `path` it was found under, or the URL without credentials, query or fragment |
-| `odcs.version` | The contract's `version`, when set                                                                                                         |
-| `odcs.repo`    | The `git_info` repository without credentials, for files read from the git checkout                                                        |
-| `odcs.commit`  | The checked-out commit, for files read from the git checkout, when it can be read                                                          |
+- **Files from the git checkout** (`git_info`) link to the file on the git host, built from
+  `git_info`'s `repo`, `branch` and `url_template` (inferred for GitHub and GitLab). The link
+  follows the branch, not a commit, so a new commit changes nothing in DataHub.
+- **`http(s)://` contracts** link to their URL, without credentials, query or fragment.
+- **Local files outside a checkout, and `s3://` and `gs://` files**, have no link.
 
-The soft-delete of a retired contract carries that contract's location. Changes made at the end
-of a run on behalf of several contracts, or of contracts no longer read, do not: data product
-output ports, cleared deprecations, and removed glossary terms and descriptions.
+The link is the `externalUrl` of what the source owns: the contract's assertions (unless a
+rule's `authoritativeDefinitions` already set one), its logical datasets, and its data
+contract. The data contract's `externalUrl` needs a DataHub server that has the field, which the
+source checks over GraphQL; on an older server, or without a connection, it is left out and
+reported. Physical tables belong to their own source, so they get no link.
+
+Glossary-term and description attributions carry the same details in their `sourceDetail`:
+
+| Key            | Value                                                                                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `odcs.id`      | The contract's `id`                                                                                                                                     |
+| `odcs.file`    | The file, relative to the git repository or to the configured `path` it was found under, or the URL without credentials, query or fragment. Never an absolute path |
+| `odcs.version` | The contract's `version`, when set                                                                                                                      |
+| `odcs.url`     | The link above, when there is one                                                                                                                       |
+
+None of these change with a commit, so re-ingesting an unchanged contract rewrites nothing on
+the tables it touches.
 
 #### Physical table resolution
 
