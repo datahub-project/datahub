@@ -204,8 +204,7 @@ public class DataPlatformConnectionClaimValidatorTest {
       DataPlatformConnectionInfo proposed, @Nullable DataPlatformConnectionInfo previous) {
     Urn urn =
         UrnUtils.getUrn(
-            "urn:li:dataPlatformConnection:"
-                + ConnectionKeys.connectionId("snowflake", NAMESPACE, null));
+            "urn:li:dataPlatformConnection:" + ConnectionKeys.connectionId("snowflake", NAMESPACE));
     return validate(urn, proposed, previous);
   }
 

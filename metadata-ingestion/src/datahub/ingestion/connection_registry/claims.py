@@ -172,7 +172,6 @@ def _desired_claim(
     return DataPlatformConnectionInfoClass(
         platform=claim.key.platform_urn,
         connectionNamespace=claim.key.namespace,
-        scope=claim.key.scope,
         instance=instance_urn,
         env=claim.env,
         claimedBy=sorted(claimed_by),

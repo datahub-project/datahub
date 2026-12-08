@@ -16,9 +16,8 @@ def _entry(
     connection: str,
     instance: Optional[str],
     env: Optional[str] = "PROD",
-    scope: Optional[str] = None,
 ) -> Dict[str, Any]:
-    key = make_connection_key(connection, platform=platform, scope=scope)
+    key = make_connection_key(connection, platform=platform)
     assert key is not None
     return {"platform": platform, "key": key.id, "instance": instance, "env": env}
 
@@ -37,7 +36,7 @@ def test_tableau_host_resolves_to_snowflake_connector_claim() -> None:
     # only sees the URL host.
     resolver = _resolver([_entry("snowflake", "ACME_PROD", "prod_a")])
 
-    res = resolver.resolve("snowflake", "acme-prod.snowflakecomputing.com", scope="db")
+    res = resolver.resolve("snowflake", "acme-prod.snowflakecomputing.com")
 
     assert res.resolved and res.instance == "prod_a"
     assert resolver.report.resolved_from_registry == 1
@@ -49,22 +48,6 @@ def test_claim_without_instance_is_a_hit() -> None:
     res = resolver.resolve("snowflake", "acme-prod.snowflakecomputing.com")
 
     assert res.resolved and res.instance is None
-
-
-def test_scoped_claim_wins_over_namespace_claim() -> None:
-    resolver = _resolver(
-        [
-            _entry("postgres", "pg.internal", "pg_core"),
-            _entry("postgres", "pg.internal", "pg_billing", scope="billing"),
-        ]
-    )
-
-    assert resolver.resolve("postgres", "pg.internal", scope="BILLING").instance == (
-        "pg_billing"
-    )
-    assert resolver.resolve("postgres", "pg.internal", scope="app").instance == (
-        "pg_core"
-    )
 
 
 def test_configured_instance_wins_and_disagreement_is_drift() -> None:

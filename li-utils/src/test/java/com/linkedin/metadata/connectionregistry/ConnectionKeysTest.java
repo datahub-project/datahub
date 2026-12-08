@@ -29,12 +29,8 @@ public class ConnectionKeysTest {
     JsonNode keys = readVectors().get("keys");
     assertTrue(keys.size() > 0);
     for (JsonNode key : keys) {
-      JsonNode scope = key.get("scope");
       assertEquals(
-          ConnectionKeys.connectionId(
-              key.get("platform").asText(),
-              key.get("namespace").asText(),
-              scope == null ? null : scope.asText()),
+          ConnectionKeys.connectionId(key.get("platform").asText(), key.get("namespace").asText()),
           key.get("id").asText(),
           key.toString());
     }

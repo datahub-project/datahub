@@ -492,8 +492,7 @@
     {
       "platform": "postgres",
       "namespace": "postgres://pg.internal:5432",
-      "scope": "app",
-      "id": "93a98ab5b874fc87740e7a353c4514dc56f974ce7036cb6ff621f848131b32a7"
+      "id": "e2f4b072abbe71b1c5e48764ac7c1718ba6aa33ca295832bdda7ae8392469a6f"
     },
     {
       "platform": "snowflake",
@@ -503,20 +502,12 @@
     {
       "platform": "redshift",
       "namespace": "redshift://main.us-east-1:5439",
-      "scope": "dev",
-      "id": "f5a20b5d11e03b308856c10193a91f4a82c39adfe09644702ef581b6459bbab5"
-    },
-    {
-      "platform": "redshift",
-      "namespace": "redshift://main.us-east-1:5439",
-      "scope": "sales",
-      "id": "26e68286e8e00cc5a40b7d7ba9a5fc8b094e3e40accdbcc719fd69d2ad083d3d"
+      "id": "efd85da334dab64d94b003f90ecb3675455cc86610e2c9a7763ca2942c9a3888"
     },
     {
       "platform": "abs",
       "namespace": "abs://acmelake",
-      "id": "bff67d1df983c28588ea2601d5b5915c8adafdafb62684961e64bea91059bc50",
-      "scope": "raw"
+      "id": "2473649b9f4b253e039f928d8d4c82191670ed4b99059b63f3be8bcd51cd6d84"
     },
     {
       "platform": "kafka",
@@ -536,8 +527,7 @@
     {
       "platform": "postgres",
       "namespace": "postgres://datenbank-ü.internal:5432",
-      "scope": "bücher",
-      "id": "517c8b76ac62816a8307b8774804dc0cef792d285d573cf62f2d314845b37010"
+      "id": "ab68999c5c2fb7d384f9993afecf1574a9bf9c13189b5796b2c582752e811cc5"
     }
   ],
   "accounts": [

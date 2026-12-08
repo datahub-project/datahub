@@ -241,7 +241,7 @@ public class PlatformInstanceRegistryController {
   public static class Entry {
     String platform;
 
-    /** The connection entity id: sha256 of platform | namespace [| scope]. */
+    /** The connection entity id: sha256 of platform | namespace. */
     String key;
 
     /** Instance id, or null when the connection is claimed with no instance. */

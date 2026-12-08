@@ -38,7 +38,7 @@ def test_normalize_namespace(vector: Dict[str, Any]) -> None:
 @pytest.mark.parametrize("vector", _KEYS, ids=[v["id"][:8] for v in _KEYS])
 def test_key_id_matches_server_hash(vector: Dict[str, Any]) -> None:
     # The same ids are asserted by DataPlatformConnectionClaimValidatorTest in GMS.
-    key = ConnectionKey(vector["platform"], vector["namespace"], vector.get("scope"))
+    key = ConnectionKey(vector["platform"], vector["namespace"])
     assert key.id == vector["id"]
     assert key.urn == f"urn:li:dataPlatformConnection:{vector['id']}"
 
@@ -65,13 +65,9 @@ def test_every_snowflake_url_form_maps_to_one_key() -> None:
     assert len({key.id for key in keys if key is not None}) == 1
 
 
-def test_scope_is_case_insensitive_and_changes_the_key() -> None:
-    unscoped = make_connection_key("pg.internal", platform="postgres")
-    scoped_upper = make_connection_key("pg.internal", platform="postgres", scope="APP")
-    scoped_lower = make_connection_key("pg.internal", platform="postgres", scope="app")
-    assert (
-        unscoped is not None and scoped_upper is not None and scoped_lower is not None
-    )
-    assert scoped_upper.id == scoped_lower.id
-    assert scoped_upper.id != unscoped.id
-    assert scoped_upper.unscoped() == unscoped
+def test_every_database_on_a_server_shares_its_key() -> None:
+    # A platform instance is the server; dataset names already tell its databases apart.
+    app = make_connection_key("jdbc:postgresql://pg.internal:5432/app")
+    billing = make_connection_key("jdbc:postgresql://pg.internal:5432/billing")
+    server = make_connection_key("pg.internal", platform="postgres")
+    assert app is not None and app == billing == server

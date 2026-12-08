@@ -152,24 +152,20 @@ class PlatformInstanceResolver:
         return bool(self._entries)
 
     def lookup(self, key: ConnectionKey) -> Resolution:
-        """Database-scoped claim first, then the claim for the whole connection."""
-        candidates = [key, key.unscoped()] if key.scope is not None else [key]
-        for candidate in candidates:
-            entry = self._entries.get((candidate.platform, candidate.id))
-            if entry is not None:
-                return Resolution(
-                    resolved=True,
-                    instance=entry.instance,
-                    env=entry.env,
-                    from_registry=True,
-                )
-        return UNRESOLVED
+        entry = self._entries.get((key.platform, key.id))
+        if entry is None:
+            return UNRESOLVED
+        return Resolution(
+            resolved=True,
+            instance=entry.instance,
+            env=entry.env,
+            from_registry=True,
+        )
 
     def resolve(
         self,
         platform: str,
         connection: Optional[str],
-        scope: Optional[str] = None,
         configured_instance: Optional[str] = None,
     ) -> Resolution:
         """Rungs 1 and 2 of the ladder for one connection.
@@ -178,7 +174,7 @@ class PlatformInstanceResolver:
         configured nothing for this connection). It wins, and a disagreeing claim is
         reported as drift, unless ``registry_overrides_config`` is set.
         """
-        key = make_connection_key(connection, platform, scope) if connection else None
+        key = make_connection_key(connection, platform) if connection else None
         found = self.lookup(key) if key is not None else UNRESOLVED
 
         if configured_instance is not None:
@@ -194,9 +190,7 @@ class PlatformInstanceResolver:
             return found
         self.report.unresolved += 1
         if key is not None:
-            self.report.unresolved_namespaces.add(
-                key.namespace if key.scope is None else f"{key.namespace} [{key.scope}]"
-            )
+            self.report.unresolved_namespaces.add(key.namespace)
         return UNRESOLVED
 
     def _report_drift(
