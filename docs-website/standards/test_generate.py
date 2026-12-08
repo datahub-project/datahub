@@ -191,12 +191,7 @@ class CatalogTest(unittest.TestCase):
     def test_catalog_without_separate_version_dates(self) -> None:
         text = generate.catalog_table()
         self.assertIn("[Unversioned](https://agents.md/): Markdown convention.", text)
-        self.assertIn(
-            "[RDF 1.1 (2014), SKOS (2009), OWL 2 (2012), SHACL (2017)]"
-            "(https://www.w3.org/TR/rdf11-concepts/): W3C Recommendations; "
-            "[RDF 1.2 in progress](https://www.w3.org/TR/rdf12-concepts/).",
-            text,
-        )
+        self.assertIn("[RDF / SKOS / OWL / SHACL](rdf.md)", text)
         self.assertNotIn("()", text)
 
     def test_incomplete_manifest_and_unknown_groups_fail(self) -> None:

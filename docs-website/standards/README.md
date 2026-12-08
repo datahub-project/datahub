@@ -11,13 +11,14 @@ python docs-website/standards/generate.py
 python docs-website/standards/generate.py --standard ossie --check
 python docs-website/standards/generate.py --standard okf --check
 python docs-website/standards/generate.py --standard agent-skills --check
+python docs-website/standards/generate.py --standard rdf --check
 python docs-website/standards/generate.py --standard overview --check
 python -m unittest discover -s docs-website/standards -p 'test_*.py'
 ```
 
 Omit `--standard` to process every `versions/*.yaml` manifest. The generator
 checks schema checksums and schema validity, validates schema-backed, OKF, and Agent Skills examples
-against their pins, identifies vendor-documented examples without a matching schema, and writes the version table,
+against their pins, checks RDF parsing and integrity, identifies vendor-documented examples without a matching schema, and writes the version table,
 embedded examples, last-checked line, and overview catalog. `--check` does the same checks without
 writing and fails if any generated block differs. Every invocation also regenerates
 or checks the overview catalog, including when selecting a single standard.
@@ -97,7 +98,7 @@ the prose and decision list when adding a standard with a new purpose.
    grouped source list. Each version section keeps one `Source` link. Link the
    upstream change log near the version table. Set `last_checked` and
    `upstream_commit` after reviewing upstream and product docs.
-5. Regenerate, run all three `--check` commands and the unit tests, and format the
+5. Regenerate, run `generate.py --check` for every standard and the overview plus the unit tests, and format the
    changed Markdown through the repository's Gradle tasks. Run `--check` again
    after formatting. Generated blocks must stay current after Prettier.
 6. Verify schema bytes, upstream links, and recorded commit metadata against
@@ -204,4 +205,36 @@ claim that all clients impose those restrictions.
 python docs-website/standards/verify_upstream.py \
   --standard agent-skills --upstream /path/to/agent-skills \
   --related-upstream /path/to/anthropic-skills
+```
+
+## RDF: parsing, SKOS integrity, and SHACL validation
+
+The RDF manifest selects `checker: rdf`. `checks/rdf.py` parses the Turtle and
+JSON-LD fixtures with pinned RDFLib 7.6.0 and requires isomorphic graphs. Both
+graphs must pass S13 (pairwise-disjoint label properties), S14 (one preferred
+label per language tag), and S27 (related disjoint from hierarchical ancestry).
+The S27 check follows broader/narrower inverses and transitive ancestry,
+including explicit transitive relations and SKOS mapping subproperties. It does
+not run a general OWL reasoner or validate every SKOS integrity condition.
+
+Pinned pySHACL 0.40.2 also runs `examples/rdf/glossary-shapes.ttl` against both
+graphs in generation and CI. Every concept must have a preferred language-tagged
+label, at most one preferred label per language tag (`sh:uniqueLang`), and a
+definition. Regression tests check multilingual labels, duplicate preferred
+labels, and missing labels or definitions. The shapes are starter checks, not
+the complete SKOS integrity rules above.
+
+Requiring language tags on all lexical labels is an explicit authoring policy,
+stricter than SKOS. Definitions are not lexical labels. The JSON-LD fixture uses
+an inline context so generation needs no remote context. The generator embeds
+both exact files, the shapes, and the per-document W3C status tables. Set
+`collapsed: true` on secondary version entries to put them in the details table.
+Publication facts are
+reviewed manually against the linked dated W3C documents, not inferred from
+editor commits. The manifest replaces the RDF catalog-only entry.
+
+```bash
+python docs-website/standards/verify_upstream.py \
+  --standard rdf --upstream /path/to/rdf/rdf-concepts \
+  --related-upstream /path/to/rdf/rdf-turtle
 ```
