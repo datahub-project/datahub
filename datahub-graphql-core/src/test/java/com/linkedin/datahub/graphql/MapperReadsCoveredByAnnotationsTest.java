@@ -537,6 +537,13 @@ public class MapperReadsCoveredByAnnotationsTest {
                     .batchLoad(List.of("urn:li:tag:guard"), ctx)));
     cases.add(
         new Case(
+            "CustomFabricType",
+            "urn:li:customFabricType:GUARD_ENV",
+            (c, ctx) ->
+                new com.linkedin.datahub.graphql.types.customfabrictype.CustomFabricTypeType(c)
+                    .batchLoad(List.of("urn:li:customFabricType:GUARD_ENV"), ctx)));
+    cases.add(
+        new Case(
             "DataHubPageTemplate",
             "urn:li:dataHubPageTemplate:guard",
             (c, ctx) ->

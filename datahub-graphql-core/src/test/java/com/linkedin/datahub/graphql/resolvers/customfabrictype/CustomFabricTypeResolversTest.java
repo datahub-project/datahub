@@ -12,8 +12,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 import com.linkedin.common.Deprecation;
 import com.linkedin.common.Status;
@@ -22,6 +22,8 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLErrorCode;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.CustomFabricType;
 import com.linkedin.datahub.graphql.generated.ListCustomFabricTypesResult;
 import com.linkedin.entity.Aspect;
@@ -39,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.stream.Collectors;
+import org.testng.Assert.ThrowingRunnable;
 import org.testng.annotations.Test;
 
 /** A1, plus the list filters, for the custom environment resolvers. */
@@ -66,8 +69,8 @@ public class CustomFabricTypeResolversTest {
   public void createDeniedWithoutPrivilege() throws Exception {
     EntityClient client = mock(EntityClient.class);
 
-    assertThrows(
-        CompletionException.class,
+    assertFailsWith(
+        DataHubGraphQLErrorCode.UNAUTHORIZED,
         () ->
             new CreateCustomFabricTypeResolver(client)
                 .get(createEnv(getMockDenyContextWithOperationContext()))
@@ -80,8 +83,8 @@ public class CustomFabricTypeResolversTest {
     EntityClient client = mock(EntityClient.class);
     when(client.exists(any(), eq(MY_ENV))).thenReturn(true);
 
-    assertThrows(
-        CompletionException.class,
+    assertFailsWith(
+        DataHubGraphQLErrorCode.CONFLICT,
         () ->
             new CreateCustomFabricTypeResolver(client)
                 .get(createEnv(getMockAllowContext()))
@@ -117,8 +120,8 @@ public class CustomFabricTypeResolversTest {
     when(env.getContext()).thenReturn(denied);
     when(env.getArgument("input")).thenReturn(Map.of("urn", MY_ENV.toString()));
 
-    assertThrows(
-        CompletionException.class,
+    assertFailsWith(
+        DataHubGraphQLErrorCode.UNAUTHORIZED,
         () -> new UpdateCustomFabricTypeResolver(client).get(env).join());
     verify(client, never()).ingestProposal(any(), any(MetadataChangeProposal.class), anyBoolean());
   }
@@ -131,8 +134,8 @@ public class CustomFabricTypeResolversTest {
     verify(client).deleteEntity(any(), eq(MY_ENV));
 
     EntityClient untouched = mock(EntityClient.class);
-    assertThrows(
-        CompletionException.class,
+    assertFailsWith(
+        DataHubGraphQLErrorCode.UNAUTHORIZED,
         () ->
             new DeleteCustomFabricTypeResolver(untouched)
                 .get(deleteEnv(getMockDenyContextWithOperationContext()))
@@ -150,8 +153,8 @@ public class CustomFabricTypeResolversTest {
     when(deleteEnv.getContext()).thenReturn(allowed);
     when(deleteEnv.getArgument("urn")).thenReturn(dataset.toString());
 
-    assertThrows(
-        CompletionException.class,
+    assertFailsWith(
+        DataHubGraphQLErrorCode.BAD_REQUEST,
         () -> new DeleteCustomFabricTypeResolver(client).get(deleteEnv).join());
     verify(client, never()).deleteEntity(any(), any());
 
@@ -160,8 +163,8 @@ public class CustomFabricTypeResolversTest {
     when(updateEnv.getArgument("input"))
         .thenReturn(Map.of("urn", dataset.toString(), "displayName", "x"));
 
-    assertThrows(
-        CompletionException.class,
+    assertFailsWith(
+        DataHubGraphQLErrorCode.BAD_REQUEST,
         () -> new UpdateCustomFabricTypeResolver(client).get(updateEnv).join());
     verify(client, never()).ingestProposal(any(), any(MetadataChangeProposal.class), anyBoolean());
   }
@@ -237,5 +240,12 @@ public class CustomFabricTypeResolversTest {
     when(env.getContext()).thenReturn(context);
     when(env.getArgument("urn")).thenReturn(MY_ENV.toString());
     return env;
+  }
+
+  /** The call fails for the expected reason, not merely with some exception. */
+  private static void assertFailsWith(DataHubGraphQLErrorCode code, ThrowingRunnable call) {
+    CompletionException e = expectThrows(CompletionException.class, call);
+    assertTrue(e.getCause() instanceof DataHubGraphQLException, String.valueOf(e.getCause()));
+    assertEquals(((DataHubGraphQLException) e.getCause()).errorCode(), code);
   }
 }
