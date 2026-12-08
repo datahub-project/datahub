@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tsPlugin from '@typescript-eslint/eslint-plugin';
 import tsParser from '@typescript-eslint/parser';
 
+import eslintrc from '../../.eslintrc.js';
 // The custom rules are CommonJS modules (loaded by ESLint via eslint-plugin-rulesdir).
 import noAntdImports from '../no-antd-imports.js';
 import noPhosphorGenericImports from '../no-phosphor-generic-imports.js';
@@ -154,7 +155,13 @@ async function ruleIdsFor(area: Area, code: string): Promise<string[]> {
 }
 
 const CASES = BANS.flatMap((ban) =>
-    ALL_AREAS.map((area) => ({ ban: ban.name, area, code: ban.code, rule: ban.rule, banned: ban.bannedIn.includes(area) })),
+    ALL_AREAS.map((area) => ({
+        ban: ban.name,
+        area,
+        code: ban.code,
+        rule: ban.rule,
+        banned: ban.bannedIn.includes(area),
+    })),
 );
 
 describe('.eslintrc.js import bans hold in every override area', () => {
@@ -176,7 +183,45 @@ describe('.eslintrc.js import bans hold in every override area', () => {
         expect(await ruleIdsFor(area, code)).toContain(rule);
     });
 
+    // Pins the current exclusion lists too: widening an exclusion on purpose means updating bannedIn.
     it.each(CASES.filter((c) => !c.banned))('$ban is allowed in $area', async ({ area, code, rule }) => {
         expect(await ruleIdsFor(area, code)).not.toContain(rule);
+    });
+});
+
+// The probe paths above can miss a future override, so also check every override that sets an
+// import-restriction rule keeps all of the base config's entries for that rule.
+describe('.eslintrc.js overrides extend the base import restrictions', () => {
+    type RestrictionOptions = { paths?: { name: string }[]; patterns?: { group: string[] }[] };
+    type RuleEntry = [string, RestrictionOptions?];
+    type Override = { files: string[]; rules?: Record<string, RuleEntry> };
+    const config = eslintrc as unknown as { rules: Record<string, RuleEntry>; overrides: Override[] };
+
+    // The wrapper registers the dayjs plugins, so it is the one file allowed to import bare dayjs.
+    const ALLOWED_DROPS: Record<string, string[]> = { 'src/utils/dayjs.ts': ['dayjs'] };
+
+    const entryKeys = (options: RestrictionOptions = {}) => [
+        ...(options.paths ?? []).map((p) => `path:${p.name}`),
+        ...(options.patterns ?? []).map((p) => `pattern:${p.group.join(',')}`),
+    ];
+
+    const cases = ['no-restricted-imports', '@typescript-eslint/no-restricted-imports'].flatMap((rule) =>
+        config.overrides
+            .filter((override) => override.rules?.[rule] !== undefined)
+            .map((override) => ({ rule, files: override.files.join(', '), override })),
+    );
+
+    it('finds the overrides that set import restrictions', () => {
+        expect(cases.length).toBeGreaterThan(0);
+    });
+
+    it.each(cases)('$rule override for $files keeps the base entries', ({ rule, override }) => {
+        const base = config.rules[rule];
+        const entry = override.rules?.[rule] as RuleEntry;
+        const allowedDrops = override.files.flatMap((file) => ALLOWED_DROPS[file] ?? []).map((n) => `path:${n}`);
+        expect(entry[0]).toBe('error');
+        expect(entryKeys(entry[1])).toEqual(
+            expect.arrayContaining(entryKeys(base[1]).filter((key) => !allowedDrops.includes(key))),
+        );
     });
 });
