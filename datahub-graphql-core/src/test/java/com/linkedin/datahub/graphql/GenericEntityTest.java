@@ -3,7 +3,9 @@ package com.linkedin.datahub.graphql;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -48,6 +50,8 @@ import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.PartialEntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.EntityKeyUtils;
+import graphql.ExecutionResult;
 import graphql.execution.DataFetcherResult;
 import graphql.language.Field;
 import graphql.language.SelectionSet;
@@ -66,6 +70,7 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
+import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -318,6 +323,70 @@ public class GenericEntityTest {
             .join();
 
     assertEquals(resolved, List.of(loadedA, loadedDataset, loadedOther));
+  }
+
+  @Test
+  public void testSharedInterfaceFragmentsMatchGenericEntity() throws Exception {
+    // Real schema and wiring; the registry also knows a plugin-defined type.
+    final QueryContext allowContext = TestUtils.getMockAllowContext();
+    final OperationContext operationContext = spy(allowContext.getOperationContext());
+    final EntityRegistry stockRegistry = operationContext.getEntityRegistry();
+    final EntityRegistry pluginRegistry = spy(stockRegistry);
+    doReturn(Optional.of(pluginSpec("pluginThing", "pluginThingKey", "status", "globalTags")))
+        .when(pluginRegistry)
+        .findEntitySpec("pluginThing");
+    when(operationContext.getEntityRegistry()).thenReturn(pluginRegistry);
+    when(allowContext.getOperationContext()).thenReturn(operationContext);
+    final TagUrn tag = TagUrn.createFromString("urn:li:tag:pii");
+    final EntityClient client =
+        mock(
+            EntityClient.class,
+            invocation -> {
+              if (!invocation.getMethod().getName().equals("batchGetV2")) {
+                return Answers.RETURNS_DEFAULTS.answer(invocation);
+              }
+              final Map<Urn, EntityResponse> responses = new HashMap<>();
+              for (final Object requested : (Set<?>) invocation.getArgument(2)) {
+                final Urn urn = (Urn) requested;
+                responses.put(
+                    urn,
+                    urn.equals(PLUGIN_A)
+                        ? response(
+                            urn,
+                            "pluginThing",
+                            Map.of(
+                                "status",
+                                new Status().setRemoved(true),
+                                "globalTags",
+                                new GlobalTags()
+                                    .setTags(
+                                        new TagAssociationArray(new TagAssociation().setTag(tag)))))
+                        : keyOnlyResponse(stockRegistry, urn));
+              }
+              return responses;
+            });
+
+    final ExecutionResult result =
+        MockedGmsGraphQLEngine.execute(
+            "{ entity(urn: \""
+                + PLUGIN_A
+                + "\") { ... on HasStatus { status { removed } }"
+                + " ... on HasTags { tags { tags { tag { urn } } } } } }",
+            allowContext,
+            client);
+
+    assertTrue(result.getErrors().isEmpty(), result.getErrors().toString());
+    assertEquals(
+        result.getData().toString(),
+        "{entity={status={removed=true}, tags={tags=[{tag={urn=" + tag + "}}]}}}");
+  }
+
+  private static EntityResponse keyOnlyResponse(final EntityRegistry registry, final Urn urn) {
+    final AspectSpec keySpec = registry.getEntitySpec(urn.getEntityType()).getKeyAspectSpec();
+    return response(
+        urn,
+        urn.getEntityType(),
+        Map.of(keySpec.getName(), EntityKeyUtils.convertUrnToEntityKey(urn, keySpec)));
   }
 
   private static PartialEntitySpec pluginSpec(
