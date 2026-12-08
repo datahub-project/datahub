@@ -169,18 +169,19 @@ contracts, one of DataHub's built-in lifecycle stages:
 A retired contract, with `emit_data_contract` on:
 
 - The data contract an earlier run emitted moves to the Archived stage, which hides it from
-  default search and from its dataset but keeps it. One an earlier run soft-deleted is archived
-  too. Each move is reported; one already archived isn't sent again or reported.
+  default search, browse and its dataset but keeps it. One that an earlier run soft-deleted is
+  archived too. Each move is reported; one already archived isn't sent again or reported.
 - It stays in the stale-removal state while its file says retired, so stale removal
   soft-deletes it once the file is gone.
 - Where the server doesn't accept Archived on data contracts, it's soft-deleted instead: right
   away with a DataHub connection, otherwise by stale removal. One already soft-deleted isn't
   sent again.
-- Neither happens while another contract in this run emits the same data contract urn, or part
-  of the run couldn't be read.
+- Neither happens while another contract in this run emits the same data contract urn, part of
+  the run couldn't be read, or the data contract couldn't be read from DataHub. It stays as it
+  is, and a later run tries again.
 - A dataset-keyed contract on a physical table may be hand-written, so it's only reported.
-- A change made in DataHub lasts until the next run. To bring a contract back, set its status
-  back to `active`.
+- A change made in DataHub, such as clearing the Archived stage, lasts until the next run. To
+  bring a contract back, set its status back to `active`.
 
 How the stage is written:
 

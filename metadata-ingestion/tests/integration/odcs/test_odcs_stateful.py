@@ -302,6 +302,56 @@ def test_archived_contract_is_removed_with_its_file(
     assert urn in _soft_deleted(file_gone_run)
 
 
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_retired_contract_survives_a_failed_read(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    """A run that can't read a retired contract's data contract leaves it to a
+    later run, so stale removal doesn't soft-delete it meanwhile."""
+    archived = "urn:li:lifecycleStageType:ARCHIVED"
+    config = {"data_contract_urn": "id"}
+    active = _contract_body(_SCHEMA_ORDERS)
+    retired = active.replace("status: active", "status: retired")
+    original = ODCSSource._stored_data_contracts
+    reads: List[List[str]] = []
+
+    def stored(source: ODCSSource, urns: List[str]) -> Dict[str, StatusClass]:
+        if not urns:
+            return {}
+        reads.append(urns)
+        if len(reads) > 1:
+            return {urn: StatusClass(removed=False) for urn in urns}
+        failing = MagicMock()
+        failing.get_entities.side_effect = RuntimeError("gms hiccup")
+        saved = source.ctx.graph
+        source.ctx.graph = failing
+        try:
+            return original(source, urns)
+        finally:
+            source.ctx.graph = saved
+
+    with (
+        patch.object(ODCSSource, "_usable_contract_stages", return_value={archived}),
+        patch.object(
+            ODCSSource, "_stored_data_contracts", autospec=True, side_effect=stored
+        ),
+    ):
+        _, failed_read_run, next_run = _two_runs(
+            tmp_path,
+            mock_datahub_graph,
+            [(active, config), (retired, config), (retired, config)],
+        )
+
+    urn = "urn:li:dataContract:stateful-contract/orders"
+    assert len(reads) == 2
+    assert _contract_statuses(failed_read_run, urn) == []
+    assert urn not in _soft_deleted(failed_read_run)
+    assert _contract_statuses(next_run, urn) == [
+        {"removed": False, "lifecycleStage": archived}
+    ]
+
+
 def _term_patches(output_path: pathlib.Path) -> Dict[str, List[str]]:
     patches = {}
     for record in json.loads(output_path.read_text()):

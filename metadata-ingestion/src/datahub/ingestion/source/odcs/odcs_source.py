@@ -3241,11 +3241,19 @@ class ODCSSource(StatefulIngestionSourceBase):
                     ],
                 )
             except Exception as e:
+                # Kept in the stale-removal state, so stale removal doesn't
+                # soft-delete what a later run archives. Only urns the previous
+                # run tracked: a shared contract may be hand-written.
+                previous = self._previous_run_contract_urns()
+                kept = [urn for urn in batch if urn in previous]
+                for urn in kept:
+                    self.stale_entity_removal_handler.add_entity_to_state("", urn)
                 self.report.warning(
                     title="Could not read the data contracts of retired ODCS contracts",
                     message="None of these was archived or soft-deleted; a later "
                     "run retries.",
-                    context=f"{len(batch)} urns starting with {batch[0]}",
+                    context=f"{len(batch)} urns starting with {batch[0]} "
+                    f"kept_for_retry={len(kept)}",
                     exc=e,
                 )
                 continue
