@@ -530,7 +530,10 @@ def _is_search_visibility_lag(aspect_status: Mapping[str, object]) -> bool:
 def _trace_write_time(trace: TraceData, now: datetime) -> Optional[datetime]:
     """When the server accepted the write, in UTC, if the trace id says so."""
     try:
-        write_time = trace.extract_timestamp().astimezone(timezone.utc)
+        extracted = trace.extract_timestamp()
+        if extracted is None:
+            return None
+        write_time = extracted.astimezone(timezone.utc)
     except (ValueError, OverflowError, OSError):
         return None
     if write_time < now - _TRACE_WRITE_TIME_MAX_AGE:
@@ -1383,7 +1386,7 @@ class DataHubRestEmitter(Closeable, Emitter):
                 write_time = _trace_write_time(trace, datetime.now(timezone.utc))
 
                 trace_wait_limit: Optional[timedelta] = None
-                trace_started = datetime.now()
+                trace_started = datetime.now(timezone.utc)
                 if trace.extract_timestamp() is None:
                     trace_wait_limit = min(wait_timeout, TRACE_UNTIMESTAMPED_MAX_WAIT)
                     logger.warning(
@@ -1400,7 +1403,8 @@ class DataHubRestEmitter(Closeable, Emitter):
                         )
                     if (
                         trace_wait_limit is not None
-                        and datetime.now() - trace_started > trace_wait_limit
+                        and datetime.now(timezone.utc) - trace_started
+                        > trace_wait_limit
                     ):
                         raise TraceTimeoutError(
                             f"Timeout waiting for async write {trace.trace_id} after "
