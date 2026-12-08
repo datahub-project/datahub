@@ -6,6 +6,13 @@ repository: https://github.com/agentskills/agentskills
 other_repositories:
 - https://github.com/anthropics/skills
 page: docs/standards/agent-skills.md
+catalog:
+  name: Agent Skills
+  current_version: Current text
+  context: Task instructions, scripts, and resources loaded when needed
+  group: format
+  steward: Agentic AI Foundation (AAIF), Linux Foundation
+  status: Unversioned; no release.
 snapshots: []
 versions:
 - label: Original 1.0 label
@@ -30,6 +37,8 @@ versions:
   period: '2026-08-03'
   summary: Clarified metadata as a string map; no version bump.
   source: https://github.com/agentskills/agentskills/commit/3f3bbec8133ce7fcde5aa9fc42556cd15cab8646
+  sources:
+  - https://github.com/agentskills/agentskills/commit/3f3bbec8133ce7fcde5aa9fc42556cd15cab8646
   commits:
   - 6f92fcdb78af119d41544ce667e16eb20e94de8e
   - 6868401b64f791e9ff565f29beb6338826b73a2b
