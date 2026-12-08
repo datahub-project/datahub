@@ -496,6 +496,7 @@ class SqlmeshSourceBase:
                     dialect=self._name_context.dialect,
                 )
             except Exception as e:
+                self.report.num_rendered_name_lookup_failures += 1
                 logger.debug("Could not normalize %r: %s", name, e)
                 key = None
             self._rendered_key_cache[name] = (

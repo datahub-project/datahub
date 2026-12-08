@@ -1,13 +1,19 @@
-"""SQLMesh variables (``@{var}`` / ``@var``) in model names. SQLMesh keeps an
-external model's name as written but records the rendered, normalized table in
-its dependents' depends_on; render_model_key renders the name the same way
-(checked with sqlmesh 0.236.1) so both sides meet."""
+# SQLMesh variables (@{var} / @var) in model names. SQLMesh keeps an external
+# model's name as written but records the rendered, normalized table in its
+# dependents' depends_on; render_model_key renders the name the same way
+# (checked with sqlmesh 0.236.1) so both sides meet.
 
 import re
 from dataclasses import dataclass, field
 from enum import Enum
 from string import Template
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
+from typing import TYPE_CHECKING, Dict, List, Mapping, Optional
+
+from datahub.ingestion.source.sqlmesh.constants import (
+    SQLMESH_NAME_PLACEHOLDER,
+    SQLMESH_NAME_PLACEHOLDER_PATTERN,
+    SQLMESH_NAME_PLACEHOLDER_PREFIX,
+)
 
 if TYPE_CHECKING:
     from sqlglot import exp
@@ -19,7 +25,6 @@ class _NameTemplate(Template):
 
 
 _REFERENCE = _NameTemplate.pattern
-_HELD = re.compile(r"__datahub_sqlmesh_var_(\d+)__")
 _KEPT = "The name is used as written and won't match the table its dependents read."
 
 
@@ -69,7 +74,7 @@ class NameContext:
 # Variable mappings come from user config, whose keys aren't guaranteed to be
 # strings; they're compared via str(key).lower().
 def unresolved_variables(
-    name: str, variables: Mapping[Any, object]
+    name: str, variables: Mapping[object, object]
 ) -> UnresolvedVariables:
     """Variable references in a model name that are undefined or unusable."""
     defined = {str(key).lower(): value for key, value in variables.items()}
@@ -104,7 +109,7 @@ def normalize_table_name(
 
 def render_model_key(
     name: str,
-    variables: Mapping[Any, object],
+    variables: Mapping[object, object],
     default_catalog: Optional[str],
     dialect: Optional[str],
 ) -> str:
@@ -117,10 +122,16 @@ def render_model_key(
     # as "x@y" in depends_on.
     values = {str(k).lower(): _value_text(v) for k, v in variables.items()}
     held: List[str] = []
+    prefix = SQLMESH_NAME_PLACEHOLDER_PREFIX
+    while prefix in name:
+        prefix += "_"
+    held_pattern = re.compile(
+        SQLMESH_NAME_PLACEHOLDER_PATTERN.format(prefix=re.escape(prefix))
+    )
 
     def hold(match: "re.Match[str]") -> str:
         held.append(match.group(0))
-        return f"__datahub_sqlmesh_var_{len(held) - 1}__"
+        return SQLMESH_NAME_PLACEHOLDER.format(prefix=prefix, index=len(held) - 1)
 
     def render(match: "re.Match[str]") -> str:
         if match.group("escaped") is not None:
@@ -130,7 +141,7 @@ def render_model_key(
 
     table = exp.to_table(_REFERENCE.sub(hold, name), dialect=dialect)
     for identifier in table.find_all(exp.Identifier):
-        text = _HELD.sub(lambda m: held[int(m.group(1))], identifier.this)
+        text = held_pattern.sub(lambda m: held[int(m.group(1))], identifier.this)
         identifier.set("this", _REFERENCE.sub(render, text))
     if not table.name or not all(i.this for i in table.find_all(exp.Identifier)):
         raise ValueError(f"Not a table name: {name!r}")

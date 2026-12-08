@@ -2,7 +2,7 @@
 ``my_db.@{schema}.@{table}``): SQLMesh keeps the name as written but records
 the rendered table in its dependents' depends_on."""
 
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -38,7 +38,7 @@ def _model(
 
 def _run(
     models: Dict[str, MagicMock],
-    variables: Dict[Any, object],
+    variables: Dict[object, object],
     gateway_variables: Optional[Dict[str, object]] = None,
     repos: int = 1,
     config: Optional[dict] = None,
@@ -140,9 +140,18 @@ def test_gateway_variables_override_root_ones() -> None:
     ],
 )
 def test_render_model_key_matches_sqlmesh(
-    name: str, variables: Dict[str, object], dialect: str, expected: str
+    name: str, variables: Dict[object, object], dialect: str, expected: str
 ) -> None:
     assert render_model_key(name, variables, "main", dialect) == expected
+
+
+def test_placeholder_text_in_a_name_stays_literal() -> None:
+    assert (
+        render_model_key(
+            "db.__datahub_sqlmesh_var_0__.@{t}", {"t": "events"}, "main", "duckdb"
+        )
+        == '"db"."__datahub_sqlmesh_var_0__"."events"'
+    )
 
 
 @pytest.mark.parametrize(
@@ -169,7 +178,7 @@ def test_render_model_key_matches_sqlmesh(
     ],
 )
 def test_unresolved_variable_keeps_name_and_warns_once(
-    variables: Dict[str, object], title: str
+    variables: Dict[object, object], title: str
 ) -> None:
     models = _repro()
     models['"main"."@{src_schema}"."other_@{src_table}"'] = _model(
