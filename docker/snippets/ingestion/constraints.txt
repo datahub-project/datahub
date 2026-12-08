@@ -76,9 +76,10 @@ opentelemetry-api>=1.45.2
 # because the MCP server code relies on 4.2.5 serving subscriptions/listen.
 fastmcp>=4.2.5,<5.0.0
 # Docker minimum; CVE-2026-112940 fixed in 4.2.1 (reachable once unstructured 0.27+
-# lifted its <4 cap). airflow-plugin accepts older filelock from Airflow 2.7.3+
-# constraints for compatibility.
-filelock>=4.2.1
+# lifted its <4 cap); CVE-2026-144334, CVE-2026-144335, CVE-2026-144340,
+# CVE-2026-144349, CVE-2026-144395 fixed in 4.3.0. airflow-plugin accepts older
+# filelock from Airflow 2.7.3+ constraints for compatibility.
+filelock>=4.3.0
 nbconvert>=7.17.0
 # pip: CVE-2026-3219, CVE-2026-6357 (fixed in 26.1); CVE-2026-8643 — path traversal via
 # console_scripts/gui_scripts entry point names; fixed in 26.1.2; CVE-2026-13346 — the URL

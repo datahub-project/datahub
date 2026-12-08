@@ -28,10 +28,11 @@ import com.linkedin.datahub.graphql.generated.DataQualityContractInput;
 import com.linkedin.datahub.graphql.generated.FreshnessContractInput;
 import com.linkedin.datahub.graphql.generated.SchemaContractInput;
 import com.linkedin.datahub.graphql.generated.UpsertDataContractInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.types.datacontract.DataContractMapper;
-import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.graph.GraphClient;
 import com.linkedin.metadata.key.DataContractKey;
 import com.linkedin.metadata.query.filter.RelationshipDirection;
@@ -103,21 +104,33 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
                     urn, Constants.DATA_CONTRACT_STATUS_ASPECT_NAME, newStatus);
 
             try {
-              _entityClient.batchIngestProposals(
-                  context.getOperationContext(),
-                  ImmutableList.of(propertiesProposal, statusProposal),
-                  false);
-
-              //  Hydrate the contract entities based on the urns from step 1
-              final EntityResponse entityResponse =
-                  _entityClient.getV2(
-                      context.getOperationContext(),
-                      Constants.DATA_CONTRACT_ENTITY_NAME,
+              final WrittenEntity written =
+                  WrittenEntity.of(
                       urn,
-                      null);
+                      _entityClient.batchIngestProposalsReturningWritten(
+                          context.getOperationContext(),
+                          ImmutableList.of(propertiesProposal, statusProposal)));
 
-              // Package and return result
-              return DataContractMapper.mapContract(context, entityResponse);
+              // Package and return result; structured properties are not written here, so an
+              // existing contract's are read.
+              return DataContractMapper.mapContract(
+                  context,
+                  ReadAfterWriteUtils.resolveAfterWrite(
+                      context,
+                      written,
+                      DataContractMapper.REQUIRED_ASPECTS,
+                      DataContractMapper.MAPPED_ASPECTS,
+                      (opContext, contractUrn) -> {
+                        try {
+                          return _entityClient.getV2(
+                              opContext, Constants.DATA_CONTRACT_ENTITY_NAME, contractUrn, null);
+                        } catch (Exception e) {
+                          throw new RuntimeException(
+                              String.format("Failed to retrieve Data Contract %s", contractUrn), e);
+                        }
+                      }));
+            } catch (DataHubGraphQLException e) {
+              throw e;
             } catch (Exception e) {
               throw new RuntimeException(
                   String.format("Failed to perform update against input %s", input.toString()), e);

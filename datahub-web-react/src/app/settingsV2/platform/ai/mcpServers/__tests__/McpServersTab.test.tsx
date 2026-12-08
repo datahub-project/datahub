@@ -1,10 +1,11 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { McpServersTab } from '@app/settingsV2/platform/ai/mcpServers/McpServersTab';
 import CustomThemeProvider from '@src/CustomThemeProvider';
+import { toast } from '@src/alchemy-components';
 
 const mockToggleGlobalEnabled = vi.fn();
 const mockToggleSingleServer = vi.fn();
@@ -78,6 +79,10 @@ function renderTab() {
 }
 
 describe('McpServersTab', () => {
+    afterEach(() => {
+        Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    });
+
     beforeEach(() => {
         mockToggleGlobalEnabled.mockClear();
         mockToggleSingleServer.mockClear();
@@ -95,6 +100,25 @@ describe('McpServersTab', () => {
         expect(screen.getByTestId('mcp-connect-card')).toBeInTheDocument();
         // One switch: the default server has no switch of its own.
         expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+        expect(screen.getByRole('checkbox', { name: 'Enable MCP Server' })).toBeInTheDocument();
+    });
+
+    it('says whether copying the connection URL worked', async () => {
+        const success = vi.spyOn(toast, 'success');
+        const error = vi.spyOn(toast, 'error');
+        const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'));
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+        renderTab();
+        const copyButton = screen.getByRole('button', { name: 'Copy connection URL' });
+
+        fireEvent.click(copyButton);
+        await waitFor(() => expect(success).toHaveBeenCalledWith('Connection URL copied.'));
+        expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/mcp`);
+
+        fireEvent.click(copyButton);
+        await waitFor(() => expect(error).toHaveBeenCalledWith("Couldn't copy the connection URL."));
+        success.mockRestore();
+        error.mockRestore();
     });
 
     it('asks for confirmation before turning the MCP server off', () => {
@@ -167,12 +191,26 @@ describe('McpServersTab', () => {
 
         expect(screen.getByTestId('mcp-server-name-__default__')).toHaveTextContent('Default');
         expect(screen.getByText('Search')).toBeInTheDocument();
-        expect(screen.getByTestId('mcp-server-toggle-finance')).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: 'Finance' })).toBe(screen.getByTestId('mcp-server-toggle-finance'));
+        expect(screen.getByRole('checkbox', { name: 'Enable MCP Servers' })).toBeInTheDocument();
+        expect(screen.getByTestId('mcp-connect-card')).toBeInTheDocument();
 
         fireEvent.click(screen.getByTestId('mcp-master-switch'));
         fireEvent.click(screen.getByTestId('modal-confirm-button'));
         expect(mockToggleGlobalEnabled).toHaveBeenCalledWith(false);
         expect(mockToggleSingleServer).not.toHaveBeenCalled();
+    });
+
+    it('hides the connect card when scoped servers are on but the default server is off', () => {
+        mockFlags.createMcpServersEnabled = true;
+        mockUseGetMcpServersQuery.mockReturnValue({
+            ...settings(true, [SCOPED_SERVER], DISABLED_DEFAULT),
+            refetch: vi.fn(),
+        });
+        renderTab();
+
+        expect(screen.getByTestId('mcp-servers-table')).toBeInTheDocument();
+        expect(screen.queryByTestId('mcp-connect-card')).not.toBeInTheDocument();
     });
 
     it('shows the Scope column and flags a deleted View when scoped servers are on', () => {

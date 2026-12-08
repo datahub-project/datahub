@@ -15,7 +15,7 @@ import { TIMEOUTS, gmsUrl, LOAD_STATES } from '../../utils/constants';
 import { seedTimeRangeLineage } from '../../utils/lineage-time-seeder';
 import { readGmsToken } from '../../fixtures/login';
 import { users } from '../../data/users';
-import { DomainTag, TestTag } from '../../utils/test-tags';
+import { DomainTag, Requires, TestTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'lineage-v3' });
 
@@ -983,7 +983,7 @@ test.describe('lineage v3 — lineage graph', () => {
 
   test(
     'can switch direction between upstream and downstream in compact mode',
-    { tag: [DomainTag.Catalog] },
+    { tag: [DomainTag.Catalog, Requires.DockerFreeInvestigation] },
     async () => {
       await lineagePage.goToLineageGraph(DATASET_ENTITY_TYPE, DATASET_URN);
       await lineagePage.page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
