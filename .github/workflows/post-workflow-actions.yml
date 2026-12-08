@@ -43,6 +43,7 @@ on:
       - "Release Tests"
       - "Release Validation"
       - "spark smoke test"
+      - "Standards docs"
       - "Vercel Preview Cleanup"
       - "Verify Quickstart Compose"
     types:

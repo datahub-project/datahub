@@ -165,6 +165,42 @@ a deprecation set by hand in DataHub, or an ODCS note with text added, stays. A
 one-server contract bound to its table has no logical dataset to deprecate, so its status is
 only reported, never written onto the table. The status itself is kept in `odcs.status`.
 
+#### Where a contract came from
+
+Each contract links to its file, so people can open it from DataHub:
+
+- **Files from the git checkout** (`git_info`) link to the file on the git host, built from
+  `git_info`'s `repo`, `branch` and `url_template` (inferred for GitHub and GitLab). The link
+  carries no credentials and none of the repo URL's own query or fragment; a query the
+  `url_template` adds is kept. It follows the branch, not a commit, so a new commit leaves the
+  link unchanged.
+- **`http(s)://` contracts** link to their URL, without credentials, query or fragment.
+- **A raw `#`, `?` or `/` in a URL's password** can make part of the password read as the host,
+  so such URLs are never trusted. A `repo` or `url_template` with one gives no links, and an
+  `http(s)://` contract with a raw `#` or `?` in its password is skipped without being fetched.
+  Both are reported, with the credentials and query masked. Percent-encode those characters to
+  fix it.
+- **Local files outside a checkout, and `s3://` and `gs://` files**, have no link.
+
+The link is the `externalUrl` of what the source owns: the contract's assertions (unless a
+rule's `authoritativeDefinitions` already set one), its logical datasets, and its data
+contract. The data contract's `externalUrl` needs a DataHub server that has the field, which the
+source checks over GraphQL; on an older server, or without a connection, it is left out and
+reported. With physical binding, the assertions and data contract on a table link to the file
+too, but the table's own `datasetProperties` belongs to its source and gets no link.
+
+Glossary-term attributions carry the same details in their `sourceDetail`:
+
+| Key            | Value                                                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `odcs.id`      | The contract's `id`                                                                                                                                                |
+| `odcs.file`    | The file, relative to the git repository or to the configured `path` it was found under, or the URL without credentials, query or fragment. Never an absolute path |
+| `odcs.version` | The contract's `version`, when set                                                                                                                                 |
+| `odcs.url`     | The link above, when there is one                                                                                                                                  |
+
+None of these change with a commit, so re-ingesting an unchanged contract rewrites nothing on
+the tables it touches.
+
 #### Physical table resolution
 
 Each `schema[]` entry is resolved to a physical table in this order:

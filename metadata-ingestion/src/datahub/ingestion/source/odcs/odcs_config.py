@@ -169,7 +169,7 @@ class ODCSSourceConfig(
     )
     git_info: Optional[GitInfo] = Field(
         default=None,
-        description="Git repository to clone and read contracts from, with an SSH deploy key.",
+        description="Git repository to clone and read contracts from, with an SSH deploy key. Its `repo`, `branch` and `url_template` also build the link each contract gets to its file.",
     )
     http_connection: Optional[HTTPConnectionConfig] = Field(
         default=None,
