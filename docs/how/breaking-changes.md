@@ -29,6 +29,10 @@ does not change a Helm install.
 `MCP_SERVER_ENABLED=false` on GMS, so the UI doesn't offer an MCP address that nothing serves. Admins
 can also turn MCP off without a restart in Settings.
 
+### Search V2 entity indices are rebuilt once to drop stored embeddings
+
+The V2 search indices (for example `datasetindex_v2` and `documentindex_v2`) no longer hold embedding vectors. Only the `*_semantic` indices do, and semantic search reads only those. Before, the vectors were also written to the V2 index. On Elasticsearch 8 that made writes fail with `doesn't support indexing multiple values` for entities whose text split into more than one chunk, and left those documents out of the V2 index. OpenSearch accepted the writes and kept the unused copy. If `ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX` is `true`, the upgrade rebuilds each V2 index that still holds the vectors, once, and removes them. You do not need to change anything, and semantic search is not affected. Plan the upgrade for a quiet period on large deployments. If the setting is `false`, new writes stop adding vectors, and the old ones stay until the index is rebuilt for another reason.
+
 ### Search template `clauses` can set `minimum_should_match` ([PR #21665](https://github.com/datahub-project/datahub/pull/21665))
 
 **Affected config:** custom search templates whose `clauses` set `minimum_should_match`, or add a `must` or `filter` to a body whose bool has only `should` clauses. No shipped template has either shape.

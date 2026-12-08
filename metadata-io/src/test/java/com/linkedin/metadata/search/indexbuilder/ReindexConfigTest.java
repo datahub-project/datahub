@@ -216,6 +216,159 @@ public class ReindexConfigTest {
   }
 
   @Test
+  void testNewEmbeddingProfileKeyOnV3RequiresReindexAndBackfill() {
+    Map<String, Object> modelA = embeddingModelMapping("knn_vector");
+    Map<String, Object> current = embeddingMappings(Map.of("model_a", modelA));
+    Map<String, Object> target =
+        embeddingMappings(
+            Map.of("model_a", modelA, "model_b", embeddingModelMapping("knn_vector")));
+
+    ReindexConfig rebuilt = embeddingReindexConfig("datasetindex_v3", current, target, true);
+    Assert.assertTrue(rebuilt.requiresApplyMappings());
+    Assert.assertFalse(rebuilt.isPureMappingsAddition());
+    Assert.assertTrue(rebuilt.requiresReindex());
+    Assert.assertTrue(rebuilt.requiresDataBackfill());
+
+    ReindexConfig held = embeddingReindexConfig("datasetindex_v3", current, target, false);
+    Assert.assertFalse(held.isPureMappingsAddition());
+    Assert.assertFalse(held.requiresReindex());
+    Assert.assertTrue(held.requiresDataBackfill());
+  }
+
+  @Test
+  void testV2BaseIndexHoldingSemanticOnlyFieldsRequiresReindex() {
+    ReindexConfig rebuilt =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), baseMappings(), true);
+
+    Assert.assertTrue(rebuilt.hasLeakedSemanticFields());
+    Assert.assertTrue(rebuilt.requiresReindex());
+    Assert.assertTrue(rebuilt.requiresApplyMappings());
+    // The target is unchanged, so only the marker lets a completed row see this as new work.
+    ReindexConfig clean =
+        embeddingReindexConfig("datasetindex_v2", baseMappings(), baseMappings(), true);
+    Assert.assertNotEquals(rebuilt.targetStateHash(), clean.targetStateHash());
+  }
+
+  @Test
+  void testV2BaseIndexHoldingSemanticOnlyFieldsWaitsForTheReindexFlag() {
+    ReindexConfig held =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), baseMappings(), false);
+
+    Assert.assertTrue(held.hasLeakedSemanticFields());
+    Assert.assertFalse(held.requiresReindex());
+  }
+
+  @Test
+  void testSemanticSidecarAndCleanOrDeclaringIndicesDoNotReindexForSemanticFields() {
+    ReindexConfig sidecar =
+        embeddingReindexConfig(
+            "datasetindex_v2_semantic", leakedBaseMappings(), baseMappings(), true);
+    Assert.assertFalse(sidecar.hasLeakedSemanticFields());
+    Assert.assertFalse(sidecar.requiresReindex());
+
+    ReindexConfig clean =
+        embeddingReindexConfig("datasetindex_v2", baseMappings(), baseMappings(), true);
+    Assert.assertFalse(clean.hasLeakedSemanticFields());
+    Assert.assertFalse(clean.requiresReindex());
+
+    ReindexConfig declared =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), leakedBaseMappings(), true);
+    Assert.assertFalse(declared.hasLeakedSemanticFields());
+    Assert.assertFalse(declared.requiresReindex());
+  }
+
+  private static Map<String, Object> baseMappings() {
+    Map<String, Object> properties = new HashMap<>();
+    properties.put("name", Map.of(TYPE_KEY, "keyword"));
+    return new HashMap<>(Map.of(PROPERTIES_KEY, properties));
+  }
+
+  /** A V2 base index as Elasticsearch 8 maps leaked vectors dynamically. */
+  private static Map<String, Object> leakedBaseMappings() {
+    Map<String, Object> mappings = baseMappings();
+    @SuppressWarnings("unchecked")
+    Map<String, Object> properties = (Map<String, Object>) mappings.get(PROPERTIES_KEY);
+    properties.put(
+        "embeddings",
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "model_a",
+                Map.of(
+                    PROPERTIES_KEY,
+                    Map.of(
+                        "chunks",
+                        Map.of(
+                            PROPERTIES_KEY,
+                            Map.of("vector", Map.of(TYPE_KEY, "dense_vector"))))))));
+    properties.put("skipReason", Map.of(TYPE_KEY, "keyword"));
+    return mappings;
+  }
+
+  @Test
+  void testChangedEmbeddingVectorTypeReindexes() {
+    Map<String, Object> current =
+        embeddingMappings(Map.of("model_a", embeddingModelMapping("knn_vector")));
+    Map<String, Object> target =
+        embeddingMappings(Map.of("model_a", embeddingModelMapping("keyword")));
+
+    ReindexConfig config = embeddingReindexConfig(TEST_INDEX_NAME, current, target, true);
+
+    Assert.assertFalse(config.isPureMappingsAddition());
+    Assert.assertTrue(config.requiresReindex());
+  }
+
+  // Mirrors V3EmbeddingMappings.explicit: dynamic false on the embeddings object, each model, and
+  // chunks. Production indices always carry this shape, so the in-place cases must use it too.
+  private static Map<String, Object> embeddingModelMapping(String vectorType) {
+    return Map.of(
+        "dynamic",
+        false,
+        PROPERTIES_KEY,
+        Map.of(
+            "vector",
+            Map.of(TYPE_KEY, vectorType, "dimension", 8),
+            "sourceTextSha256",
+            Map.of(TYPE_KEY, "keyword"),
+            "chunks",
+            Map.of(
+                TYPE_KEY,
+                "nested",
+                "dynamic",
+                false,
+                PROPERTIES_KEY,
+                Map.of("vector", Map.of(TYPE_KEY, vectorType, "dimension", 8)))));
+  }
+
+  private static Map<String, Object> embeddingMappings(Map<String, Object> models) {
+    Map<String, Object> mappings = new HashMap<>();
+    mappings.put(
+        PROPERTIES_KEY,
+        Map.of(
+            "resolvedTextSha256",
+            Map.of(TYPE_KEY, "keyword"),
+            "embeddings",
+            Map.of("dynamic", false, PROPERTIES_KEY, models)));
+    return mappings;
+  }
+
+  private static ReindexConfig embeddingReindexConfig(
+      String indexName,
+      Map<String, Object> currentMappings,
+      Map<String, Object> targetMappings,
+      boolean enableIndexMappingsReindex) {
+    return ReindexConfig.builder()
+        .name(indexName)
+        .exists(true)
+        .currentMappings(currentMappings)
+        .targetMappings(targetMappings)
+        .currentSettings(Settings.EMPTY)
+        .targetSettings(new HashMap<>())
+        .enableIndexMappingsReindex(enableIndexMappingsReindex)
+        .build();
+  }
+
+  @Test
   void testPureMappingsAddition() {
     // Arrange
     Map<String, Object> currentMappings = createBasicMappings();
