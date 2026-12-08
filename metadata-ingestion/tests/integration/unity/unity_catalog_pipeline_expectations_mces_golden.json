@@ -422,10 +422,27 @@
     "entityType": "assertion",
     "entityUrn": "urn:li:assertion:9d712aba678b6a8c6a98e2f8f1d1a98d",
     "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:databricks"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1638860400000,
+        "runId": "unity-catalog-expectations-test",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "unity-catalog-expectations-test-pipeline"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:9d712aba678b6a8c6a98e2f8f1d1a98d",
+    "changeType": "UPSERT",
     "aspectName": "assertionRunEvent",
     "aspect": {
         "json": {
-            "timestampMillis": 1638748800000,
+            "timestampMillis": 1638792300000,
             "runId": "update-1",
             "asserteeUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.quickstart_table,PROD)",
             "status": "COMPLETE",
@@ -433,8 +450,9 @@
                 "type": "SUCCESS",
                 "actualAggValue": 0.0,
                 "nativeResults": {
+                    "failed_records": "0",
                     "passed_records": "10",
-                    "failed_records": "0"
+                    "update_state": "COMPLETED"
                 }
             },
             "assertionUrn": "urn:li:assertion:9d712aba678b6a8c6a98e2f8f1d1a98d",
@@ -497,7 +515,7 @@
     "aspectName": "assertionRunEvent",
     "aspect": {
         "json": {
-            "timestampMillis": 1638748800000,
+            "timestampMillis": 1638792300000,
             "runId": "update-1",
             "asserteeUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.quickstart_table,PROD)",
             "status": "COMPLETE",
@@ -506,8 +524,9 @@
                 "severity": "HIGH",
                 "actualAggValue": 2.0,
                 "nativeResults": {
+                    "failed_records": "2",
                     "passed_records": "8",
-                    "failed_records": "2"
+                    "update_state": "COMPLETED"
                 }
             },
             "assertionUrn": "urn:li:assertion:f65dd5f2bd627e67329858a56049aa3c",
@@ -526,29 +545,12 @@
 },
 {
     "entityType": "assertion",
-    "entityUrn": "urn:li:assertion:9d712aba678b6a8c6a98e2f8f1d1a98d",
-    "changeType": "UPSERT",
-    "aspectName": "status",
-    "aspect": {
-        "json": {
-            "removed": false
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-expectations-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-expectations-test-pipeline"
-    }
-},
-{
-    "entityType": "assertion",
     "entityUrn": "urn:li:assertion:f65dd5f2bd627e67329858a56049aa3c",
     "changeType": "UPSERT",
-    "aspectName": "status",
+    "aspectName": "dataPlatformInstance",
     "aspect": {
         "json": {
-            "removed": false
+            "platform": "urn:li:dataPlatform:databricks"
         }
     },
     "systemMetadata": {

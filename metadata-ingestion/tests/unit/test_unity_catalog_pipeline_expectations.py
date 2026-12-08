@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Callable, Dict, List, Optional, Set, cast
+from typing import Callable, Dict, List, Optional, Set, Tuple, cast
 
 import pytest
 
@@ -24,6 +24,7 @@ from datahub.metadata.schema_classes import (
     AssertionResultSeverityClass,
     AssertionResultTypeClass,
     AssertionRunEventClass,
+    DataPlatformInstanceClass,
     DatasetAssertionScopeClass,
 )
 
@@ -63,6 +64,46 @@ def _event(
         "origin": {"update_id": update_id},
         "details": {"flow_progress": {"data_quality": {"expectations": expectations}}},
     }
+
+
+def _update_event(
+    update_id: str, event_type: str, timestamp: str, state: Optional[str] = None
+) -> Dict[str, object]:
+    event: Dict[str, object] = {
+        "event_type": event_type,
+        "timestamp": timestamp,
+        "origin": {"update_id": update_id},
+    }
+    if state is not None:
+        event["details"] = {"update_progress": {"state": state}}
+    return event
+
+
+def _complete(
+    events: List[Dict[str, object]], state: str = "COMPLETED"
+) -> List[Dict[str, object]]:
+    # Adds each update's terminal update_progress event (stamped at its latest event)
+    # and its create_update event (stamped at its earliest), ordered newest first as
+    # the event log returns them.
+    times: Dict[str, List[str]] = {}
+    ranked: List[Tuple[str, int, Dict[str, object]]] = []
+    for event in events:
+        timestamp = str(event.get("timestamp"))
+        ranked.append((timestamp, 1, event))
+        origin = event.get("origin")
+        if isinstance(origin, dict) and "update_id" in origin:
+            times.setdefault(str(origin["update_id"]), []).append(timestamp)
+    for uid, stamps in times.items():
+        ranked.append(
+            (max(stamps), 0, _update_event(uid, "update_progress", max(stamps), state))
+        )
+        ranked.append(
+            (min(stamps), 2, _update_event(uid, "create_update", min(stamps)))
+        )
+    # Newest first; at the same time the terminal event precedes and the start follows.
+    ranked.sort(key=lambda item: item[1])
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return [event for _, _, event in ranked]
 
 
 class _FakeProxy:
@@ -107,6 +148,7 @@ def _extractor(
     ] = None,
     start_time: Optional[datetime] = None,
     end_time: Optional[datetime] = None,
+    platform_instance: Optional[str] = None,
 ) -> UnityCatalogPipelineExpectationsExtractor:
     return UnityCatalogPipelineExpectationsExtractor(
         config=config or UnityCatalogPipelineExpectationsConfig(enabled=True),
@@ -117,6 +159,7 @@ def _extractor(
         resolve_ingested_ref=resolve_ingested_ref,
         start_time=start_time,
         end_time=end_time,
+        platform_instance=platform_instance,
     )
 
 
@@ -169,7 +212,7 @@ def test_emits_assertion_and_run_event_per_expectation() -> None:
             ],
         )
     ]
-    extractor = _extractor(_FakeProxy(events=events))
+    extractor = _extractor(_FakeProxy(events=_complete(events)))
     wus = list(extractor.get_workunits())
 
     names = _aspect_names(wus)
@@ -189,7 +232,7 @@ def test_emits_assertion_and_run_event_per_expectation() -> None:
 
 def test_info_mcp_is_dataset_row_scope_and_resolves_dataset_urn() -> None:
     events = [_event("u1", [_expectation("valid_id", "orders", 100, 0)])]
-    wus = list(_extractor(_FakeProxy(events=events)).get_workunits())
+    wus = list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
     info = next(
         wu.metadata.aspect
         for wu in wus
@@ -218,7 +261,7 @@ def _info(workunits: List[MetadataWorkUnit]) -> AssertionInfoClass:
 
 def test_expectation_name_and_action_surface_in_assertion() -> None:
     events = [_event("u1", [_expectation("valid_id", "orders", 100, 5, action="DROP")])]
-    info = _info(list(_extractor(_FakeProxy(events=events)).get_workunits()))
+    info = _info(list(_extractor(_FakeProxy(events=_complete(events))).get_workunits()))
     # The list renders the name from `description`, so it must carry the expectation.
     assert info.description is not None and "valid_id" in info.description
     assert info.customAssertion is not None
@@ -240,7 +283,7 @@ def test_failure_severity_reflects_action(
 ) -> None:
     events = [_event("u1", [_expectation("chk", "orders", 10, failed, action=action)])]
     run_events = _run_events(
-        list(_extractor(_FakeProxy(events=events)).get_workunits())
+        list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
     )
     assert len(run_events) == 1
     assert run_events[0].result is not None
@@ -253,7 +296,7 @@ def test_fully_qualified_dataset_is_not_reprefixed() -> None:
     events = [
         _event("u1", [_expectation("valid_id", "other_cat.other_sch.orders", 100, 0)])
     ]
-    wus = list(_extractor(_FakeProxy(events=events)).get_workunits())
+    wus = list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
     info = next(
         wu.metadata.aspect
         for wu in wus
@@ -273,7 +316,7 @@ def test_fully_qualified_dataset_is_not_reprefixed() -> None:
 def test_schema_qualified_dataset_uses_pipeline_catalog() -> None:
     # A schema.table name keeps the pipeline target catalog.
     events = [_event("u1", [_expectation("valid_id", "analytics.orders", 100, 0)])]
-    wus = list(_extractor(_FakeProxy(events=events)).get_workunits())
+    wus = list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
     expected = _dataset_urn(
         TableReference(
             metastore=None, catalog=CATALOG, schema="analytics", table="orders"
@@ -289,7 +332,7 @@ def test_quoted_dot_identifier_is_split_on_unquoted_dots() -> None:
             "u1", [_expectation("valid_id", "other_cat.`sch.dotted`.orders", 100, 0)]
         )
     ]
-    wus = list(_extractor(_FakeProxy(events=events)).get_workunits())
+    wus = list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
     expected = _dataset_urn(
         TableReference(
             metastore=None, catalog="other_cat", schema="sch.dotted", table="orders"
@@ -301,7 +344,11 @@ def test_quoted_dot_identifier_is_split_on_unquoted_dots() -> None:
 def test_metastore_is_included_in_entity_urn() -> None:
     # With include_metastore on, the assertion must target the metastore-qualified URN.
     events = [_event("u1", [_expectation("valid_id", "orders", 100, 0)])]
-    wus = list(_extractor(_FakeProxy(events=events), metastore="ms-1").get_workunits())
+    wus = list(
+        _extractor(
+            _FakeProxy(events=_complete(events)), metastore="ms-1"
+        ).get_workunits()
+    )
     expected = _dataset_urn(
         TableReference(metastore="ms-1", catalog=CATALOG, schema=SCHEMA, table="orders")
     )
@@ -321,7 +368,7 @@ def test_disallowed_dataset_is_skipped() -> None:
         )
     ]
     extractor = _extractor(
-        _FakeProxy(events=events),
+        _FakeProxy(events=_complete(events)),
         resolve_ingested_ref=lambda ref: None if ref.table == "staging_tmp" else ref,
     )
     wus = list(extractor.get_workunits())
@@ -343,7 +390,7 @@ def test_urn_uses_canonical_ingested_ref_casing() -> None:
         metastore=None, catalog=CATALOG, schema=SCHEMA, table="orders"
     )
     extractor = _extractor(
-        _FakeProxy(events=events),
+        _FakeProxy(events=_complete(events)),
         resolve_ingested_ref=lambda ref: canonical,
     )
     wus = list(extractor.get_workunits())
@@ -373,7 +420,7 @@ def test_malformed_events_do_not_crash_and_only_valid_emitted() -> None:
         {"event_type": "update_progress", "timestamp": TS},
         _event("u1", [_expectation("valid_id", "orders", 5, 0)]),
     ]
-    wus = list(_extractor(_FakeProxy(events=events)).get_workunits())
+    wus = list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
     names = _aspect_names(wus)
     assert names.count("assertionInfo") == 1
     assert names.count("assertionRunEvent") == 1
@@ -388,7 +435,7 @@ def test_each_windowed_update_emits_its_own_run_event() -> None:
         _event("u2", [_expectation("valid_id", "orders", 200, 0)]),
         _event("u1", [_expectation("valid_id", "orders", 100, 5)]),
     ]
-    wus = list(_extractor(_FakeProxy(events=events)).get_workunits())
+    wus = list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
     run_events = _run_events(wus)
     assert {e.runId for e in run_events} == {"u1", "u2"}
     assert len(run_events) == 2
@@ -416,7 +463,7 @@ def test_updates_outside_the_time_window_are_excluded() -> None:
         ),
     ]
     extractor = _extractor(
-        _FakeProxy(events=events),
+        _FakeProxy(events=_complete(events)),
         start_time=datetime(2026, 9, 10, tzinfo=timezone.utc),
         end_time=datetime(2026, 9, 15, tzinfo=timezone.utc),
     )
@@ -432,6 +479,7 @@ def test_continuous_update_straddling_window_start_is_skipped() -> None:
     # while the earlier, pre-window slice failed). The update must be dropped, not
     # scored.
     events = [
+        _update_event("u1", "update_progress", "2026-09-13T00:00:00.000Z", "COMPLETED"),
         _event(
             "u1",
             [_expectation("chk", "orders", 5, 0)],
@@ -442,6 +490,7 @@ def test_continuous_update_straddling_window_start_is_skipped() -> None:
             [_expectation("chk", "orders", 100, 10)],
             timestamp="2026-09-08T00:00:00.000Z",
         ),
+        _update_event("u1", "create_update", "2026-09-07T00:00:00.000Z"),
     ]
     extractor = _extractor(
         _FakeProxy(events=events),
@@ -452,6 +501,7 @@ def test_continuous_update_straddling_window_start_is_skipped() -> None:
     assert _run_events(wus) == []
     assert _aspect_names(wus).count("assertionInfo") == 0
     assert extractor.report.num_pipeline_partial_updates_skipped == 1
+    assert [i.title for i in extractor.report.infos] == ["Pipeline updates not scored"]
 
 
 def test_update_without_counts_emits_no_false_pass() -> None:
@@ -461,7 +511,7 @@ def test_update_without_counts_emits_no_false_pass() -> None:
     events = [
         _event("u1", [{"name": "chk", "dataset": "orders", "passed_records": 5}]),
     ]
-    extractor = _extractor(_FakeProxy(events=events))
+    extractor = _extractor(_FakeProxy(events=_complete(events)))
     wus = list(extractor.get_workunits())
     assert _run_events(wus) == []
     assert _aspect_names(wus).count("assertionInfo") == 0
@@ -475,7 +525,7 @@ def test_sums_records_across_flow_progress_events_in_update() -> None:
         _event("u1", [_expectation("non_null_amount", "orders", 3, 0)]),
         _event("u1", [_expectation("non_null_amount", "orders", 4, 1)]),
     ]
-    wus = list(_extractor(_FakeProxy(events=events)).get_workunits())
+    wus = list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
     run_events = _run_events(wus)
     assert len(run_events) == 1
     assert run_events[0].result is not None
@@ -509,7 +559,7 @@ def test_pipeline_pattern_filters_pipelines() -> None:
     config = UnityCatalogPipelineExpectationsConfig(enabled=True)
     config.pipeline_pattern.deny.append("my_pipeline")
     events = [_event("u1", [_expectation("valid_id", "orders", 100, 0)])]
-    extractor = _extractor(_FakeProxy(events=events), config)
+    extractor = _extractor(_FakeProxy(events=_complete(events)), config)
     assert list(extractor.get_workunits()) == []
     assert extractor.report.num_pipelines_scanned == 0
 
@@ -531,3 +581,210 @@ def test_assertion_urn_is_deterministic_and_namespaced() -> None:
     assert make_expectation_assertion_urn(
         dataset_urn, "pid-1", "valid_id"
     ) != make_expectation_assertion_urn(other, "pid-1", "valid_id")
+
+
+def _run_window_extractor(
+    events: List[Dict[str, object]],
+) -> UnityCatalogPipelineExpectationsExtractor:
+    return _extractor(
+        _FakeProxy(events=events),
+        start_time=datetime(2026, 9, 10, tzinfo=timezone.utc),
+        end_time=datetime(2026, 9, 15, tzinfo=timezone.utc),
+    )
+
+
+def test_update_still_running_at_end_time_is_not_scored() -> None:
+    # Its terminal event lies after end_time, so the in-window batches are a partial
+    # count: scoring them could publish a pass that later batches contradict.
+    events = [
+        _update_event("u1", "update_progress", "2026-09-16T00:00:00.000Z", "FAILED"),
+        _event(
+            "u1",
+            [_expectation("chk", "orders", 5, 0)],
+            timestamp="2026-09-14T00:00:00.000Z",
+        ),
+        _update_event("u1", "create_update", "2026-09-13T00:00:00.000Z"),
+    ]
+    extractor = _run_window_extractor(events)
+    assert _run_events(list(extractor.get_workunits())) == []
+    assert extractor.report.num_pipeline_partial_updates_skipped == 1
+
+
+def test_update_without_terminal_event_is_not_scored() -> None:
+    # A continuous pipeline's update never finishes inside a window.
+    events = [
+        _event("u1", [_expectation("chk", "orders", 5, 0)]),
+        _update_event("u1", "create_update", TS),
+    ]
+    extractor = _extractor(_FakeProxy(events=events))
+    assert _run_events(list(extractor.get_workunits())) == []
+    assert extractor.report.num_pipeline_partial_updates_skipped == 1
+
+
+@pytest.mark.parametrize("state", ["FAILED", "CANCELED"])
+def test_failed_update_publishes_recorded_failures_only(state: str) -> None:
+    # The update stopped early, so a zero count is not a pass, but failures it did
+    # record are real. The second expectation mixes a counted batch with an
+    # uncounted one, as an expect_or_fail abort can.
+    events = [
+        _event(
+            "u1",
+            [
+                _expectation("violated", "orders", 3, 2),
+                {"name": "aborted", "dataset": "orders", "passed_records": 4},
+            ],
+        ),
+        _event(
+            "u1",
+            [
+                _expectation("violated", "orders", 3, 0),
+                _expectation("aborted", "orders", 5, 0),
+            ],
+        ),
+    ]
+    extractor = _extractor(_FakeProxy(events=_complete(events, state=state)))
+    run_events = _run_events(list(extractor.get_workunits()))
+    assert len(run_events) == 1
+    assert run_events[0].result is not None
+    assert run_events[0].result.type == AssertionResultTypeClass.FAILURE
+    assert run_events[0].result.actualAggValue == 2.0
+    assert extractor.report.num_pipeline_expectations_inconclusive == 1
+
+
+def test_unparseable_count_is_not_read_as_a_pass() -> None:
+    events = [
+        _event(
+            "u1",
+            [
+                {
+                    "name": "chk",
+                    "dataset": "orders",
+                    "passed_records": 5,
+                    "failed_records": "1.5",
+                }
+            ],
+        )
+    ]
+    extractor = _extractor(_FakeProxy(events=_complete(events)))
+    assert _run_events(list(extractor.get_workunits())) == []
+    assert extractor.report.num_pipeline_expectation_counts_unparseable == 1
+
+
+def test_whole_number_counts_in_other_forms_are_read() -> None:
+    events = [
+        _event(
+            "u1",
+            [
+                {
+                    "name": "chk",
+                    "dataset": "orders",
+                    "passed_records": "5",
+                    "failed_records": "1.0",
+                }
+            ],
+        )
+    ]
+    run_events = _run_events(
+        list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
+    )
+    assert len(run_events) == 1
+    assert run_events[0].result is not None
+    assert run_events[0].result.actualAggValue == 1.0
+    assert run_events[0].result.nativeResults == {
+        "failed_records": "1",
+        "passed_records": "5",
+        "update_state": "COMPLETED",
+    }
+
+
+def test_missing_passed_count_is_left_out_of_native_results() -> None:
+    events = [
+        _event("u1", [{"name": "chk", "dataset": "orders", "failed_records": 0}]),
+    ]
+    run_events = _run_events(
+        list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
+    )
+    assert run_events[0].result is not None
+    assert run_events[0].result.nativeResults == {
+        "failed_records": "0",
+        "update_state": "COMPLETED",
+    }
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        "2026-09-11T00:00:00.1Z",
+        "2026-09-11T00:00:00.1000Z",
+        "2026-09-11T00:00:00.100+0000",
+        "2026-09-11T01:00:00.100+01:00",
+    ],
+)
+def test_timestamps_with_any_precision_or_offset_are_read(timestamp: str) -> None:
+    # fromisoformat before Python 3.11 rejects these; an unread time would bypass the
+    # window and stamp the run with the wrong time.
+    events = [
+        _update_event("u1", "update_progress", timestamp, "COMPLETED"),
+        _event("u1", [_expectation("chk", "orders", 1, 0)], timestamp=timestamp),
+        _update_event("u1", "create_update", timestamp),
+    ]
+    extractor = _extractor(_FakeProxy(events=events))
+    run_events = _run_events(list(extractor.get_workunits()))
+    assert [e.timestampMillis for e in run_events] == [TS_MILLIS + 100]
+    assert extractor.report.num_pipeline_event_timestamps_unparseable == 0
+
+
+def test_run_is_stamped_with_the_update_end_so_reingestion_rewrites_it() -> None:
+    # assertionRunEvent is keyed on its timestamp, so the run must carry the update's
+    # terminal time, not that of its latest micro-batch.
+    events = [
+        _update_event("u1", "update_progress", "2026-09-12T00:00:00.000Z", "COMPLETED"),
+        _event(
+            "u1",
+            [_expectation("chk", "orders", 1, 0)],
+            timestamp="2026-09-11T12:00:00.000Z",
+        ),
+        _update_event("u1", "create_update", "2026-09-11T00:00:00.000Z"),
+    ]
+    run_events = _run_events(list(_run_window_extractor(events).get_workunits()))
+    assert [e.timestampMillis for e in run_events] == [
+        make_ts_millis(datetime(2026, 9, 12, tzinfo=timezone.utc))
+    ]
+
+
+def test_unparseable_event_leaves_its_update_unscored() -> None:
+    # A micro-batch that cannot be read may hold the failures, so the update is skipped.
+    events: List[Dict[str, object]] = [
+        {
+            "event_type": "flow_progress",
+            "timestamp": TS,
+            "origin": {"update_id": "u1"},
+            "details": {"flow_progress": {"data_quality": {"expectations": "bad"}}},
+        },
+        _event("u1", [_expectation("chk", "orders", 1, 0)]),
+    ]
+    extractor = _extractor(_FakeProxy(events=_complete(events)))
+    assert _run_events(list(extractor.get_workunits())) == []
+    assert extractor.report.num_pipeline_events_unparseable == 1
+    assert extractor.report.num_pipeline_updates_unparseable == 1
+
+
+def test_workunits_are_not_primary_and_carry_platform_instance() -> None:
+    events = [_event("u1", [_expectation("chk", "orders", 1, 0)])]
+    wus = list(
+        _extractor(
+            _FakeProxy(events=_complete(events)), platform_instance="my_workspace"
+        ).get_workunits()
+    )
+    assert _aspect_names(wus) == [
+        "assertionInfo",
+        "dataPlatformInstance",
+        "assertionRunEvent",
+    ]
+    assert all(not wu.is_primary_source for wu in wus)
+    instance = wus[1].metadata
+    assert isinstance(instance, MetadataChangeProposalWrapper)
+    assert isinstance(instance.aspect, DataPlatformInstanceClass)
+    assert instance.aspect.instance == (
+        "urn:li:dataPlatformInstance:(urn:li:dataPlatform:databricks,my_workspace)"
+    )

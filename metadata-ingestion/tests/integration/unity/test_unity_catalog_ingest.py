@@ -2,9 +2,10 @@ import contextlib
 import json
 import uuid
 from collections import namedtuple
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Dict, Iterable
+from typing import Any, ContextManager, Dict, Iterable, List, Optional, Set
 from unittest import mock
 from unittest.mock import patch
 
@@ -827,45 +828,97 @@ def test_data_quality_ingestion(pytestconfig, tmp_path, requests_mock):
 )
 def test_pipeline_expectations_ingestion(pytestconfig, tmp_path, requests_mock):
     test_resources_dir = pytestconfig.rootpath / "tests/integration/unity"
-    register_mock_api(request_mock=requests_mock)
-
     output_file_name = "unity_catalog_pipeline_expectations_mcps.json"
 
-    # One passing expectation (0 failed) and one failing (2 failed) on the same
-    # dataset. Lakeflow reports the dataset fully-qualified on Unity Catalog
-    # pipelines, so the extractor must parse it rather than re-prefix the target.
-    events_response = {
-        "events": [
-            {
-                "event_type": "flow_progress",
-                "timestamp": "2021-12-06T00:00:00.000Z",
-                "origin": {"update_id": "update-1"},
-                "details": {
-                    "flow_progress": {
-                        "data_quality": {
-                            "expectations": [
-                                {
-                                    "name": "valid_id",
-                                    "dataset": "quickstart_catalog.quickstart_schema.quickstart_table",
-                                    "passed_records": 10,
-                                    "failed_records": 0,
-                                    "action": "ALLOW",
-                                },
-                                {
-                                    "name": "non_null_amount",
-                                    "dataset": "quickstart_catalog.quickstart_schema.quickstart_table",
-                                    "passed_records": 8,
-                                    "failed_records": 2,
-                                    "action": "FAIL",
-                                },
-                            ]
-                        }
-                    }
-                },
-            }
-        ]
-    }
+    _run_expectations_pipeline(
+        tmp_path / output_file_name, requests_mock, _EXPECTATION_EVENTS
+    )
 
+    mce_helpers.check_golden_file(
+        pytestconfig,
+        output_path=f"{tmp_path}/{output_file_name}",
+        golden_path=f"{test_resources_dir}/unity_catalog_pipeline_expectations_mces_golden.json",
+    )
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+def test_pipeline_expectation_assertions_survive_a_run_without_updates(
+    tmp_path: Path, requests_mock: Any
+) -> None:
+    # Which assertions a run sees depends on which updates finished in the window, so
+    # a run with no updates must not soft-delete the earlier run's assertions.
+    stateful = _stateful(tmp_path)
+    first = _run_expectations_pipeline(
+        tmp_path / "first.json", requests_mock, _EXPECTATION_EVENTS, **stateful
+    )
+    assertion_urns = {
+        m["entityUrn"] for m in first if m["entityUrn"].startswith("urn:li:assertion:")
+    }
+    assert len(assertion_urns) == 2
+
+    second = _run_expectations_pipeline(
+        tmp_path / "second.json", requests_mock, [], **stateful
+    )
+    assert not assertion_urns & _soft_deleted(second)
+
+
+_EXPECTATION_DATASET = "quickstart_catalog.quickstart_schema.quickstart_table"
+# One update, newest event first as the REST API returns them: its terminal event, one
+# micro-batch with a passing expectation (0 failed) and a failing one (2 failed), and
+# its start. All inside the default one-day window before FROZEN_TIME. Lakeflow
+# reports the dataset fully-qualified on Unity Catalog pipelines, so the extractor
+# must parse it rather than re-prefix the target.
+_EXPECTATION_EVENTS: List[Dict[str, Any]] = [
+    {
+        "event_type": "update_progress",
+        "timestamp": "2021-12-06T12:05:00.000Z",
+        "origin": {"update_id": "update-1"},
+        "details": {"update_progress": {"state": "COMPLETED"}},
+    },
+    {
+        "event_type": "flow_progress",
+        "timestamp": "2021-12-06T12:00:00.000Z",
+        "origin": {"update_id": "update-1"},
+        "details": {
+            "flow_progress": {
+                "data_quality": {
+                    "expectations": [
+                        {
+                            "name": "valid_id",
+                            "dataset": _EXPECTATION_DATASET,
+                            "passed_records": 10,
+                            "failed_records": 0,
+                            "action": "ALLOW",
+                        },
+                        {
+                            "name": "non_null_amount",
+                            "dataset": _EXPECTATION_DATASET,
+                            "passed_records": 8,
+                            "failed_records": 2,
+                            "action": "FAIL",
+                        },
+                    ]
+                }
+            }
+        },
+    },
+    {
+        "event_type": "create_update",
+        "timestamp": "2021-12-06T11:55:00.000Z",
+        "origin": {"update_id": "update-1"},
+    },
+]
+
+
+def _run_expectations_pipeline(
+    output_path: Path,
+    requests_mock: Any,
+    events: List[Dict[str, Any]],
+    **config: Any,
+) -> List[Dict[str, Any]]:
+    register_mock_api(request_mock=requests_mock)
     with patch(
         "datahub.ingestion.source.unity.connection.WorkspaceClient"
     ) as mock_client:
@@ -880,47 +933,41 @@ def test_pipeline_expectations_ingestion(pytestconfig, tmp_path, requests_mock):
                 catalog="quickstart_catalog", schema="quickstart_schema", target=None
             )
         )
-        workspace_client.api_client.do.return_value = events_response
+        workspace_client.api_client.do.return_value = {"events": events}
 
-        config_dict: dict = {
-            "run_id": "unity-catalog-expectations-test",
-            "pipeline_name": "unity-catalog-expectations-test-pipeline",
-            "source": {
-                "type": "unity-catalog",
-                "config": {
-                    "workspace_url": "https://dummy.cloud.databricks.com",
-                    "token": "fake",
-                    "include_hive_metastore": False,
-                    "include_ownership": False,
-                    "include_table_lineage": False,
-                    "include_column_lineage": False,
-                    "include_usage_statistics": False,
-                    "include_ml_models": False,
-                    "include_notebooks": False,
-                    "profiling": {"enabled": False},
-                    "catalog_pattern": {"allow": ["quickstart_catalog"]},
-                    "table_pattern": {
-                        "allow": [
-                            r"quickstart_catalog\.quickstart_schema\.quickstart_table$"
-                        ]
+        pipeline = Pipeline.create(
+            {
+                "run_id": "unity-catalog-expectations-test",
+                "pipeline_name": "unity-catalog-expectations-test-pipeline",
+                "source": {
+                    "type": "unity-catalog",
+                    "config": {
+                        "workspace_url": "https://dummy.cloud.databricks.com",
+                        "token": "fake",
+                        "include_hive_metastore": False,
+                        "include_ownership": False,
+                        "include_table_lineage": False,
+                        "include_column_lineage": False,
+                        "include_usage_statistics": False,
+                        "include_ml_models": False,
+                        "include_notebooks": False,
+                        "profiling": {"enabled": False},
+                        "catalog_pattern": {"allow": ["quickstart_catalog"]},
+                        "table_pattern": {
+                            "allow": [
+                                r"quickstart_catalog\.quickstart_schema\.quickstart_table$"
+                            ]
+                        },
+                        "pipeline_expectations": {"enabled": True},
+                        **config,
                     },
-                    "pipeline_expectations": {"enabled": True},
                 },
-            },
-            "sink": {
-                "type": "file",
-                "config": {"filename": f"{tmp_path}/{output_file_name}"},
-            },
-        }
-        pipeline = Pipeline.create(config_dict)
+                "sink": {"type": "file", "config": {"filename": str(output_path)}},
+            }
+        )
         pipeline.run()
         pipeline.raise_from_status()
-
-    mce_helpers.check_golden_file(
-        pytestconfig,
-        output_path=f"{tmp_path}/{output_file_name}",
-        golden_path=f"{test_resources_dir}/unity_catalog_pipeline_expectations_mces_golden.json",
-    )
+    return json.loads(output_path.read_text())
 
 
 @time_machine.travel(

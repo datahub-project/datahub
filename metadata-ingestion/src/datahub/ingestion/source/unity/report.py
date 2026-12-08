@@ -94,6 +94,11 @@ class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
     num_pipeline_expectation_datasets_filtered: int = 0
     num_pipeline_expectations_without_counts: int = 0
     num_pipeline_partial_updates_skipped: int = 0
+    num_pipeline_events_unparseable: int = 0
+    num_pipeline_event_timestamps_unparseable: int = 0
+    num_pipeline_updates_unparseable: int = 0
+    num_pipeline_expectation_counts_unparseable: int = 0
+    num_pipeline_expectations_inconclusive: int = 0
     num_expectation_assertions_emitted: int = 0
     num_expectation_run_events_emitted: int = 0
     num_pipeline_event_errors: int = 0

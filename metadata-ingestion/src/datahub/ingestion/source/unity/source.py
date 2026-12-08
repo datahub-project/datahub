@@ -116,6 +116,17 @@ from datahub.ingestion.source.unity.hive_metastore_proxy import (
     HiveMetastoreProxy,
 )
 from datahub.ingestion.source.unity.identifier_helper import split_databricks_identifier
+from datahub.ingestion.source.unity.metric_view_semantic_model import (
+    MEASURE_REF_RE as _MEASURE_REF_RE,
+    MetricViewEntityContext,
+    UnityMetricViewSemanticModelMapper,
+)
+from datahub.ingestion.source.unity.metric_view_spec import (
+    SOURCE_KEY,
+    MetricViewSpec,
+    merge_column_metadata,
+    parse_metric_view_spec,
+)
 from datahub.ingestion.source.unity.pipeline_expectations import (
     UnityCatalogPipelineExpectationsExtractor,
 )
@@ -763,13 +774,11 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 resolve_ingested_ref=resolve_ingested_ref,
                 start_time=self.config.start_time,
                 end_time=self.config.end_time,
+                platform_instance=self.platform_instance_name,
             )
             yield from extractor.get_workunits()
 
-    def _start_warehouse_or_report(self, failure_context: str) -> bool:
-        # Starting the SQL warehouse can take minutes; every warehouse-gated stage
-        # shares this start / not-found-failure / wait sequence. Returns False after
-        # reporting a failure when no warehouse is available, so the caller bails out.
+    def _gen_profiling_workunits(self) -> Iterable[MetadataWorkUnit]:
         with self.report.new_stage("Start warehouse"):
             # Need to start the warehouse again for profiling, as it may have
             # been stopped after ingestion.

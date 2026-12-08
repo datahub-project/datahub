@@ -176,7 +176,7 @@ Permissions: the results system table is read over SQL, so a running SQL warehou
 
 #### Pipeline Expectations (assertions)
 
-DataHub ingests [Lakeflow Declarative Pipelines](https://docs.databricks.com/aws/en/ldp/) (formerly Delta Live Tables) [expectation](https://docs.databricks.com/aws/en/ldp/expectations) results as DataHub **assertions**. When `pipeline_expectations.enabled: true`, DataHub lists the workspace's pipelines, reads each pipeline's event log, and for every pipeline update within the configured `start_time`/`end_time` window emits a dataset-level assertion plus one run result per update, for every expectation defined on a dataset. The assertion passes when no records failed the expectation.
+DataHub ingests [pipeline expectation](https://docs.databricks.com/aws/en/ldp/expectations) results from [Lakeflow pipelines](https://docs.databricks.com/aws/en/ldp/) (also called Spark Declarative Pipelines, formerly Delta Live Tables) as DataHub **assertions**. When `pipeline_expectations.enabled: true`, DataHub lists the workspace's pipelines and reads each pipeline's event log. For each expectation on a dataset, it publishes a dataset-level assertion, plus one run result for each pipeline update that started and finished between `start_time` and `end_time`. The assertion passes when no records failed the expectation.
 
 ```yaml
 source:
@@ -184,7 +184,7 @@ source:
   config:
     pipeline_expectations:
       enabled: true
-      # Optional: restrict which pipelines are read, matched on pipeline name.
+      # Optional: restrict which pipelines are read, matched on the pipeline name.
       pipeline_pattern:
         allow: [".*"]
 ```
@@ -192,11 +192,13 @@ source:
 Behavior:
 
 - The event log is read over the pipelines REST API, so **no SQL warehouse is required** for this feature.
-- One assertion is published per expectation per dataset, scoped to the dataset's rows. Every pipeline update in the `start_time`/`end_time` window produces its own run result (keyed on the update id), so updates that run faster than ingestion are not dropped; re-ingesting an overlapping window updates the same runs rather than duplicating them. The window is the same one used for usage and lineage — widen `start_time` to backfill older updates.
-- `passed_records` and `failed_records` (summed across the update's micro-batches) are reported as the run result. An update that aborts without writing any record counts produces no run event, so a missing count is never recorded as a zero-failure pass.
-- Updates whose events extend before `start_time` are skipped rather than scored on a partial window slice — otherwise the per-window partial sum, keyed on the stable update id, could overwrite an earlier failure with a false pass. Widen `start_time` to capture a continuous pipeline's earlier history, or rely on triggered pipelines whose updates are discrete.
+- One assertion is published per expectation per dataset, scoped to the dataset's rows. Each update gets its own run result, keyed on the update id and stamped with the time the update finished, so updates that run faster than ingestion are not dropped, and re-ingesting an overlapping window rewrites the same run results. The window is the same one used for usage and lineage; widen `start_time` to backfill older updates.
+- `passed_records` and `failed_records`, summed across the update's micro-batches, are reported on the run result.
+- An update is published only when it both started and finished inside the window, so its counts cover the whole update. An update still running at `end_time`, or one that started before `start_time`, is skipped and listed in the report. **Continuous pipelines are not supported**: their update keeps running, so it never finishes inside a window.
+- A completed update passes or fails on its `failed_records`. A failed or canceled update is published only for expectations that recorded failures: it may have stopped before writing the batch that violated an expectation (for example an `expect_or_fail` abort), so zero failures there is not a pass. A missing or non-numeric count is never read as zero.
 - The expectation's action, **when the event payload includes it**, is captured on the assertion and maps to failure severity: `expect_or_fail` / `expect_or_drop` at **high** severity, a plain `expect` (warn-only) at **low**. Databricks commonly omits the action from the event log, in which case no severity is set. The expectation's SQL predicate is likewise not present in the event log, so the assertion records the pass criterion (`failed_records == 0`) rather than the original constraint expression.
 - Each expectation's dataset is resolved to a Unity Catalog dataset using the pipeline's target `catalog` and `schema`; pipelines without a Unity Catalog target are skipped.
+- Assertions are not removed by stateful ingestion: which assertions a run sees depends on which updates finished in the window, so one a later run doesn't see is kept.
 
 Permissions: the ingesting principal needs read access (`CAN_VIEW`) on the pipelines whose expectations you want to publish; a pipeline whose event log cannot be read is reported as a warning and skipped.
 

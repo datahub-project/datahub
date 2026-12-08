@@ -30,7 +30,8 @@ from datahub.metadata.schema_classes import (
 # Databricks data quality monitoring; "Lakehouse Monitoring" is now data profiling.
 DATA_QUALITY_MONITORING_ASSERTION_TYPE = "Databricks Data Quality Monitoring"
 
-# Lakeflow Declarative Pipelines (formerly Delta Live Tables) expectations.
+# Expectations on Lakeflow pipelines (Spark Declarative Pipelines, formerly Delta Live
+# Tables).
 EXPECTATION_ASSERTION_TYPE = "Databricks Pipeline Expectation"
 
 # Assertion name shown in the list. The list renders a custom assertion's name from
@@ -139,19 +140,21 @@ class CheckRun(BaseModel):
     run_id: str
     actual_agg_value: Optional[float] = None
     native_results: Dict[str, str] = {}
+    # Only meaningful on a FAILURE result.
+    severity: Optional[str] = None
+
+
+def _make_dataset_assertion_urn(dataset_urn: str, **identity: str) -> str:
+    # Key off the dataset URN (not the qualified name), so the assertion inherits the
+    # platform instance, metastore, and env the dataset URN already encodes; otherwise
+    # assertions from different workspaces could collide. The identity excludes the
+    # run time, so re-ingestion is idempotent.
+    key = {"platform": DATABRICKS_PLATFORM, "dataset": dataset_urn, **identity}
+    return make_assertion_urn(datahub_guid(key))
 
 
 def make_dq_assertion_urn(dataset_urn: str, check_key: str) -> str:
-    # Key off the dataset URN (not the qualified name) and the check, so the assertion
-    # inherits the platform instance, metastore, and env the dataset URN already
-    # encodes — otherwise assertions from different workspaces could collide — and so
-    # re-ingestion is idempotent (the window/event_time is intentionally excluded).
-    key = {
-        "platform": DATABRICKS_PLATFORM,
-        "dataset": dataset_urn,
-        "check": check_key,
-    }
-    return make_assertion_urn(datahub_guid(key))
+    return _make_dataset_assertion_urn(dataset_urn, check=check_key)
 
 
 def build_assertion_info_mcp(
@@ -193,6 +196,7 @@ def build_assertion_run_event_mcp(
         status=AssertionRunStatusClass.COMPLETE,
         result=AssertionResultClass(
             type=run.result_type,
+            severity=run.severity,
             actualAggValue=run.actual_agg_value,
             nativeResults=run.native_results or None,
         ),
@@ -229,20 +233,27 @@ class PipelineExpectationAssertion(BaseModel):
     def logic(self) -> str:
         return f"{self.name}: failed_records == 0"
 
+    def to_check_run(self) -> CheckRun:
+        return CheckRun(
+            result_type=(
+                AssertionResultTypeClass.SUCCESS
+                if self.passed
+                else AssertionResultTypeClass.FAILURE
+            ),
+            timestamp_millis=self.timestamp_millis,
+            run_id=self.run_id,
+            actual_agg_value=float(self.failed_records),
+            native_results=self.native_results,
+            severity=self.failure_severity,
+        )
+
 
 def make_expectation_assertion_urn(
     dataset_urn: str, pipeline_id: str, expectation: str
 ) -> str:
-    # Key off the dataset URN (not the qualified name) for the same reason as
-    # data-quality assertions: inherit the dataset's platform instance / env and
-    # avoid cross-workspace collisions.
-    key = {
-        "platform": DATABRICKS_PLATFORM,
-        "dataset": dataset_urn,
-        "pipeline": pipeline_id,
-        "expectation": expectation,
-    }
-    return make_assertion_urn(datahub_guid(key))
+    return _make_dataset_assertion_urn(
+        dataset_urn, pipeline=pipeline_id, expectation=expectation
+    )
 
 
 def build_expectation_info_mcp(
@@ -277,26 +288,19 @@ def build_expectation_info_mcp(
     return MetadataChangeProposalWrapper(entityUrn=assertion_urn, aspect=assertion_info)
 
 
-def build_expectation_run_event_mcp(
-    result: PipelineExpectationAssertion,
-    assertion_urn: str,
-    dataset_urn: str,
+def build_data_platform_instance_mcp(
+    assertion_urn: str, platform_instance: Optional[str]
 ) -> MetadataChangeProposalWrapper:
-    run_event = AssertionRunEventClass(
-        timestampMillis=result.timestamp_millis,
-        assertionUrn=assertion_urn,
-        asserteeUrn=dataset_urn,
-        runId=result.run_id,
-        status=AssertionRunStatusClass.COMPLETE,
-        result=AssertionResultClass(
-            type=(
-                AssertionResultTypeClass.SUCCESS
-                if result.passed
-                else AssertionResultTypeClass.FAILURE
+    # Lets assertions be filtered by platform/instance and reached by instance-scoped
+    # deletes, like the source's other entities.
+    return MetadataChangeProposalWrapper(
+        entityUrn=assertion_urn,
+        aspect=DataPlatformInstanceClass(
+            platform=make_data_platform_urn(DATABRICKS_PLATFORM),
+            instance=(
+                make_dataplatform_instance_urn(DATABRICKS_PLATFORM, platform_instance)
+                if platform_instance
+                else None
             ),
-            severity=result.failure_severity,
-            actualAggValue=float(result.failed_records),
-            nativeResults=result.native_results or None,
         ),
     )
-    return MetadataChangeProposalWrapper(entityUrn=assertion_urn, aspect=run_event)
