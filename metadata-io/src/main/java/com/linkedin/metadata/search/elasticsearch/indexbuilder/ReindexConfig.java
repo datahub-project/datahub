@@ -147,6 +147,16 @@ public class ReindexConfig {
   private final boolean hasStructuredPropertyCopyToMismatch;
 
   /**
+   * True when this is a V2 base entity index whose live mapping declares a semantic-only root field
+   * ({@code embeddings}, {@code skipReason}, {@code skippedAt}) that the target does not. The
+   * semantic sidecar holds those, and a base index that maps them dynamically rejects multi-chunk
+   * vectors on Elasticsearch 8. A field only the live index has never shows up as a mapping diff,
+   * so without this flag the index would keep it and its stored vectors until some other change
+   * rebuilt it.
+   */
+  private final boolean hasLeakedSemanticFields;
+
+  /**
    * True when the mapping diff contains new or modified fields that are NOT structured properties.
    * New fields come from new {@code @Searchable} annotations and require backfill because the ES
    * {@code _reindex} API only copies existing doc fields.
@@ -481,6 +491,10 @@ public class ReindexConfig {
       return this;
     }
 
+    private ReindexConfigBuilder hasLeakedSemanticFields(boolean ignored) {
+      return this;
+    }
+
     @Nonnull
     private IndexSettingsComparison settingsComparison = IndexSettingsComparison.Strict.INSTANCE;
 
@@ -608,6 +622,12 @@ public class ReindexConfig {
         enableStructuredPropertyCopyToMismatchReindex);
     switches.put("toleratesUnknownEntityAspect", handling().toleratesUnknownEntityAspect());
     switches.put("settingsComparison", settingsComparisonMode);
+    if (hasLeakedSemanticFields) {
+      // The target mapping is unchanged by this cleanup. Without the marker, a row that completed
+      // a rebuild against the same target and live state would read the rebuild as repeating and
+      // never run it.
+      switches.put("dropsLeakedSemanticFields", true);
+    }
     Object analysis = indexSettings.get("analysis");
     Map<String, Object> normalizedAnalysis =
         ReindexConfigBuilder.normalizeMapForComparison(
@@ -897,6 +917,20 @@ public class ReindexConfig {
               super.name,
               mismatchedStructuredPropertyCopyTo);
         }
+        Set<String> leakedSemanticFields =
+            EntityIndexVersion.V2.matches(super.name) && super.currentMappings != null
+                ? new TreeSet<>(
+                    RetiredEmbeddingProfiles.declaredV2BaseExcludedFields(super.currentMappings))
+                : new TreeSet<>();
+        leakedSemanticFields.removeIf(targetProperties::containsKey);
+        super.hasLeakedSemanticFields = !leakedSemanticFields.isEmpty();
+        if (super.hasLeakedSemanticFields) {
+          log.info(
+              "Index: {} - V2 base index maps semantic-only field(s) {} that only the semantic"
+                  + " sidecar should hold",
+              super.name,
+              leakedSemanticFields);
+        }
         // Put-mapping leaves mapped structured property fields alone, and these differences start
         // no reindex, so only a reindex for another reason applies them.
         Set<String> structuredPropertyParameterDifferences =
@@ -1057,6 +1091,23 @@ public class ReindexConfig {
                   super.name,
                   mismatchedStructuredPropertyCopyTo);
             }
+          }
+        }
+
+        // The live-only fields are not a mapping diff, so the branches above never see them. The
+        // rebuild drops them: the destination is built from a target that does not declare them
+        // and the reindex script removes them from the copied documents.
+        if (super.hasLeakedSemanticFields && !super.requiresReindex) {
+          if (super.enableIndexMappingsReindex) {
+            super.requiresApplyMappings = true;
+            super.requiresReindex = true;
+          } else {
+            // The fields are harmless once nothing writes them, so this repeats on every run at
+            // INFO and leaves WARN for differences an operator has to act on.
+            log.info(
+                "Index: {} - V2 base index still holds semantic-only fields, however reindexing is"
+                    + " DISABLED. It needs ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX=true.",
+                super.name);
           }
         }
 
@@ -1491,8 +1542,9 @@ public class ReindexConfig {
 
     /**
      * True when {@code target} has every field {@code current} has, those fields match, and any
-     * extra target keys are new names under a {@code properties} map. A new {@code type} or a
-     * changed parameter is not an addition.
+     * extra target keys are new names under a {@code properties} map, or a {@code dynamic: false}
+     * that stops an object from inferring new fields. A new {@code type} or any other changed
+     * parameter is not an addition.
      */
     @SuppressWarnings("unchecked")
     private static boolean equalsAllowingAddedProperties(Object current, Object target) {
@@ -1511,7 +1563,9 @@ public class ReindexConfig {
           return false;
         }
         if (!inCurrent && inTarget) {
-          if (!PROPERTIES.equals(key)) {
+          // Closing an object is applied in place and leaves the fields it already inferred as
+          // they are, so an index built before the model entries were closed needs no reindex.
+          if (!PROPERTIES.equals(key) && !closesDynamicMapping(key, targetMap.get(key))) {
             return false;
           }
           continue;
@@ -1525,6 +1579,10 @@ public class ReindexConfig {
         }
       }
       return true;
+    }
+
+    private static boolean closesDynamicMapping(String key, Object value) {
+      return "dynamic".equals(key) && (Boolean.FALSE.equals(value) || "false".equals(value));
     }
 
     @SuppressWarnings("unchecked")

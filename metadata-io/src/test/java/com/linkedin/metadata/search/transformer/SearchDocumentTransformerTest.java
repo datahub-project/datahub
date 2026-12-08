@@ -1614,7 +1614,8 @@ public class SearchDocumentTransformerTest {
             .setSourceTextSha256("abc")
             .setVectorState(com.linkedin.common.SemanticVectorState.READY)
             .setCurrent(true)
-            .setContentHash("hash"));
+            .setContentHash("hash")
+            .setTextVersion("1.0"));
     com.linkedin.common.SemanticContent aspect =
         new com.linkedin.common.SemanticContent()
             .setEmbeddings(embeddings)
@@ -1629,6 +1630,7 @@ public class SearchDocumentTransformerTest {
     assertFalse(profile.has("vectorState"));
     assertFalse(profile.has("current"));
     assertFalse(profile.has("contentHash"));
+    assertFalse(profile.has("textVersion"));
     assertFalse(doc.has("refreshMarker"));
   }
 
@@ -1648,7 +1650,8 @@ public class SearchDocumentTransformerTest {
             .setSourceTextSha256("abc")
             .setVectorState(com.linkedin.common.SemanticVectorState.READY)
             .setCurrent(true)
-            .setContentHash("hash"));
+            .setContentHash("hash")
+            .setTextVersion("1.0"));
     com.linkedin.common.SemanticSourceTokenMap sources =
         new com.linkedin.common.SemanticSourceTokenMap();
     sources.put(
@@ -1668,6 +1671,7 @@ public class SearchDocumentTransformerTest {
       assertEquals(profile.get("vectorState").asText(), "READY");
       assertTrue(profile.get("current").asBoolean());
       assertEquals(profile.get("contentHash").asText(), "hash");
+      assertEquals(profile.get("textVersion").asText(), "1.0");
       JsonNode token = doc.get("refreshMarker").get("sources").get("documentInfo");
       assertEquals(token.get("createdTime").asLong(), 80L);
       assertEquals(token.get("version").asLong(), 3L);
@@ -1707,6 +1711,43 @@ public class SearchDocumentTransformerTest {
     assertEquals(doc.get("isRelatedTerms").get(0).asText(), "urn:li:glossaryTerm:color");
     assertTrue(doc.get("hasRelatedTerms").isEmpty());
     assertTrue(doc.get("hasGlossaryTerms").asBoolean());
+  }
+
+  @Test
+  public void testV2BaseIndexDocumentDropsSemanticOnlyFieldsAndKeepsTheRest() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+    doc.put("name", "one");
+    doc.putObject("embeddings").putObject("model_a");
+    doc.putNull("skipReason");
+    doc.putNull("skippedAt");
+
+    ObjectNode base = SearchDocumentTransformer.toV2BaseIndexDocument(doc).orElseThrow();
+
+    assertEquals(base.get("name").asText(), "one");
+    assertFalse(base.has("embeddings"));
+    assertFalse(base.has("skipReason"));
+    assertFalse(base.has("skippedAt"));
+    // The input is the sidecar's document and must stay whole.
+    assertTrue(doc.has("embeddings"));
+  }
+
+  @Test
+  public void testV2BaseIndexDocumentIsEmptyWhenOnlyTheUrnWouldRemain() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+    doc.putObject("embeddings").putObject("model_a");
+    doc.putNull("skipReason");
+
+    assertTrue(SearchDocumentTransformer.toV2BaseIndexDocument(doc).isEmpty());
+  }
+
+  @Test
+  public void testV2BaseIndexDocumentKeepsAUrnOnlyDocumentThatHadNoSemanticFields() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+
+    assertEquals(SearchDocumentTransformer.toV2BaseIndexDocument(doc).orElseThrow(), doc);
   }
 
   private static SearchableFieldSpec searchableField(AspectSpec aspect, String fieldName) {

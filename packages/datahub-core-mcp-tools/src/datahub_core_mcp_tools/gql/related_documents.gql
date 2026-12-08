@@ -5,8 +5,18 @@ fragment relatedDocumentsFields on RelatedDocumentsResult {
     documents {
         urn
         type
+        # Document.status is DataHub Cloud only. It decides publication there; elsewhere
+        # info.status.state does.
+        status { #[since cloud=1.1.0]
+            lifecycleStage {
+                urn
+            }
+        }
         info {
             title
+            status {
+                state
+            }
         }
     }
 }
@@ -91,6 +101,11 @@ query getRelatedDocuments($urn: String!, $input: RelatedDocumentsInput!) {
             }
         }
         ... on Application {
+            relatedDocuments(input: $input) {
+                ...relatedDocumentsFields
+            }
+        }
+        ... on SchemaFieldEntity {
             relatedDocuments(input: $input) {
                 ...relatedDocumentsFields
             }
