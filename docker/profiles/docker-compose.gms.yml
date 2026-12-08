@@ -8,18 +8,6 @@
 x-kafka-env: &kafka-env
   KAFKA_SCHEMAREGISTRY_URL: http://datahub-gms:8080${DATAHUB_GMS_BASE_PATH:-}/schema-registry/api/
 
-x-datahub-quickstart-telemetry-env: &datahub-quickstart-telemetry-env
-  DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
-  DATAHUB_TELEMETRY_ENABLED: ${DATAHUB_TELEMETRY_ENABLED:-true}
-  # OSS usage aggregation + Micrometer flush export
-  USAGE_AGGREGATION_ENABLED: ${USAGE_AGGREGATION_ENABLED:-true}
-  # Faster local flushes so Prometheus smoke waits stay under typical budgets
-  USAGE_AGGREGATION_FLUSH_INTERVAL_SECONDS: ${USAGE_AGGREGATION_FLUSH_INTERVAL_SECONDS:-30}
-  # Align flush windows to the top of the UTC hour (local parity with production cadence)
-  USAGE_AGGREGATION_ALIGNMENT_PERIOD_SECONDS: ${USAGE_AGGREGATION_ALIGNMENT_PERIOD_SECONDS:-3600}
-  # Locally include agent_name so usage smoke probes isolate additive cells per probe.
-  USAGE_AGGREGATION_INCLUDE_AGENT_NAME: ${USAGE_AGGREGATION_INCLUDE_AGENT_NAME:-true}
-
 x-datahub-dev-aws-env: &datahub-dev-aws-env
   AWS_PROFILE:
   AWS_SDK_LOAD_CONFIG: ${AWS_SDK_LOAD_CONFIG:-1}
@@ -377,6 +365,8 @@ x-datahub-mae-consumer-service: &datahub-mae-consumer-service
     - ${DATAHUB_LOCAL_MAE_ENV:-empty2.env}
   environment: &datahub-mae-consumer-env
     <<: [*kafka-env, *datahub-common-env, *datahub-authentication-env]
+    # The server type stays here: a later env file's ${KEY:-default} sees the value an earlier file set.
+    DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
     ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
     MCL_CONSUMER_BATCH_ENABLED: ${MCL_CONSUMER_BATCH_ENABLED:-true}
     KAFKA_LISTENER_CONCURRENCY: ${KAFKA_LISTENER_CONCURRENCY:-1}
@@ -398,8 +388,6 @@ x-datahub-mae-consumer-service-dev: &datahub-mae-consumer-service-dev
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
       required: false
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/mae-consumer.env
-      required: false
-    - path: ../../env/docker/variants/debug/mae-consumer.env
       required: false
     - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
       required: false
@@ -425,6 +413,8 @@ x-datahub-mae-consumer-service-dev: &datahub-mae-consumer-service-dev
     - ${DATAHUB_LOCAL_MAE_ENV:-empty2.env}
   environment: &datahub-mae-consumer-dev-env
     <<: [*datahub-mae-consumer-env, *datahub-dev-aws-env, *datahub-dev-gcp-env, *datahub-dev-vertex-env, *datahub-dev-bedrock-region-env]
+    # The base environment sets this key, so a debug env file cannot change its default.
+    DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-dev}
   volumes:
     - ./datahub-mae-consumer/start.sh:/datahub/datahub-mae-consumer/scripts/start.sh
     - ../../metadata-models/src/main/resources/:/datahub/datahub-mae-consumer/resources
@@ -1031,8 +1021,6 @@ x-env-files-mae-consumer-postgres-debug: &env-files-mae-consumer-postgres-debug
     required: false
   - path: ../../env/docker/variants/postgres/shared.env
     required: false
-  - path: ../../env/docker/variants/debug/mae-consumer.env
-    required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/mae-consumer.env
@@ -1347,8 +1335,7 @@ services:
     <<: *datahub-system-update-service-dev
     profiles:
       - debug-postgres-cdc
-    # Cleanup: this debug service never got the dev telemetry, so it skips variants/debug.
-    env_file: *env-files-system-update-postgres
+    env_file: *env-files-system-update-postgres-debug
     environment:
       # The quickstart CDC env has no host cloud session; add it, since the dev mounts apply here.
       <<: [*system-update-quickstart-postgres-cdc-env, *datahub-dev-aws-env, *datahub-dev-gcp-env, *datahub-dev-vertex-env, *datahub-dev-bedrock-region-env]
@@ -1674,8 +1661,10 @@ services:
     <<: *datahub-mae-consumer-service
     env_file: *env-files-mae-consumer-postgres
     environment:
-      # Cleanup: the quickstart mae services differ in telemetry; it stays here until they match.
-      <<: [*datahub-quickstart-telemetry-env, *kafka-env, *datahub-common-env, *datahub-authentication-env]
+      # Cleanup: the two postgres quickstart mae services do not merge the shared mae environment
+      # (no listener concurrency or log aggregator keys), so these stay here until they match it.
+      <<: [*kafka-env, *datahub-common-env, *datahub-authentication-env]
+      DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
       CDC_MCL_PROCESSING_ENABLED: true
       CDC_CONFIGURE_SOURCE: true
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-kafka}
@@ -1688,7 +1677,8 @@ services:
     <<: *datahub-mae-consumer-service
     env_file: *env-files-mae-consumer-postgres
     environment:
-      <<: [*datahub-quickstart-telemetry-env, *kafka-env, *datahub-common-env, *datahub-authentication-env]
+      <<: [*kafka-env, *datahub-common-env, *datahub-authentication-env]
+      DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
       ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
       MCL_CONSUMER_BATCH_ENABLED: ${MCL_CONSUMER_BATCH_ENABLED:-true}
