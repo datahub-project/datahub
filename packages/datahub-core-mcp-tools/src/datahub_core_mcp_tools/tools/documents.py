@@ -1192,7 +1192,7 @@ def grep_documents(
         )
         card_match_count = len(all_card_matches)
         card_matches = _shown_card_matches(all_card_matches)
-        card_hit = bool(card_matches) or (card is not None and reads_everything)
+        card_hit = card_match_count > 0 or (card is not None and reads_everything)
 
         full_content_length = len(text)
         if start_offset > 0:

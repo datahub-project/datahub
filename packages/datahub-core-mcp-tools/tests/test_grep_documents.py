@@ -498,6 +498,19 @@ def test_a_long_card_line_keeps_the_match(context_chars: int) -> None:
     assert len(line) <= 1000 + len("notes: ......")
 
 
+def test_a_multiline_card_value_matches_as_one_keyed_line() -> None:
+    page: JsonObject = {
+        "type": "Table",
+        "frontmatter": json.dumps({"notes": ("x" * 300 + "\n") * 30 + "NEEDLE"}),
+    }
+    backend = FakeBackend({DOC1: DEPLOY_GUIDE}, okf={DOC1: page})
+
+    result = _grep(backend, urns=[DOC1], pattern="NEEDLE", context_chars=50)
+
+    (line,) = result["results"][0]["card_matches"]
+    assert line.startswith("notes: ...") and line.endswith("NEEDLE")
+
+
 def test_a_card_that_does_not_match_costs_no_budget() -> None:
     filler = "z" * GREP_OUTPUT_CHAR_BUDGET
     backend = FakeBackend({DOC1: DEPLOY_GUIDE, DOC2: filler}, okf={DOC1: TABLE_PAGE})

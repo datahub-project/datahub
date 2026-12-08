@@ -169,13 +169,18 @@ def with_document_cards(value: Any, *, compact: bool = False) -> Any:
 
 
 def card_text(card: Optional[dict[str, Any]]) -> str:
-    """The card as ``key: value`` lines, for matching a grep pattern against it."""
+    """The card as ``key: value`` lines, for matching a grep pattern against it. A
+    value's own line breaks become spaces, so every line starts with its key."""
     if not card:
         return ""
     lines = []
     for key, value in card.items():
         if key == "facts":
-            lines += [f"{k}: {v}" for k, v in value.items()]
+            lines += [f"{k}: {_one_line(v)}" for k, v in value.items()]
         elif key != "facts_omitted":
-            lines.append(f"{key}: {_fact(value, 10**9)}")
+            lines.append(f"{key}: {_one_line(_fact(value, 10**9))}")
     return "\n".join(lines)
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.splitlines())
