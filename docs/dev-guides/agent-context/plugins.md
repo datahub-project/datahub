@@ -5,7 +5,7 @@ Give Claude, ChatGPT, or Codex access to your enterprise data context in DataHub
 - **The DataHub MCP server.** You sign in with your DataHub account, so there are no tokens to manage.
 - **Skills** for search, lineage, data quality, and SQL.
 
-The plugin can only see and change what your DataHub account can. Source code: [datahub-project/datahub-cloud-ai-plugins](https://github.com/datahub-project/datahub-cloud-ai-plugins).
+Get it from the [Claude marketplace](https://claude.com/plugins/datahub-cloud) or the [ChatGPT plugin directory](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88). For Codex, install it from the [source repository](https://github.com/datahub-project/datahub-cloud-ai-plugins). The plugin can only see and change what your DataHub account can.
 
 ## Prerequisites
 
@@ -16,7 +16,7 @@ The plugin can only see and change what your DataHub account can. Source code: [
 
 Works in Claude on the web and desktop, in Cowork, and in Claude Code.
 
-1. Sign in to Claude, go to **Customize → Plugins**, and search for **DataHub Cloud**.
+1. Open the [DataHub Cloud plugin](https://claude.com/plugins/datahub-cloud) in the Claude marketplace, or sign in to Claude, go to **Customize → Plugins**, and search for **DataHub Cloud**.
 2. Click **Install**. On Team and Enterprise plans, an owner can install it for everyone.
 3. The first time you use it, click **Connect**, enter your DataHub domain (e.g. `<tenant>` for `https://<tenant>.acryl.io`), and sign in. In Claude Code, run `/mcp`, select `datahub`, and choose **Authenticate** instead.
 

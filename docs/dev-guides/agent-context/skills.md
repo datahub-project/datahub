@@ -12,7 +12,7 @@ DataHub Skills give your AI agent the **instructions** to work with your data ca
 **Skills vs. Tools**: The [MCP Server](../../features/feature-guides/mcp.md) gives agents _tools_ — discrete actions like searching a catalog or reading a schema. Skills give agents _instructions_ — how to chain those tools into multi-step workflows with the right judgment at each step. You need both.
 
 :::tip On DataHub Cloud with Claude, ChatGPT, or Codex?
-The [DataHub Cloud plugin](./plugins.md) ([source](https://github.com/datahub-project/datahub-cloud-ai-plugins)) includes the MCP server and the search, lineage, quality, SQL, and setup skills. For metadata curation (`datahub-enrich`), developer skills like building connectors, or DataHub Core, use `datahub-skills` from this page.
+The DataHub Cloud plugin, from the [Claude marketplace](https://claude.com/plugins/datahub-cloud), the [ChatGPT plugin directory](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88), or the [source repository](https://github.com/datahub-project/datahub-cloud-ai-plugins) for Codex, includes the MCP server and the search, lineage, quality, SQL, and setup skills ([setup](./plugins.md)). For metadata curation (`datahub-enrich`), developer skills like building connectors, or DataHub Core, use `datahub-skills` from this page.
 :::
 
 ## Prerequisites
