@@ -282,14 +282,16 @@ upstream connection to that server, it now uses that recipe's instance, so its l
 points at the tables the source ingested instead of at empty placeholder datasets.
 
 - Nothing changes for connections your Tableau or LookML recipe already maps to an
-  instance. A disagreement with the database recipe is listed in the run report.
+  instance. Tableau lists a disagreement with the database recipe as a warning in the
+  run report.
 - Lineage moves only where the database recipe sets a `platform_instance` and the
   Tableau or LookML recipe did not map that connection. The old upstream datasets
   stay until you delete them.
 - A LookML connection listed in `connection_to_platform_map` without a
   `platform_instance` is also filled in this way when the recipe has Looker API
   credentials that can read connections (admin). Without them the mapping is used as
-  before. The same call lets a mapped instance be compared with the database recipe.
+  before. A connection mapped with a `platform_instance` is not looked up, unless
+  `registry_overrides_config` is set.
 - The upstream tables also take the database recipe's `env` when the Tableau or LookML
   recipe does not set `env` itself, so their URNs can move from `PROD` to, for example,
   `DEV`. A recipe that sets `env` keeps it.

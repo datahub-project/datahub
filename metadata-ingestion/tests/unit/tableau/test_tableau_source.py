@@ -527,7 +527,7 @@ def test_overridden_info_drives_target_platform_url_shape():
     # Guards both URN-building sites: each must pass the overridden `platform` into
     # get_fully_qualified_table_name(). Passing `original_platform` stamps the target
     # platform onto the source's name shape, which resolves to nothing.
-    upstream_db, _, platform, original_platform, _ = get_overridden_info(
+    info = get_overridden_info(
         connection_type="presto",
         upstream_db="hive",
         upstream_db_id="some-id",
@@ -535,6 +535,11 @@ def test_overridden_info_drives_target_platform_url_shape():
         lineage_overrides=TableauLineageOverrides(
             platform_override_map={"presto": "athena"},
         ),
+    )
+    upstream_db, platform, original_platform = (
+        info.upstream_db,
+        info.platform,
+        info.original_platform,
     )
     assert platform == "athena"
     assert original_platform == "presto"
@@ -594,7 +599,7 @@ def test_database_override_map_is_discarded_for_two_tier_target():
     # database_override_map renames the upstream database, but a two-tier target has
     # no database segment to put it in, so the rename is dropped rather than leaking
     # into the schema position.
-    upstream_db, _, platform, _, _ = get_overridden_info(
+    info = get_overridden_info(
         connection_type="presto",
         upstream_db="hive",
         upstream_db_id="some-id",
@@ -604,11 +609,12 @@ def test_database_override_map_is_discarded_for_two_tier_target():
             database_override_map={"hive": "renamed_catalog"},
         ),
     )
+    upstream_db, platform = (info.upstream_db, info.platform)
     assert platform == "athena"
     assert upstream_db is None
 
     # Same override against a three-tier target does survive into the name.
-    upstream_db, _, platform, _, _ = get_overridden_info(
+    info = get_overridden_info(
         connection_type="presto",
         upstream_db="hive",
         upstream_db_id="some-id",
@@ -617,6 +623,7 @@ def test_database_override_map_is_discarded_for_two_tier_target():
             database_override_map={"hive": "renamed_catalog"},
         ),
     )
+    upstream_db, platform = (info.upstream_db, info.platform)
     assert platform == "presto"
     assert upstream_db == "renamed_catalog"
 
@@ -625,12 +632,13 @@ def test_clickhouse_is_trimmed_to_two_parts_but_keeps_its_database():
     # clickhouse counts as two-tier for trimming but is deliberately absent from the
     # set whose database gets stripped: a schemaless upstream must still resolve to
     # `db.table` rather than a bare table name.
-    upstream_db, _, platform, _, _ = get_overridden_info(
+    info = get_overridden_info(
         connection_type="clickhouse",
         upstream_db="test-database",
         upstream_db_id="some-id",
         platform_instance_map=None,
     )
+    upstream_db, platform = (info.upstream_db, info.platform)
     assert platform == "clickhouse"
     assert upstream_db == "test-database"
 

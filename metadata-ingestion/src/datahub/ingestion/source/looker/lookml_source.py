@@ -622,9 +622,11 @@ class LookMLSource(StatefulIngestionSourceBase):
                 ctx.graph,
                 report=self.reporter.platform_instance_registry,
                 registry_overrides_config=self.source_config.registry_overrides_config,
+                source_report=self.reporter,
             )
             if resolver.has_claims:
                 self.platform_instance_resolver = resolver
+        self._registry_checked_connections: Set[str] = set()
 
     @property
     def _is_model_scoped_view_naming(self) -> bool:
@@ -1087,6 +1089,7 @@ class LookMLSource(StatefulIngestionSourceBase):
                 source_config=self.source_config,
                 reporter=self.reporter,
                 platform_instance_resolver=self.platform_instance_resolver,
+                checked_connections=self._registry_checked_connections,
             )
 
             if connection_definition is None:
