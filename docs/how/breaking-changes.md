@@ -15,6 +15,17 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### PATCH on aspects without a patch template ([#21463](https://github.com/datahub-project/datahub/pull/21463))
+
+Aspects without a built-in patch template now accept JSON Patch (RFC 6902) operations, where a
+PATCH used to fail with a server error. This covers aspects defined in model plugins and stock
+aspects such as `subTypes`, `container` and `schemaMetadata`. A patch to a path that the aspect
+does not have is rejected (HTTP 400, or 422 on Rest.li), so a change is never dropped silently. For
+example, `for_field(..., editable=False).add_tag(...)` in the Python SDK targets a path that
+`schemaMetadata` does not have, and it still fails: use the default `editable=True`. A patch on
+these aspects that fails validation or cannot be applied returns a client error (4xx) instead of
+a server error.
+
 ### GraphQL: create and update mutations report a saved change whose state cannot be read ([#21988](https://github.com/datahub-project/datahub/pull/21988))
 
 **Affected:** API clients that call these GraphQL mutations and handle their errors: `createApplication`,
