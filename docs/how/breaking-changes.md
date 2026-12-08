@@ -46,6 +46,31 @@ change again, because repeating a create can make a duplicate.
 
 **Action:** none. When a contract is `active` again, ODCS clears the deprecation an earlier run set, with a DataHub connection; an active contract sharing the dataset with a deprecated or retired one in the same run wins without one. A deprecation set by hand in DataHub is left alone. To keep a logical dataset deprecated, keep `deprecated: true` on its schema entry.
 
+### ODCS: latency SLAs, support links, business names and field glossary terms ([#21681](https://github.com/datahub-project/datahub/pull/21681))
+
+**Affected:** ODCS ingestion of contracts with `latency` SLAs, `support` channels, or properties with a `classification`, a business definition or a `businessName`.
+
+**Now:** re-ingesting a contract adds:
+
+- a freshness assertion per `latency` SLA (with `emit_assertions`, the default), referenced from the data contract when one is written;
+- each `support` channel's URL as a link on the logical dataset, for entries that have one;
+- glossary terms on fields, from `classification` and property business definitions;
+- a `**Business name:**` line in the logical dataset's field descriptions.
+
+Property business definitions such as `term:order_line` are no longer reported as skipped links. Latency SLAs that can't be placed or converted (with `emit_assertions` on), and support channels without a URL DataHub can store, are now reported.
+
+**Action:** none.
+
+### ODCS: globs no longer read through symlinked directories by default ([#21897](https://github.com/datahub-project/datahub/pull/21897))
+
+**Affected:** ODCS recipes whose `path` glob reaches contract files through a symlinked directory, or starts at one.
+
+**Before:** only a symlinked file was checked. With `follow_symlinks: false`, the default, a glob still read files under a symlinked directory. With `follow_symlinks: true`, a directory link pointing outside the glob root was followed.
+
+**Now:** those files are skipped with a warning, like a symlinked file. While one is skipped, stale removal removes nothing, so what an earlier run wrote from it stays.
+
+**Action:** to keep reading them, set `follow_symlinks: true`, or point `path` at the real directory. With it on, a link inside the glob must point inside the glob's root; a glob that starts at a link is read wherever the link points.
+
 ### Dremio: glossary terms from Dremio tags no longer replace other terms on a dataset ([#21760](https://github.com/datahub-project/datahub/pull/21760))
 
 **Affected:** Dremio recipes where datasets have tags in Dremio. Each tag becomes a glossary term on the
