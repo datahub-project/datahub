@@ -1,6 +1,7 @@
 import contextlib
 import logging
 import re
+from collections import Counter
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -166,7 +167,7 @@ class SqlmeshSource(
         self._reported_unreadable_gateways: Set[str] = set()
         self._model_keys: Set[str] = set()
         self._name_context = NameContext()
-        self._rendered_key_cache: Dict[Tuple[str, NameContext], Optional[str]] = {}
+        self._rendered_key_cache: Dict[Tuple[str, NameContext, str], Optional[str]] = {}
         # Capability probes (set after Context loads). Emitters consult these
         # to choose signal sources; e.g. pipeline-freshness prefers state but
         # falls back to engine_adapter, volume prefers engine_adapter but
@@ -463,6 +464,14 @@ class SqlmeshSource(
                 # the same FQN replaces an earlier one above.
                 for model_key in model_key_by_fqn.values():
                     self._warn_if_name_variables_unresolved(model_key)
+                # An unrendered name only fails to pick one model if several
+                # emitted models share it.
+                emitted_names = Counter(
+                    str(getattr(model, "name", "")) for model in all_fqns.values()
+                )
+                self._shared_raw_names = {
+                    name for name in self._shared_raw_names if emitted_names[name] > 1
+                }
 
                 # Print URN pairs before emitting anything so a --dry-run can
                 # validate sibling stitching without writing metadata.
@@ -609,13 +618,10 @@ class SqlmeshSource(
         # (the same external declared per gateway). A sharer that wasn't
         # rendered has an FQN that spells the shared name too, so only its
         # unique model key finds it.
-        if raw_name in self._shared_raw_names:
-            if rendered_name == raw_name:
-                names = [model_key]
-        elif raw_name == rendered_name or (
-            self._rendered_names.get(raw_name) == rendered_name
-        ):
+        if raw_name not in self._shared_raw_names:
             names.append(raw_name)
+        elif rendered_name == raw_name:
+            names = [model_key]
         for key in names:
             if key:
                 self._sqlmesh_urn_by_model_key[key] = sqlmesh_urn

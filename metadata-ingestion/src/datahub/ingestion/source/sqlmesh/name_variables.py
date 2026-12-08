@@ -44,8 +44,18 @@ NAME_VARIABLE_ISSUE_MESSAGES: Dict[NameVariableIssue, str] = {
     NameVariableIssue.NESTED_REFERENCE: "A variable's value itself references a variable. SQLMesh doesn't fill that in, so the name keeps the reference and won't match a real table.",
     NameVariableIssue.RENDER_FAILED: f"The name couldn't be rendered. {_KEPT}",
     NameVariableIssue.COLLISION: f"The name renders to another model's name. {_KEPT}",
-    NameVariableIssue.GATEWAY_VARIABLES_UNREADABLE: "The model's gateway variables couldn't be read, so its name was rendered with the project-level variables only.",
+    NameVariableIssue.GATEWAY_VARIABLES_UNREADABLE: f"The model's gateway variables couldn't be read. {_KEPT}",
 }
+
+
+@dataclass
+class ModelVariables:
+    """A model's variables (root, its gateway's, the built-in gateway one), its
+    gateway name, and the error if that gateway's variables couldn't be read."""
+
+    variables: Dict[object, object]
+    gateway: str
+    error: Optional[Exception] = None
 
 
 @dataclass

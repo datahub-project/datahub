@@ -95,14 +95,15 @@ for, and its dependents' lineage reaches it.
 - **Several repos:** if the SQLMesh Context loads more than one repo, each repo's `variables` apply to
   its own models.
 - **The same external declared on several gateways** keeps one dataset per gateway. An audit results
-  file that names it by its unrendered name can't be matched to one of them; its run events are skipped
-  with a warning, so name such models by their rendered name there.
+  file that names it by its unrendered name can't be matched to one of the ingested copies; its run
+  events are skipped with a warning, so name such models by their rendered name there.
 
 The name is used as written, with a warning in the run report, when a variable isn't defined for the
 model's gateway, or its value is empty, null, a list or a mapping, or holds a dot (including a decimal
 number) or a quote character, or starts or ends with whitespace (DataHub dataset names separate parts
-with dots), or the name can't be rendered, or it renders to another model's name. A value that itself
-references a variable is left as written, as SQLMesh does, with a warning.
+with dots), or the gateway's variables can't be read, or the model's repo can't be told, or the name
+can't be rendered, or it renders to another model's name. A value that itself references a variable is
+left as written, as SQLMesh does, with a warning.
 
 #### Column-level lineage
 

@@ -1,5 +1,6 @@
 import logging
 import re
+from collections import Counter
 from pathlib import Path
 from typing import (
     Any,
@@ -39,6 +40,7 @@ from datahub.ingestion.source.sqlmesh.models import (
 )
 from datahub.ingestion.source.sqlmesh.name_variables import (
     NAME_VARIABLE_ISSUE_MESSAGES,
+    ModelVariables,
     NameContext,
     NameVariableIssue,
     NameVariableIssueRecord,
@@ -88,7 +90,7 @@ class SqlmeshSourceBase:
     _reported_unreadable_gateways: Set[str]
     _model_keys: Set[str]
     _name_context: NameContext
-    _rendered_key_cache: Dict[Tuple[str, NameContext], Optional[str]]
+    _rendered_key_cache: Dict[Tuple[str, NameContext, str], Optional[str]]
     _warned_column_lineage_unavailable: bool
     _warned_missing_gateways: set
 
@@ -432,24 +434,28 @@ class SqlmeshSourceBase:
     def _model_config(sqlmesh_ctx: "SqlmeshContextType", model: "SqlmeshModel") -> Any:
         """The config of the repo the model was loaded from: a Context over
         several repos applies each repo's variables to its own models (checked
-        with sqlmesh 0.236.1); ctx.config is only the first repo's."""
+        with sqlmesh 0.236.1); ctx.config is only the first repo's. Raises if
+        the model's repo can't be told, so its name is kept as written."""
         configs = getattr(sqlmesh_ctx, "configs", None)
-        model_path = getattr(model, "_path", None)
-        if isinstance(configs, dict) and len(configs) > 1 and model_path:
-            try:
-                path = Path(model_path).resolve()
-                for repo_path, repo_config in configs.items():
-                    if path.is_relative_to(Path(repo_path).resolve()):
-                        return repo_config
-            except (TypeError, ValueError, OSError) as e:
-                logger.debug(
-                    "Could not match model path %r to a repo: %s", model_path, e
-                )
-        return sqlmesh_ctx.config
+        if not (isinstance(configs, dict) and len(configs) > 1):
+            return sqlmesh_ctx.config
+        path = Path(getattr(model, "_path", None) or "").resolve()
+        # The deepest repo containing the model, so a nested repo wins.
+        matches = sorted(
+            (
+                (len(Path(repo).resolve().parts), config)
+                for repo, config in configs.items()
+                if path.is_relative_to(Path(repo).resolve())
+            ),
+            key=lambda match: match[0],
+        )
+        if not matches or (len(matches) > 1 and matches[-1][0] == matches[-2][0]):
+            raise ValueError(f"Could not tell which repo {str(path)!r} belongs to")
+        return matches[-1][1]
 
     def _gateway_variables(
         self, sqlmesh_ctx: "SqlmeshContextType", model: "SqlmeshModel"
-    ) -> Tuple[Dict[object, object], str, Optional[Exception]]:
+    ) -> ModelVariables:
         """The model's variables, with the precedence of
         sqlmesh.core.loader.get_variables: root variables, then the model's
         gateway variables, then the built-in ``gateway`` (the gateway name, ""
@@ -478,7 +484,7 @@ class SqlmeshSourceBase:
         except Exception as e:
             error = e
         variables[SQLMESH_GATEWAY_VARIABLE] = gateway
-        return variables, gateway, error
+        return ModelVariables(variables=variables, gateway=gateway, error=error)
 
     def _name_context_for(self, model: Optional["SqlmeshModel"]) -> NameContext:
         """What SQLMesh normalizes a model's names with: the model's own catalog
@@ -537,7 +543,9 @@ class SqlmeshSourceBase:
         # An unrendered name several models share (the same external declared
         # per gateway) can't pick one of them.
         self._shared_raw_names = {
-            name for name in raw_names if "@" in name and raw_names.count(name) > 1
+            name
+            for name, count in Counter(raw_names).items()
+            if "@" in name and count > 1
         }
         # Final names of the other models, compared after _normalize_name (e.g.
         # lowercasing), so a rendered name never replaces another model.
@@ -552,14 +560,17 @@ class SqlmeshSourceBase:
             if "@" not in raw_name:
                 continue
             try:
-                variables, gateway, error = self._gateway_variables(sqlmesh_ctx, model)
-                if error is not None:
+                resolved = self._gateway_variables(sqlmesh_ctx, model)
+                variables = resolved.variables
+                if resolved.error is not None:
+                    # Rendering without them could name a different real table.
                     self._record_name_variable_issue(
                         key,
                         NameVariableIssue.GATEWAY_VARIABLES_UNREADABLE,
-                        detail=gateway or "(unnamed gateway)",
-                        exc=error,
+                        detail=resolved.gateway or "(unnamed gateway)",
+                        exc=resolved.error,
                     )
+                    continue
                 unresolved = unresolved_variables(raw_name, variables)
                 if unresolved.undefined:
                     self._record_name_variable_issue(
@@ -640,12 +651,12 @@ class SqlmeshSourceBase:
         if not self._models_by_rendered_name:
             return None
         if name in self._models_by_rendered_name:
-            return name
+            return name if self._same_gateway(name, referrer) else None
         if name in self._model_keys:
             # Another model's own key can't name a rendered model.
             return None
         context = self._name_context_for(referrer)
-        cache_key = (name, context)
+        cache_key = (name, context, self._gateway_of(referrer))
         if cache_key not in self._rendered_key_cache:
             key: Optional[str] = None
             try:
@@ -661,9 +672,31 @@ class SqlmeshSourceBase:
                     self.report.num_rendered_name_lookup_failures += 1
                 logger.debug("Could not normalize %r: %s", name, e)
             self._rendered_key_cache[cache_key] = (
-                key if key in self._models_by_rendered_name else None
+                key
+                if key in self._models_by_rendered_name
+                and self._same_gateway(key, referrer)
+                else None
             )
         return self._rendered_key_cache[cache_key]
+
+    def _gateway_of(self, model: Optional["SqlmeshModel"]) -> str:
+        """A model's gateway as SQLMesh resolves it (lowercased; the selected
+        one when unset or without a model)."""
+        gateway = getattr(model, "gateway", None) if model is not None else None
+        return (
+            gateway.lower()
+            if isinstance(gateway, str) and gateway
+            else self._selected_gateway or ""
+        )
+
+    def _same_gateway(
+        self, rendered_key: str, referrer: Optional["SqlmeshModel"]
+    ) -> bool:
+        """A rendered model is only found from its own gateway: a reference on
+        another gateway names that gateway's table, as in SQLMesh."""
+        return self._gateway_of(
+            self._models_by_rendered_name[rendered_key]
+        ) == self._gateway_of(referrer)
 
     def _get_model(
         self,

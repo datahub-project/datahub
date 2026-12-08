@@ -460,6 +460,28 @@ def test_variable_defined_on_one_gateway_only() -> None:
     assert _titles(source) == [NameVariableIssue.UNDEFINED.value]
 
 
+def test_reference_on_another_gateway_never_finds_a_rendered_model() -> None:
+    # The same rendered name on gb is gb's own table, not ga's external.
+    models = {
+        '"main"."@{s}"."events"': _on(
+            _model("main.@{s}.events", kind="EXTERNAL"), "ga"
+        ),
+        '"main"."analytics"."on_b"': _on(
+            _model("main.analytics.on_b", depends_on={'"main"."raw"."events"'}), "gb"
+        ),
+        '"main"."analytics"."on_a"': _on(
+            _model("main.analytics.on_a", depends_on={'"main"."raw"."events"'}), "ga"
+        ),
+    }
+    _, workunits = _run_gateways(models, {"ga": {"s": "raw"}, "gb": {"s": "raw"}})
+
+    assert _upstreams_of(workunits, "on_a") == [
+        "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,main.raw.events,PROD)"
+    ]
+    on_b = _upstreams_of(workunits, "on_b")
+    assert len(on_b) == 1 and "dataPlatform:sqlmesh" not in on_b[0]
+
+
 def test_unreadable_gateway_counted_once_and_only_for_emitted_models() -> None:
     models = {
         f'"main"."@{{s}}"."{t}"': _on(
@@ -467,9 +489,14 @@ def test_unreadable_gateway_counted_once_and_only_for_emitted_models() -> None:
         )
         for t in ("t1", "t2")
     }
-    source, _ = _run_gateways(models, {"ga": {}})
+    source, workunits = _run_gateways(models, {"ga": {}})
     assert source.report.num_gateway_variable_read_failures == 1
-    assert NameVariableIssue.GATEWAY_VARIABLES_UNREADABLE.value in _titles(source)
+    assert set(_titles(source)) == {
+        NameVariableIssue.GATEWAY_VARIABLES_UNREADABLE.value
+    }
+    # Root variables alone could name another table: the name is kept.
+    assert not source._models_by_rendered_name
+    assert any("@{s}" in urn for urn in _sqlmesh_urns(workunits))
 
     filtered, _ = _run_gateways(
         models, {"ga": {}}, {"model_name_pattern": {"deny": [".*"]}}
@@ -541,11 +568,6 @@ def _audit(source: SqlmeshSource, tmp_path: Path, model_name: str) -> list:
     [
         pytest.param({"t": "events"}, None, id="both_rendered"),
         pytest.param({}, None, id="one_not_rendered"),
-        pytest.param(
-            {"t": "events"},
-            {"model_name_pattern": {"deny": [".*cat_b.*"]}},
-            id="one_filtered",
-        ),
     ],
 )
 def test_audit_result_under_a_shared_unrendered_name_is_skipped(
@@ -556,6 +578,18 @@ def test_audit_result_under_a_shared_unrendered_name_is_skipped(
     assert _audit(source, tmp_path, audit_name) == []
     titles = [w.title for w in source.report.warnings]
     assert "Audit result names a model declared on several gateways" in titles
+
+
+def test_audit_result_under_a_name_shared_with_a_filtered_model_is_emitted(
+    tmp_path: Path,
+) -> None:
+    source, _ = _shared_external(
+        {"t": "events"}, {"model_name_pattern": {"deny": [".*cat_b.*"]}}
+    )
+
+    assert _audit(source, tmp_path, "my_schema.@{t}")
+    titles = [w.title for w in source.report.warnings]
+    assert "Audit result names a model declared on several gateways" not in titles
 
 
 def test_audit_result_resolves_by_unrendered_and_rendered_name(tmp_path: Path) -> None:
@@ -571,10 +605,15 @@ def test_audit_result_resolves_by_unrendered_and_rendered_name(tmp_path: Path) -
 
 def test_each_repo_uses_its_own_variables(tmp_path: Path) -> None:
     # Context(paths=[a, b]) applies each repo's config to the models loaded
-    # from it (sqlmesh 0.236.1); ctx.config is only the first repo's.
-    repo_a, repo_b = tmp_path / "repo_a", tmp_path / "repo_b"
+    # from it (sqlmesh 0.236.1); ctx.config is only the first repo's. A
+    # nested repo wins over its parent; a model in no repo keeps its name.
+    repo_a, repo_b = tmp_path / "repo_a", tmp_path / "repo_a" / "repo_b"
     models = {}
-    for repo, schema in ((repo_a, "raw_a"), (repo_b, "raw_b")):
+    for repo, schema in (
+        (repo_a, "raw_a"),
+        (repo_b, "raw_b"),
+        (tmp_path / "elsewhere", "raw_c"),
+    ):
         model = _model(f"main.{schema}.@{{t}}", kind="EXTERNAL")
         model._path = repo / "external_models.yaml"
         models[f'"main"."{schema}"."@{{t}}"'] = model
@@ -597,6 +636,8 @@ def test_each_repo_uses_its_own_variables(tmp_path: Path) -> None:
     urns = _sqlmesh_urns(workunits)
     assert any("main.raw_a.from_a," in urn for urn in urns)
     assert any("main.raw_b.from_b," in urn for urn in urns)
+    assert any("main.raw_c.@{t}," in urn for urn in urns)
+    assert _titles(source) == [NameVariableIssue.RENDER_FAILED.value]
 
 
 def test_collision_between_rendered_names_is_stable() -> None:
