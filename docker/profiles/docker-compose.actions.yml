@@ -12,8 +12,31 @@ x-search-datastore-elasticsearch-env: &search-datastore-env
 x-datahub-actions-service: &datahub-actions-service
   hostname: actions
   image: ${DATAHUB_ACTIONS_IMAGE:-${DATAHUB_REPO:-acryldata}/datahub-actions}:${DATAHUB_ACTIONS_VERSION:-${DATAHUB_VERSION:-quickstart}-slim}
+  # Layer order and variables: env/README.md, section "Docker stack".
   env_file:
+    - path: ../../env/docker/all.env
+      required: false
     - ../../env/docker/actions.env
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/actions.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/actions.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/actions.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/actions.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/actions.env
+      required: false
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_ACTIONS_ENV:-empty2.env}
   environment:
