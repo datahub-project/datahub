@@ -607,6 +607,12 @@ def test_audit_result_resolves_by_unrendered_and_rendered_name(tmp_path: Path) -
     assert _audit(shared, tmp_path, '"cat_a"."my_schema"."events"')
 
 
+def test_unrendered_sharer_resolves_by_its_qualified_name(tmp_path: Path) -> None:
+    source, _ = _shared_external({})
+
+    assert _audit(source, tmp_path, "cat_b.my_schema.@{t}")
+
+
 def test_each_repo_uses_its_own_variables(tmp_path: Path) -> None:
     # Context(paths=[a, b]) applies each repo's config to the models loaded
     # from it (sqlmesh 0.236.1); ctx.config is only the first repo's. A
@@ -641,6 +647,34 @@ def test_each_repo_uses_its_own_variables(tmp_path: Path) -> None:
     assert any("main.raw_a.from_a," in urn for urn in urns)
     assert any("main.raw_b.from_b," in urn for urn in urns)
     assert any("main.raw_c.@{t}," in urn for urn in urns)
+    assert _titles(source) == [NameVariableIssue.RENDER_FAILED.value]
+
+
+def test_model_without_a_path_keeps_its_name_in_a_multi_repo_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A missing path must not resolve to the working directory: run from
+    # inside repo_a, the model would otherwise take repo_a's variables.
+    repo_a, repo_b = tmp_path / "repo_a", tmp_path / "repo_b"
+    repo_a.mkdir()
+    monkeypatch.chdir(repo_a)
+    model = _model("main.raw.@{t}", kind="EXTERNAL")
+    model._path = None
+    ctx = _make_mock_context({'"main"."raw"."@{t}"': model}, {})
+    ctx.selected_gateway = "local"
+    ctx.default_catalog = "main"
+    config_a = MagicMock(variables={"t": "from_a"})
+    config_a.get_gateway.return_value = MagicMock(variables={})
+    ctx.configs = {repo_a: config_a, repo_b: MagicMock(variables={})}
+    ctx.config = config_a
+    source = _make_source()
+    with patch(
+        "datahub.ingestion.source.sqlmesh.sqlmesh_source.SqlmeshContext",
+        return_value=ctx,
+    ):
+        workunits = list(source._ingest_project())
+
+    assert any("main.raw.@{t}," in urn for urn in _sqlmesh_urns(workunits))
     assert _titles(source) == [NameVariableIssue.RENDER_FAILED.value]
 
 

@@ -439,7 +439,12 @@ class SqlmeshSourceBase:
         configs = getattr(sqlmesh_ctx, "configs", None)
         if not (isinstance(configs, dict) and len(configs) > 1):
             return sqlmesh_ctx.config
-        path = Path(getattr(model, "_path", None) or "").resolve()
+        raw_path = getattr(model, "_path", None)
+        if not raw_path:
+            # Path("") would resolve to the working directory, which may be
+            # inside one of the repos.
+            raise ValueError("Model has no path, so its repo can't be told")
+        path = Path(raw_path).resolve()
         # The deepest repo containing the model, so a nested repo wins.
         matches = sorted(
             (
