@@ -171,7 +171,7 @@ public class VersionSnapshotChokePointTest {
   }
 
   @Test
-  public void testMutationHooksSkipSnapshotRowsUnlessTheyOptIn() {
+  public void testWriteMutationsSkipSnapshotRowsUnlessTheyOptIn() {
     RetrieverContext retriever = mock(RetrieverContext.class);
     OperationFingerprint ctx = OperationFingerprint.EMPTY;
     List<ChangeMCP> writes =
@@ -187,7 +187,8 @@ public class VersionSnapshotChokePointTest {
     optedIn.applyProposalMutation(ctx, proposals, retriever).collect(Collectors.toList());
 
     assertEquals(plain.written, List.of(LIVE));
-    assertEquals(plain.proposals, List.of(LIVE));
+    // Proposal mutations see every item: the batch would drop a proposal no hook returns.
+    assertEquals(plain.proposals, List.of(LIVE, SNAPSHOT));
     assertEquals(optedIn.written, List.of(LIVE, SNAPSHOT));
     assertEquals(optedIn.proposals, List.of(LIVE, SNAPSHOT));
   }

@@ -30,6 +30,7 @@ import com.linkedin.metadata.entity.versioning.SnapshotRule;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
+import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.mxe.SystemMetadata;
@@ -74,6 +75,9 @@ public class VersionSnapshotWriteValidatorTest {
     when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
     registry = mock(EntityRegistry.class);
     EntitySpec datasetSpec = entitySpec(DATASET_KEY, true);
+    AspectSpec profileSpec = mock(AspectSpec.class);
+    when(profileSpec.isTimeseries()).thenReturn(true);
+    when(datasetSpec.getAspectSpec("datasetProfile")).thenReturn(profileSpec);
     when(registry.findEntitySpec("dataset")).thenReturn(Optional.of(datasetSpec));
     when(registry.getEntitySpec("dataset")).thenReturn(datasetSpec);
     EntitySpec fieldSpec = entitySpec(SCHEMA_FIELD_KEY, false);
@@ -203,11 +207,13 @@ public class VersionSnapshotWriteValidatorTest {
   @Test
   public void testConfiguredWritableAspectsReplaceTheDefault() {
     storeSnapshots(SNAPSHOT);
-    validator = validatorWith(rulesWith(Set.of("status", "domains")));
+    validator = validatorWith(rulesWith(Set.of("status", "domains", "datasetProfile")));
     OperationContext user = context(false, null);
 
     assertTrue(proposed(user, item(SNAPSHOT, "domains")).isEmpty());
     assertEquals(proposed(user, item(SNAPSHOT, "globalTags")).size(), 1);
+    // A policy cannot make a timeseries aspect writable.
+    assertEquals(proposed(user, item(SNAPSHOT, "datasetProfile")).size(), 1);
   }
 
   @Test
@@ -315,21 +321,21 @@ public class VersionSnapshotWriteValidatorTest {
   }
 
   @Test
-  public void testPreCommitAdmitsServerGeneratedVersionPropertiesWriteOnly() {
+  public void testCallerVersionPropertiesWriteIsRejectedOnTheProposalButSideEffectsPassPreCommit() {
     storeSnapshots(SNAPSHOT);
     OperationContext user = context(false, null);
     SystemMetadata marked = VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT);
 
-    ChangeMCP serverWrite = changeMcp(item(SNAPSHOT, "versionProperties", marked));
-    ChangeMCP userWrite = changeMcp(item(SNAPSHOT, "versionProperties"));
-
+    assertEquals(proposed(user, item(SNAPSHOT, "versionProperties")).size(), 1);
     assertTrue(
         validator
-            .validatePreCommit(user, List.of(serverWrite), retrieverContext, null)
+            .validatePreCommit(
+                user,
+                List.of(changeMcp(item(SNAPSHOT, "versionProperties", marked))),
+                retrieverContext,
+                null)
             .findAny()
             .isEmpty());
-    assertEquals(
-        validator.validatePreCommit(user, List.of(userWrite), retrieverContext, null).count(), 1);
   }
 
   private static ChangeMCP changeMcp(BatchItem base) {

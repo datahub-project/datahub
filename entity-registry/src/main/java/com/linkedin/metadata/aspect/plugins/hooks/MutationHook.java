@@ -28,9 +28,9 @@ public abstract class MutationHook extends PluginSpec {
   }
 
   /**
-   * Whether this hook must also see writes to version snapshot rows (system metadata carries the
-   * snapshot marker for the item's own URN). Default false: a snapshot is a verbatim copy, content
-   * hooks must not rewrite it.
+   * Whether this hook's write mutation must also see writes to version snapshot rows (system
+   * metadata carries the snapshot marker for the item's own URN). Default false: a snapshot is a
+   * verbatim copy, content hooks must not rewrite it. Proposal mutations see every item.
    */
   protected boolean appliesToVersionSnapshots() {
     return false;
@@ -84,9 +84,10 @@ public abstract class MutationHook extends PluginSpec {
       @Nonnull RetrieverContext retrieverContext) {
     return proposalMutation(
         operationContext,
+        // No snapshot filter here: the batch keeps a proposal only if a hook returns it, so
+        // filtering would drop marked proposals. Snapshot writes are change items, not proposals.
         mcpItems.stream()
             .filter(i -> shouldApply(i.getChangeType(), i.getEntitySpec(), i.getAspectName()))
-            .filter(i -> appliesToVersionSnapshots() || !VersionSnapshotMarker.isSnapshotRow(i))
             .collect(Collectors.toList()),
         retrieverContext);
   }
