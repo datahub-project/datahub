@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### SQLMesh: external models with variables in their names get new URNs ([#TBD](https://github.com/datahub-project/datahub/pull/TBD))
+### SQLMesh: external models with variables in their names get new URNs ([#22049](https://github.com/datahub-project/datahub/pull/22049))
 
 **Affected:** SQLMesh ingestion of external models whose names use SQLMesh variables, such as
 `my_db.@{src_schema}.@{src_table}`.
