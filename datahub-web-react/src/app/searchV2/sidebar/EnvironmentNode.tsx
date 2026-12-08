@@ -26,9 +26,7 @@ const EnvironmentNode = ({ level }: Props) => {
     const isSelected = useIsEnvironmentSelected();
     const entityAggregation = useEntityAggregation();
     const environmentAggregation = useEnvironmentAggregation();
-    const environmentLabel = environmentAggregation
-        ? getEnvironmentLabel(environmentAggregation.value, environmentAggregation.entity)
-        : undefined;
+    const environmentLabel = getEnvironmentLabel(environmentAggregation.value, environmentAggregation.entity);
     const { count } = environmentAggregation;
     const { trackToggleNodeEvent } = useSidebarAnalytics();
     const { isOpen, toggle } = useToggle({

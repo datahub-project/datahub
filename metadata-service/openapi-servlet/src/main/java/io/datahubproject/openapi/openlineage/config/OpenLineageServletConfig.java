@@ -29,7 +29,7 @@ public class OpenLineageServletConfig {
             ? properties.getCommonDatasetEnv()
             : properties.getEnv();
 
-    // A FabricType value or the id of a registered customFabricType, upper-cased.
+    // A FabricType value or a well-formed custom environment id, upper-cased.
     String env = FabricType.PROD.name(); // default
     if (envValue != null && !envValue.isEmpty()) {
       Optional<String> canonical = FabricTypeNames.canonical(envValue);
@@ -37,10 +37,13 @@ public class OpenLineageServletConfig {
         env = canonical.get();
       } else {
         log.warn(
-            "Invalid env value '{}'. Using default PROD. Valid values: {}, or a registered custom"
-                + " environment",
+            "Invalid env value '{}'. Using default PROD. Expected one of {}, or a custom"
+                + " environment id (uppercase letters, digits and underscores)",
             envValue,
-            Arrays.toString(FabricType.values()));
+            Arrays.stream(FabricType.values())
+                .filter(value -> value != FabricType.$UNKNOWN)
+                .map(Enum::name)
+                .toList());
       }
     }
 
