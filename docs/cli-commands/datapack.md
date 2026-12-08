@@ -86,6 +86,7 @@ datahub datapack load NAME [OPTIONS]
 - `--reference-timestamp MILLIS` - Epoch milliseconds the pack was captured at (a positive integer). Overrides the registry and index value used as the time-shift anchor. Has no effect with `--no-time-shift`.
 - `--trust-community` - Allow loading community-contributed packs.
 - `--trust-custom` - Allow loading from unverified URLs.
+- `--no-rename-colliding-properties` - Fail instead of loading a structured property under a new URN when its search field survives an earlier delete. See [Reloading Structured Properties](#reloading-structured-properties).
 
 **What happens during load:**
 
@@ -93,19 +94,21 @@ datahub datapack load NAME [OPTIONS]
 2. **Trust and version checks** - Checks the pack's trust tier and the server's minimum version
 3. **Download & cache** - Downloads the pack files (cached in `~/.datahub/datapack-cache/`)
 4. **Load tracking** - Records the run ID and server as `in_progress` before ingestion starts, so a load that fails partway can still be unloaded
-5. **Referential integrity check** - Warns about URN references that are neither defined anywhere in the pack nor present on the server. Each file is read once and only its URNs are kept; each URN missing from the pack is then looked up on the server, one request per URN.
+5. **Referential integrity check** - Warns about URN references that are neither defined anywhere in the pack nor present on the server. Each file is read once and only its URNs and structured property definitions are kept; each URN missing from the pack is then looked up on the server, one request per URN.
 6. **Schema fetch** - Queries the server's entity registry once for the schema downshift
-7. Then, for each file in order:
+7. **Structured properties** - Creates the pack's structured property definitions that are not on the server yet, renaming any whose search field survives an earlier delete (see [Reloading Structured Properties](#reloading-structured-properties)). Skipped for a pack without structured properties.
+8. Then, for each file in order:
 
    - **Schema downshift** - Filters out aspects the server does not support (prevents errors from Cloud-only features on OSS)
    - **System metadata cleanup** - Removes server bookkeeping left over from an export (see [System Metadata](#system-metadata))
+   - **Structured property renames** - Points the file's references at renamed structured properties
    - **Time-shifting** - Rebases timestamps so the data appears fresh
    - **Certification attribution** - When the CLI's token names its user, sets the actor of certification stamps to that user, because the server rejects certifications attributed to anyone else
    - **Ingestion** - Runs the file through the standard ingestion pipeline
 
    The rewritten copy of a file is written to a temporary directory and deleted after its ingestion.
 
-8. **Load tracking** - Marks the run `complete`, or `failed` if any step raised
+9. **Load tracking** - Marks the run `complete`, or `failed` if any step raised, with any structured property renames
 
 #### Dry run
 
@@ -115,6 +118,7 @@ datahub datapack load NAME [OPTIONS]
 - Reports how many records the schema downshift would drop, per entity type and aspect.
 - Reports how many records carry system metadata that would be removed.
 - Checks URN references across the whole pack, and against the server when it is reachable.
+- Reports which structured properties would be loaded under a new URN, using reads only: a copy left by an earlier load, or a property removed from the server earlier. Whether a property's search field survives a hard delete can only be learned by writing, so such a property is not reported.
 - Reports the time-shift delta that would be applied.
 
 If DataHub is unreachable, the server checks are skipped with a note and the local checks still run. No load record is created.
@@ -324,6 +328,29 @@ An `index.json` may carry a top-level `reference_timestamp` (epoch milliseconds)
 ### System Metadata
 
 Server bookkeeping in each record's `systemMetadata` (run IDs, versions, telemetry trace IDs) is removed before ingestion, so identifiers left over from an export cannot break `wait_for_completion` checks. `lastObserved` and other properties, such as `sampleData`, are kept.
+
+### Reloading Structured Properties
+
+A search index cannot drop a field. When a structured property is deleted, for example by `datahub datapack unload` (soft or `--hard`), its field stays in the entity-index mapping, and DataHub rejects creating a property with that field again until the entity indices are rebuilt. A soft-deleted property cannot be loaded over at all, because DataHub rejects every write to its definition; the loader loads it under a new URN as described below, or fails with `--no-rename-colliding-properties`.
+
+The loader creates every structured property definition of the pack that is not on the server yet before ingesting the files, with the load's run ID, so `unload` removes it. When DataHub rejects one because its search field already exists, the loader renames it only if that field is left over from a deleted property:
+
+- No other property on the server, and no other property in the pack, uses that field. Qualified names that differ only by `.` and `_`, such as `a.b` and `a_b`, share a field; that is a real naming conflict, and the load fails and names the other property.
+- A rejection because the server could not check its mapping ("Unable to verify ...") is not a reason to rename; ingestion handles the property as usual.
+
+The property is then created as `<id>_reload<N>`, with qualified name `<qualified name>_reload<N>` and the same display name, and the pack's references are rewritten to it. The loader prints one line per renamed property. `datahub datapack info NAME` lists the renames of each recorded run, with the server it loaded into.
+
+The numbering is deterministic, so any later load of the pack, from any machine or caller (including the `demo-data` source and `datahub docker ingest-sample-data`), finds a renamed copy on the server and reuses it instead of creating another one. A copy that was itself unloaded is skipped and the next number is used.
+
+Rewritten references are exact matches only: string values and map keys equal to the property URN, the URN as a whole component of another URN (`(...,<urn>,...)`), JSON-string aspects, and search filter fields `structuredProperties.<id>` and the versioned `structuredProperties._versioned.<name>.<version>.<type>` (each also with a subfield such as `.keyword`, `.delimited` or `.ngram`), such as those in views. Not rewritten: free text such as descriptions and documentation, JSON embedded in other string fields, and references to the property from outside the pack.
+
+Costs:
+
+- After a rename, the property's URN and qualified name differ from the pack's, so anything outside the pack that references the original URN does not see the loaded values.
+- Each unload and reload cycle leaves one unused field per renamed property in the search index until the next reindex.
+- Detection relies on search to list the live structured properties. A property created moments earlier may not be listed yet, so a real conflict with it can be renamed instead of failing.
+
+To keep the original URNs, unload the pack, rebuild the entity indices with the SystemUpdate job (reindex), and load again. To fail instead of renaming, pass `--no-rename-colliding-properties`, or set `rename_colliding_properties: false` in a `demo-data` recipe.
 
 ### Caching
 

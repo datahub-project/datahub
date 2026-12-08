@@ -8,7 +8,7 @@ import shlex
 import sys
 import time
 from datetime import datetime, timezone
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import click
 
@@ -175,13 +175,20 @@ def info(name: str) -> None:
         )
         if record.server:
             click.echo(f"Loaded into:     {record.server}")
+        _echo_renamed_properties(record.renamed_properties)
         for run in record.previous_runs:
             click.echo(
                 f"Earlier run:     {run.run_id} (status={run.status.value}, "
                 f"server={run.server or 'not recorded'})"
             )
+            _echo_renamed_properties(run.renamed_properties)
     else:
         click.echo("Loaded:          no")
+
+
+def _echo_renamed_properties(renamed: Dict[str, str]) -> None:
+    for old_urn, new_urn in sorted(renamed.items()):
+        click.echo(f"  Renamed:       {old_urn} -> {new_urn}")
 
 
 @datapack.command()
@@ -214,6 +221,12 @@ def info(name: str) -> None:
 @click.option(
     "--trust-custom", is_flag=True, help="Allow loading from unverified URLs."
 )
+@click.option(
+    "--no-rename-colliding-properties",
+    is_flag=True,
+    help="Fail instead of loading a structured property under a new URN when "
+    "its search field survives an earlier delete (see the docs).",
+)
 @telemetry.with_telemetry(capture_kwargs=["dry_run", "no_time_shift", "no_cache"])
 def load(
     name: str,
@@ -226,6 +239,7 @@ def load(
     trust_community: bool,
     trust_custom: bool,
     reference_timestamp: Optional[int],
+    no_rename_colliding_properties: bool,
 ) -> None:
     """Load a data pack into DataHub."""
     if url:
@@ -263,6 +277,7 @@ def load(
         no_time_shift=no_time_shift,
         as_of=as_of,
         reference_timestamp=reference_timestamp,
+        rename_colliding_properties=not no_rename_colliding_properties,
     )
 
 

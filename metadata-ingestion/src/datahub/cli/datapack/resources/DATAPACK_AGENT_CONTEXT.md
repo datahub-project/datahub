@@ -37,6 +37,7 @@ datahub datapack unload showcase-ecommerce
 - **Schema downshift**: Automatically filters out MCPs with aspects unsupported by the target server (prevents batch poisoning).
 - **Time-shifting**: Rebases timestamps so historical data appears fresh relative to the current time.
 - **Load tracking**: Each load records its `run_id` and server before ingesting, so a load that fails partway can still be unloaded. Reloading into a server the pack is already recorded for reuses that load's run ID (GMS re-stamps unchanged rows with a new run ID without updating the index rollback reads, so two run IDs could not both be rolled back). A soft unload keeps the run as `soft_unloaded`, so `unload --hard` can follow it; a reload after a soft unload leaves entities soft-deleted unless the pack sets their `status`, so run `unload --hard` before loading again. Unload rolls back every run recorded for the server it is connected to and leaves runs of other servers recorded.
+- **Reloading structured properties**: A search index keeps a deleted structured property's field, so after an unload DataHub rejects re-creating the property until a reindex. The loader then creates it as `<id>_reload<N>` (qualified name likewise) and rewrites the pack's exact references to it (URNs, URN components, JSON-string aspects, `structuredProperties.<id>` and `structuredProperties._versioned.<name>.<version>.<type>` filter fields and their subfields; not free text). It prints one line per rename; `datahub datapack info NAME` lists them per run and server; `--dry-run` reports likely renames from reads only. Later loads from any caller reuse the copy found on the server. URNs differ after a rename and each cycle leaves one unused search field until a reindex. A real conflict (another live property, or one in the pack, whose qualified name differs only by `.` vs `_`) fails the load. `--no-rename-colliding-properties` fails instead of renaming; to keep original URNs, unload, reindex with the SystemUpdate job, and load again.
 
 ## Built-in Packs
 
@@ -101,6 +102,7 @@ Writes `index.json`, `01-prerequisites.json` (custom platforms and lifecycle sta
 - **Schema incompatibility**: Handled automatically by downshift filter. Filtered MCPs are logged.
 - **Dangling references**: Warnings are informational. Data loads successfully; some UI links may not resolve.
 - **Load failed partway**: Run `datahub datapack unload NAME --hard` to remove what was written, then load again.
+- **Structured property field already exists**: Renamed automatically when the field is left over from a delete (see above). If the load fails naming another property, give one of the two a different qualified name.
 
 ## Ingestion Source
 
@@ -116,6 +118,7 @@ source:
     trust_community: false
     trust_custom: false
     no_cache: false
+    rename_colliding_properties: true # false fails the load instead of renaming
 ```
 
 With no config, `demo-data` loads the `bootstrap` pack (backward compatible).
