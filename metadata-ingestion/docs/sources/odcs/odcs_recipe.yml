@@ -48,6 +48,19 @@ source:
     #     orders: "urn:li:dataset:(urn:li:dataPlatform:snowflake,prod.sales.orders,PROD)"
     #     legacy_orders: ""
 
+    # Put assertions and contracts on the physical table instead of a logical
+    # dataset (needs id-keyed contract urns and emit_logical_parent: true):
+    # data_contract_urn: id
+    # data_contract_urn_prefix: acme/data-contracts
+    # bind_to_physical_dataset: true
+
+    # Your own glossary terms for classifications and retention SLAs:
+    # classification_glossary_term_mapping:
+    #   confidential: urn:li:glossaryTerm:Tier.Confidential
+    # retention_glossary_terms:
+    #   - min_days: 365
+    #     term: urn:li:glossaryTerm:Retention.1Year
+
     # Standard stateful ingestion: removing a schema[] entry from a contract
     # marks its logical dataset + assertions removed on the next run. Physical
     # datasets are never touched.
@@ -59,7 +72,7 @@ source:
     #
     # verify_physical_urns_exist: true   # with a DataHub graph: skip logicalParent links whose derived URN doesn't exist
     # lowercase_physical_urns: true      # lowercase composed physical names for platforms that lowercase by default (snowflake)
-    # emit_assertions: true              # assertions from quality[] rules and latency SLAs, attached to the logical dataset
+    # emit_assertions: true              # assertions from quality[] rules and latency SLAs
     # emit_schema_assertion: true        # one DATA_SCHEMA assertion per schema[] entry pinning the contract's schema
     # schema_assertion_compatibility: SUPERSET   # or EXACT_MATCH / SUBSET
     # emit_logical_parent: true          # the physical->logical PhysicalInstanceOf link
@@ -72,7 +85,7 @@ source:
     # still emitted — they resolve once the user is provisioned.
     # strip_owner_email_domain: false    # alice@acme.com -> corpuser alice
     # owner_email_domain: acme.com       # alice -> corpuser alice@acme.com
-    # odcs_versions: ["3.0.0", "3.0.1", "3.0.2", "3.1.0"]
+    # odcs_versions: ["3.0.0", "3.0.1", "3.0.2", "3.1.0", "3.2.0"]
     # logical_dataset_name_template: "{contract_id}.{schema_name}"  # logical odcs dataset URN name
     #
     # Filter which logical datasets are ingested by their composed name
@@ -86,10 +99,9 @@ source:
     # file_extensions: [".yaml", ".yml", ".odcs.yaml", ".odcs.yml"]
     # max_input_file_bytes: 5242880      # 5 MB; larger files are skipped with a warning
     #
-    # Replicate contract-level ownership/tags to every logical dataset on each
-    # ingest. Set false to emit these aspects only at first sight, which
-    # preserves manual UI edits but means contract changes don't propagate.
+    # Write contract-level owners and top-level tags to every logical dataset on
+    # each ingest. Set false to stop writing them, so owners edited in DataHub stay.
+    # Schema-entry tags are always written and replace the dataset's tags.
     # replicate_contract_metadata: true
-
 # Default sink is datahub-rest and doesn't need to be configured.
 # See https://docs.datahub.com/docs/metadata-ingestion/sink_docs/datahub for customization.

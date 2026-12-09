@@ -124,6 +124,57 @@ def test_versions_by_version_set_urn(graph: MagicMock) -> None:
     )
 
 
+def _history(total: int, available: int) -> Callable[..., dict]:
+    """Pages of a version set with ``total`` versions, of which GMS returns ``available``."""
+
+    def page(**kwargs: object) -> dict:
+        variables = cast(dict, kwargs["variables"])
+        start, count = variables["start"], variables["count"]
+        results = [
+            {"entity": {"urn": f"{TERM_A_URN}_{i}"}}
+            for i in range(start, min(start + count, available))
+        ]
+        return {
+            "versionSet": {
+                "urn": VERSION_SET_URN,
+                "versionsSearch": {"total": total, "searchResults": results},
+            }
+        }
+
+    return page
+
+
+def test_a_long_history_is_read_page_by_page(graph: MagicMock) -> None:
+    graph.execute_graphql.side_effect = _history(total=120, available=120)
+
+    result = get_glossary_term_versions(VERSION_SET_URN)
+
+    assert result["total"] == 120
+    assert [v["urn"] for v in result["versions"]] == [
+        f"{TERM_A_URN}_{i}" for i in range(120)
+    ]
+    assert "note" not in result
+
+
+def test_a_history_past_the_cap_stops_there_with_a_note(graph: MagicMock) -> None:
+    graph.execute_graphql.side_effect = _history(total=1100, available=1100)
+
+    result = get_glossary_term_versions(VERSION_SET_URN)
+
+    assert len(result["versions"]) == 1000
+    assert result["total"] == 1100
+    assert "1000 of 1100" in result["note"]
+
+
+def test_a_later_page_that_comes_back_empty_is_noted(graph: MagicMock) -> None:
+    graph.execute_graphql.side_effect = _history(total=120, available=60)
+
+    result = get_glossary_term_versions(VERSION_SET_URN)
+
+    assert len(result["versions"]) == 60
+    assert "note" in result
+
+
 def test_version_history_includes_unpublished_drafts(graph: MagicMock) -> None:
     # A new version starts in the hidden DRAFT stage, which search skips by default.
     graph.execute_graphql.return_value = VERSIONS_SEARCH_RESPONSE
@@ -189,6 +240,7 @@ def test_a_version_set_is_checked_by_its_own_key_aspect(graph: MagicMock) -> Non
     [
         ("urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)", "unsupported URN"),
         ("Revenue", "must be a DataHub URN"),
+        ("urn:li:versionSet:(orders,dataset)", "not a version set of glossary terms"),
     ],
 )
 def test_other_urns_are_tool_errors(graph: MagicMock, urn: str, message: str) -> None:

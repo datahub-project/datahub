@@ -170,6 +170,30 @@ class TestNoOpWhenAlreadyOnOriginal:
         assert result.details["restored"] is False
         phase._docker.recreate_service.assert_not_called()
 
+    def test_recreates_when_original_tag_still_has_zdu_env(self, phase) -> None:
+        # GMS was recreated during the run on the original tag, so it still
+        # carries the ZDU job layer: cleanup must drop it anyway.
+        phase._docker.get_service_env.return_value["ZDU_TEST_FRAMEWORK_ENABLED"] = (
+            "true"
+        )
+        ctx = TestContext()
+        ctx.prepare_old_stack = PrepareOldStackResult(
+            old_image_tag="zdu-old-abc12345",
+            current_images={"datahub-gms-debug": "acryldata/datahub-gms:debug"},
+            services_inspected=["datahub-gms-debug"],
+            recreated_services=[],
+            health_check_passed=True,
+            duration_s=0.0,
+        )
+        phase._docker.get_all_service_images.return_value = {
+            "datahub-gms-debug": "acryldata/datahub-gms:debug",
+        }
+        with patch.object(phase, "_wait_for_health", return_value=True):
+            result = phase.run(ctx)
+        assert result.details["restored"] is True
+        env = phase._docker.recreate_service.call_args.kwargs["compose_env"]
+        assert env["DATAHUB_ENV_JOB_DIR"] == ""
+
 
 class TestRestoresWhenMismatched:
     def test_recreates_with_original_tag_and_full_passthrough(self, phase) -> None:
@@ -194,13 +218,14 @@ class TestRestoresWhenMismatched:
         assert result.details["restored"] is True
 
         # recreate_service must be called with the original tag + passthrough
-        # secrets + an empty.env override (so AUTH_POLICIES_ENABLED comes back
-        # to the dev default).
+        # secrets, with the ZDU job layer dropped and an empty ad-hoc file (so
+        # AUTH_POLICIES_ENABLED comes back to the dev default).
         phase._docker.recreate_service.assert_called_once()
         call = phase._docker.recreate_service.call_args
         env = call.kwargs["compose_env"]
         assert env["DATAHUB_VERSION"] == "debug"
         assert env["DATAHUB_GMS_VERSION"] == "debug"
+        assert env["DATAHUB_ENV_JOB_DIR"] == ""
         assert env["DATAHUB_LOCAL_COMMON_ENV"] == "empty.env"
         assert env["DATAHUB_TOKEN_SERVICE_SIGNING_KEY"] == "test-key"
         assert env["DATAHUB_TOKEN_SERVICE_SALT"] == "test-salt"

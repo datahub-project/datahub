@@ -14,6 +14,7 @@ import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.expectThrows;
 
 import com.datahub.authorization.AuthorizationResult;
+import com.datahub.authorization.config.ViewAuthorizationConfiguration;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
@@ -21,13 +22,16 @@ import com.linkedin.datahub.graphql.exception.AuthorizationException;
 import com.linkedin.datahub.graphql.generated.CreateDataProductInput;
 import com.linkedin.datahub.graphql.generated.CreateDataProductPropertiesInput;
 import com.linkedin.datahub.graphql.generated.DataProduct;
-import com.linkedin.entity.EntityResponse;
-import com.linkedin.entity.EnvelopedAspectMap;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
+import com.linkedin.dataproduct.DataProductProperties;
+import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.service.DataProductService;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.OperationContextConfig;
+import java.util.Map;
 import java.util.concurrent.CompletionException;
 import javax.annotation.Nullable;
 import org.testng.annotations.BeforeMethod;
@@ -53,10 +57,20 @@ public class CreateDataProductResolverTest {
         .thenReturn(DATA_PRODUCT_URN);
     when(dataProductService.getDataProductEntityResponse(any(), eq(DATA_PRODUCT_URN)))
         .thenReturn(
-            new EntityResponse()
-                .setUrn(DATA_PRODUCT_URN)
-                .setEntityName("dataProduct")
-                .setAspects(new EnvelopedAspectMap()));
+            ReadAfterWriteTestUtils.response(
+                DATA_PRODUCT_URN,
+                Map.of(
+                    Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME, new DataProductProperties())));
+  }
+
+  @Test
+  public void testCommittedCreateWithEmptyReadBackFailsAsSavedButUnreadable() {
+    when(dataProductService.getDataProductEntityResponse(any(), any())).thenReturn(null);
+    DataFetchingEnvironment environment = environment(null, null);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(environment).join()));
+    verify(dataProductService, times(1)).createDataProduct(any(), any(), any(), any(), any());
   }
 
   @Test
@@ -76,6 +90,12 @@ public class CreateDataProductResolverTest {
     when(dataProductService.verifyEntityExists(any(), eq(PARENT_URN))).thenReturn(true);
     when(dataProductService.createDataProduct(any(), any(), any(), any(), eq(PARENT_URN)))
         .thenReturn(CHILD_URN);
+    when(dataProductService.getDataProductEntityResponse(any(), eq(CHILD_URN)))
+        .thenReturn(
+            ReadAfterWriteTestUtils.response(
+                CHILD_URN,
+                Map.of(
+                    Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME, new DataProductProperties())));
 
     resolver.get(environment(DOMAIN_URN.toString(), PARENT_URN.toString())).join();
 
@@ -130,9 +150,6 @@ public class CreateDataProductResolverTest {
 
   @Test
   public void testCreatesWithoutDomainWithOnlyManageAllDataProducts() throws Exception {
-    // The mocked context cannot run the mapper's view check, so skip mapping the result.
-    when(dataProductService.getDataProductEntityResponse(any(), any())).thenReturn(null);
-
     resolver
         .get(
             environment(
@@ -176,9 +193,6 @@ public class CreateDataProductResolverTest {
 
   @Test
   public void testCreatesWithDomainWithOnlyManageAllDataProducts() throws Exception {
-    // The mocked context cannot run the mapper's view check, so skip mapping the result.
-    when(dataProductService.getDataProductEntityResponse(any(), any())).thenReturn(null);
-
     resolver
         .get(
             environment(
@@ -223,6 +237,12 @@ public class CreateDataProductResolverTest {
     OperationContext operationContext = mock(OperationContext.class);
     when(context.getOperationContext()).thenReturn(operationContext);
     when(context.getActorUrn()).thenReturn("urn:li:corpuser:test");
+    // The response is mapped after the write, and the mapper reads these.
+    when(operationContext.withReadPreference(any())).thenReturn(operationContext);
+    OperationContextConfig config = mock(OperationContextConfig.class);
+    when(config.getViewAuthorizationConfiguration())
+        .thenReturn(ViewAuthorizationConfiguration.builder().enabled(false).build());
+    when(operationContext.getOperationContextConfig()).thenReturn(config);
     when(operationContext.authorize(any(), any(), any()))
         .thenReturn(new AuthorizationResult(null, AuthorizationResult.Type.DENY, ""));
     when(operationContext.authorize(eq(privilege), any(), any()))
