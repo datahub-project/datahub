@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Kafka: referenced Avro schemas get a new schema version
+### Kafka: referenced Avro schemas get a new schema version ([#22093](https://github.com/datahub-project/datahub/pull/22093))
 
 **Affected:** Kafka topics whose Avro or Protobuf schemas use Schema Registry references, and custom
 registry implementations configured through `schema_registry_class` that use the removed helpers.
