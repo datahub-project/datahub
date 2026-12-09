@@ -1,14 +1,16 @@
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, Iterator, List, Optional, Tuple, cast
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 import time_machine
-from google.api_core.exceptions import GoogleAPICallError
+from google.api_core.exceptions import BadRequest, Forbidden, GoogleAPICallError
 from google.cloud.bigquery.table import Row, TableListItem
+from google.rpc.error_details_pb2 import ErrorInfo
 from pydantic import ValidationError
 
 from datahub.configuration.common import AllowDenyPattern
@@ -37,6 +39,7 @@ from datahub.ingestion.source.bigquery_v2.bigquery_queries import (
 from datahub.ingestion.source.bigquery_v2.bigquery_report import BigQueryV2Report
 from datahub.ingestion.source.bigquery_v2.bigquery_schema import (
     _LIST_TABLES_PAGE_SIZE,
+    BigqueryColumn,
     BigqueryDataset,
     BigqueryProject,
     BigQuerySchemaApi,
@@ -64,6 +67,8 @@ from datahub.ingestion.source.bigquery_v2.queries import (
     BigqueryTableType,
 )
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
+from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
+from datahub.ingestion.source.state.stateful_ingestion_base import StateProviderWrapper
 from datahub.metadata.com.linkedin.pegasus2avro.dataset import ViewProperties
 from datahub.metadata.schema_classes import (
     ContainerClass,
@@ -80,6 +85,8 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
+from datahub.utilities.file_backed_collections import FileBackedDict
+from tests.unit.bigquery.query_result_fakes import FakeResultPage
 
 FROZEN_TIME = "2022-02-03 07:00:00"
 
@@ -575,6 +582,13 @@ def test_gen_table_dataset_workunits(
     assert len(mcps) >= 7
 
 
+def _query_result(items: list[Any]) -> MagicMock:
+    rows = MagicMock()
+    rows.total_rows = len(items)
+    rows.pages = [FakeResultPage(items)]
+    return rows
+
+
 @time_machine.travel(FROZEN_TIME, tick=False)
 @patch.object(BigQueryV2Config, "get_bigquery_client")
 @patch.object(BigQueryV2Config, "get_projects_client")
@@ -622,11 +636,11 @@ def test_get_datasets_for_project_id_with_timestamps(
     def mock_query(query, location=None, job_retry=None):
         mock_job = MagicMock()
         if location == "US":
-            mock_job.result.return_value = [mock_row_dataset1]
+            mock_job.result.return_value = _query_result([mock_row_dataset1])
         elif location == "EU":
-            mock_job.result.return_value = [mock_row_dataset2]
+            mock_job.result.return_value = _query_result([mock_row_dataset2])
         else:
-            mock_job.result.return_value = []
+            mock_job.result.return_value = _query_result([])
         return mock_job
 
     mock_bq_client.query.side_effect = mock_query
@@ -1430,6 +1444,131 @@ def test_list_tables_uses_large_page_size() -> None:
 
     client.list_tables.assert_called_once()
     assert client.list_tables.call_args.kwargs["page_size"] == _LIST_TABLES_PAGE_SIZE
+
+
+def _column_row(table_name: str, column_name: str, ordinal_position: int) -> Row:
+    values = {
+        "table_catalog": "p",
+        "table_schema": "ds",
+        "table_name": table_name,
+        "column_name": column_name,
+        "ordinal_position": ordinal_position,
+        "field_path": column_name,
+        "policy_tags": None,
+        "is_nullable": "YES",
+        "data_type": "STRING",
+        "comment": None,
+        "is_hidden": "NO",
+        "is_partitioning_column": "NO",
+        "clustering_ordinal_position": None,
+    }
+    return Row(tuple(values.values()), {k: i for i, k in enumerate(values)})
+
+
+def _spy_file_backed_dict() -> Tuple[MagicMock, List[FileBackedDict]]:
+    # Wraps FileBackedDict so tests can assert close() ran (and the temp sqlite
+    # file was released) without reaching into its internals.
+    created: List[FileBackedDict] = []
+
+    def _factory(*args: Any, **kwargs: Any) -> FileBackedDict:
+        inst: FileBackedDict = FileBackedDict(*args, **kwargs)
+        inst.close = MagicMock(wraps=inst.close)  # type: ignore[method-assign]
+        created.append(inst)
+        return inst
+
+    return MagicMock(side_effect=_factory), created
+
+
+def test_get_columns_for_dataset_closes_file_backed_dict_on_query_failure() -> None:
+    # If the column query itself fails we return None, and the file-backed dict's
+    # temp sqlite file must be closed rather than leaked.
+    schema_api = BigQuerySchemaApi(
+        report=BigQueryV2Report().schema_api_perf,
+        client=MagicMock(),
+        projects_client=MagicMock(),
+    )
+    schema_api.get_query_result = MagicMock(side_effect=Exception("query boom"))  # type: ignore[method-assign]
+
+    spy, created = _spy_file_backed_dict()
+    with patch(
+        "datahub.ingestion.source.bigquery_v2.bigquery_schema.FileBackedDict", spy
+    ):
+        result = schema_api.get_columns_for_dataset(
+            project_id="p",
+            dataset_name="ds",
+            column_limit=10,
+            report=BigQueryV2Report(),
+        )
+
+    assert result is None
+    assert len(created) == 1
+    created[0].close.assert_called_once()  # type: ignore[attr-defined]
+
+
+def test_get_columns_for_dataset_closes_file_backed_dict_on_stream_failure() -> None:
+    # A failure while streaming rows (after the dict is allocated) must also close
+    # the temp sqlite file and propagate, since the caller only closes on success.
+    def _raising_rows() -> Iterator[Row]:
+        yield _column_row("t1", "a", 1)
+        raise RuntimeError("stream boom")
+
+    schema_api = BigQuerySchemaApi(
+        report=BigQueryV2Report().schema_api_perf,
+        client=MagicMock(),
+        projects_client=MagicMock(),
+    )
+    schema_api.get_query_result = MagicMock(return_value=_raising_rows())  # type: ignore[method-assign]
+
+    spy, created = _spy_file_backed_dict()
+    with patch(
+        "datahub.ingestion.source.bigquery_v2.bigquery_schema.FileBackedDict", spy
+    ):
+        with pytest.raises(RuntimeError):
+            schema_api.get_columns_for_dataset(
+                project_id="p",
+                dataset_name="ds",
+                column_limit=10,
+                report=BigQueryV2Report(),
+            )
+
+    assert len(created) == 1
+    created[0].close.assert_called_once()  # type: ignore[attr-defined]
+
+
+@patch.object(BigQueryV2Config, "get_bigquery_client")
+@patch.object(BigQueryV2Config, "get_projects_client")
+def test_process_schema_closes_columns_when_processing_raises(
+    get_projects_client: MagicMock, get_bq_client_mock: MagicMock
+) -> None:
+    # _process_schema owns the file-backed column dict and must close it even when a
+    # downstream step (here get_tables_for_dataset) raises.
+    config = BigQueryV2Config.model_validate(
+        {"project_id": "test-project", "include_schema_metadata": True}
+    )
+    source = BigqueryV2Source(config=config, ctx=PipelineContext(run_id="test"))
+    schema_gen = source.bq_schema_extractor
+
+    columns: FileBackedDict[List[BigqueryColumn]] = FileBackedDict(
+        tablename="bigquery_columns", cache_max_size=1
+    )
+    columns.close = MagicMock(wraps=columns.close)  # type: ignore[method-assign]
+    schema_gen.schema_api.get_columns_for_dataset = MagicMock(return_value=columns)  # type: ignore[method-assign]
+    schema_gen.get_tables_for_dataset = MagicMock(  # type: ignore[method-assign]
+        side_effect=RuntimeError("table boom")
+    )
+
+    with pytest.raises(RuntimeError):
+        list(
+            schema_gen._process_schema(
+                project_id="test-project",
+                bigquery_dataset=BigqueryDataset(name="ds"),
+                db_tables={},
+                db_views={},
+                db_snapshots={},
+            )
+        )
+
+    columns.close.assert_called_once()  # type: ignore[attr-defined]
 
 
 def test_tables_for_dataset_with_partition_stats_query_exposes_mapper_aliases() -> None:
@@ -2951,6 +3090,280 @@ def test_probe_qualifies_tables_through_the_project_ids_field():
     # get_identifier shim cannot build `project.dataset.table`; the Qualifier
     # on `project_ids` declares it.
     assert declares_qualifier(BigQueryV2Config.model_construct())
+
+
+_BIGQUERY_OFF_ERROR = BadRequest(
+    "GET https://bigquery.googleapis.com/bigquery/v2/projects/off-proj/datasets"
+    "?prettyPrint=false: The project off-proj has not enabled BigQuery."
+)
+_CLEAN_UP_ON = {"enabled": True, "remove_stale_metadata": True}
+
+
+def _run_off_project(
+    tmp_path: Path,
+    stateful: Optional[Dict[str, Any]] = None,
+    project_ids: Optional[List[str]] = None,
+    ingested_before: bool = False,
+    last_state_urns: Optional[List[str]] = None,
+    error: Exception = _BIGQUERY_OFF_ERROR,
+    last_state_error: Optional[Exception] = None,
+) -> Tuple[BigqueryV2Source, List[Any]]:
+    config: Dict[str, Any] = {
+        "include_table_lineage": False,
+        "include_usage_statistics": False,
+    }
+    if project_ids:
+        config["project_ids"] = project_ids
+    if stateful is not None:
+        config["stateful_ingestion"] = {
+            **stateful,
+            "state_provider": {
+                "type": "file",
+                "config": {"filename": str(tmp_path / "state.json")},
+            },
+        }
+    with (
+        patch.object(
+            BigQueryConnectionConfig, "get_bigquery_client", new=lambda self: None
+        ),
+        patch.object(BigQueryV2Config, "get_projects_client"),
+        patch.object(
+            BigQuerySchemaApi, "get_datasets_for_project_id", side_effect=error
+        ),
+    ):
+        source = BigqueryV2Source(
+            config=BigQueryV2Config.model_validate(config),
+            ctx=PipelineContext(run_id="test", pipeline_name="test-pipeline"),
+        )
+        urns = list(last_state_urns or [])
+        if ingested_before:
+            urns.append(
+                source.bq_schema_extractor.gen_project_id_key("off-proj").as_urn()
+            )
+        with patch.object(
+            StateProviderWrapper,
+            "_get_last_checkpoint",
+            return_value=SimpleNamespace(state=GenericCheckpointState(urns=urns)),
+            side_effect=last_state_error,
+        ):
+            workunits = list(
+                source.bq_schema_extractor.get_project_workunits(
+                    BigqueryProject(id="off-proj", name="off-proj")
+                )
+            )
+    return source, workunits
+
+
+def test_bigquery_off_project_never_ingested_is_skipped_with_warning(
+    tmp_path: Path,
+) -> None:
+    source, workunits = _run_off_project(tmp_path, stateful=_CLEAN_UP_ON)
+
+    assert workunits == []
+    assert not source.report.failures
+    warnings = [
+        w
+        for w in source.report.warnings
+        if w.title == "BigQuery API not enabled for project"
+    ]
+    assert len(warnings) == 1
+    assert "off-proj" in str(warnings[0].context)
+
+
+def test_bigquery_off_project_ingested_before_stays_a_failure(tmp_path: Path) -> None:
+    # Its entities are in the last checkpoint, so a warning would let stale-entity
+    # removal soft-delete them.
+    source, _ = _run_off_project(tmp_path, stateful=_CLEAN_UP_ON, ingested_before=True)
+
+    failures = list(source.report.failures)
+    assert [f.title for f in failures] == ["Unable to get datasets for project"]
+    assert "project_id_pattern" in (failures[0].message or "")
+
+
+@pytest.mark.parametrize(
+    "dataset_name, ingested_before",
+    [("off-proj.ds.t1", True), ("OFF-PROJ.ds.t1", True), ("off-proj2.ds.t1", False)],
+)
+def test_bigquery_off_project_ingested_before_detected_by_dataset_urn(
+    tmp_path: Path, dataset_name: str, ingested_before: bool
+) -> None:
+    urn = f"urn:li:dataset:(urn:li:dataPlatform:bigquery,{dataset_name},PROD)"
+    source, _ = _run_off_project(tmp_path, stateful=_CLEAN_UP_ON, last_state_urns=[urn])
+
+    assert bool(source.report.failures) is ingested_before
+
+
+def test_bigquery_off_named_project_stays_a_failure(tmp_path: Path) -> None:
+    source, _ = _run_off_project(tmp_path, project_ids=["off-proj"])
+
+    failures = list(source.report.failures)
+    assert [f.title for f in failures] == ["Unable to get datasets for project"]
+    assert "mistype" in (failures[0].message or "")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        Forbidden("Access Denied: Project off-proj: User does not have permission"),
+        # Activation is checked on the calling project, so every project hits this.
+        Forbidden(
+            "BigQuery API has not been used in project 123 before or it is disabled.",
+            error_info=ErrorInfo(reason="SERVICE_DISABLED", domain="googleapis.com"),
+        ),
+    ],
+    ids=["permission-denied", "api-off-in-calling-project"],
+)
+def test_dataset_listing_other_errors_stay_a_failure(
+    tmp_path: Path, error: Exception
+) -> None:
+    source, _ = _run_off_project(tmp_path, stateful=_CLEAN_UP_ON, error=error)
+
+    assert [f.title for f in source.report.failures] == [
+        "Unable to get datasets for project"
+    ]
+
+
+def test_bigquery_off_project_stays_a_failure_when_last_state_is_unreadable(
+    tmp_path: Path,
+) -> None:
+    source, _ = _run_off_project(
+        tmp_path,
+        stateful=_CLEAN_UP_ON,
+        last_state_error=ConnectionError("state store unreachable"),
+    )
+
+    assert [f.title for f in source.report.failures] == [
+        "Unable to get datasets for project"
+    ]
+
+
+@pytest.mark.parametrize(
+    "stateful",
+    [
+        None,
+        {"enabled": False, "remove_stale_metadata": True},
+        {"enabled": True, "remove_stale_metadata": False},
+    ],
+)
+def test_bigquery_off_project_is_a_warning_when_clean_up_cannot_delete(
+    tmp_path: Path, stateful: Optional[Dict[str, Any]]
+) -> None:
+    source, _ = _run_off_project(tmp_path, stateful=stateful, ingested_before=True)
+
+    assert not source.report.failures
+
+
+_QUERY_LOG_OFF_ERROR = BadRequest(
+    "The project off-proj has not enabled BigQuery.; reason: invalid, "
+    "message: The project off-proj has not enabled BigQuery."
+)
+
+
+def _run_whole_source(
+    tmp_path: Path,
+    project_ids: Optional[List[str]] = None,
+    ingested_before: bool = False,
+    datasets_off: bool = True,
+) -> Tuple[BigqueryV2Source, List[str]]:
+    config: Dict[str, Any] = {
+        "include_table_lineage": True,
+        "include_usage_statistics": False,
+        "stateful_ingestion": {
+            **_CLEAN_UP_ON,
+            "state_provider": {
+                "type": "file",
+                "config": {"filename": str(tmp_path / "state.json")},
+            },
+        },
+    }
+    if project_ids:
+        config["project_ids"] = project_ids
+    projects = [BigqueryProject(id=p, name=p) for p in ("ok-proj", "off-proj")]
+    asked: List[str] = []
+
+    def list_datasets(project_id: str, **kwargs: Any) -> List[BigqueryDataset]:
+        if datasets_off and project_id == "off-proj":
+            raise _BIGQUERY_OFF_ERROR
+        return []
+
+    def query_log(
+        extractor: Any, project: BigqueryProject, region: str
+    ) -> Iterator[Any]:
+        asked.append(project.id)
+        if project.id == "off-proj":
+            raise _QUERY_LOG_OFF_ERROR
+        return iter(())
+
+    with (
+        patch.object(
+            BigQueryConnectionConfig, "get_bigquery_client", new=lambda self: None
+        ),
+        patch.object(BigQueryV2Config, "get_projects_client"),
+        patch.object(
+            BigQuerySchemaApi, "get_datasets_for_project_id", side_effect=list_datasets
+        ),
+        patch(
+            "datahub.ingestion.source.bigquery_v2.bigquery.get_projects",
+            return_value=projects,
+        ),
+        patch(
+            "datahub.ingestion.source.bigquery_v2.queries_extractor.get_projects",
+            return_value=projects,
+        ),
+        patch(
+            "datahub.ingestion.source.bigquery_v2.queries_extractor."
+            "BigQueryQueriesExtractor.fetch_region_query_log",
+            side_effect=query_log,
+            autospec=True,
+        ),
+    ):
+        source = BigqueryV2Source(
+            config=BigQueryV2Config.model_validate(config),
+            ctx=PipelineContext(run_id="test", pipeline_name="test-pipeline"),
+        )
+        urns = (
+            [source.bq_schema_extractor.gen_project_id_key("off-proj").as_urn()]
+            if ingested_before
+            else []
+        )
+        with patch.object(
+            StateProviderWrapper,
+            "_get_last_checkpoint",
+            return_value=SimpleNamespace(state=GenericCheckpointState(urns=urns)),
+        ):
+            list(source.get_workunits_internal())
+    return source, asked
+
+
+@pytest.mark.parametrize(
+    "project_ids, ingested_before, failure_titles",
+    [
+        (None, False, []),
+        (None, True, ["Unable to get datasets for project"]),
+        (["ok-proj", "off-proj"], False, ["Unable to get datasets for project"]),
+    ],
+)
+def test_bigquery_off_project_is_not_asked_for_query_history(
+    tmp_path: Path,
+    project_ids: Optional[List[str]],
+    ingested_before: bool,
+    failure_titles: List[str],
+) -> None:
+    source, asked = _run_whole_source(tmp_path, project_ids, ingested_before)
+
+    assert set(asked) == {"ok-proj"}
+    assert [f.title for f in source.report.failures] == failure_titles
+
+
+def test_bigquery_off_only_in_query_history_is_a_warning(tmp_path: Path) -> None:
+    # The API can change state between schema extraction and queries extraction.
+    source, asked = _run_whole_source(tmp_path, datasets_off=False)
+
+    assert asked.count("off-proj") == 1
+    assert not source.report.failures
+    assert "BigQuery API not enabled for project" in [
+        w.title for w in source.report.warnings
+    ]
 
 
 def _list_item(table_id: str, table_type: str = "TABLE") -> TableListItem:

@@ -2422,6 +2422,49 @@ public class UsageEventIndexUtilsTest {
     Assert.assertFalse(calls.contains("PUT /test_datahub_usage_event/_block/write"));
   }
 
+  @Test
+  public void testStartLegacyBackupCopies_LooksUpTheRolloverAliasIndexFirstOnOpenSearch()
+      throws Exception {
+    List<String> calls = new ArrayList<>();
+    String aliasLookup = "GET /test_datahub_usage_event/_alias/test_datahub_usage_event";
+    Mockito.when(
+            searchClient.performLowLevelRequest(
+                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
+        .thenAnswer(
+            invocation -> {
+              Request request = invocation.getArgument(1);
+              String call = request.getMethod() + " " + request.getEndpoint();
+              calls.add(call);
+              switch (call) {
+                case "GET /_resolve/index/test_legacy_datahub_usage_event_*":
+                  return jsonResponse(
+                      "{\"indices\":[{\"name\":\"test_legacy_datahub_usage_event_1\"}]}");
+                case "GET /_resolve/index/test_datahub_usage_event":
+                  return jsonResponse(
+                      "{\"indices\":[],\"aliases\":[{\"name\":\"test_datahub_usage_event\"}]}");
+                case "GET /test_datahub_usage_event/_alias/test_datahub_usage_event":
+                  return jsonResponse(
+                      "{\"test_datahub_usage_event-000001\":{\"aliases\":"
+                          + "{\"test_datahub_usage_event\":{\"is_write_index\":true}}}}");
+                default:
+                  throw new IOException("stop after the write index lookup: " + call);
+              }
+            });
+
+    Assert.assertThrows(
+        IOException.class,
+        () ->
+            UsageEventIndexUtils.startLegacyBackupCopies(
+                operationContext, esComponents, "test_", true, lease()));
+
+    Assert.assertTrue(calls.contains(aliasLookup), calls.toString());
+    Assert.assertTrue(
+        calls.stream().noneMatch(call -> call.startsWith("GET /_alias/")), calls.toString());
+    Assert.assertTrue(
+        calls.indexOf(aliasLookup) < calls.size() - 1,
+        "the copy should start once the write index was read from the index-first response");
+  }
+
   /**
    * A write-blocked legacy index with one unrecorded clone whose creation date is supplied; the
    * first {@code failingLifts} attempts to lift the block fail.

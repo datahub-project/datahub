@@ -1,0 +1,14 @@
+# Names and descriptions of structured properties, for grep_entities.
+
+query structuredPropertyDefinitions($urns: [String!]!) {
+  entities(urns: $urns) {
+    urn
+    ... on StructuredPropertyEntity {
+      definition {
+        qualifiedName
+        displayName
+        description
+      }
+    }
+  }
+}

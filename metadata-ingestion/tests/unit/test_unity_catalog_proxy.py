@@ -4,6 +4,9 @@ from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
+from databricks.sdk import WorkspaceClient
+from databricks.sdk.errors import Unauthenticated
+from databricks.sdk.service.catalog import CatalogsAPI
 
 from datahub.ingestion.source.unity.proxy import (
     ExternalUpstream,
@@ -16,23 +19,37 @@ from datahub.ingestion.source.unity.proxy_patch import _basic_proxy_auth_header
 from datahub.ingestion.source.unity.report import UnityCatalogReport
 
 
+def _catalogs_api_client() -> MagicMock:
+    """Low-level api client stub for the SDK's real (lazy) CatalogsAPI."""
+    api_client = MagicMock()
+    # CatalogsAPI.list reads these off the config before issuing the request.
+    api_client._cfg.host_type = None
+    api_client._cfg.workspace_id = None
+    return api_client
+
+
+def _workspace_client_with_real_catalogs_api(api_client: MagicMock) -> MagicMock:
+    workspace_client = MagicMock(spec=WorkspaceClient)
+    workspace_client.catalogs = CatalogsAPI(api_client)
+    workspace_client.config.host = "https://my-workspace.cloud.databricks.com"
+    workspace_client.config.warehouse_id = "my_warehouse_id"
+    return workspace_client
+
+
+@pytest.fixture
+def mock_proxy():
+    """A UnityCatalogApiProxy backed by a mocked WorkspaceClient."""
+    mock_workspace_client = MagicMock(spec=WorkspaceClient)
+    mock_workspace_client.config.host = "https://test.databricks.com"
+    mock_workspace_client.config.token = "test_token"
+    mock_workspace_client.config.warehouse_id = "test_warehouse"
+    return UnityCatalogApiProxy(
+        workspace_client=mock_workspace_client,
+        report=UnityCatalogReport(),
+    )
+
+
 class TestUnityCatalogProxy:
-    @pytest.fixture
-    def mock_proxy(self):
-        """Create a mock UnityCatalogApiProxy for testing."""
-        from databricks.sdk import WorkspaceClient
-
-        mock_workspace_client = MagicMock(spec=WorkspaceClient)
-        mock_workspace_client.config.host = "https://test.databricks.com"
-        mock_workspace_client.config.token = "test_token"
-        mock_workspace_client.config.warehouse_id = "test_warehouse"
-
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_workspace_client,
-            report=UnityCatalogReport(),
-        )
-        return proxy
-
     def test_build_datetime_where_conditions_empty(self, mock_proxy):
         """Test datetime conditions with no start/end time."""
         result = mock_proxy._build_datetime_where_conditions()
@@ -678,7 +695,8 @@ class TestUnityCatalogProxy:
         """Test check_basic_connectivity passes page size to catalogs.list()."""
         # Setup mock
         mock_client = mock_workspace_client.return_value
-        mock_client.catalogs.list.return_value = ["catalog1"]
+        # catalogs.list() is a generator in the SDK; mirror that laziness.
+        mock_client.catalogs.list.return_value = iter(["catalog1"])
         mock_client.config.warehouse_id = "test_warehouse"
 
         proxy = UnityCatalogApiProxy(
@@ -693,6 +711,31 @@ class TestUnityCatalogProxy:
         mock_client.catalogs.list.assert_called_once_with(
             include_browse=True, max_results=100
         )
+
+    def test_basic_connectivity_fails_with_invalid_token(self):
+        api_client = _catalogs_api_client()
+        api_client.do.side_effect = Unauthenticated(
+            "Invalid access token.", error_code="UNAUTHENTICATED"
+        )
+        proxy = UnityCatalogApiProxy(
+            workspace_client=_workspace_client_with_real_catalogs_api(api_client),
+            report=UnityCatalogReport(),
+        )
+
+        with pytest.raises(Unauthenticated):
+            proxy.check_basic_connectivity()
+        api_client.do.assert_called_once()
+
+    def test_basic_connectivity_succeeds_with_empty_metastore(self):
+        api_client = _catalogs_api_client()
+        api_client.do.return_value = {}
+        proxy = UnityCatalogApiProxy(
+            workspace_client=_workspace_client_with_real_catalogs_api(api_client),
+            report=UnityCatalogReport(),
+        )
+
+        assert proxy.check_basic_connectivity()
+        api_client.do.assert_called_once()
 
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
     def test_catalogs_with_page_size(self, mock_workspace_client):
@@ -1174,6 +1217,112 @@ class TestUnityCatalogProxy:
         result = proxy._create_ml_model_version(model, version_info)
         assert result is None
 
+    def test_volumes_converts_volume_info(self, mock_proxy):
+        from databricks.sdk.service.catalog import (
+            EncryptionDetails,
+            SseEncryptionDetails,
+            SseEncryptionDetailsAlgorithm,
+            VolumeInfo,
+            VolumeType,
+        )
+
+        from datahub.ingestion.source.unity.proxy_types import (
+            Catalog,
+            Metastore,
+            Schema,
+        )
+
+        metastore = Metastore(
+            id="m",
+            name="m",
+            comment=None,
+            global_metastore_id=None,
+            metastore_id=None,
+            owner=None,
+            region=None,
+            cloud=None,
+        )
+        catalog = Catalog(
+            id="c", name="c", metastore=metastore, comment=None, owner=None, type=None
+        )
+        schema = Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
+        mock_proxy._workspace_client.volumes.list.return_value = [
+            VolumeInfo(
+                name="raw",
+                full_name="c.s.raw",
+                comment="landing zone",
+                volume_type=VolumeType.MANAGED,
+                storage_location="s3://bucket/vol",
+                owner="alice@example.com",
+                created_at=1735689600000,
+                created_by="alice@example.com",
+                updated_at=1735776000000,
+                updated_by="bob@example.com",
+                volume_id="vol-123",
+                metastore_id="ms-456",
+                browse_only=True,
+                encryption_details=EncryptionDetails(
+                    sse_encryption_details=SseEncryptionDetails(
+                        algorithm=SseEncryptionDetailsAlgorithm.AWS_SSE_KMS
+                    )
+                ),
+            ),
+            VolumeInfo(full_name=None, name=None),
+        ]
+
+        volumes = list(mock_proxy.volumes(schema))
+
+        mock_proxy._workspace_client.volumes.list.assert_called_once_with(
+            catalog_name="c", schema_name="s", include_browse=True
+        )
+        assert len(volumes) == 1
+        volume = volumes[0]
+        assert volume.id == "c.s.raw"
+        assert volume.schema is schema
+        assert volume.volume_type == "MANAGED"
+        assert volume.storage_location == "s3://bucket/vol"
+        assert volume.owner == "alice@example.com"
+        assert volume.updated_by == "bob@example.com"
+        assert volume.volume_id == "vol-123"
+        assert volume.browse_only
+        assert volume.encryption_algorithm == "AWS_SSE_KMS"
+        assert volume.created_at == datetime(
+            2025, 1, 1, tzinfo=volume.created_at.tzinfo
+        )
+
+    def test_volumes_skips_hive_metastore_schema(self, mock_proxy):
+        from datahub.ingestion.source.unity.proxy_types import (
+            Catalog,
+            CustomCatalogType,
+            Metastore,
+            Schema,
+        )
+
+        metastore = Metastore(
+            id="m",
+            name="m",
+            comment=None,
+            global_metastore_id=None,
+            metastore_id=None,
+            owner=None,
+            region=None,
+            cloud=None,
+        )
+        catalog = Catalog(
+            id="hive_metastore",
+            name="hive_metastore",
+            metastore=metastore,
+            comment=None,
+            owner=None,
+            type=CustomCatalogType.HIVE_METASTORE_CATALOG,
+        )
+        schema = Schema(
+            id="hive_metastore.s", name="s", catalog=catalog, comment=None, owner=None
+        )
+
+        assert list(mock_proxy.volumes(schema)) == []
+        mock_proxy._workspace_client.volumes.list.assert_not_called()
+
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
     def test_create_ml_model_success(self, mock_workspace_client):
         """Test _create_ml_model() successfully creates a model."""
@@ -1654,6 +1803,22 @@ signature:
         # The method handles JSON decode errors gracefully
         assert result is None or result.inputs is None or result.outputs is None
 
+    def test_create_column_populates_type_json(self, mock_proxy):
+        from databricks.sdk.service.catalog import ColumnInfo, ColumnTypeName
+
+        raw_type_json = '{"name":"details","type":{"type":"struct","fields":[{"name":"col_a","type":"string","nullable":true,"metadata":{"comment":"Nested comment"}}]},"nullable":true,"metadata":{}}'
+        col_info = ColumnInfo(
+            name="details",
+            type_text="struct<col_a:string>",
+            type_name=ColumnTypeName.STRUCT,
+            type_json=raw_type_json,
+            nullable=True,
+            comment="Top-level comment",
+        )
+        column = mock_proxy._create_column("cat.sch.tbl", col_info)
+        assert column is not None
+        assert column.type_json == raw_type_json
+
 
 class TestUnityCatalogProxyAuthentication:
     def test_basic_proxy_auth_header(self):
@@ -1702,22 +1867,6 @@ class TestUnityCatalogProxyAuthentication:
 
 class TestUnityCatalogProxyUsageSystemTables:
     """Test suite for system tables query history functionality."""
-
-    @pytest.fixture
-    def mock_proxy(self):
-        """Create a mock UnityCatalogApiProxy for testing."""
-        from databricks.sdk import WorkspaceClient
-
-        mock_workspace_client = MagicMock(spec=WorkspaceClient)
-        mock_workspace_client.config.host = "https://test.databricks.com"
-        mock_workspace_client.config.token = "test_token"
-        mock_workspace_client.config.warehouse_id = "test_warehouse"
-
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_workspace_client,
-            report=UnityCatalogReport(),
-        )
-        return proxy
 
     @patch(
         "datahub.ingestion.source.unity.proxy.UnityCatalogApiProxy._execute_sql_query_streaming"
@@ -2062,3 +2211,35 @@ class TestQueryFilterWithStatementTypesSerialisation:
 
         result_types = f.as_dict()["statement_types"]
         assert result_types == [t.value for t in types_in]
+
+
+class TestUnityCatalogDataQualityProxy:
+    """stream_sql_query_or_raise raises (rather than yielding nothing) on failure so
+    the data-quality extractor can tell a query error apart from an empty window."""
+
+    def test_streams_rows_with_bound_parameters(self, mock_proxy):
+        with patch("datahub.ingestion.source.unity.proxy.connect") as mock_connect:
+            cursor = mock_connect.return_value.cursor.return_value
+            cursor.fetchmany.side_effect = [["row-a", "row-b"], []]
+
+            rows = list(mock_proxy.stream_sql_query_or_raise("SELECT ?", ("x",)))
+
+            assert rows == ["row-a", "row-b"]
+            cursor.execute.assert_called_once_with("SELECT ?", ["x"])
+            assert mock_proxy.report.num_usage_query_fetch_failures == 0
+
+    @pytest.mark.parametrize("failing_step", ["connect", "execute", "fetch"])
+    def test_raises_on_failure(self, mock_proxy, failing_step):
+        with patch("datahub.ingestion.source.unity.proxy.connect") as mock_connect:
+            cursor = mock_connect.return_value.cursor.return_value
+            error = RuntimeError("db down")
+            if failing_step == "connect":
+                mock_connect.side_effect = error
+            elif failing_step == "execute":
+                cursor.execute.side_effect = error
+            else:
+                cursor.fetchmany.side_effect = error
+
+            with pytest.raises(RuntimeError):
+                list(mock_proxy.stream_sql_query_or_raise("SELECT 1"))
+            assert mock_proxy.report.num_usage_query_fetch_failures == 0

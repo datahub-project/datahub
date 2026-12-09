@@ -2,6 +2,7 @@ package com.linkedin.datahub.upgrade.system.elasticsearch.steps;
 
 import static com.linkedin.datahub.upgrade.system.elasticsearch.util.IndexUtils.getAllReindexConfigs;
 import static com.linkedin.datahub.upgrade.system.elasticsearch.util.IndexUtils.requireIndexBuilder;
+import static com.linkedin.datahub.upgrade.system.elasticsearch.util.IndexUtils.withLiveHash;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchDocumentProjector.URN_FIELD;
 
 import com.linkedin.common.urn.Urn;
@@ -13,15 +14,20 @@ import com.linkedin.metadata.boot.BootstrapStep;
 import com.linkedin.metadata.config.search.BuildIndicesConfiguration;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultConditionalPersist;
+import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3IndexKeys;
+import com.linkedin.metadata.search.elasticsearch.indexbuilder.CassandraSearchLimitations;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder.IncrementalReindexResult;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.IncrementalReindexState;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.IndexMigrationStamp;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
+import com.linkedin.metadata.search.elasticsearch.indexbuilder.SearchV3CutoverStamp;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.V3DocumentIdScheme;
 import com.linkedin.metadata.service.UpdateIndicesService;
 import com.linkedin.metadata.shared.ElasticSearchIndexed;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
+import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
@@ -117,6 +123,12 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
   @Override
   public Function<UpgradeContext, UpgradeStepResult> executable() {
     return (context) -> {
+      if (!entityIndexFillAvailable) {
+        // Warn even when this run plans no fill, so the limit shows before a fill is needed.
+        log.warn(
+            "Incremental reindex is on without an aspect loader. {}",
+            CassandraSearchLimitations.ALL);
+      }
       try {
         List<ReindexConfig> allConfigs =
             getAllReindexConfigs(context.opContext(), indexedServices, structuredProperties);
@@ -171,9 +183,13 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
           Optional<IncrementalReindexState.Status> existingStatus =
               IncrementalReindexState.getStatus(upgradeState, config.name());
 
-          // Skip indices that already completed or were swapped in a previous run, and indices
-          // whose fill the non-blocking phase owns: the fill resumes from its own checkpoint.
-          if (ownedByThisDeploy(upgradeState, config.name())) {
+          // Skip a row this deploy already owns only while its index is still present: a finished
+          // row, or a fill the non-blocking phase resumes from its own checkpoint. A replaced
+          // cluster (new OpenSearch volume, upgrade history kept in primary storage) has the row
+          // and not the index, so the missing index is created again.
+          if (config.exists()
+              && ownedByThisDeploy(upgradeState, config.name())
+              && !mappingsChangedSinceCompleted(upgradeState, config)) {
             log.info(
                 "Index {} already {} in previous run, skipping",
                 config.name(),
@@ -208,6 +224,10 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
                     null,
                     false,
                     IncrementalReindexState.Status.COMPLETED);
+            upgradeState =
+                IncrementalReindexState.setTargetHash(
+                    upgradeState, config.name(), config.targetStateHash());
+            upgradeState = withLiveHash(opContext, upgradeState, config, indexBuilder);
             upgradeState =
                 IncrementalReindexState.setIndexVersion(
                     upgradeState, config.name(), indexVersionOf(config.name()));
@@ -292,6 +312,7 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
               // FAILED so the next run rebuilds it.
               upgradeState =
                   IncrementalReindexState.setPhase1Completed(upgradeState, config.name());
+              upgradeState = withLiveHash(opContext, upgradeState, config, indexBuilder);
               checkpoint(context, upgradeState, DataHubUpgradeState.IN_PROGRESS);
               continue;
             }
@@ -304,6 +325,22 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
           Set<String> oldBackingIndices = indexBuilder.getBackingIndices(opContext, config.name());
           String oldBackingIndexName =
               oldBackingIndices.size() == 1 ? oldBackingIndices.iterator().next() : null;
+
+          // Rebuilding a finished row opens a new reindex window. Its catch-up verdict belongs to
+          // the previous window, and a terminal one makes catch-up skip the writes that land on
+          // the source while this reindex runs. Dropped before the build so that a crash leaves an
+          // extra replay, never a skipped one.
+          if (existingStatus.isPresent()
+              && (existingStatus.get() == IncrementalReindexState.Status.COMPLETED
+                  || existingStatus.get() == IncrementalReindexState.Status.DUAL_WRITE_DISABLED)) {
+            // The fill start opens the catch-up window of a filled index. Once that window has
+            // been caught up, the rebuild copies a complete index and opens its own, so the fill
+            // start must not pull the rebuild's replay back to the original fill. Until then it
+            // stays: the rebuild copies an index that still lacks those writes.
+            if (clearCatchUpVerdict(context, config.name())) {
+              upgradeState = IncrementalReindexState.clearFillStart(upgradeState, config.name());
+            }
+          }
 
           IncrementalReindexResult result =
               indexBuilder.buildIndexIncremental(opContext, config, upgradeVersion);
@@ -319,6 +356,9 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
                   result.taskId(),
                   requiresDataBackfill,
                   IncrementalReindexState.Status.IN_PROGRESS);
+          upgradeState =
+              IncrementalReindexState.setTargetHash(
+                  upgradeState, config.name(), config.targetStateHash());
           upgradeState =
               IncrementalReindexState.setIndexVersion(
                   upgradeState, config.name(), indexVersionOf(config.name()));
@@ -345,6 +385,7 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
             log.info(
                 "Index {} had 0 docs, next index created as empty, alias swapped", config.name());
             upgradeState = IncrementalReindexState.setPhase1Completed(upgradeState, config.name());
+            upgradeState = withLiveHash(opContext, upgradeState, config, indexBuilder);
             checkpoint(context, upgradeState, DataHubUpgradeState.IN_PROGRESS);
             continue;
           }
@@ -391,6 +432,7 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
           // failed swap above returns before reaching here, having escalated the index to FAILED
           // so the next run rebuilds it.
           upgradeState = IncrementalReindexState.setPhase1Completed(upgradeState, config.name());
+          upgradeState = withLiveHash(opContext, upgradeState, config, indexBuilder);
           checkpoint(context, upgradeState, DataHubUpgradeState.IN_PROGRESS);
         }
 
@@ -606,11 +648,54 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
     IN_PLACE,
     /**
      * The index exists with documents from another id scheme, holds no documents and differs from
-     * the target mappings or settings, or holds a partial corpus from a fill that a later deploy
-     * can no longer see: create a next physical index for the fill to write into; the alias moves
-     * to it once the fill completes.
+     * the target mappings or settings, holds a partial corpus from a fill that a later deploy can
+     * no longer see, or holds documents and no migration mark while a paired V2 index still exists:
+     * create a next physical index for the fill to write into; the alias moves to it once the fill
+     * completes.
      */
     REBUILD_INTO_NEXT
+  }
+
+  /**
+   * A COMPLETED row records that an earlier run built the index, not the mappings this build wants.
+   * Config-driven mapping changes (such as a new embedding model) do not change the upgrade
+   * version, so a completed index whose live mapping still differs must be rebuilt. Catch-up moves
+   * a COMPLETED row to DUAL_WRITE_DISABLED when rollback dual-write is off, which is the default,
+   * so that status is finished in the same sense.
+   *
+   * <p>Unless nothing changed since: the row was started for this exact target and the index still
+   * reads back as it did when the row completed. A rebuild from the same inputs would leave the
+   * same difference, so rebuilding again would repeat on every run. A row without the hashes, from
+   * before they were recorded, counts as changed.
+   */
+  private static boolean mappingsChangedSinceCompleted(
+      Map<String, String> upgradeState, ReindexConfig config) {
+    if (!config.requiresReindex()
+        || IncrementalReindexState.getStatus(upgradeState, config.name())
+            .filter(
+                status ->
+                    status == IncrementalReindexState.Status.COMPLETED
+                        || status == IncrementalReindexState.Status.DUAL_WRITE_DISABLED)
+            .isEmpty()) {
+      return false;
+    }
+    Optional<String> targetHash =
+        IncrementalReindexState.get(
+            upgradeState, config.name(), IncrementalReindexState.TARGET_HASH);
+    Optional<String> liveHash =
+        IncrementalReindexState.get(upgradeState, config.name(), IncrementalReindexState.LIVE_HASH);
+    if (targetHash.isEmpty() || liveHash.isEmpty()) {
+      return true;
+    }
+    if (targetHash.get().equals(config.targetStateHash())
+        && liveHash.get().equals(config.currentStateHash())) {
+      log.warn(
+          "Index {} still differs from its target after the rebuild this row records, and neither"
+              + " the target nor the index changed since; not rebuilding it again",
+          config.name());
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -672,6 +757,23 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
         log.warn(
             "Index {}: an earlier deploy left its migration unfinished; rebuilding into a fresh"
                 + " index",
+            config.name());
+        fills.put(config.name(), Fill.REBUILD_INTO_NEXT);
+      } else if (IndexMigrationStamp.read(config.currentMappings()).isEmpty()
+          && pairedV2IndexExists(config.name(), allConfigs)) {
+        // Created on the legacy path, before incremental reindex was on: the index has documents
+        // from live writes and no mark, so nothing else plans a fill and the read hold never
+        // lifts. A V3 index with no paired V2 index is a fresh install and is left alone.
+        if (ownedByThisDeploy(upgradeState, config.name())) {
+          log.info(
+              "Index {}: unmarked, with a V2 index still present, but this deploy already owns"
+                  + " the row",
+              config.name());
+          continue;
+        }
+        log.warn(
+            "Index {}: documents and no migration mark, while a paired V2 index still exists;"
+                + " rebuilding from primary storage",
             config.name());
         fills.put(config.name(), Fill.REBUILD_INTO_NEXT);
       }
@@ -741,6 +843,52 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
     return false;
   }
 
+  /**
+   * Whether any entity type stored in {@code v3IndexName} still has a V2 index that has not been
+   * stamped retired. That index is what shows the V3 index was created for an upgrade rather than a
+   * fresh install or a cutover that already happened. The config list only contains indices this
+   * run builds, so a V2 index left on the cluster while V2 is off is looked up on the V2 cluster. A
+   * listing or mapping-read failure does not count: an unreadable stamp must not rebuild the live
+   * corpus.
+   */
+  private boolean pairedV2IndexExists(String v3IndexName, List<ReindexConfig> allConfigs) {
+    IndexConvention convention = opContext.getSearchContext().getIndexConvention();
+    Optional<String> indexKey = convention.getEntityIndexKeyV3(opContext, v3IndexName);
+    if (indexKey.isEmpty()) {
+      return false;
+    }
+    Map<String, ReindexConfig> existing =
+        allConfigs.stream()
+            .filter(ReindexConfig::exists)
+            .collect(
+                Collectors.toMap(ReindexConfig::name, config -> config, (left, right) -> left));
+    ESIndexBuilder v3Builder = requireIndexBuilder(v3IndexName);
+    for (EntitySpec spec :
+        V3IndexKeys.entitySpecsForKey(opContext.getEntityRegistry(), indexKey.get())) {
+      String v2Index = convention.getEntityIndexName(opContext, spec.getName());
+      ReindexConfig v2Config = existing.get(v2Index);
+      if (v2Config != null) {
+        if (!SearchV3CutoverStamp.retired(v2Config.currentMappings())) {
+          return true;
+        }
+        continue;
+      }
+      try {
+        if (v3Builder.indexExistsOnV2Cluster(opContext, v2Index)
+            && !v3Builder.v2CutoverRetired(opContext, v2Index)) {
+          return true;
+        }
+      } catch (IOException e) {
+        log.warn(
+            "Index {}: cannot read paired V2 index {}; not treating it as an unfinished upgrade",
+            v3IndexName,
+            v2Index,
+            e);
+      }
+    }
+    return false;
+  }
+
   /** Whether an existing index already carries the target mappings and settings. */
   private static boolean matchesTarget(ReindexConfig config) {
     return !config.requiresReindex()
@@ -766,12 +914,29 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
     String oldBackingIndexName = null;
     boolean oldIdSchemeStale = false;
     boolean abandonedMigration = false;
+
+    // The index is created or changed below, before BACKFILL_PENDING is checkpointed. Checkpoint
+    // FAILED first: if the process dies in between, a leftover COMPLETED row would make the next
+    // run skip the index as owned, and it would never be filled. FAILED is replanned from the
+    // index's live state.
+    Map<String, String> failedState = new HashMap<>(upgradeState);
+    failedState.put(
+        IncrementalReindexState.key(config.name(), IncrementalReindexState.STATUS),
+        IncrementalReindexState.Status.FAILED.name());
+    checkpoint(context, failedState, DataHubUpgradeState.IN_PROGRESS);
+    upgradeState = failedState;
+
     switch (fill) {
       case CREATE_ALIASED -> {
         physicalIndex =
             ESIndexBuilder.getIncrementalNextIndexName(config.name(), upgradeVersion, startTime);
-        indexBuilder.createAliasedIndex(opContext, config.name(), physicalIndex, config);
-        indexBuilder.markMigrationIncomplete(opContext, physicalIndex);
+        // The stamp and the alias go out in one create. A failed stamp leaves no alias.
+        indexBuilder.createAliasedIndex(
+            opContext,
+            config.name(),
+            physicalIndex,
+            config,
+            IndexMigrationStamp.stamped(config.targetMappings(), IndexMigrationStamp.INCOMPLETE));
         fillTarget = config.name();
       }
       case REBUILD_INTO_NEXT -> {
@@ -825,6 +990,9 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
         IncrementalReindexState.setBackfillPending(
             upgradeState, config.name(), fillTarget, startTime);
     upgradeState =
+        IncrementalReindexState.setTargetHash(
+            upgradeState, config.name(), config.targetStateHash());
+    upgradeState =
         IncrementalReindexState.setIndexVersion(
             upgradeState, config.name(), indexVersionOf(config.name()));
     if (oldIdSchemeStale) {
@@ -840,8 +1008,44 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
           IncrementalReindexState.setOldBackingIndexIncompleteMigration(
               upgradeState, config.name());
     }
+    // Catch-up runs only after this fill's row is COMPLETED, so it never observes the in-progress
+    // row that would drop a verdict. A terminal verdict from the previous fill would skip the new
+    // window, and the incomplete mark would stay until a later version.
+    clearCatchUpVerdict(context, config.name());
     checkpoint(context, upgradeState, DataHubUpgradeState.IN_PROGRESS);
     return upgradeState;
+  }
+
+  /**
+   * Drops this index's catch-up verdict and resume cursor when a new fill replaces one that already
+   * finished. No catch-up result is written when this index has neither.
+   *
+   * @return whether the dropped verdict was terminal, that is, catch-up of the previous window had
+   *     finished
+   */
+  private boolean clearCatchUpVerdict(UpgradeContext context, String indexName) {
+    Urn catchUpUrn =
+        BootstrapStep.getUpgradeUrn(
+            IncrementalReindexState.CATCH_UP_UPGRADE_ID_PREFIX + "_" + upgradeVersion);
+    Optional<DataHubUpgradeResult> previous =
+        context.upgrade().getUpgradeResult(opContext, catchUpUrn, entityService);
+    if (previous.isEmpty() || previous.get().getResult() == null) {
+      return false;
+    }
+    Map<String, String> existing = previous.get().getResult();
+    boolean caughtUp =
+        IncrementalReindexState.getCatchUpStatus(existing, indexName)
+            .map(IncrementalReindexState.CatchUpStatus::isTerminal)
+            .orElse(false);
+    Map<String, String> cleared = IncrementalReindexState.clearCatchUpStatus(existing, indexName);
+    if (cleared.equals(existing)) {
+      return caughtUp;
+    }
+    context
+        .upgrade()
+        .setUpgradeResult(
+            opContext, catchUpUrn, entityService, DataHubUpgradeState.IN_PROGRESS, cleared);
+    return caughtUp;
   }
 
   private EntityIndexVersion indexVersionOf(String indexName) {

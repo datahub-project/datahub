@@ -35,6 +35,8 @@ base_requirements = {
     # vulnerability), but Airflow 2.x constraints pin jaraco.context to older versions (e.g., 5.3.0).
     # This constraint is NOT included here to maintain Airflow compatibility.
     # Security is enforced for Docker image builds via docker/snippets/ingestion/constraints.txt.
+    # sentry-sdk 3.0 rejects include_local_variables, which telemetry relies on to keep
+    # frame locals out of events. Find its replacement before raising the ceiling.
     "sentry-sdk>=1.33.1,<3.0.0",
     # For JSON logging support via DATAHUB_LOG_CONFIG_FILE
     "python-json-logger>=2.0.0,<5.0.0",
@@ -155,9 +157,10 @@ kafka_protobuf = {
 
 usage_common = {
     # 0.6.0 fixes CVE-2026-59893, CVE-2026-54284, CVE-2026-71491, CVE-2026-59894 and a
-    # quadratic-CPU DoS in format(reindent=...). Airflow constraints pin sqlparse lower,
-    # but the airflow-plugin pulls no sqlparse-bearing extra, so it is unaffected.
-    "sqlparse>=0.6.0,<1.0.0",
+    # quadratic-CPU DoS in format(reindent=...); 0.6.1 fixes CVE-2026-112307. Airflow
+    # constraints pin sqlparse lower, but the airflow-plugin pulls no sqlparse-bearing
+    # extra, so it is unaffected.
+    "sqlparse>=0.6.1,<1.0.0",
 }
 
 sqlglot_lib = {
@@ -224,7 +227,7 @@ aws_common = {
 
 path_spec_common = {
     "parse>=1.19.0,<2.0.0",
-    "wcmatch>=10.1,<11.0.0",
+    "wcmatch>=10.1,<13.0.0",
 }
 
 looker_common = {
@@ -685,7 +688,8 @@ plugins: Dict[str, Set[str]] = {
     | postgres_common
     | aws_common
     | {"sqlalchemy-cockroachdb>=2.0.0,<3.0.0"},
-    "csv-enricher": set(),
+    # smart-open backs the http(s) and s3 file systems used to read the CSV.
+    "csv-enricher": aws_common | {"smart-open[s3]>=5.2.1,<8.0.0"},
     "datahub-lineage-file": set(),
     "datahub-business-glossary": set(),
     "dataplex": dataplex_common | cachetools_lib,
@@ -703,7 +707,8 @@ plugins: Dict[str, Set[str]] = {
     "dynamodb": aws_common,
     # opensearch-py, not elasticsearch-py: the latter only supports Elasticsearch and rejects OpenSearch.
     # 3.x generated APIs are keyword-only; require >=3 so 2.x is not installed.
-    "elasticsearch": {"opensearch-py>=3.0.0,<4.0.0", *cachetools_lib},
+    # aws_common provides credential resolution for optional AWS IAM (SigV4) auth.
+    "elasticsearch": {"opensearch-py>=3.0.0,<4.0.0", *aws_common, *cachetools_lib},
     "excel": {
         "openpyxl>=3.1.5,<4.0.0",
         "pandas<3.0.0",
@@ -781,13 +786,13 @@ plugins: Dict[str, Set[str]] = {
     },
     # sqlglot_lib: view lineage reuses datahub.sql_parsing (sqlglot), which is not
     # in the base install; JPype1/jdk4py bridge to the JDBC driver (no SQLAlchemy).
-    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     "json-schema": {"requests<3.0.0"},
     # sqlglot_lib: Flink stream-processing lineage parses transform SQL for
     # best-effort column-level lineage via datahub.sql_parsing.
     "kafka": kafka_common | kafka_protobuf | sqlglot_lib,
     "kafka-connect": sql_common
-    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     # kafka_protobuf reused for Glue Schema Registry PROTOBUF support
     # (kinesis_schema_registry imports protobuf_util at module load).
     "kinesis": aws_common | kafka_protobuf,
@@ -910,7 +915,7 @@ plugins: Dict[str, Set[str]] = {
     "nifi": {"requests<3.0.0", "packaging<26.0.0", "requests-gssapi<2.0.0"},
     "powerbi": (
         microsoft_common
-        | {"sqlparse>=0.6.0,<1.0.0", "more-itertools<11.0.0", "mini-racer==0.14.1"}
+        | {"sqlparse>=0.6.1,<1.0.0", "more-itertools<11.0.0", "mini-racer==0.14.1"}
         | sqlglot_lib
     ),
     "powerbi-report-server": powerbi_report_server,
@@ -922,6 +927,7 @@ plugins: Dict[str, Set[str]] = {
     "confluence": confluence_common,
     "google-drive": google_drive_common,
     "github-documents": set(),
+    "gitlab-documents": {"tenacity>=8.0.1,<9.0.0"},
     "unstructured": unstructured_lib,
     "fivetran": snowflake_common
     | bigquery_common
@@ -936,7 +942,11 @@ plugins: Dict[str, Set[str]] = {
     # path (richer metadata, run history support).
     "dlt": {"dlt>=1.0.0,<2.0.0"},
     "snaplogic": set(),
-    "qlik-sense": sqlglot_lib | {"requests<3.0.0", "websocket-client<2.0.0"},
+    # path_spec_common: QVD folder containers use the data lake sources'
+    # ContainerWUCreator, whose module imports PathSpec.
+    "qlik-sense": sqlglot_lib
+    | path_spec_common
+    | {"requests<3.0.0", "websocket-client<2.0.0"},
     "quicksight": aws_common | sqlglot_lib,
     # usage_common: sigma emits no usage itself, but SqlParsingAggregator imports
     # usage_common, which pulls sqlparse in via sql_formatter.
@@ -1168,6 +1178,7 @@ base_dev_requirements = {
             "nifi",
             "notion",
             "github-documents",
+            "gitlab-documents",
             "vertica",
             "mode",
             "fivetran",
@@ -1274,7 +1285,7 @@ entry_points = {
         "clickhouse = datahub.ingestion.source.sql.clickhouse:ClickHouseSource",
         "clickhouse-usage = datahub.ingestion.source.usage.clickhouse_usage:ClickHouseUsageSource",
         "cockroachdb = datahub.ingestion.source.sql.cockroachdb:CockroachDBSource",
-        "confluence = datahub.ingestion.source.confluence.confluence_source:ConfluenceSource",
+        "confluence = datahub.ingestion.source.confluence.source:ConfluenceSource",
         "google-drive = datahub.ingestion.source.google_drive.google_drive_source:GoogleDriveSource",
         "delta-lake = datahub.ingestion.source.delta_lake:DeltaLakeSource",
         "s3 = datahub.ingestion.source.s3:S3Source",
@@ -1362,6 +1373,7 @@ entry_points = {
         "unity-catalog = datahub.ingestion.source.unity.source:UnityCatalogSource",
         "notion = datahub.ingestion.source.notion.notion_source:NotionSource",
         "github-documents = datahub.ingestion.source.github_documents.github_documents_source:GitHubDocumentsSource",
+        "gitlab-documents = datahub.ingestion.source.gitlab_documents.gitlab_documents_source:GitLabDocumentsSource",
         "gcs = datahub.ingestion.source.gcs.gcs_source:GCSSource",
         "sql-queries = datahub.ingestion.source.sql_queries:SqlQueriesSource",
         "dlt = datahub.ingestion.source.dlt.dlt:DltSource",
@@ -1418,6 +1430,7 @@ entry_points = {
         "add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:AddDatasetDataProduct",
         "simple_add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:SimpleAddDatasetDataProduct",
         "pattern_add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:PatternAddDatasetDataProduct",
+        "dataproduct_mapping_based_on_tags = datahub.ingestion.transformer.dataset_dataproduct_based_on_tags:DatasetTagDataProductMapper",
         "replace_external_url = datahub.ingestion.transformer.replace_external_url:ReplaceExternalUrlDataset",
         "replace_external_url_container = datahub.ingestion.transformer.replace_external_url:ReplaceExternalUrlContainer",
         "pattern_cleanup_dataset_usage_user = datahub.ingestion.transformer.pattern_cleanup_dataset_usage_user:PatternCleanupDatasetUsageUser",
@@ -1447,6 +1460,7 @@ entry_points = {
         "s3 = datahub.ingestion.fs.s3_fs:S3FileSystem",
         "file = datahub.ingestion.fs.local_fs:LocalFileSystem",
         "http = datahub.ingestion.fs.http_fs:HttpFileSystem",
+        "https = datahub.ingestion.fs.http_fs:HttpFileSystem",
     ],
 }
 

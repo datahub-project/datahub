@@ -4,12 +4,30 @@ set -euxo pipefail
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 cd "$DIR"
 
+# Smoke settings come from the smoke job layer (smoke-test/env, see env/README.md), which compose
+# reads through the job slot of each service's env_file list. Compose resolves a relative job dir
+# from docker/profiles/, so the path is absolute. Mode follows the Docker-free launcher: ci when CI
+# is set.
+export DATAHUB_ENV_JOB_DIR="$DIR/env"
+# Compose skips a missing job or extension folder silently (required: false), so check them here.
+[[ -d "$DATAHUB_ENV_JOB_DIR" ]] || { echo "ERROR: DATAHUB_ENV_JOB_DIR $DATAHUB_ENV_JOB_DIR does not exist" >&2; exit 1; }
+if [[ -n "${DATAHUB_ENV_EXTENSION_DIR:-}" ]]; then
+  ext_dir="$DATAHUB_ENV_EXTENSION_DIR"; [[ "$ext_dir" == /* ]] || ext_dir="$DIR/../docker/profiles/$ext_dir"
+  [[ -d "$ext_dir" ]] || { echo "ERROR: DATAHUB_ENV_EXTENSION_DIR does not exist: $ext_dir" >&2; exit 1; }
+fi
+DATAHUB_ENV_MODE=local
+[[ -z "${CI+x}" ]] || DATAHUB_ENV_MODE=ci
+export DATAHUB_ENV_MODE
+
+# installDev (Gradle start-up plus the venv) takes 1-2 min and the containers do
+# not need it, so it runs in the background while compose starts. The venv is
+# activated at the end of this script, which smoke.sh sources.
+install_dev_pid=""
+install_dev_log=""
 if [[ "${SKIP_INSTALL_DEV:-}" != "true" ]]; then
-  ../gradlew :smoke-test:installDev
-  set +x
-  echo "Activating virtual environment"
-  source venv/bin/activate
-  set -x
+  install_dev_log=$(mktemp)
+  ../gradlew :smoke-test:installDev >"$install_dev_log" 2>&1 &
+  install_dev_pid=$!
 fi
 
 mkdir -p ~/.datahub/plugins/frontend/auth/
@@ -21,28 +39,30 @@ DATAHUB_TOKEN_SERVICE_SALT=$(openssl rand -base64 32)
 
 echo "DATAHUB_VERSION = $DATAHUB_VERSION"
 DATAHUB_SEARCH_IMAGE="${DATAHUB_SEARCH_IMAGE:=opensearchproject/opensearch}"
-DATAHUB_SEARCH_TAG="${DATAHUB_SEARCH_TAG:=2.19.3}"
+DATAHUB_SEARCH_TAG="${DATAHUB_SEARCH_TAG:=3.7.0}"
 XPACK_SECURITY_ENABLED="${XPACK_SECURITY_ENABLED:=plugins.security.disabled=true}"
 ELASTICSEARCH_USE_SSL="${ELASTICSEARCH_USE_SSL:=false}"
 USE_AWS_ELASTICSEARCH="${USE_AWS_ELASTICSEARCH:=true}"
 
+# Usage-aggregation metrics tests wait for the next flush, so each one waited up to a
+# full interval (compose default 30s). smoke-test/env/gms.env sets the same default, but compose
+# resolves its ${KEY:-default} against the 30 that env/common/gms.env sets earlier, and the
+# standalone consumers and system-update read the key from other files. Only the shell reaches
+# them all.
+export USAGE_AGGREGATION_FLUSH_INTERVAL_SECONDS="${USAGE_AGGREGATION_FLUSH_INTERVAL_SECONDS:-5}"
+
+# The two settings left inline cannot move to the job layer without changing which services get
+# them: the shell value reaches only the services that name the key. DATAHUB_TELEMETRY_ENABLED is
+# named by every GMS and consumer service but by the debug system-update services only,
+# KAFKA_LISTENER_CONCURRENCY by the MAE/MCE consumers except four postgres ones.
 quickstart_compose() {
-  THEME_V2_DEFAULT=false \
-  SHOW_HAS_SIBLINGS_FILTER=false \
-  SHOW_SEARCH_BAR_AUTOCOMPLETE_REDESIGN=false \
-  SHOW_HOME_PAGE_REDESIGN=true \
-  SEARCH_BAR_API_VARIANT=AUTOCOMPLETE_FOR_MULTIPLE \
   DATAHUB_TELEMETRY_ENABLED=false \
-  DEV_TOOLING_ENABLED=true \
   DOCKER_COMPOSE_BASE="file://$( dirname "$DIR" )" \
   DATAHUB_SEARCH_IMAGE="$DATAHUB_SEARCH_IMAGE" DATAHUB_SEARCH_TAG="$DATAHUB_SEARCH_TAG" \
   XPACK_SECURITY_ENABLED="$XPACK_SECURITY_ENABLED" ELASTICSEARCH_USE_SSL="$ELASTICSEARCH_USE_SSL" \
   USE_AWS_ELASTICSEARCH="$USE_AWS_ELASTICSEARCH" \
   DATAHUB_VERSION=${DATAHUB_VERSION} \
-  ELASTICSEARCH_INDEX_BUILDER_REFRESH_INTERVAL_SECONDS=1 \
-  ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS=1 \
   KAFKA_LISTENER_CONCURRENCY=3 \
-  POLICY_CACHE_REFRESH_INTERVAL_SECONDS=10 \
   DATAHUB_ACTIONS_IMAGE=acryldata/datahub-actions \
   DATAHUB_TOKEN_SERVICE_SIGNING_KEY=${DATAHUB_TOKEN_SERVICE_SIGNING_KEY} \
   DATAHUB_TOKEN_SERVICE_SALT=${DATAHUB_TOKEN_SERVICE_SALT} \
@@ -105,3 +125,17 @@ done
 
 quickstart_compose up -d --quiet-pull --wait --wait-timeout 900
 
+if [[ -n "$install_dev_pid" ]]; then
+  install_dev_rc=0
+  wait "$install_dev_pid" || install_dev_rc=$?
+  cat "$install_dev_log"
+  rm -f "$install_dev_log"
+  if [[ "$install_dev_rc" -ne 0 ]]; then
+    echo "ERROR: :smoke-test:installDev failed with exit code $install_dev_rc" >&2
+    exit "$install_dev_rc"
+  fi
+  set +x
+  echo "Activating virtual environment"
+  source venv/bin/activate
+  set -x
+fi

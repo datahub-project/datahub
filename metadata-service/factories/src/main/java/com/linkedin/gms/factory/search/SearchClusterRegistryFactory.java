@@ -11,6 +11,7 @@ import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.config.search.SearchClusterIndexSettings;
 import com.linkedin.metadata.config.search.SearchClusterSettings;
+import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
@@ -25,6 +26,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
 
 /**
  * Assembles the {@link SearchClusterRegistry}: for every configured cluster, its effective
@@ -38,7 +40,11 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class SearchClusterRegistryFactory {
 
+  // Spring destroys the registry before the primary bulk processor bean. The registry then drains
+  // every cluster under one shared deadline. The bean's later close finds the shim claimed and
+  // returns at once; that is safe because Spring destroys beans one at a time.
   @Bean(name = "searchClusterRegistry")
+  @DependsOn("elasticSearchBulkProcessor")
   @Nonnull
   public SearchClusterRegistry getInstance(
       final ConfigurationProvider configurationProvider,
@@ -61,6 +67,9 @@ public class SearchClusterRegistryFactory {
         shims == null
             ? Map.of(ElasticSearchConfiguration.PRIMARY_CLUSTER, primaryShim)
             : shims.byCluster();
+
+    SearchClientShim<?> v2Client =
+        clients.get(esConfig.getComponentCluster().clusterFor(SearchComponent.SEARCH_V2));
 
     for (Map.Entry<String, SearchClientShim<?>> entry : clients.entrySet()) {
       String clusterName = entry.getKey();
@@ -85,7 +94,8 @@ public class SearchClusterRegistryFactory {
               clusterConfig,
               configurationProvider.getStructuredProperties(),
               indexSettingOverrides,
-              gitVersion);
+              gitVersion,
+              v2Client);
 
       connections.put(
           clusterName,

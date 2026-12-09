@@ -12,6 +12,8 @@ import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
 import com.datahub.authentication.AuthenticationException;
 import com.datahub.authentication.AuthenticationExpiredException;
+import com.datahub.authentication.AuthenticationUnavailableException;
+import com.datahub.authentication.authenticator.AuthenticationOutcome;
 import com.datahub.authentication.authenticator.AuthenticatorChain;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.FilterConfig;
@@ -75,7 +77,8 @@ public class AuthenticationExtractionFilterTest extends AbstractTestNGSpringCont
     when(mockAuthentication.getActor()).thenReturn(actor);
 
     AuthenticatorChain mockAuthenticatorChain = mock(AuthenticatorChain.class);
-    when(mockAuthenticatorChain.authenticate(any(), anyBoolean())).thenReturn(mockAuthentication);
+    when(mockAuthenticatorChain.authenticate(any(), anyBoolean()))
+        .thenReturn(AuthenticationOutcome.authenticated(mockAuthentication));
 
     // Inject mock authenticator chain
     ReflectionTestUtils.setField(
@@ -114,7 +117,7 @@ public class AuthenticationExtractionFilterTest extends AbstractTestNGSpringCont
     // Mock the authenticator chain to throw AuthenticationExpiredException
     AuthenticatorChain mockAuthenticatorChain = mock(AuthenticatorChain.class);
     when(mockAuthenticatorChain.authenticate(any(), anyBoolean()))
-        .thenThrow(new AuthenticationExpiredException("Token has expired"));
+        .thenThrow(new AuthenticationExpiredException("plugin-written-message"));
 
     // Inject the mock authenticator chain
     ReflectionTestUtils.setField(
@@ -131,6 +134,78 @@ public class AuthenticationExtractionFilterTest extends AbstractTestNGSpringCont
         capturedAuth[0].getActor().getId(),
         ANONYMOUS_ACTOR_ID,
         "Should have anonymous actor for expired token");
+    // The reason is fixed text; the exception's own message is never recorded.
+    verify(servletRequest)
+        .setAttribute(
+            AuthenticationExtractionFilter.AUTHENTICATION_FAILURE_REASON_ATTRIBUTE,
+            "token expired");
+  }
+
+  @Test
+  public void testExpiredTokenWithoutAuthorizationHeaderRecordsNoReason()
+      throws ServletException, IOException, AuthenticationException {
+    FilterConfig mockFilterConfig = mock(FilterConfig.class);
+    when(mockFilterConfig.getInitParameterNames()).thenReturn(Collections.emptyEnumeration());
+    authenticationExtractionFilter.init(mockFilterConfig);
+
+    HttpServletRequest servletRequest = mock(HttpServletRequest.class);
+    HttpServletResponse servletResponse = mock(HttpServletResponse.class);
+    final Authentication[] capturedAuth = new Authentication[1];
+    FilterChain filterChain =
+        (req, resp) -> capturedAuth[0] = AuthenticationContext.getAuthentication();
+
+    // A plugin authenticator can raise "expired" for a request that sent no credentials.
+    when(servletRequest.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
+    when(servletRequest.getServletPath()).thenReturn("/api/v2/graphql");
+
+    AuthenticatorChain mockAuthenticatorChain = mock(AuthenticatorChain.class);
+    when(mockAuthenticatorChain.authenticate(any(), anyBoolean()))
+        .thenThrow(new AuthenticationExpiredException("plugin-written-message"));
+    ReflectionTestUtils.setField(
+        authenticationExtractionFilter, "authenticatorChain", mockAuthenticatorChain);
+
+    authenticationExtractionFilter.doFilter(servletRequest, servletResponse, filterChain);
+
+    assertEquals(capturedAuth[0].getActor().getId(), ANONYMOUS_ACTOR_ID);
+    verify(servletRequest, never())
+        .setAttribute(
+            eq(AuthenticationExtractionFilter.AUTHENTICATION_FAILURE_REASON_ATTRIBUTE), any());
+  }
+
+  @Test
+  public void testAuthenticationUnavailableFlagsRequest()
+      throws ServletException, IOException, AuthenticationException {
+    FilterConfig mockFilterConfig = mock(FilterConfig.class);
+    when(mockFilterConfig.getInitParameterNames()).thenReturn(Collections.emptyEnumeration());
+    authenticationExtractionFilter.init(mockFilterConfig);
+
+    HttpServletRequest servletRequest = mock(HttpServletRequest.class);
+    HttpServletResponse servletResponse = mock(HttpServletResponse.class);
+    final Authentication[] capturedAuth = new Authentication[1];
+    FilterChain filterChain =
+        (req, resp) -> capturedAuth[0] = AuthenticationContext.getAuthentication();
+
+    when(servletRequest.getHeaderNames())
+        .thenReturn(Collections.enumeration(List.of(AUTHORIZATION_HEADER_NAME)));
+    when(servletRequest.getHeader(AUTHORIZATION_HEADER_NAME)).thenReturn("Bearer valid-token");
+    when(servletRequest.getServletPath()).thenReturn("/api/v2/graphql");
+
+    AuthenticatorChain mockAuthenticatorChain = mock(AuthenticatorChain.class);
+    when(mockAuthenticatorChain.authenticate(any(), anyBoolean()))
+        .thenThrow(
+            new AuthenticationUnavailableException(
+                "store down", new RuntimeException("pool exhausted")));
+    ReflectionTestUtils.setField(
+        authenticationExtractionFilter, "authenticatorChain", mockAuthenticatorChain);
+
+    authenticationExtractionFilter.doFilter(servletRequest, servletResponse, filterChain);
+
+    verify(servletRequest, times(1))
+        .setAttribute(
+            AuthenticationExtractionFilter.AUTHENTICATION_UNAVAILABLE_ATTRIBUTE, Boolean.TRUE);
+    assertNotNull(capturedAuth[0]);
+    assertEquals(capturedAuth[0].getActor().getId(), ANONYMOUS_ACTOR_ID);
+    verify(servletResponse, never()).sendError(anyInt(), anyString());
   }
 
   @Test
@@ -200,9 +275,13 @@ public class AuthenticationExtractionFilterTest extends AbstractTestNGSpringCont
     when(servletRequest.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
     when(servletRequest.getServletPath()).thenReturn("/api/v2/graphql");
 
-    // Mock authenticator chain to return null (no authentication found)
+    // Mock authenticator chain to find no authentication. Every authenticator declines a request
+    // with no credentials, and that must not be reported as a refused credential.
     AuthenticatorChain mockAuthenticatorChain = mock(AuthenticatorChain.class);
-    when(mockAuthenticatorChain.authenticate(any(), anyBoolean())).thenReturn(null);
+    when(mockAuthenticatorChain.authenticate(any(), anyBoolean()))
+        .thenReturn(
+            AuthenticationOutcome.unauthenticated(
+                List.of("DataHubTokenAuthenticator: Request is missing 'Authorization' header.")));
 
     // Inject mock authenticator chain
     ReflectionTestUtils.setField(
@@ -221,6 +300,46 @@ public class AuthenticationExtractionFilterTest extends AbstractTestNGSpringCont
         capturedAuth[0].getActor().getType(),
         ActorType.USER,
         "Anonymous actor should be USER type");
+    verify(servletRequest, never())
+        .setAttribute(
+            eq(AuthenticationExtractionFilter.AUTHENTICATION_FAILURE_REASON_ATTRIBUTE), any());
+  }
+
+  @Test
+  public void testRefusedCredentialsRecordFailureReason()
+      throws ServletException, IOException, AuthenticationException {
+    FilterConfig mockFilterConfig = mock(FilterConfig.class);
+    when(mockFilterConfig.getInitParameterNames()).thenReturn(Collections.emptyEnumeration());
+    authenticationExtractionFilter.init(mockFilterConfig);
+
+    HttpServletRequest servletRequest = mock(HttpServletRequest.class);
+    HttpServletResponse servletResponse = mock(HttpServletResponse.class);
+    final Authentication[] capturedAuth = new Authentication[1];
+    FilterChain filterChain =
+        (req, resp) -> capturedAuth[0] = AuthenticationContext.getAuthentication();
+
+    when(servletRequest.getHeaderNames())
+        .thenReturn(Collections.enumeration(List.of(AUTHORIZATION_HEADER_NAME)));
+    when(servletRequest.getHeader(AUTHORIZATION_HEADER_NAME)).thenReturn("Bearer some-token");
+    when(servletRequest.getServletPath()).thenReturn("/api/v2/graphql");
+
+    AuthenticatorChain mockAuthenticatorChain = mock(AuthenticatorChain.class);
+    when(mockAuthenticatorChain.authenticate(any(), anyBoolean()))
+        .thenReturn(
+            AuthenticationOutcome.unauthenticated(
+                List.of(
+                    "DataHubTokenAuthenticator: AuthenticationException <-"
+                        + " ActorNotActiveException")));
+    ReflectionTestUtils.setField(
+        authenticationExtractionFilter, "authenticatorChain", mockAuthenticatorChain);
+
+    authenticationExtractionFilter.doFilter(servletRequest, servletResponse, filterChain);
+
+    verify(servletRequest)
+        .setAttribute(
+            AuthenticationExtractionFilter.AUTHENTICATION_FAILURE_REASON_ATTRIBUTE,
+            "DataHubTokenAuthenticator: AuthenticationException <- ActorNotActiveException");
+    assertEquals(capturedAuth[0].getActor().getId(), ANONYMOUS_ACTOR_ID);
   }
 
   @Test
@@ -495,7 +614,9 @@ public class AuthenticationExtractionFilterTest extends AbstractTestNGSpringCont
     // Mock authenticator chain - first authenticator succeeds
     AuthenticatorChain mockAuthenticatorChain = mock(AuthenticatorChain.class);
     when(mockAuthenticatorChain.authenticate(any(), anyBoolean()))
-        .thenReturn(new Authentication(new Actor(ActorType.USER, "bearer-user"), "bearer:token"));
+        .thenReturn(
+            AuthenticationOutcome.authenticated(
+                new Authentication(new Actor(ActorType.USER, "bearer-user"), "bearer:token")));
 
     ReflectionTestUtils.setField(
         authenticationExtractionFilter, "authenticatorChain", mockAuthenticatorChain);
@@ -535,7 +656,8 @@ public class AuthenticationExtractionFilterTest extends AbstractTestNGSpringCont
 
       // Mock authenticator chain to return null (anonymous)
       AuthenticatorChain mockAuthenticatorChain = mock(AuthenticatorChain.class);
-      when(mockAuthenticatorChain.authenticate(any(), anyBoolean())).thenReturn(null);
+      when(mockAuthenticatorChain.authenticate(any(), anyBoolean()))
+          .thenReturn(AuthenticationOutcome.unauthenticated(List.of()));
 
       ReflectionTestUtils.setField(
           authenticationExtractionFilter, "authenticatorChain", mockAuthenticatorChain);

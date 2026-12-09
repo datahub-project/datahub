@@ -1,7 +1,7 @@
 package com.linkedin.datahub.graphql.resolvers.datacontract;
 
 import static com.linkedin.datahub.graphql.TestUtils.*;
-import static com.linkedin.datahub.graphql.resolvers.datacontract.EntityDataContractResolver.*;
+import static com.linkedin.datahub.graphql.resolvers.datacontract.DataContractUtils.*;
 import static com.linkedin.metadata.utils.SystemMetadataUtils.createDefaultSystemMetadata;
 import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.*;
@@ -31,6 +31,7 @@ import com.linkedin.datahub.graphql.generated.DataQualityContractInput;
 import com.linkedin.datahub.graphql.generated.FreshnessContractInput;
 import com.linkedin.datahub.graphql.generated.SchemaContractInput;
 import com.linkedin.datahub.graphql.generated.UpsertDataContractInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.AspectType;
 import com.linkedin.entity.EntityResponse;
@@ -157,8 +158,8 @@ public class UpsertDataContractResolverTest {
     statusProposal.setChangeType(ChangeType.UPSERT);
 
     Mockito.verify(mockClient, Mockito.times(1))
-        .batchIngestProposals(
-            any(OperationContext.class), proposalCaptor.capture(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(
+            any(OperationContext.class), proposalCaptor.capture());
 
     // check has time
     Assert.assertTrue(
@@ -232,8 +233,8 @@ public class UpsertDataContractResolverTest {
     statusProposal.setChangeType(ChangeType.UPSERT);
 
     Mockito.verify(mockClient, Mockito.times(1))
-        .batchIngestProposals(
-            any(OperationContext.class), proposalCaptor.capture(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(
+            any(OperationContext.class), proposalCaptor.capture());
 
     // check has time
     Assert.assertTrue(
@@ -318,7 +319,7 @@ public class UpsertDataContractResolverTest {
 
     assertThrows(CompletionException.class, () -> resolver.get(mockEnv).join());
     Mockito.verify(mockClient, Mockito.times(0))
-        .ingestProposal(any(OperationContext.class), Mockito.any());
+        .batchIngestProposalsReturningWritten(any(OperationContext.class), Mockito.any());
   }
 
   @Test
@@ -328,7 +329,7 @@ public class UpsertDataContractResolverTest {
     GraphClient mockGraphClient = Mockito.mock(GraphClient.class);
     Mockito.doThrow(RemoteInvocationException.class)
         .when(mockClient)
-        .ingestProposal(any(OperationContext.class), Mockito.any(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(OperationContext.class), Mockito.any());
     UpsertDataContractResolver resolver =
         new UpsertDataContractResolver(mockClient, mockGraphClient);
 
@@ -339,6 +340,31 @@ public class UpsertDataContractResolverTest {
     Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
 
     assertThrows(CompletionException.class, () -> resolver.get(mockEnv).join());
+  }
+
+  @Test
+  public void testCommittedUpsertWithNothingReadableFailsAsSavedButUnreadable() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    GraphClient mockGraphClient = Mockito.mock(GraphClient.class);
+    initMockGraphClient(mockGraphClient, null);
+    initMockEntityClient(mockClient, null, new DataContractProperties());
+    Mockito.when(
+            mockClient.getV2(
+                any(OperationContext.class),
+                Mockito.eq(Constants.DATA_CONTRACT_ENTITY_NAME),
+                Mockito.any(),
+                Mockito.eq(null)))
+        .thenReturn(null);
+    UpsertDataContractResolver resolver =
+        new UpsertDataContractResolver(mockClient, mockGraphClient);
+
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_CREATE_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnv).join()));
   }
 
   private void initMockGraphClient(GraphClient client, Urn existingContractUrn) {

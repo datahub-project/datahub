@@ -42,6 +42,7 @@ public class DataProductChildrenResolver implements DataFetcher<CompletableFutur
     final QueryContext context = getQueryContext(environment);
     final ScrollAcrossEntitiesInput input =
         bindArgument(environment.getArgument("input"), ScrollAcrossEntitiesInput.class);
+    SearchUtils.rejectEntityTypeNames(input.getEntityTypeNames());
 
     final Criterion childrenFilter =
         CriterionUtils.buildCriterion(

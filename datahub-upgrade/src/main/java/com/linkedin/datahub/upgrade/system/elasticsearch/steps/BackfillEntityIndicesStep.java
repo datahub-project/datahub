@@ -358,13 +358,20 @@ public class BackfillEntityIndicesStep implements UpgradeStep {
       }
     }
     final long completeTime = System.currentTimeMillis();
+    final Optional<String> liveHash = IndexUtils.readLiveHash(opContext, config, indexBuilder);
     phase1State =
         persistPhase1(
             phase1State,
-            state ->
-                IncrementalReindexState.setPhase1Completed(
-                    IncrementalReindexState.setBackfillCompleteTime(state, indexName, completeTime),
-                    indexName));
+            state -> {
+              Map<String, String> completed =
+                  IncrementalReindexState.setPhase1Completed(
+                      IncrementalReindexState.setBackfillCompleteTime(
+                          state, indexName, completeTime),
+                      indexName);
+              return liveHash
+                  .map(hash -> IncrementalReindexState.setLiveHash(completed, indexName, hash))
+                  .orElse(completed);
+            });
     context
         .report()
         .addLine(

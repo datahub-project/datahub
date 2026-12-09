@@ -53,7 +53,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import lombok.extern.slf4j.Slf4j;
 import org.opensearch.OpenSearchException;
+import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest;
 import org.opensearch.action.admin.indices.alias.get.GetAliasesRequest;
 import org.opensearch.action.admin.indices.delete.DeleteIndexRequest;
 import org.opensearch.action.index.IndexRequest;
@@ -61,6 +63,7 @@ import org.opensearch.action.index.IndexResponse;
 import org.opensearch.client.GetAliasesResponse;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.client.core.CountRequest;
+import org.opensearch.client.indices.CreateIndexRequest;
 import org.opensearch.client.indices.GetIndexRequest;
 import org.opensearch.cluster.metadata.AliasMetadata;
 import org.opensearch.common.xcontent.XContentType;
@@ -72,6 +75,7 @@ import org.testng.annotations.BeforeClass;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
+@Slf4j
 public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTests {
 
   @Nonnull
@@ -129,7 +133,12 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
             .build();
     testDefaultBuilder =
         new ESIndexBuilder(
-            getSearchClient(), testDefaultConfig, structPropConfig, Map.of(), gitVersion);
+            getSearchClient(),
+            testDefaultConfig,
+            structPropConfig,
+            Map.of(),
+            gitVersion,
+            getSearchClient());
     // TODO getElasticSearchConfiguration(),
     ElasticSearchConfiguration testReplicasConfig =
         TEST_ES_SEARCH_CONFIG.toBuilder()
@@ -145,7 +154,12 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
             .build();
     testReplicasBuilder =
         new ESIndexBuilder(
-            getSearchClient(), testReplicasConfig, structPropConfig, Map.of(), gitVersion);
+            getSearchClient(),
+            testReplicasConfig,
+            structPropConfig,
+            Map.of(),
+            gitVersion,
+            getSearchClient());
 
     // Setup real IndexConvention for both v2 and v3
     indexConvention =
@@ -252,6 +266,51 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
     }
   }
 
+  @Test
+  public void testAliasLookupByNameOnTheRealEngine() throws Exception {
+    String concreteIndex = "estest_aliaslookup_v1_1700000000";
+    String alias = "estest_aliaslookup_v1";
+    try {
+      getSearchClient()
+          .createIndex(
+              OperationFingerprint.EMPTY,
+              new CreateIndexRequest(concreteIndex),
+              RequestOptions.DEFAULT);
+      getSearchClient()
+          .updateIndexAliases(
+              OperationFingerprint.EMPTY,
+              new IndicesAliasesRequest()
+                  .addAliasAction(
+                      IndicesAliasesRequest.AliasActions.add().index(concreteIndex).alias(alias)),
+              RequestOptions.DEFAULT);
+
+      assertEquals(aliasLookupTargets(alias), Set.of(concreteIndex), "alias resolves to its index");
+      assertTrue(
+          aliasLookupTargets(concreteIndex).isEmpty(), "a concrete index name is not an alias");
+      assertTrue(
+          aliasLookupTargets("estest_aliaslookup_missing").isEmpty(),
+          "a missing name matches nothing");
+    } finally {
+      try {
+        getSearchClient()
+            .deleteIndex(
+                OperationFingerprint.EMPTY,
+                new DeleteIndexRequest(concreteIndex),
+                RequestOptions.DEFAULT);
+      } catch (Exception e) {
+        log.debug("Cleanup of {} failed", concreteIndex, e);
+      }
+    }
+  }
+
+  private Set<String> aliasLookupTargets(String name) throws IOException {
+    return getSearchClient()
+        .getIndexAliases(
+            OperationFingerprint.EMPTY, new GetAliasesRequest(name), RequestOptions.DEFAULT)
+        .getAliases()
+        .keySet();
+  }
+
   public GetIndexResponse getTestIndex() throws IOException {
     return getSearchClient()
         .getIndex(
@@ -349,7 +408,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .build(),
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            getSearchClient());
     // index one doc
     IndexRequest indexRequest =
         new IndexRequest(TEST_INDEX_NAME).id("1").source(new HashMap<>(), XContentType.JSON);
@@ -397,7 +457,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .build(),
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            getSearchClient());
     // reindex
     ReindexConfig reindexConfig2 =
         changedShardBuilder.buildReindexState(
@@ -438,7 +499,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .build(),
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            getSearchClient());
     ReindexConfig reindexConfig =
         nsecBuilder.buildReindexState(
             opContext, TEST_INDEX_NAME, Map.<String, Object>of(), Map.<String, Object>of());
@@ -474,7 +536,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .build(),
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            getSearchClient());
     // reindex
     ReindexConfig reindexConfig2 =
         changedShardBuilder.buildReindexState(
@@ -519,7 +582,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .build(),
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            getSearchClient());
 
     // No mappings
     ReindexConfig reindexConfig =
@@ -599,7 +663,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .build(),
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            getSearchClient());
 
     // add new replicas
     buildIndex(changedShardBuilder, TEST_INDEX_NAME, Map.of(), Map.of());
@@ -630,7 +695,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .build(),
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            getSearchClient());
 
     // add new shard setting
     buildIndex(changedShardBuilder, TEST_INDEX_NAME, Map.of(), Map.of());
@@ -677,7 +743,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                     .build(),
                 TEST_ES_STRUCT_PROPS_DISABLED,
                 Map.of(),
-                gitVersion),
+                gitVersion,
+                getSearchClient()),
             new ESIndexBuilder(
                 getSearchClient(),
                 noReindexConfig.toBuilder()
@@ -689,7 +756,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                     .build(),
                 TEST_ES_STRUCT_PROPS_DISABLED,
                 Map.of(),
-                gitVersion),
+                gitVersion,
+                getSearchClient()),
             new ESIndexBuilder(
                 getSearchClient(),
                 noReindexConfig.toBuilder()
@@ -700,7 +768,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                     .build(),
                 TEST_ES_STRUCT_PROPS_DISABLED,
                 Map.of(),
-                gitVersion),
+                gitVersion,
+                getSearchClient()),
             new ESIndexBuilder(
                 getSearchClient(),
                 noReindexConfig.toBuilder()
@@ -711,7 +780,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                     .build(),
                 TEST_ES_STRUCT_PROPS_DISABLED,
                 Map.of(),
-                gitVersion));
+                gitVersion,
+                getSearchClient()));
 
     for (ESIndexBuilder builder : noReindexBuilders) {
       // Set test defaults
@@ -760,7 +830,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .build(),
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            getSearchClient());
 
     ReindexConfig reindexConfigNoIndexBefore =
         enabledMappingReindex.buildReindexState(
@@ -1464,7 +1535,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .systemUpdateEnabled(false)
                 .build(),
             Map.of(),
-            new GitVersion("0.0.0-test", "123456", Optional.empty()));
+            new GitVersion("0.0.0-test", "123456", Optional.empty()),
+            getSearchClient());
     // field1 and the structured property container take two of the three fields allowed.
     Map<String, Object> settings = Map.of("mapping", Map.of("total_fields", Map.of("limit", 3)));
     buildIndex(builder, TEST_INDEX_NAME, structuredPropertyTestMappings(false, Map.of()), settings);
@@ -1520,7 +1592,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .systemUpdateEnabled(false)
                 .build(),
             Map.of(),
-            new GitVersion("0.0.0-test", "123456", Optional.empty()));
+            new GitVersion("0.0.0-test", "123456", Optional.empty()),
+            getSearchClient());
     // field1, the container and propLive fill the limit.
     Map<String, Object> settings = Map.of("mapping", Map.of("total_fields", Map.of("limit", 3)));
     Map<String, Object> keyword = Map.of(ESUtils.TYPE, ESUtils.KEYWORD);
@@ -1611,7 +1684,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .build(),
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            getSearchClient());
 
     ReindexConfig reindexConfig =
         changedShardBuilder.buildReindexState(
@@ -1717,7 +1791,8 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
                 .build(),
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            getSearchClient());
 
     ReindexConfig reindexConfig =
         changedShardBuilder.buildReindexState(

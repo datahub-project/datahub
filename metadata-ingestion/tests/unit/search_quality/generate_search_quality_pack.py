@@ -1607,6 +1607,110 @@ def fulltext_property_probe(query_id: str, query: str, urn: str) -> dict[str, An
     }
 
 
+def exact_id_probes() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """A dataset id equal to the query, with no stored name, against partial ids.
+
+    The partials carry a description and an owner or a tag. Those signals outrank
+    a bare id when every id overlap is the same tier.
+    """
+    exact = dataset_urn("packid", "idrankprobe ledger")
+    orders = dataset_urn("packid", "idrankprobe_orders")
+    snapshot = dataset_urn("packid", "ledger_snapshot")
+    steward = "urn:li:corpuser:packsteward"
+    proposals = [
+        mcp(exact, "datasetProperties", {"created": stamp()}),
+        mcp(
+            orders,
+            "datasetProperties",
+            {
+                "name": "Orders fact",
+                "description": "Column notes for a documented table.",
+            },
+        ),
+        mcp(orders, "globalTags", {"tags": [{"tag": "urn:li:tag:packnote"}]}),
+        mcp(
+            snapshot,
+            "datasetProperties",
+            {
+                "name": "Snapshot table",
+                "description": "Column notes for a second documented table.",
+            },
+        ),
+        mcp(
+            snapshot,
+            "ownership",
+            {
+                "owners": [{"owner": steward, "type": "TECHNICAL_OWNER"}],
+                "lastModified": {"time": 0, "actor": steward},
+            },
+        ),
+    ]
+    return proposals, [probe("exact-dataset-id", "idrankprobe ledger", exact)]
+
+
+def email_lookup_probes() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Corpuser email lookup. The address lives only on corpUserInfo.email.
+
+    The full address is an exact keyword match. The local part is a partial
+    email: a one-token display name stays first, and the address stays above a
+    long display name that only contains the other token.
+    """
+    address = "mailbox.lookup@search-quality.test"
+    target = "urn:li:corpuser:packaddressee"
+    name_match = "urn:li:corpuser:packtextmatch"
+    weaker = "urn:li:corpuser:packlookupnote"
+    proposals = [
+        mcp(
+            target,
+            "corpUserInfo",
+            {
+                "active": True,
+                "displayName": "Catalog Steward",
+                "email": address,
+            },
+        ),
+        mcp(
+            name_match,
+            "corpUserInfo",
+            {"active": True, "displayName": "Mailbox"},
+        ),
+        mcp(
+            weaker,
+            "corpUserInfo",
+            {
+                "active": True,
+                "displayName": (
+                    "Runbook editor keeps notes about the quarterly operations "
+                    "review and the lookup step sits among many other catalog "
+                    "procedures that the editor records for the team during "
+                    "planning and follow up meetings across the year"
+                ),
+            },
+        ),
+    ]
+    return proposals, [
+        {
+            "id": "corpuser-email-address",
+            "group": "keyword-probe",
+            "query": address,
+            "surfaces": ["keyword"],
+            "entityTypes": ["corpuser"],
+            "grades": [{"urn": target, "relevance": 1}],
+            "exactTopHit": target,
+        },
+        {
+            "id": "corpuser-email-local",
+            "group": "keyword-probe",
+            "query": "mailbox.lookup",
+            "surfaces": ["keyword"],
+            "entityTypes": ["corpuser"],
+            "grades": [{"urn": target, "relevance": 1}],
+            "exactTopHit": name_match,
+            "rankAbove": {"urn": target, "above": [weaker]},
+        },
+    ]
+
+
 def probe(query_id: str, query: str, urn: str) -> dict[str, Any]:
     return {
         "id": query_id,
@@ -1617,6 +1721,90 @@ def probe(query_id: str, query: str, urn: str) -> dict[str, Any]:
         "grades": [{"urn": urn, "relevance": 1}],
         "exactTopHit": urn,
     }
+
+
+FUZZY_PROBE_SHARD = "11-fuzzy-probes.json"
+
+
+def fuzzy_probes() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Typo, identifier and short-word probes for the fuzzy recovery rung.
+
+    Every token is invented, and the URN keys carry no token, so a hit comes only from the
+    field a probe isolates. A query of four or more tokens skips the light rung, so the long
+    probes also cover the rung that runs before fuzzy matching.
+    """
+    platform = "catalogprobe"
+
+    def asset(key: str) -> str:
+        return dataset_urn(platform, f"fuzzprobe.{key}")
+
+    def props(urn: str, name: str, description: str) -> dict:
+        return mcp(urn, "datasetProperties", {"name": name, "description": description})
+
+    def check(
+        query_id: str, query: str, entity_type: str = "dataset", **conditions: Any
+    ) -> dict[str, Any]:
+        return {
+            "id": f"fuzzy-{query_id}",
+            "group": "keyword-probe",
+            "query": query,
+            "surfaces": ["keyword"],
+            "entityTypes": [entity_type],
+            "grades": [],
+            **conditions,
+        }
+
+    short_one = asset("short_one")
+    short_two = asset("short_two")
+    long_all = asset("long_all")
+    long_hit = asset("long_hit")
+    long_typo_only = asset("long_typo_only")
+    delimited = asset("delimited")
+    acronym = asset("acronym")
+    flow = f"urn:li:dataFlow:({platform},quillbarrow,prod)"
+    proposals = [
+        props(short_one, "Zorvelith", "Fuzzprobe asset."),
+        props(short_two, "Quendorix", "Fuzzprobe asset."),
+        props(long_all, "Plorvane Dundrikel Sastomir Wexelburn", "Fuzzprobe asset."),
+        props(long_hit, "Corvantle Ismerald Thrunbeck Ulvarine", "Fuzzprobe asset."),
+        props(long_typo_only, "Fuzzprobe Registry", "Ulvarine entries."),
+        props(delimited, "Dorwenic", "Fuzzprobe asset."),
+        props(acronym, "Qzvk", "Fuzzprobe asset."),
+        mcp(
+            flow,
+            "dataFlowInfo",
+            {"name": "Fuzzprobe Flow", "description": "Fuzzprobe flow."},
+        ),
+    ]
+    judgments = [
+        # Light finds nothing, so the fuzzy rung serves a one-edit and a two-edit typo.
+        check("name-one-edit", "zorvelitk", exactTopHit=short_one),
+        check("name-two-edits", "qeundorik", exactTopHit=short_two),
+        # No word of the query matches exactly, so only fuzzy matching can find the asset.
+        check(
+            "long-every-word-typo",
+            "plorvaen dundrikle sastomor wexelbrun",
+            exactTopHit=long_all,
+        ),
+        # Three words hit exactly. The asset that holds only the fourth, mistyped, word is
+        # found by fuzzy matching alone. A long query runs without fuzzy matching first and
+        # keeps that result when it finds a hit, so that asset is not returned beside the
+        # exact one. This probe pins the trade: the exact hit leads, and fuzzy matching is
+        # reserved for a query that finds nothing.
+        check(
+            "long-typo-beside-hits",
+            "corvantle ismerald thrunbeck ulvrine",
+            expectedOrder=[long_hit],
+        ),
+        check("id-typo", "quilbarrow", entity_type="dataFlow", present=[flow]),
+        # A typo joined to a short suffix reaches the name. Four delimited words or a long
+        # digit run do not, and neither does a four-letter word.
+        check("delimited-suffix", "dorwenik_zq", exactTopHit=delimited),
+        check("delimited-four-words", "dorwenik_zq_xj_wv", expectNoHits=True),
+        check("delimited-digit-run", "dorwenik_20240101", expectNoHits=True),
+        check("short-acronym", "qzvj", expectNoHits=True),
+    ]
+    return proposals, judgments
 
 
 def semantic_documents() -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -2847,6 +3035,12 @@ def generate(root: Path | None = None) -> Path:
             platforms.add(platform)
 
     probe_mcps, probe_judgments = catalog_probes()
+    id_mcps, id_judgments = exact_id_probes()
+    email_mcps, email_judgments = email_lookup_probes()
+    probe_mcps = probe_mcps + id_mcps + email_mcps
+    probe_judgments = probe_judgments + id_judgments + email_judgments
+    fuzzy_mcps, fuzzy_judgments = fuzzy_probes()
+    probe_judgments = probe_judgments + fuzzy_judgments
     ranking_mcps, interactive_ranking_judgments = interactive_ranking_probes()
     boost_mcps, boost_judgments = entity_weight_probes(imported)
     semantic_mcps, semantic_judgment = semantic_documents()
@@ -2881,6 +3075,7 @@ def generate(root: Path | None = None) -> Path:
         + boost_mcps
         + quickstart_search_mcps(),
         "06-semantic-probes.json": semantic_mcps,
+        FUZZY_PROBE_SHARD: fuzzy_mcps,
     }
     index = {
         "version": "1",
@@ -2891,6 +3086,7 @@ def generate(root: Path | None = None) -> Path:
             {"path": TIMESERIES_SHARD},
             {"path": "05-catalog-probes.json"},
             {"path": "06-semantic-probes.json"},
+            {"path": FUZZY_PROBE_SHARD},
             # Pack data. The generator does not rebuild this shard.
             {"path": "08-stage2-default.json", "wait_for_completion": True},
         ],

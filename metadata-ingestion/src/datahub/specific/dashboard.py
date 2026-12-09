@@ -14,6 +14,7 @@ from datahub.specific.aspect_helpers.domains import HasDomainsPatch
 from datahub.specific.aspect_helpers.ownership import HasOwnershipPatch
 from datahub.specific.aspect_helpers.tags import HasTagsPatch
 from datahub.specific.aspect_helpers.terms import HasTermsPatch
+from datahub.specific.aspect_helpers.upstream_metrics import HasUpstreamMetricsPatch
 from datahub.utilities.urns.urn import Urn
 
 
@@ -23,6 +24,7 @@ class DashboardPatchBuilder(
     HasTagsPatch,
     HasTermsPatch,
     HasDomainsPatch,
+    HasUpstreamMetricsPatch,
     MetadataPatchProposal,
 ):
     def __init__(
@@ -312,6 +314,24 @@ class DashboardPatchBuilder(
             "add",
             path=("dashboards", dashboard_urn),
             value=dashboard_edge,
+        )
+        return self
+
+    def remove_dashboard(self, dashboard: Union[str, Urn]) -> "DashboardPatchBuilder":
+        """
+        Removes a dashboard edge from the DashboardPatchBuilder.
+
+        Args:
+            dashboard: The dashboard to remove, specified as a string or Urn object.
+
+        Returns:
+            The DashboardPatchBuilder instance.
+        """
+        self._add_patch(
+            DashboardInfo.ASPECT_NAME,
+            "remove",
+            path=("dashboards", dashboard),
+            value={},
         )
         return self
 

@@ -1,10 +1,17 @@
+from pathlib import Path
+from typing import Dict, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.common.gcp_project_filter import GcpProject
 from datahub.ingestion.source.vertexai.vertexai import VertexAIConfig, VertexAISource
+from datahub.ingestion.source.vertexai.vertexai_builder import VertexAIURIParser
+from datahub.ingestion.source.vertexai.vertexai_constants import (
+    INCREMENTAL_LINEAGE_IGNORED_TITLE,
+)
 from datahub.utilities.ratelimiter import RateLimiter
 
 
@@ -188,6 +195,26 @@ def test_rate_limit_disabled_by_default() -> None:
     assert not isinstance(source._rate_limiter, RateLimiter)
 
 
+@pytest.mark.parametrize(
+    "incremental_lineage",
+    [True, False, None],
+    ids=["set_true", "set_false", "left_out"],
+)
+def test_incremental_lineage_set_in_recipe_gets_a_notice(
+    incremental_lineage: Optional[bool],
+) -> None:
+    recipe: Dict[str, object] = {"project_id": "test-project", "region": "us-central1"}
+    if incremental_lineage is not None:
+        recipe["incremental_lineage"] = incremental_lineage
+    config = VertexAIConfig.model_validate(recipe)
+    source = VertexAISource(ctx=PipelineContext(run_id="test"), config=config)
+
+    notices = [
+        i for i in source.report.infos if i.title == INCREMENTAL_LINEAGE_IGNORED_TITLE
+    ]
+    assert len(notices) == (0 if incremental_lineage is None else 1)
+
+
 def test_region_validator_accepts_legacy_region() -> None:
     config = VertexAIConfig.model_validate(
         {"project_id": "test-project", "region": "us-central1"}
@@ -232,3 +259,51 @@ def test_rate_limit_creates_shared_rate_limiter() -> None:
     assert source.training_extractor.rate_limiter is source._rate_limiter
     assert source.pipeline_extractor.rate_limiter is source._rate_limiter
     assert source.experiment_extractor.rate_limiter is source._rate_limiter
+
+
+def test_platform_instance_map_refuses_a_malformed_env() -> None:
+    with pytest.raises(ValueError, match="env must be one of"):
+        VertexAIConfig.model_validate(
+            {
+                "region": "us-central1",
+                "project_ids": ["project-1"],
+                "platform_instance_map": {"gcs": {"env": "not-an-env"}},
+            }
+        )
+
+
+def test_platform_instance_map_env_reaches_the_dataset_urn_in_any_case() -> None:
+    def upstream_urn(env: str) -> str:
+        config = VertexAIConfig.model_validate(
+            {
+                "region": "us-central1",
+                "project_ids": ["project-1"],
+                "platform_instance_map": {
+                    "gcs": {"env": env, "platform_instance": "my-gcs"}
+                },
+            }
+        )
+        parser = VertexAIURIParser(
+            env=config.env,
+            platform="vertexai",
+            platform_instance_map=config.platform_instance_map,
+        )
+        (urn,) = parser.dataset_urns_from_artifact_uri("gs://my-bucket/path/data")
+        return urn
+
+    # The map's env, not the recipe's (PROD), names the upstream environment.
+    assert upstream_urn("dev") == upstream_urn("DEV")
+    assert upstream_urn("dev").endswith(",DEV)")
+
+
+def test_docs_recipe_validates() -> None:
+    recipe_path = (
+        Path(__file__).parents[3]
+        / "docs"
+        / "sources"
+        / "vertexai"
+        / "vertexai_recipe.yml"
+    )
+    recipe = yaml.safe_load(recipe_path.read_text())
+
+    VertexAIConfig.model_validate(recipe["source"]["config"])

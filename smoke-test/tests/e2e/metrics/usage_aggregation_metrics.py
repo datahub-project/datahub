@@ -157,9 +157,11 @@ def wait_for_metric_delta(
     return delta
 
 
+# Polled every second, not every 3s: a gauge holds its value for only one flush
+# window (5s in the smoke stack) before the next flush overwrites it.
 @tenacity.retry(
-    stop=tenacity.stop_after_attempt(25),
-    wait=tenacity.wait_fixed(3),
+    stop=tenacity.stop_after_attempt(75),
+    wait=tenacity.wait_fixed(1),
     reraise=True,
 )
 def wait_for_metric_at_least(
@@ -326,12 +328,16 @@ def generate_graphql_search_traffic(auth_session, *, repeat: int = 1) -> None:
 
 
 def generate_openapi_metadata_read_traffic(auth_session, *, repeat: int = 1) -> None:
-    for _ in range(repeat):
-        response = auth_session.get(
-            f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
-            params={"count": 1, "query": "*"},
-        )
-        response.raise_for_status()
+    """GET the session's own corpuser entity, which GMS counts as metadata_read.
+
+    The entity list endpoint (``GET /openapi/v3/entity/{type}``) is counted as
+    search_query, so it never moves the metadata_read counters.
+    """
+    if repeat <= 0:
+        return
+    generate_openapi_corpuser_read_traffic(
+        auth_session, session_corp_user_urn(auth_session), repeat=repeat
+    )
 
 
 def generate_openapi_corpuser_read_traffic(

@@ -14,6 +14,7 @@ import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
 import com.linkedin.datahub.graphql.generated.PropertyValueInput;
 import com.linkedin.datahub.graphql.generated.UpsertStructuredPropertiesInput;
+import com.linkedin.datahub.graphql.resolvers.assertion.AssertionUtils;
 import com.linkedin.datahub.graphql.resolvers.mutate.util.StructuredPropertyUtils;
 import com.linkedin.datahub.graphql.types.structuredproperty.StructuredPropertiesMapper;
 import com.linkedin.entity.EntityResponse;
@@ -69,7 +70,10 @@ public class UpsertStructuredPropertiesResolver
             // check authorization first
             final List<Urn> propertyUrns =
                 updateMap.keySet().stream().map(UrnUtils::getUrn).collect(Collectors.toList());
-            if (!AuthorizationUtils.canEditProperties(assetUrn, context, propertyUrns)) {
+            // An assertion is also editable through its assertee, as for the assertion mutations.
+            if (!AuthorizationUtils.canEditStructuredProperties(assetUrn, context, propertyUrns)
+                && !AssertionUtils.isAuthorizedToEditAssertionViaAssertee(
+                    context, assetUrn, _entityClient)) {
               throw new AuthorizationException(
                   String.format(
                       "Not authorized to update properties on the given urn %s", assetUrn));
@@ -85,6 +89,15 @@ public class UpsertStructuredPropertiesResolver
                     assetUrn)) {
               throw new RuntimeException(
                   String.format("Asset with provided urn %s does not exist", assetUrn));
+            }
+
+            // An empty input names no property. Return the current aspect without writing it back:
+            // a rewrite would bump the version and reindex an asset the caller did not change.
+            if (propertyUrns.isEmpty()) {
+              return StructuredPropertiesMapper.map(
+                  context,
+                  getStructuredProperties(context.getOperationContext(), assetUrn),
+                  assetUrn);
             }
 
             // get or default the structured properties aspect

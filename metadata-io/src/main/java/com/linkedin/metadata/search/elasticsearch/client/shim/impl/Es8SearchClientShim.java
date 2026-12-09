@@ -6,6 +6,7 @@ import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch._helpers.bulk.BulkIngester;
 import co.elastic.clients.elasticsearch._types.Conflicts;
 import co.elastic.clients.elasticsearch._types.ElasticsearchException;
+import co.elastic.clients.elasticsearch._types.ExpandWildcard;
 import co.elastic.clients.elasticsearch._types.FieldValue;
 import co.elastic.clients.elasticsearch._types.Refresh;
 import co.elastic.clients.elasticsearch._types.Result;
@@ -86,6 +87,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableMap;
+import com.linkedin.metadata.search.elasticsearch.client.shim.AliasLookupRequests;
 import com.linkedin.metadata.search.elasticsearch.client.shim.ElasticSearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchConnectionPoolMetrics;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchHttpProxyConfigurator;
@@ -193,6 +195,7 @@ import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchScrollRequest;
 import org.opensearch.action.search.ShardSearchFailure;
+import org.opensearch.action.support.IndicesOptions;
 import org.opensearch.action.support.WriteRequest;
 import org.opensearch.action.support.master.AcknowledgedResponse;
 import org.opensearch.action.update.UpdateRequest;
@@ -559,6 +562,14 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
           Arrays.stream(searchSourceBuilder.searchAfter())
               .map(value -> value == null ? FieldValue.NULL : FieldValue.of(value))
               .collect(Collectors.toList()));
+    }
+    // Not valid alongside a point-in-time search on ES 8/9, so only forwarded without one.
+    if (pointInTimeReference == null && searchRequest.indicesOptions() != null) {
+      IndicesOptions indicesOptions = searchRequest.indicesOptions();
+      esSearchRequest
+          .allowNoIndices(indicesOptions.allowNoIndices())
+          .ignoreUnavailable(indicesOptions.ignoreUnavailable())
+          .expandWildcards(expandWildcards(indicesOptions));
     }
     if (sortOptions != null && !sortOptions.isEmpty()) {
       esSearchRequest.sort(sortOptions);
@@ -1038,7 +1049,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       @Nonnull CreateIndexRequest createIndexRequest,
       @Nonnull RequestOptions options)
       throws IOException {
-    co.elastic.clients.elasticsearch.indices.CreateIndexRequest esCreateIndexRequest =
+    co.elastic.clients.elasticsearch.indices.CreateIndexRequest.Builder esCreateIndex =
         new co.elastic.clients.elasticsearch.indices.CreateIndexRequest.Builder()
             .index(createIndexRequest.index())
             .mappings(
@@ -1049,8 +1060,17 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                 createIndexRequest.settings() != null
                         && !Settings.EMPTY.equals(createIndexRequest.settings())
                     ? convertIndexSettings(createIndexRequest.settings())
-                    : null)
-            .build();
+                    : null);
+    if (createIndexRequest.aliases() != null && !createIndexRequest.aliases().isEmpty()) {
+      Map<String, co.elastic.clients.elasticsearch.indices.Alias> aliases = new LinkedHashMap<>();
+      for (org.opensearch.action.admin.indices.alias.Alias alias : createIndexRequest.aliases()) {
+        aliases.put(
+            alias.name(), co.elastic.clients.elasticsearch.indices.Alias.of(builder -> builder));
+      }
+      esCreateIndex.aliases(aliases);
+    }
+    co.elastic.clients.elasticsearch.indices.CreateIndexRequest esCreateIndexRequest =
+        esCreateIndex.build();
     co.elastic.clients.elasticsearch.indices.CreateIndexResponse esCreateResponse =
         withTransportOptions(options).indices().create(esCreateIndexRequest);
     return new CreateIndexResponse(
@@ -1066,11 +1086,12 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       GetIndexRequest getIndexRequest,
       RequestOptions options)
       throws IOException {
-    co.elastic.clients.elasticsearch.indices.GetIndexRequest esGetIndexRequest =
+    co.elastic.clients.elasticsearch.indices.GetIndexRequest.Builder esGetIndex =
         new co.elastic.clients.elasticsearch.indices.GetIndexRequest.Builder()
             .index(Arrays.asList(getIndexRequest.indices()))
-            .includeDefaults(getIndexRequest.includeDefaults())
-            .build();
+            .includeDefaults(getIndexRequest.includeDefaults());
+    applyIndexOptions(esGetIndex, getIndexRequest.indicesOptions());
+    co.elastic.clients.elasticsearch.indices.GetIndexRequest esGetIndexRequest = esGetIndex.build();
     co.elastic.clients.elasticsearch.indices.GetIndexResponse esGetIndexResponse =
         withTransportOptions(options).indices().get(esGetIndexRequest);
     Map<String, IndexState> result = esGetIndexResponse.result();
@@ -1099,6 +1120,36 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                     entry ->
                         Optional.ofNullable(entry.getValue().dataStream())
                             .orElse(StringUtils.EMPTY))));
+  }
+
+  /**
+   * Copies wildcard options from the shared request. The Elasticsearch client otherwise uses its
+   * own defaults, and a pattern that matches nothing fails the call.
+   */
+  private static void applyIndexOptions(
+      co.elastic.clients.elasticsearch.indices.GetIndexRequest.Builder builder,
+      @Nullable IndicesOptions indicesOptions) {
+    if (indicesOptions == null) {
+      return;
+    }
+    builder
+        .allowNoIndices(indicesOptions.allowNoIndices())
+        .ignoreUnavailable(indicesOptions.ignoreUnavailable())
+        .expandWildcards(expandWildcards(indicesOptions));
+  }
+
+  private static List<ExpandWildcard> expandWildcards(IndicesOptions indicesOptions) {
+    List<ExpandWildcard> wildcards = new ArrayList<>();
+    if (indicesOptions.expandWildcardsOpen()) {
+      wildcards.add(ExpandWildcard.Open);
+    }
+    if (indicesOptions.expandWildcardsClosed()) {
+      wildcards.add(ExpandWildcard.Closed);
+    }
+    if (indicesOptions.expandWildcardsHidden()) {
+      wildcards.add(ExpandWildcard.Hidden);
+    }
+    return wildcards.isEmpty() ? List.of(ExpandWildcard.None) : wildcards;
   }
 
   private List<AliasMetadata> convertMetadata(IndexState state) {
@@ -1347,16 +1398,11 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       @Nonnull GetAliasesRequest getAliasesRequest,
       @Nonnull RequestOptions options)
       throws IOException {
+    GetAliasesRequest scoped = AliasLookupRequests.indexScoped(getAliasesRequest);
     GetAliasRequest esGetAliasRequest =
         new GetAliasRequest.Builder()
-            .name(
-                getAliasesRequest.aliases() != null
-                    ? Arrays.asList(getAliasesRequest.aliases())
-                    : null)
-            .index(
-                getAliasesRequest.indices() != null
-                    ? Arrays.asList(getAliasesRequest.indices())
-                    : null)
+            .name(scoped.aliases() != null ? Arrays.asList(scoped.aliases()) : null)
+            .index(scoped.indices() != null ? Arrays.asList(scoped.indices()) : null)
             .build();
     GetAliasResponse esGetAliasResponse;
     try {
@@ -1571,6 +1617,12 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
 
   @Nonnull
   @Override
+  public String comparisonId() {
+    return "elasticsearch-injected-analyzer-type";
+  }
+
+  @Nonnull
+  @Override
   public Set<String> indexSettingNamesForComparison(
       @Nonnull Map<String, Object> targetSettings, @Nonnull Settings storedSettings) {
     return IndexSettingsComparison.storedNamesForComparison(targetSettings, storedSettings);
@@ -1719,7 +1771,8 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                   script.getParams().entrySet().stream()
                       .collect(
                           Collectors.toMap(
-                              Map.Entry::getKey, entry -> JsonData.of(entry.getValue()))))
+                              Map.Entry::getKey,
+                              entry -> JsonData.of(entry.getValue(), jacksonJsonpMapper))))
               .source(script.getIdOrCode())
               .build();
     }
@@ -1769,6 +1822,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .conflicts(Conflicts.Proceed)
             .slices(slices)
             .timeout(time)
+            .script(convertScript(reindexRequest.getScript()))
             .waitForCompletion(false)
             .build();
     ReindexResponse esReindexResponse = withTransportOptions(options).reindex(esReindexRequest);
@@ -1824,7 +1878,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
           return builder.build();
         };
 
-    initBulkProcessors(threadCount, processorFactory);
+    initBulkProcessors(threadCount, bulkRequestsLimit, metricUtils, processorFactory);
 
     log.info("Initialized {} async bulk processors for parallel execution", threadCount);
   }
@@ -1972,7 +2026,10 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
   }
 
   private ElasticsearchClient withTransportOptions(RequestOptions requestOptions) {
-    if (RequestOptions.DEFAULT.equals(requestOptions)) {
+    // RequestOptions#equals ignores the request config, so per-request timeouts must be checked
+    // separately or they would be dropped.
+    if (RequestOptions.DEFAULT.equals(requestOptions)
+        && requestOptions.getRequestConfig() == null) {
       return client;
     }
     TransportOptions transportOptions =

@@ -2,6 +2,13 @@ name: Reusable - Merge Playwright HTML report
 
 on:
   workflow_call:
+    inputs:
+      # Prefix of the blob and HTML report artifacts, and of the S3 report folder. A lane
+      # that shares a run with another Playwright lane (e2e-tests.yml calls both) sets it
+      # so neither merges, nor overwrites, the other's reports.
+      artifact_prefix:
+        type: string
+        default: ""
 
 jobs:
   playwright_report:
@@ -36,7 +43,7 @@ jobs:
       - name: Download all Playwright blob reports
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          pattern: playwright-blob-report-*
+          pattern: ${{ inputs.artifact_prefix }}playwright-blob-report-*
           path: playwright-blob-reports
 
       - name: Merge blob reports into unified HTML report
@@ -57,9 +64,36 @@ jobs:
       - name: Upload merged Playwright HTML report
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: playwright-html-report
+          name: ${{ inputs.artifact_prefix }}playwright-html-report
           path: playwright-report/
           retention-days: 5
+
+      # PR P0 tier shadow check: on a full run where the tier would have narrowed the
+      # run (plan_playwright_tier.py), list failing tests outside its selection -- the
+      # regressions the tier would have let through. With a shadow smart selection in
+      # the plan, also list failing tests outside it (smart selection false negatives).
+      # Never fails the job.
+      - name: Download Playwright P0 tier plan
+        id: tier-plan
+        # The tier plan belongs to the unprefixed (Docker) lane.
+        if: ${{ always() && !cancelled() && github.event_name == 'pull_request' && inputs.artifact_prefix == '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: playwright-tier-plan
+          path: playwright-tier-plan
+
+      - name: Check P0 tier and smart selection escapes
+        if: ${{ always() && !cancelled() && steps.tier-plan.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: merged-report.json
+        run: |
+          ./e2e-test/ui/playwright/node_modules/.bin/playwright merge-reports --reporter json ./playwright-blobs-flat
+          python3 .github/scripts/playwright_tier_escapes.py \
+            --plan playwright-tier-plan/playwright-tier-plan.json \
+            --report merged-report.json \
+            --summary-out "$GITHUB_STEP_SUMMARY"
 
       - name: Configure AWS credentials for S3 report upload
         uses: aws-actions/configure-aws-credentials@8df5847569e6427dd6c4fb1cf565c83acfa8afa7 # v6.0.0
@@ -78,6 +112,7 @@ jobs:
           GH_EVENT_NAME: ${{ github.event_name }}
           GH_RUN_ID: ${{ github.run_id }}
           GH_RUN_ATTEMPT: ${{ github.run_attempt }}
+          ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
           PLAYWRIGHT_REPORTS_S3_BUCKET: ${{ vars.PLAYWRIGHT_REPORTS_S3_BUCKET }}
         run: |
           if [[ ! -d playwright-report ]] || [[ -z "$(ls -A playwright-report 2>/dev/null)" ]]; then
@@ -92,7 +127,7 @@ jobs:
             | sed 's/[^a-z0-9]/-/g' \
             | sed -E 's/-+/-/g' \
             | sed 's/^-//;s/-$//')
-          S3_PATH="${GH_REPOSITORY_OWNER}/${GH_EVENT_REPOSITORY_NAME}/workflows/${GH_EVENT_NAME}/${GH_RUN_ID}_${GH_RUN_ATTEMPT}/${WORKFLOW_NAME}/playwright-report"
+          S3_PATH="${GH_REPOSITORY_OWNER}/${GH_EVENT_REPOSITORY_NAME}/workflows/${GH_EVENT_NAME}/${GH_RUN_ID}_${GH_RUN_ATTEMPT}/${WORKFLOW_NAME}/${ARTIFACT_PREFIX}playwright-report"
 
           aws s3 sync playwright-report/ "s3://${BUCKET}/${S3_PATH}/" \
             --cache-control "no-cache, no-store, must-revalidate" \
