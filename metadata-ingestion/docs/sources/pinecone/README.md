@@ -6,10 +6,10 @@ The DataHub integration for Pinecone extracts metadata about indexes, namespaces
 
 ## Concept Mapping
 
-| Source Concept    | DataHub Concept                | Notes                                                |
-| ----------------- | ------------------------------ | ---------------------------------------------------- |
-| Pinecone Account  | Platform Instance              | Organizes assets within the platform context.        |
-| Index             | Container (PINECONE_INDEX)     | Top-level organizational unit storing vectors.       |
-| Namespace         | Container (PINECONE_NAMESPACE) | Logical partition within an index.                   |
-| Vector Collection | Dataset                        | Represents the collection of vectors in a namespace. |
-| Metadata Fields   | SchemaField                    | Inferred from sampled vector metadata.               |
+| Source Concept    | DataHub Concept                  | Notes                                                |
+| ----------------- | -------------------------------- | ---------------------------------------------------- |
+| Pinecone Account  | Platform Instance                | Organizes assets within the platform context.        |
+| Index             | Container (`Pinecone Index`)     | Top-level organizational unit storing vectors.       |
+| Namespace         | Container (`Pinecone Namespace`) | Logical partition within an index.                   |
+| Vector Collection | Dataset (`Vector Collection`)    | Represents the collection of vectors in a namespace. |
+| Metadata Fields   | SchemaField                      | Inferred from sampled vector metadata.               |

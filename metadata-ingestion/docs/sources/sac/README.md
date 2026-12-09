@@ -6,10 +6,11 @@ The DataHub integration for SAP Analytics Cloud covers BI entities such as dashb
 
 ## Concept Mapping
 
-| SAP Analytics Cloud | DataHub     |
-| ------------------- | ----------- |
-| `Story`             | `Dashboard` |
-| `Application`       | `Dashboard` |
-| `Live Data Model`   | `Dataset`   |
-| `Import Data Model` | `Dataset`   |
-| `Model`             | `Dataset`   |
+| SAP Analytics Cloud                                              | DataHub                                                                                                      |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `Story`                                                          | `Dashboard`                                                                                                  |
+| `Application`                                                    | `Dashboard`                                                                                                  |
+| `Live Data Model`                                                | `Dataset`                                                                                                    |
+| `Import Data Model`                                              | `Dataset`                                                                                                    |
+| `Model`                                                          | `Dataset`                                                                                                    |
+| Live model source (BW query, HANA view, S/4HANA, SAP Datasphere) | Upstream `Dataset` (lineage; column-level for SAP Datasphere when `resolve_datasphere_column_lineage` is on) |
