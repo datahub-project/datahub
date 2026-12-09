@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
-from azure.core.exceptions import HttpResponseError
+from azure.core.exceptions import HttpResponseError, ServiceRequestError
 from azure.monitor.query import LogsQueryStatus
 
 from datahub.ingestion.source.abs.config import DataLakeSourceConfig
@@ -69,14 +69,17 @@ def test_a_row_without_any_identity_gives_no_writer() -> None:
 
 
 @pytest.mark.parametrize(
-    "uri, keys",
+    "key, keys",
     [
-        (BASE + "docs/a.pdf", ["/acct/raw/docs/a.pdf"]),
-        (BASE + "docs/a b.pdf", ["/acct/raw/docs/a b.pdf", "/acct/raw/docs/a%20b.pdf"]),
+        ("docs/a.pdf", ["/acct/raw/docs/a.pdf"]),
+        ("docs/a b.pdf", ["/acct/raw/docs/a b.pdf", "/acct/raw/docs/a%20b.pdf"]),
+        ("why?/a#1.pdf", ["/acct/raw/why?/a#1.pdf", "/acct/raw/why%3F/a%231.pdf"]),
     ],
 )
-def test_object_keys(uri: str, keys: List[str]) -> None:
-    assert object_keys(uri) == keys
+def test_object_keys(key: str, keys: List[str]) -> None:
+    obj = StoredObject(uri=BASE + key, key=key, size=1)
+
+    assert object_keys(obj) == keys
 
 
 def test_query_parameters_are_json_literals() -> None:
@@ -121,6 +124,7 @@ def test_lookup_maps_rows_back_to_files_in_batches() -> None:
     "failure",
     [
         {"side_effect": HttpResponseError(message="Forbidden")},
+        {"side_effect": ServiceRequestError(message="connection reset")},
         {"return_value": _response([], status=LogsQueryStatus.PARTIAL)},
     ],
 )

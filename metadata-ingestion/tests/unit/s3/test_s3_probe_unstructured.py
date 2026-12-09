@@ -1,12 +1,25 @@
 from typing import Any, Dict, Iterator, List, Optional
+from unittest import mock
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from datahub.ingestion.agent.filter_check import check_filters
 from datahub.ingestion.agent.probe_methods import run_probe_method
-from tests.test_helpers.object_store_probe_helpers import recording_s3_operations
+from datahub.ingestion.agent.verdicts import ProbeConnectionError
+from datahub.ingestion.source.aws.s3_object_lister import S3ObjectLister
+from datahub.ingestion.source.data_lake_common.unstructured.lister import (
+    StoreAccessError,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.models import (
+    StoreErrorKind,
+)
+from tests.test_helpers.object_store_probe_helpers import (
+    client_error,
+    recording_s3_operations,
+)
 
 AWS: Dict[str, object] = {
     "aws_access_key_id": "id",
@@ -136,3 +149,55 @@ def test_filter_judges_unstructured_names(
     assert verdict.included is (excluded_by is None)
     if excluded_by is not None:
         assert excluded_by in (verdict.excluded_by or "")
+
+
+_ARN_MESSAGE = "User: arn:aws:iam::123456789012:user/probe is not authorized"
+
+
+def _raise_from(error: ClientError) -> StoreAccessError:
+    try:
+        raise StoreAccessError(
+            StoreErrorKind.ACCESS_DENIED, "s3://lake/docs/", "raw"
+        ) from error
+    except StoreAccessError as wrapped:
+        return wrapped
+
+
+def test_a_denied_listing_is_a_scrubbed_failure(bucket: None) -> None:
+    denied = _raise_from(client_error("AccessDenied", 403, message=_ARN_MESSAGE))
+    with mock.patch.object(S3ObjectLister, "list_entries", side_effect=denied):
+        result = run_probe_method(
+            "s3", _recipe("s3://lake/docs/research/"), "datasets", {}
+        )
+
+    assert result.failures
+    assert not any("123456789012" in f for f in result.failures)
+
+
+def test_a_rejected_credential_is_a_connection_error(bucket: None) -> None:
+    rejected = _raise_from(client_error("InvalidAccessKeyId", 403))
+    with mock.patch.object(S3ObjectLister, "list_entries", side_effect=rejected):
+        with pytest.raises(ProbeConnectionError):
+            run_probe_method("s3", _recipe("s3://lake/docs/research/"), "datasets", {})
+
+
+@pytest.mark.parametrize(
+    "name, excluded_by",
+    [
+        ("s3://lake/docs/filings", None),
+        ("s3://lake/docs/filings/2025", "path_specs"),
+    ],
+)
+def test_a_one_file_include_only_includes_its_parent_folders(
+    name: str, excluded_by: Optional[str]
+) -> None:
+    result = check_filters(
+        source_type="s3",
+        config_dict=_recipe("s3://lake/docs/*/report.pdf"),
+        kind="Folder",
+        parent_path=[],
+        names=[name],
+    )
+
+    (verdict,) = result.results
+    assert verdict.included is (excluded_by is None)

@@ -8,7 +8,12 @@ from datahub.emitter.mce_builder import (
     make_dataset_urn_with_platform_instance,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.mcp_builder import BucketKey, ContainerKey, FolderKey
+from datahub.emitter.mcp_builder import (
+    BucketKey,
+    ContainerKey,
+    FolderKey,
+    include_env_in_container_properties,
+)
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
@@ -40,6 +45,13 @@ def _last_modified(obj: StoredObject) -> Optional[TimeStampClass]:
     if timestamp is not None and obj.modified_by and obj.modified_by.actor_urn:
         timestamp.actor = obj.modified_by.actor_urn
     return timestamp
+
+
+def _container_env(key: ContainerKey) -> Optional[str]:
+    # As gen_containers sets it, so this full upsert neither adds nor drops env.
+    if not include_env_in_container_properties():
+        return None
+    return key.env if key.env in ALL_ENV_TYPES else None
 
 
 def _container_name(key: ContainerKey) -> str:
@@ -109,8 +121,7 @@ class FileObjectEmitter:
                 entityUrn=urn,
                 aspect=ContainerPropertiesClass(
                     name=_container_name(key),
-                    # As gen_containers sets it, so this full aspect keeps it.
-                    env=key.env if key.env in ALL_ENV_TYPES else None,
+                    env=_container_env(key),
                     customProperties={
                         **key.property_dict(),
                         **stats.as_custom_properties(),

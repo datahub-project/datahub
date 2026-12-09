@@ -33,6 +33,7 @@ from datahub.ingestion.api.decorators import (
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.abs.config import DataLakeSourceConfig, PathSpec
 from datahub.ingestion.source.abs.report import DataLakeSourceReport
+from datahub.ingestion.source.azure.abs_blob_location import decoded_blob_https_uri
 from datahub.ingestion.source.azure.abs_folder_utils import (
     get_abs_properties,
     get_abs_tags,
@@ -45,7 +46,6 @@ from datahub.ingestion.source.azure.abs_utils import (
     get_container_relative_path,
     get_key_prefix,
     strip_abs_prefix,
-    to_blob_https_uri,
 )
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
@@ -518,17 +518,6 @@ class ABSSource(StatefulIngestionSourceBase):
                 abs_uri.rstrip("/")
             )
 
-    def _blob_https_uri(self, uri: str) -> str:
-        assert self.source_config.azure_config is not None
-        https_uri = to_blob_https_uri(
-            uri, account_name=self.source_config.azure_config.account_name
-        )
-        return (
-            https_uri + "/"
-            if uri.endswith("/") and not https_uri.endswith("/")
-            else https_uri
-        )
-
     def _process_unstructured(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
         if self.source_config.azure_config is None:
             raise ValueError("azure_config not set. Cannot browse Azure Blob Storage")
@@ -543,12 +532,12 @@ class ABSSource(StatefulIngestionSourceBase):
             path_spec = PathSpec.model_validate(
                 {
                     **path_spec.model_dump(),
-                    "exclude": [self._blob_https_uri(e) for e in path_spec.exclude],
+                    "exclude": [decoded_blob_https_uri(e) for e in path_spec.exclude],
                 }
             )
         yield from unstructured_workunits(
             path_spec,
-            self._blob_https_uri(path_spec.include),
+            decoded_blob_https_uri(path_spec.include),
             lister,
             emitter,
             self.report,

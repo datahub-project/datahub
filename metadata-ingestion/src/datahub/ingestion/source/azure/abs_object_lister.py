@@ -1,5 +1,4 @@
 from typing import Iterator, Optional
-from urllib.parse import unquote
 
 from azure.core.exceptions import (
     ClientAuthenticationError,
@@ -8,12 +7,12 @@ from azure.core.exceptions import (
 )
 from azure.storage.blob import BlobProperties, BlobServiceClient, ContainerClient
 
+from datahub.ingestion.source.azure.abs_blob_location import parse_blob_location
 from datahub.ingestion.source.azure.abs_listing_constants import (
     ACCESS_DENIED_STATUSES,
     HNS_FOLDER_METADATA_KEY,
     LIST_PAGE_SIZE,
 )
-from datahub.ingestion.source.azure.abs_utils import parse_azure_path
 from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     StoreAccessError,
 )
@@ -39,9 +38,7 @@ def _store_error(uri: str, error: Exception) -> StoreAccessError:
 
 
 def _blob_name(uri: str) -> str:
-    # Blob names are stored decoded and the SDK encodes them again, so a
-    # percent-encoded path copied from the portal must be decoded first.
-    return unquote(parse_azure_path(uri).object_path)
+    return parse_blob_location(uri).path
 
 
 class AbsObjectLister:
@@ -54,16 +51,12 @@ class AbsObjectLister:
 
     def _container(self, uri: str) -> ContainerClient:
         return self.service_client.get_container_client(
-            parse_azure_path(uri).container_name
+            parse_blob_location(uri).container
         )
 
     @staticmethod
     def _base_uri(uri: str) -> str:
-        """`uri` up to and including the container, e.g. `https://a.blob.core.windows.net/c/`."""
-        object_path = parse_azure_path(uri).object_path
-        return (
-            uri[: len(uri) - len(object_path)] if object_path else uri.rstrip("/") + "/"
-        )
+        return parse_blob_location(uri).container_uri
 
     @staticmethod
     def _to_object(base_uri: str, blob: BlobProperties) -> StoredObject:

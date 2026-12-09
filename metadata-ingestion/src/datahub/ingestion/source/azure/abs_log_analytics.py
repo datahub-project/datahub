@@ -4,17 +4,17 @@ from typing import Dict, List, Optional, Sequence
 from urllib.parse import quote
 
 from azure.core.credentials import TokenCredential
-from azure.core.exceptions import HttpResponseError
+from azure.core.exceptions import AzureError, HttpResponseError
 from azure.monitor.query import LogsQueryClient, LogsQueryStatus
 from pydantic import BaseModel
 
 from datahub.emitter.mce_builder import make_user_urn
+from datahub.ingestion.source.azure.abs_blob_location import parse_blob_location
 from datahub.ingestion.source.azure.abs_log_analytics_constants import (
     LAST_WRITER_QUERY,
     LOOKUP_BATCH_SIZE,
     WRITE_OPERATIONS,
 )
-from datahub.ingestion.source.azure.abs_utils import parse_azure_path
 from datahub.ingestion.source.data_lake_common.unstructured.models import (
     ModifiedBy,
     StoredObject,
@@ -52,12 +52,14 @@ class LastWriteRow(BaseModel):
         return ModifiedBy(actor=actor, modified_at=modified_at) if actor else None
 
 
-def object_keys(uri: str) -> List[str]:
-    """The ObjectKey forms StorageBlobLogs may record for a file: the plain path
-    and its URL-encoded form."""
-    path = parse_azure_path(uri)
-    plain = f"/{path.account_name}/{path.container_name}/{path.object_path}"
-    encoded = f"/{path.account_name}/{path.container_name}/{quote(path.object_path)}"
+def object_keys(obj: StoredObject) -> List[str]:
+    """The ObjectKey forms StorageBlobLogs may record for a file: the stored blob
+    name and its URL-encoded form. Built from the blob name rather than parsed
+    out of the URI, so names with `?` or `#` keep them."""
+    location = parse_blob_location(obj.uri)
+    prefix = f"/{location.account}/{location.container}/"
+    plain = prefix + obj.key
+    encoded = prefix + quote(obj.key)
     return [plain] if plain == encoded else [plain, encoded]
 
 
@@ -95,6 +97,12 @@ class AbsLogAnalyticsLookup:
                 f"Log Analytics workspace {self.workspace_id} could not be "
                 f"queried: {e.message}"
             ) from e
+        except AzureError as e:
+            # Transport and sign-in failures: no answer at all from the workspace.
+            raise ModifiedByLookupError(
+                f"Log Analytics workspace {self.workspace_id} could not be "
+                f"reached: {type(e).__name__}"
+            ) from e
         if response.status != LogsQueryStatus.SUCCESS:
             # A partial answer would leave some files without a writer for no
             # stated reason, so it is reported instead.
@@ -120,11 +128,11 @@ class AbsLogAnalyticsLookup:
     def lookup(self, objects: Sequence[StoredObject]) -> Dict[str, ModifiedBy]:
         uri_by_key: Dict[str, str] = {}
         for obj in objects:
-            for key in object_keys(obj.uri):
+            for key in object_keys(obj):
                 uri_by_key[key] = obj.uri
         if not uri_by_key:
             return {}
-        account = parse_azure_path(objects[0].uri).account_name
+        account = parse_blob_location(objects[0].uri).account
         keys = list(uri_by_key)
         writers: Dict[str, ModifiedBy] = {}
         for start in range(0, len(keys), LOOKUP_BATCH_SIZE):

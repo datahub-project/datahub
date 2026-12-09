@@ -117,15 +117,16 @@ def test_listing_errors_are_classified(error: Exception, kind: StoreErrorKind) -
 @pytest.mark.parametrize(
     "folder_uri, prefix",
     [
-        (BASE + "my%20docs/", "my docs/"),
-        (BASE + "r%C3%A9sum%C3%A9s/", "résumés/"),
-        (BASE + "plain/", "plain/"),
+        (BASE + "why?/", "why?/"),
+        (BASE + "notes#1/", "notes#1/"),
+        (BASE + "100%25 done/", "100%25 done/"),
     ],
 )
-def test_percent_encoded_paths_are_decoded(folder_uri: str, prefix: str) -> None:
+def test_blob_names_are_taken_as_stored(folder_uri: str, prefix: str) -> None:
     container = MagicMock()
-    container.list_blobs.return_value = []
+    container.list_blobs.return_value = [_blob(prefix + "a.pdf")]
 
-    list(_lister(container).list_entries(folder_uri))
+    entries = list(_lister(container).list_entries(folder_uri))
 
     assert container.list_blobs.call_args.kwargs["name_starts_with"] == prefix
+    assert [entry.uri for entry in entries] == [BASE + prefix + "a.pdf"]

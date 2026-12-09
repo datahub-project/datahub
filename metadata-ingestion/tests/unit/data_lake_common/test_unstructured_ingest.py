@@ -246,3 +246,25 @@ def test_last_modified_by(fail: bool) -> None:
         )
         assert "last_modified_by" not in properties["b.pdf"].customProperties
         assert report.unstructured_files_with_modified_by == 1
+
+
+def test_a_single_file_writer_is_counted() -> None:
+    path_spec = PathSpec.model_validate(
+        {"include": "s3://bucket/docs/a.pdf", "unstructured": {"enabled": True}}
+    )
+    report = UnstructuredSourceReport()
+
+    list(
+        unstructured_workunits(
+            path_spec,
+            "s3://bucket/docs/a.pdf",
+            FakeLister(["docs/a.pdf"]),
+            _emitter(),
+            report,
+            FakeKeeper(),
+            1,
+            FakeModifiedBy(),
+        )
+    )
+
+    assert report.unstructured_files_with_modified_by == 1
