@@ -168,7 +168,8 @@ public class PlatformInstanceRegistryCacheTest {
   public void testSoftDeletedConnectionIsLeftOut() {
     OperationContext opContext = mock(OperationContext.class);
     try (PlatformInstanceRegistryCache cache =
-        new PlatformInstanceRegistryCache(storeWith(opContext), opContext, 0)) {
+        new PlatformInstanceRegistryCache(
+            storeWith(opContext), opContext, 0, 0, Clock.systemUTC())) {
       assertEquals(cache.getClaims().stream().map(Claim::getUrn).toList(), List.of(LIVE));
     }
   }
@@ -190,7 +191,7 @@ public class PlatformInstanceRegistryCacheTest {
         .thenReturn(Map.of(LIVE, List.of(), OTHER, List.of(info("snowflake://b"))));
 
     try (PlatformInstanceRegistryCache cache =
-        new PlatformInstanceRegistryCache(entityService, opContext, 0)) {
+        new PlatformInstanceRegistryCache(entityService, opContext, 0, 0, Clock.systemUTC())) {
       List<Claim> claims = cache.getClaims();
       assertEquals(claims.stream().map(Claim::getUrn).toList(), List.of(OTHER));
       assertEquals(claims.get(0).getState(), "ACTIVE");
@@ -203,7 +204,7 @@ public class PlatformInstanceRegistryCacheTest {
     EntityService<?> entityService = storeWith(opContext);
     // A long interval, so only explicit refreshes reload in this test.
     try (PlatformInstanceRegistryCache cache =
-        new PlatformInstanceRegistryCache(entityService, opContext, 3600)) {
+        new PlatformInstanceRegistryCache(entityService, opContext, 3600, 0, Clock.systemUTC())) {
       cache.getClaims();
       cache.getClaims();
       verify(entityService, times(1))
