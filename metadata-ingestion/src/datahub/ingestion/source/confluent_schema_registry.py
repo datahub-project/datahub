@@ -4,7 +4,7 @@ import json
 import logging
 from dataclasses import dataclass
 from hashlib import md5
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import avro.schema
 import jsonref
@@ -18,7 +18,10 @@ from confluent_kafka.schema_registry.schema_registry_client import (
 from datahub.configuration.kafka import KafkaConsumerConnectionConfig
 from datahub.emitter import mce_builder
 from datahub.ingestion.extractor import protobuf_util, schema_util
-from datahub.ingestion.extractor.json_schema_util import JsonSchemaTranslator
+from datahub.ingestion.extractor.json_schema_util import (
+    JsonSchemaTranslator,
+    is_json_schema_annotation,
+)
 from datahub.ingestion.extractor.protobuf_util import ProtobufSchema
 from datahub.ingestion.source.kafka.kafka import KafkaSourceConfig, KafkaSourceReport
 from datahub.ingestion.source.kafka.kafka_constants import (
@@ -43,6 +46,29 @@ from datahub.metadata.schema_classes import (
 from datahub.utilities.mapping import Constants, OperationProcessor
 
 logger = logging.getLogger(__name__)
+
+
+def _ref_siblings_to_annotations(schema: Any) -> Any:
+    """The schema with each $ref's sibling keywords cut down to annotations.
+
+    jsonref's merge_props lets siblings override the referenced schema. Only
+    annotations (and a description) should: title, javaType, type and the like
+    feed field paths, and those must not change for schemas already ingested.
+    """
+    if isinstance(schema, list):
+        return [_ref_siblings_to_annotations(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    if "$ref" in schema:
+        return {
+            keyword: _ref_siblings_to_annotations(value)
+            for keyword, value in schema.items()
+            if keyword in ("$ref", "description") or is_json_schema_annotation(keyword)
+        }
+    return {
+        keyword: _ref_siblings_to_annotations(value)
+        for keyword, value in schema.items()
+    }
 
 
 @dataclass
@@ -420,7 +446,11 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
             reference_map[imported_schema.name] = reference_schema
 
         jsonref_schema = jsonref.loads(
-            json.dumps(schema_dict), loader=lambda x: reference_map.get(x)
+            json.dumps(_ref_siblings_to_annotations(schema_dict)),
+            loader=lambda x: reference_map.get(x),
+            # Keeps annotations written next to a $ref (owners, tags, ...) instead
+            # of dropping them for the referenced schema's.
+            merge_props=True,
         )
         return jsonref_schema
 

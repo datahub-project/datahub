@@ -54,6 +54,41 @@ def merge_owners(
     )
 
 
+def drop_source_owners(
+    graph: DataHubGraph, entity_urn: str, source_type: str
+) -> Optional[OwnershipClass]:
+    """Existing owners without the ones `source_type` added; None if it added none.
+
+    For PATCH runs where the schema and catalog name no owners: owners an earlier
+    run wrote must still go, but an entity with none of them needn't be written.
+    """
+    existing = graph.get_ownership(entity_urn)
+    if not existing or not existing.owners:
+        return None
+    kept = [
+        owner
+        for owner in existing.owners
+        if not owner.source or owner.source.type != source_type
+    ]
+    if len(kept) == len(existing.owners):
+        return None
+    return OwnershipClass(owners=kept, lastModified=existing.lastModified)
+
+
+def drop_prefixed_tags(
+    graph: DataHubGraph, entity_urn: str, tag_prefix: str
+) -> Optional[List[str]]:
+    """Existing tags without the ones carrying `tag_prefix`; None if none carry it."""
+    existing = graph.get_tags(entity_urn)
+    if not tag_prefix or not existing or not existing.tags:
+        return None
+    prefix_urn = make_tag_urn(tag_prefix)
+    kept = [a.tag for a in existing.tags if not a.tag.startswith(prefix_urn)]
+    if len(kept) == len(existing.tags):
+        return None
+    return kept
+
+
 def merge_terms(
     graph: DataHubGraph, entity_urn: str, new_terms: GlossaryTermsClass
 ) -> GlossaryTermsClass:

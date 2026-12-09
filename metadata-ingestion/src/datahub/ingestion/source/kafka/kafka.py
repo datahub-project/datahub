@@ -19,6 +19,7 @@ from typing import (
     Optional,
     Tuple,
     Type,
+    TypeVar,
     Union,
     cast,
 )
@@ -64,6 +65,7 @@ from confluent_kafka.admin import (
     TopicMetadata,
 )
 
+from datahub.configuration.common import GraphError
 from datahub.configuration.kafka import KafkaConsumerConnectionConfig
 from datahub.configuration.kafka_consumer_config import KafkaOAuthCallbackResolver
 from datahub.emitter.mce_builder import (
@@ -75,6 +77,10 @@ from datahub.emitter.mce_builder import (
     make_user_urn,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp_builder import (
+    StructuredPropertyWriteMode,
+    add_structured_properties_to_entity_wu,
+)
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SupportStatus,
@@ -113,6 +119,8 @@ from datahub.ingestion.source.kafka.kafka_schema_registry_base import (
     SchemaAndFields,
 )
 from datahub.ingestion.source.kafka.kafka_write_semantics import (
+    drop_prefixed_tags,
+    drop_source_owners,
     merge_owners,
     merge_tags,
     merge_terms,
@@ -136,6 +144,7 @@ from datahub.metadata.schema_classes import (
     KafkaSchemaClass,
     OwnerClass,
     OwnershipClass,
+    OwnershipSourceClass,
     OwnershipSourceTypeClass,
     OwnershipTypeClass,
     SchemaMetadataClass,
@@ -144,11 +153,9 @@ from datahub.metadata.schema_classes import (
     UpstreamClass,
     UpstreamLineageClass,
 )
+from datahub.metadata.urns import StructuredPropertyUrn
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity
-from datahub.specific.aspect_helpers.structured_properties import (
-    HasStructuredPropertiesPatch,
-)
 from datahub.utilities.mapping import Constants, OperationProcessor
 from datahub.utilities.registries.domain_registry import DomainRegistry
 from datahub.utilities.str_enum import StrEnum
@@ -177,6 +184,7 @@ _UNDECODABLE = object()
 
 # (low, high, sample_size) -> (start_offset, expected_message_count)
 OffsetFn = Callable[[int, int, int], Tuple[int, int]]
+_T = TypeVar("_T")
 
 
 def _latest_offset(low: int, high: int, sample_size: int) -> Tuple[int, int]:
@@ -463,7 +471,6 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
                 self.source_config.strip_user_ids_from_email,
                 match_nested_props=True,
             )
-            self._warned_patch_without_graph = False
 
             catalog_config = self.source_config.confluent_catalog
             self.topic_catalog = self._create_topic_catalog(catalog_config)
@@ -506,6 +513,10 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
         return cls(config, ctx)
 
     def get_workunits_internal(self) -> Iterable[Union[MetadataWorkUnit, Entity]]:
+        if self.source_config.write_semantics == WriteSemantics.PATCH:
+            # PATCH merges with what DataHub holds; without reading it, the
+            # schema's values would silently replace UI edits.
+            self.ctx.require_graph("Using kafka with write_semantics=PATCH")
         topics = self.consumer.list_topics(
             timeout=self.source_config.connection.client_timeout_seconds
         ).topics
@@ -1438,26 +1449,32 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
                     self.domain_registry.get_domain_urn(domain)
                 )
 
-        owners: Optional[List[OwnerClass]] = [
-            OwnerClass(owner=urn, type=OwnershipTypeClass.TECHNICAL_OWNER)
-            for urn in catalog.owners
-        ] or None
-        if owners and meta_owners_aspect:
-            # Dataset(owners=...) would replace the meta_mapping ownership aspect in
-            # extra_aspects, so add the catalog owners to that aspect instead.
-            known = {owner.owner for owner in meta_owners_aspect.owners}
-            meta_owners_aspect.owners.extend(
-                owner for owner in owners if owner.owner not in known
-            )
-            owners = None
+        owners = self._resolve_owners(
+            catalog.owners,
+            meta_owners_aspect,
+            dataset_urn,
+            patch_with_graph,
+            extra_aspects,
+        )
 
         subtype = DatasetSubTypes.SCHEMA if is_subject else DatasetSubTypes.TOPIC
         tag_urns = (
             [make_tag_urn(tag) for tag in dict.fromkeys(all_tags)] if all_tags else None
         )
-        if tag_urns and patch_with_graph:
-            tag_urns = merge_tags(
-                patch_with_graph, dataset_urn, tag_urns, self.source_config.tag_prefix
+        if patch_with_graph and (tag_urns or self.source_config.tag_prefix):
+            graph = patch_with_graph
+            new_tag_urns = tag_urns
+            tag_prefix = self.source_config.tag_prefix
+            tag_urns = self._merge_existing(
+                "tags",
+                dataset_urn,
+                # With no tags from the schema, tags an earlier run wrote (those
+                # carrying tag_prefix) must still be removed.
+                lambda: (
+                    merge_tags(graph, dataset_urn, new_tag_urns, tag_prefix)
+                    if new_tag_urns
+                    else drop_prefixed_tags(graph, dataset_urn, tag_prefix)
+                ),
             )
         yield from self._structured_property_workunits(
             dataset_urn, structured_properties, patch_with_graph is not None
@@ -1494,29 +1511,26 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
     ) -> Tuple[Optional[OwnershipClass], Optional[StructuredPropertiesClass]]:
         """Apply meta_mapping to the document schema's annotations.
 
-        Appends the owners and terms aspects to `extra_aspects` and the mapped tags to
-        `all_tags`, and returns the owners aspect (so catalog owners can join it) and
-        the structured properties.
+        Appends the terms aspect to `extra_aspects` and the mapped tags to `all_tags`,
+        and returns the owners aspect (so catalog owners can join it before it is
+        added) and the structured properties.
         """
         meta_aspects = self.meta_processor.process(props)
 
+        # Owners are merged (under PATCH) and added once the catalog's owners
+        # have joined them.
         meta_owners_aspect = meta_aspects.get(Constants.ADD_OWNER_OPERATION)
-        if meta_owners_aspect:
-            if patch_with_graph:
-                meta_owners_aspect = merge_owners(
-                    patch_with_graph,
-                    dataset_urn,
-                    meta_owners_aspect,
-                    OwnershipSourceTypeClass.SERVICE,
-                )
-            extra_aspects.append(meta_owners_aspect)
 
         meta_terms_aspect = meta_aspects.get(Constants.ADD_TERM_OPERATION)
+        if meta_terms_aspect and patch_with_graph:
+            graph = patch_with_graph
+            terms = meta_terms_aspect
+            meta_terms_aspect = self._merge_existing(
+                "glossary terms",
+                dataset_urn,
+                lambda: merge_terms(graph, dataset_urn, terms),
+            )
         if meta_terms_aspect:
-            if patch_with_graph:
-                meta_terms_aspect = merge_terms(
-                    patch_with_graph, dataset_urn, meta_terms_aspect
-                )
             extra_aspects.append(meta_terms_aspect)
 
         meta_tags_aspect = meta_aspects.get(Constants.ADD_TAG_OPERATION)
@@ -1530,21 +1544,95 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             Constants.ADD_STRUCTURED_PROPERTY_OPERATION
         )
 
+    def _resolve_owners(
+        self,
+        catalog_owners: List[str],
+        meta_owners_aspect: Optional[OwnershipClass],
+        dataset_urn: str,
+        patch_with_graph: Optional[DataHubGraph],
+        extra_aspects: List,
+    ) -> Optional[List[OwnerClass]]:
+        """Combine the schema's and the catalog's owners.
+
+        An ownership aspect (merged with DataHub's under PATCH) goes into
+        `extra_aspects`; catalog owners that still need `Dataset(owners=...)` are
+        returned.
+        """
+        owners: Optional[List[OwnerClass]] = [
+            OwnerClass(
+                owner=urn,
+                type=OwnershipTypeClass.TECHNICAL_OWNER,
+                # Under PATCH, marks them as this source's, so an owner removed from
+                # the catalog is removed from DataHub too.
+                source=OwnershipSourceClass(type=OwnershipSourceTypeClass.SERVICE)
+                if patch_with_graph
+                else None,
+            )
+            for urn in catalog_owners
+        ] or None
+        if owners and (meta_owners_aspect or patch_with_graph):
+            # Dataset(owners=...) would replace the ownership aspect in extra_aspects
+            # (and, under PATCH, owners added in the UI), so the catalog owners join
+            # the aspect that goes through extra_aspects instead.
+            if meta_owners_aspect is None:
+                meta_owners_aspect = OwnershipClass(owners=[])
+            known = {owner.owner for owner in meta_owners_aspect.owners}
+            meta_owners_aspect.owners.extend(
+                owner for owner in owners if owner.owner not in known
+            )
+            owners = None
+        if patch_with_graph:
+            graph = patch_with_graph
+            new_owners = meta_owners_aspect
+            meta_owners_aspect = self._merge_existing(
+                "owners",
+                dataset_urn,
+                # With no owner from the schema or catalog, owners an earlier run
+                # wrote must still be removed.
+                lambda: (
+                    merge_owners(
+                        graph, dataset_urn, new_owners, OwnershipSourceTypeClass.SERVICE
+                    )
+                    if new_owners
+                    else drop_source_owners(
+                        graph, dataset_urn, OwnershipSourceTypeClass.SERVICE
+                    )
+                ),
+            )
+        if meta_owners_aspect:
+            extra_aspects.append(meta_owners_aspect)
+        return owners
+
     def _patch_with_graph(self) -> Optional[DataHubGraph]:
-        """The graph to merge against under PATCH write semantics, else None (OVERRIDE)."""
+        """The graph to merge against under PATCH write semantics, else None (OVERRIDE).
+
+        get_workunits_internal requires a graph under PATCH, so None means OVERRIDE.
+        """
         if self.source_config.write_semantics != WriteSemantics.PATCH:
             return None
-        if self.ctx.graph is None:
-            if not self._warned_patch_without_graph:
-                self._warned_patch_without_graph = True
-                self.report.info(
-                    title="write_semantics PATCH needs a DataHub connection",
-                    message="No DataHub graph is available (for example a file sink), so tags, "
-                    "terms, owners and structured properties from schemas replace existing ones "
-                    "(OVERRIDE).",
-                )
-            return None
         return self.ctx.graph
+
+    def _merge_existing(
+        self, what: str, entity_urn: str, merge: Callable[[], _T]
+    ) -> Optional[_T]:
+        """Run a PATCH merge; None if DataHub couldn't be read.
+
+        Emitting the schema's values alone would replace UI edits, and failing the
+        topic would let stateful ingestion soft-delete it, so on a read error that
+        aspect is left out for this run.
+        """
+        try:
+            return merge()
+        except (GraphError, requests.RequestException) as e:
+            # Only DataHub read errors; a bug in the merge itself should surface.
+            self.report.warning(
+                title="Unable to read existing metadata for PATCH",
+                message="Could not read the current value from DataHub, so this "
+                "aspect is left unchanged for this run.",
+                context=f"{entity_urn} ({what})",
+                exc=e,
+            )
+            return None
 
     def _get_document_schema_meta(
         self, schema_metadata: Optional[SchemaMetadataClass], dataset_name: str
@@ -1585,23 +1673,24 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
         entity_urn: str,
         structured_properties: Optional[StructuredPropertiesClass],
         patch: bool,
+        is_primary_source: bool = True,
     ) -> Iterable[MetadataWorkUnit]:
         if structured_properties is None or not structured_properties.properties:
             return
-        if not patch:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=entity_urn, aspect=structured_properties
-            ).as_workunit()
-            return
-        builder = HasStructuredPropertiesPatch(entity_urn)
-        for assignment in structured_properties.properties:
-            builder.set_structured_property(
-                assignment.propertyUrn, list(assignment.values)
-            )
-        for mcp in builder.build():
-            yield MetadataWorkUnit(
-                id=f"{entity_urn}-structuredProperties-patch", mcp_raw=mcp
-            )
+        for wu in add_structured_properties_to_entity_wu(
+            entity_urn,
+            {
+                StructuredPropertyUrn.from_string(assignment.propertyUrn): list(
+                    assignment.values
+                )
+                for assignment in structured_properties.properties
+            },
+            StructuredPropertyWriteMode.PATCH
+            if patch
+            else StructuredPropertyWriteMode.UPSERT,
+        ):
+            wu.is_primary_source = is_primary_source
+            yield wu
 
     def _field_structured_property_workunits(
         self, dataset_urn: str, schema_metadata: SchemaMetadataClass, patch: bool
@@ -1622,6 +1711,10 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
                 make_schema_field_urn(dataset_urn, schema_field.fieldPath),
                 field_aspects.get(Constants.ADD_STRUCTURED_PROPERTY_OPERATION),
                 patch,
+                # Not primary, so the schemaField stays out of the stateful
+                # checkpoint: removing an annotation or renaming a field must not
+                # soft-delete the field.
+                is_primary_source=False,
             )
 
     def _apply_catalog_metadata(

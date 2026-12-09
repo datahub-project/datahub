@@ -391,7 +391,7 @@ config:
         separator: ","
 ```
 
-By default (`write_semantics: OVERRIDE`) topic-level tags, terms, owners and structured properties from the schema replace the ones already in DataHub. Set `write_semantics: PATCH` to keep edits made in the UI and tags, terms and structured properties set elsewhere; it needs a DataHub connection (a `datahub-rest` sink or `datahub_api`) to read the current values. Under `PATCH`, existing owners with the `SERVICE` source type are treated as written by this source and replaced, so owners another service-type source added are replaced too; with a `tag_prefix`, existing tags carrying that prefix are replaced.
+By default (`write_semantics: OVERRIDE`) topic-level tags, terms, owners and structured properties from the schema replace the ones already in DataHub. Set `write_semantics: PATCH` to keep edits made in the UI and tags, terms and structured properties set elsewhere; it needs a DataHub connection (a `datahub-rest` sink or `datahub_api`) to read the current values. Under `PATCH`, existing owners with the `SERVICE` source type are treated as written by this source and replaced, so owners another service-type source added are replaced too; with a `tag_prefix`, existing tags carrying that prefix are replaced. Owners written by earlier `OVERRIDE` runs have no source type, so after switching an existing recipe to `PATCH` they are kept as if added in the UI; remove any that no longer apply once.
 
 ##### Simple tags
 

@@ -261,6 +261,19 @@ _JSON_SCHEMA_VOCABULARY = frozenset(
 )
 
 
+# Keywords outside the vocabulary that the translator itself reads. They describe
+# the schema they sit on, so a map's must not pass down to its value schema
+# (javaType names the record type, which is part of the field path).
+_TRANSLATION_KEYWORDS = frozenset({"javaType"})
+
+
+def is_json_schema_annotation(keyword: str) -> bool:
+    """A keyword the schema's author added, which the translator doesn't read."""
+    return (
+        keyword not in _JSON_SCHEMA_VOCABULARY and keyword not in _TRANSLATION_KEYWORDS
+    )
+
+
 class JsonSchemaTranslator:
     _INJECT_DEFAULTS_INTO_DESCRIPTION = True
 
@@ -580,7 +593,7 @@ class JsonSchemaTranslator:
                 inherited = {
                     keyword: value
                     for keyword, value in schema.items()
-                    if keyword not in _JSON_SCHEMA_VOCABULARY
+                    if is_json_schema_annotation(keyword)
                     and keyword not in value_schema
                 }
                 if inherited:

@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 from google.protobuf.descriptor import FieldDescriptor
 
+from datahub.ingestion.extractor import protobuf_util
 from datahub.ingestion.extractor.protobuf_util import (
     _DESCRIPTOR_CACHE,
     ProtobufSchema,
@@ -677,3 +678,21 @@ def test_reference_cannot_replace_or_shadow_main_schema(variant: str) -> None:
         assert list(descriptor.message_types_by_name) == [message_name]
     finally:
         sys.modules.pop(f"guard_main_{variant}_pb2", None)
+
+
+def test_protobuf_annotations_compile_a_shared_schema_once() -> None:
+    protobuf_util._compile_descriptor_set_bytes.cache_clear()
+    content = 'syntax = "proto3";\npackage cached;\nmessage Event { string id = 1; }\n'
+    with patch.object(
+        protobuf_util.subprocess, "run", wraps=protobuf_util.subprocess.run
+    ) as run:
+        # The caller names the main file after the topic.
+        first = protobuf_util.get_protobuf_annotations(
+            ProtobufSchema("orders_v1-value.proto", content), []
+        )
+        second = protobuf_util.get_protobuf_annotations(
+            ProtobufSchema("orders_v2-value.proto", content), []
+        )
+
+    assert run.call_count == 1
+    assert first.main_message == second.main_message == "cached.Event"

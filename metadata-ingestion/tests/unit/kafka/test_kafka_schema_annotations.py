@@ -9,6 +9,7 @@ from confluent_kafka.schema_registry.schema_registry_client import (
     SchemaReference,
 )
 
+from datahub.configuration.common import ConfigurationError, OperationalError
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -18,7 +19,7 @@ from datahub.ingestion.extractor.protobuf_util import (
     get_protobuf_annotations,
     protobuf_schema_to_mce_fields,
 )
-from datahub.ingestion.source.kafka.kafka import KafkaSource
+from datahub.ingestion.source.kafka.kafka import KafkaSource, _CatalogTopicMetadata
 from datahub.ingestion.source.kafka.kafka_write_semantics import merge_owners
 from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
@@ -391,23 +392,223 @@ def test_default_write_semantics_override_replaces_existing_values() -> None:
     graph.get_glossary_terms.assert_not_called()
 
 
-def test_patch_without_graph_falls_back_to_override() -> None:
-    workunits = _workunits({**RECIPE, "write_semantics": "PATCH"})
-    urn = TOPIC_URN.format("accounts")
-    structured = [
-        wu.metadata
+def test_patch_without_graph_fails_instead_of_overriding() -> None:
+    # Falling back to OVERRIDE would replace UI edits without saying so.
+    with pytest.raises(ConfigurationError, match="write_semantics=PATCH"):
+        _workunits({**RECIPE, "write_semantics": "PATCH"})
+
+
+def test_patch_merges_catalog_owners_without_an_owner_annotation() -> None:
+    # No meta_mapping owner, so before the fix the catalog owners went into
+    # Dataset(owners=...) and replaced owners added in the UI.
+    graph = MagicMock()
+    graph.get_tags.return_value = None
+    graph.get_glossary_terms.return_value = None
+    graph.get_ownership.return_value = OwnershipClass(
+        owners=[
+            OwnerClass(
+                owner="urn:li:corpuser:steward", type=OwnershipTypeClass.BUSINESS_OWNER
+            )
+        ]
+    )
+    recipe = {
+        **RECIPE,
+        "write_semantics": "PATCH",
+        "meta_mapping": {
+            k: v
+            for k, v in RECIPE["meta_mapping"].items()
+            if v["operation"] != "add_owner"
+        },
+    }
+    with patch.object(
+        KafkaSource,
+        "_apply_catalog_metadata",
+        return_value=_CatalogTopicMetadata(owners=["urn:li:corpGroup:platform"]),
+    ):
+        workunits = _workunits(recipe, graph=graph)
+
+    ownership = _aspects(workunits, TOPIC_URN.format("orders"))["ownership"]
+    assert isinstance(ownership, OwnershipClass)
+    owners = {o.owner: o for o in ownership.owners}
+    assert set(owners) == {"urn:li:corpGroup:platform", "urn:li:corpuser:steward"}
+    # Marked as this source's, so the next run can remove it if the catalog does.
+    catalog_owner = owners["urn:li:corpGroup:platform"]
+    assert catalog_owner.source is not None
+    assert catalog_owner.source.type == "SERVICE"
+
+
+def test_patch_read_error_leaves_that_aspect_out_and_keeps_the_topic() -> None:
+    graph = MagicMock()
+    graph.get_tags.return_value = None
+    graph.get_glossary_terms.return_value = None
+    graph.get_ownership.side_effect = OperationalError("GMS unavailable")
+
+    workunits, source = _run({**RECIPE, "write_semantics": "PATCH"}, graph=graph)
+
+    aspects = _aspects(workunits, TOPIC_URN.format("orders"))
+    # The topic is still emitted (so stateful ingestion keeps it) without owners,
+    # rather than with the schema's owners alone, which would drop UI edits.
+    assert "datasetProperties" in aspects
+    assert "ownership" not in aspects
+    assert "globalTags" in aspects
+    assert any(
+        w.title == "Unable to read existing metadata for PATCH"
+        for w in source.report.warnings
+    )
+
+
+def test_patch_removes_owners_and_tags_an_earlier_run_wrote() -> None:
+    # Neither the schema nor the catalog names an owner or a tag any more, so the
+    # ones this source wrote before must go; the UI's stay.
+    graph = MagicMock()
+    graph.get_glossary_terms.return_value = None
+    graph.get_ownership.return_value = OwnershipClass(
+        owners=[
+            OwnerClass(
+                owner="urn:li:corpuser:steward", type=OwnershipTypeClass.BUSINESS_OWNER
+            ),
+            OwnerClass(
+                owner="urn:li:corpGroup:old-team",
+                type=OwnershipTypeClass.TECHNICAL_OWNER,
+                source=OwnershipSourceClass(type="SERVICE"),
+            ),
+        ]
+    )
+    graph.get_tags.return_value = GlobalTagsClass(
+        tags=[
+            TagAssociationClass(tag="urn:li:tag:schema.old"),
+            TagAssociationClass(tag="urn:li:tag:steward-reviewed"),
+        ]
+    )
+    recipe = {
+        **RECIPE,
+        "write_semantics": "PATCH",
+        "tag_prefix": "schema.",
+        "schema_tags_field": "acme.event.missing",
+        "meta_mapping": {},
+    }
+
+    aspects = _aspects(_workunits(recipe, graph=graph), TOPIC_URN.format("orders"))
+
+    ownership = aspects["ownership"]
+    assert isinstance(ownership, OwnershipClass)
+    assert [o.owner for o in ownership.owners] == ["urn:li:corpuser:steward"]
+    tags = aspects["globalTags"]
+    assert isinstance(tags, GlobalTagsClass)
+    assert [t.tag for t in tags.tags] == ["urn:li:tag:steward-reviewed"]
+
+
+def test_patch_writes_nothing_when_no_earlier_owners_or_tags_are_its_own() -> None:
+    graph = MagicMock()
+    graph.get_glossary_terms.return_value = None
+    graph.get_ownership.return_value = OwnershipClass(
+        owners=[
+            OwnerClass(
+                owner="urn:li:corpuser:steward", type=OwnershipTypeClass.BUSINESS_OWNER
+            )
+        ]
+    )
+    graph.get_tags.return_value = GlobalTagsClass(
+        tags=[TagAssociationClass(tag="urn:li:tag:steward-reviewed")]
+    )
+    recipe = {
+        **RECIPE,
+        "write_semantics": "PATCH",
+        "tag_prefix": "schema.",
+        "schema_tags_field": "acme.event.missing",
+        "meta_mapping": {},
+    }
+
+    aspects = _aspects(_workunits(recipe, graph=graph), TOPIC_URN.format("orders"))
+
+    assert "ownership" not in aspects
+    assert "globalTags" not in aspects
+
+
+def test_field_structured_properties_stay_out_of_the_stateful_checkpoint() -> None:
+    workunits = _workunits({**RECIPE, "write_semantics": "OVERRIDE"})
+    field_wus = [
+        wu
         for wu in workunits
-        if getattr(wu.metadata, "entityUrn", None) == urn
+        if getattr(wu.metadata, "entityUrn", "").startswith("urn:li:schemaField:")
         and getattr(wu.metadata, "aspectName", None) == "structuredProperties"
     ]
-    # A full replacement carrying the schema's value, not a patch.
-    assert len(structured) == 1
-    assert isinstance(structured[0], MetadataChangeProposalWrapper)
-    assert structured[0].changeType != "PATCH"
-    assert isinstance(structured[0].aspect, StructuredPropertiesClass)
-    assert [(p.propertyUrn, p.values) for p in structured[0].aspect.properties] == [
-        (PII, ["PII"])
-    ]
+    assert field_wus
+    # Primary workunits go into the checkpoint, and an entity missing from a later
+    # checkpoint is soft-deleted, which would remove a renamed field's properties.
+    assert not any(wu.is_primary_source for wu in field_wus)
+
+
+def test_json_schema_annotations_next_to_a_ref_are_kept() -> None:
+    schema = {
+        "title": "Contact",
+        "type": "object",
+        "definitions": {"Email": {"type": "string", "description": "An email."}},
+        "properties": {
+            "email": {
+                "$ref": "#/definitions/Email",
+                "acme": {"field": {"glossary_terms": ["Email"]}},
+            }
+        },
+    }
+    subjects = {
+        "contacts-value": _registered("contacts-value", json.dumps(schema), "JSON")
+    }
+    workunits = _workunits({**RECIPE, "write_semantics": "OVERRIDE"}, subjects=subjects)
+
+    email = _fields(_aspects(workunits, TOPIC_URN.format("contacts")))["email"]
+    assert email.glossaryTerms is not None
+    assert [t.urn for t in email.glossaryTerms.terms] == ["urn:li:glossaryTerm:Email"]
+
+
+def test_json_schema_title_next_to_a_ref_keeps_field_paths() -> None:
+    # title feeds the [type=...] segment of the field path; letting the one next
+    # to a $ref win would change every nested field's URN.
+    address = {
+        "title": "Address",
+        "type": "object",
+        "properties": {"city": {"type": "string"}},
+    }
+
+    def paths(billing: Dict) -> List[str]:
+        schema = {
+            "title": "Order",
+            "type": "object",
+            "definitions": {"Address": address},
+            "properties": {"billing": billing},
+        }
+        subjects = {
+            "orders2-value": _registered("orders2-value", json.dumps(schema), "JSON")
+        }
+        aspects = _aspects(
+            _workunits({**RECIPE, "write_semantics": "OVERRIDE"}, subjects=subjects),
+            TOPIC_URN.format("orders2"),
+        )
+        schema_metadata = aspects["schemaMetadata"]
+        assert isinstance(schema_metadata, SchemaMetadataClass)
+        return [f.fieldPath for f in schema_metadata.fields]
+
+    plain = {"$ref": "#/definitions/Address"}
+    assert paths({**plain, "title": "Billing address", "javaType": "x.Billing"}) == (
+        paths(plain)
+    )
+
+
+def test_json_schema_map_java_type_does_not_rename_the_value_field() -> None:
+    value_schema = {"type": "object", "properties": {"text": {"type": "string"}}}
+
+    def paths(map_schema: Dict) -> List[str]:
+        schema = {"type": "object", "properties": {"labels": map_schema}}
+        return [
+            f.fieldPath
+            for f in JsonSchemaTranslator.get_fields_from_schema(
+                schema, keep_annotations=True
+            )
+        ]
+
+    plain = {"type": "object", "additionalProperties": value_schema}
+    with_java_type = {**plain, "javaType": "com.acme.LabelsMap"}
+    assert paths(with_java_type) == paths(plain)
 
 
 def test_protobuf_annotations_include_nested_messages() -> None:

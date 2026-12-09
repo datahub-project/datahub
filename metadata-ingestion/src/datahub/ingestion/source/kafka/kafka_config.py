@@ -351,7 +351,8 @@ class KafkaSourceConfig(
         "them with the schema's. `PATCH` merges with what is already there and replaces only what it treats "
         "as this source's: owners with the `SERVICE` source type (including ones another service-type source "
         "added) and, when `tag_prefix` is set, tags carrying it. `PATCH` reads the current values from "
-        "DataHub, so without a DataHub connection (e.g. a file sink) the source falls back to `OVERRIDE`.",
+        "DataHub, so it needs a DataHub connection (the `datahub-rest` sink or `datahub_api`); without one the run "
+        "fails rather than replace values silently.",
     )
     enable_meta_mapping: bool = Field(
         default=True,

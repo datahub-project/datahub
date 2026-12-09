@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -490,6 +491,34 @@ def _google_type_fallbacks(schemas: List[ProtobufSchema]) -> List[ProtobufSchema
 def _compile_with_source_info(
     main_schema: ProtobufSchema, imported_schemas: List[ProtobufSchema]
 ) -> descriptor_pb2.FileDescriptorSet:
+    # Topics often share a schema, but the caller names the main file after the
+    # topic. Compiling it under a name taken from its content lets those topics
+    # share one protoc run; nothing imports the main file, so it is renamed back
+    # afterwards. Bytes are cached, not the message, so callers can't change each
+    # other's descriptor set.
+    content_name = (
+        "__datahub_main_"
+        + hashlib.sha256(main_schema.content.encode()).hexdigest()[:16]
+        + ".proto"
+    )
+    file_set = descriptor_pb2.FileDescriptorSet.FromString(
+        _compile_descriptor_set_bytes(
+            (content_name, main_schema.content),
+            tuple((schema.name, schema.content) for schema in imported_schemas),
+        )
+    )
+    for file_proto in file_set.file:
+        if file_proto.name == content_name:
+            file_proto.name = main_schema.name
+    return file_set
+
+
+@functools.lru_cache(maxsize=64)
+def _compile_descriptor_set_bytes(
+    main: Tuple[str, str], imported: Tuple[Tuple[str, str], ...]
+) -> bytes:
+    main_schema = ProtobufSchema(name=main[0], content=main[1])
+    imported_schemas = [ProtobufSchema(name=n, content=c) for n, c in imported]
     well_known_types = os.path.join(os.path.dirname(grpc_tools.__file__), "_proto")
     with TemporaryDirectory() as tmpdir:
         main_path = _resolve_schema_path(tmpdir, main_schema.name)
@@ -522,10 +551,13 @@ def _compile_with_source_info(
             capture_output=True,
             text=True,
             timeout=_PROTOC_TIMEOUT_SECONDS,
+            # Run where the schemas were written, so nothing protoc resolves can
+            # come from the directory ingestion happens to run in.
+            cwd=tmpdir,
         )
         if result.returncode != 0:
             raise ValueError(f"protoc exited with {result.returncode}: {result.stderr}")
-        return descriptor_pb2.FileDescriptorSet.FromString(out.read_bytes())
+        return out.read_bytes()
 
 
 def _option_props(
