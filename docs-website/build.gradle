@@ -120,6 +120,8 @@ task yarnGenerate(type: YarnTask, dependsOn: [yarnInstall,
     ':metadata-ingestion:modelDocGen', ':metadata-ingestion:docGen',
     ]) {
   inputs.files(projectMdFiles)
+  // DOCS_SKIP_RELEASES drops the releases page; outputs built with and without it differ.
+  inputs.property('docsSkipReleases', providers.environmentVariable('DOCS_SKIP_RELEASES').orElse(''))
   outputs.cacheIf { true }
   args = ['run', 'generate']
 }
