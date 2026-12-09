@@ -131,20 +131,7 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
       throw new IllegalArgumentException(
           "At most " + MAX_BATCH_RESOLVE_ITEMS + " items per batchResolveVersions call");
     }
-    // One resolve per item, each reading primary storage. Batching the reads would mean
-    // restructuring resolveVersion around sets of URNs; the item cap bounds the cost for now.
-    final List<BatchResolveResult> results = new ArrayList<>(items.size());
-    for (BatchResolveItem item : items) {
-      try {
-        results.add(
-            BatchResolveResult.ok(
-                item, versionSnapshotManager.resolveVersion(item.liveUrn(), item.version())));
-      } catch (VersionSnapshotException e) {
-        // Versioning-rule failures belong to the item; anything else is a failure of the call.
-        results.add(BatchResolveResult.error(item, e.getCode(), e.getMessage()));
-      }
-    }
-    return results;
+    return versionSnapshotManager.resolveVersions(items);
   }
 
   @Override

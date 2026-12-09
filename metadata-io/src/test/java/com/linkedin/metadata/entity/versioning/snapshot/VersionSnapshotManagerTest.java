@@ -4,10 +4,12 @@ import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -1112,6 +1114,84 @@ public class VersionSnapshotManagerTest {
     assertNotNull(results.get(0).resolved());
     assertEquals(results.get(1).errorCode(), Code.NOT_LIVE);
     assertEquals(results.get(2).resolved().entityUrn(), snapshot);
+  }
+
+  @Test
+  public void testBatchResolveMatchesSingleResolvesInAFixedNumberOfReads() {
+    final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
+    headInSet(snapshot, 1L, SERVER);
+    final Urn appendOnlySet = UrnUtils.getUrn("urn:li:versionSet:(appendOnly,dataset)");
+    final Urn member = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.v1,PROD)");
+    final Urn newestMember =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.v2,PROD)");
+    appendOnlyMember(appendOnlySet, member, "v1");
+    appendOnlyMember(appendOnlySet, newestMember, "v2");
+    stored.put(
+        appendOnlySet,
+        Map.of(
+            VERSION_SET_PROPERTIES_ASPECT_NAME,
+            new Aspect(
+                new VersionSetProperties()
+                    .setVersioningScheme(CALLER)
+                    .setLatest(newestMember)
+                    .data())));
+    when(searchRetriever.scroll(anyList(), any(), any(), anyInt(), anyList(), any()))
+        .thenReturn(
+            new ScrollResult()
+                .setEntities(
+                    new SearchEntityArray(List.of(new SearchEntity().setEntity(newestMember)))));
+    final Urn unversioned = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.p,PROD)");
+    existing.add(unversioned);
+    final Urn missing = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.gone,PROD)");
+    final List<BatchResolveItem> items =
+        List.of(
+            new BatchResolveItem(HEAD, "HEAD"),
+            new BatchResolveItem(HEAD, "latest"),
+            new BatchResolveItem(HEAD, "1"),
+            new BatchResolveItem(HEAD, "9"),
+            new BatchResolveItem(member, "LATEST"),
+            new BatchResolveItem(member, "v2"),
+            new BatchResolveItem(unversioned, "latest"),
+            new BatchResolveItem(missing, "HEAD"),
+            new BatchResolveItem(snapshot, "HEAD"),
+            new BatchResolveItem(UrnUtils.getUrn("urn:li:nope:x"), "HEAD"));
+    final List<BatchResolveResult> singles = new ArrayList<>();
+    for (BatchResolveItem item : items) {
+      try {
+        singles.add(
+            BatchResolveResult.ok(item, manager.resolveVersion(item.liveUrn(), item.version())));
+      } catch (VersionSnapshotException e) {
+        singles.add(BatchResolveResult.error(item, e.getCode(), e.getMessage()));
+      }
+    }
+    clearInvocations(aspectRetriever);
+
+    assertEquals(manager.resolveVersions(items), singles);
+    assertEquals(singles.get(4).resolved(), new ResolvedVersion(member, "v2", newestMember));
+    assertEquals(singles.get(8).errorCode(), Code.NOT_LIVE);
+    // Key and versionProperties, existence, sets, then the versions compared against.
+    verify(aspectRetriever, times(1))
+        .getLatestSystemAspects(any(OperationFingerprint.class), any());
+    verify(aspectRetriever, times(1)).entityExists(any(OperationFingerprint.class), anySet());
+    verify(aspectRetriever, times(2))
+        .getLatestAspectObjects(any(OperationFingerprint.class), anySet(), anySet());
+    verify(aspectRetriever, never())
+        .getLatestAspectObject(any(OperationFingerprint.class), any(Urn.class), any(String.class));
+  }
+
+  private void appendOnlyMember(Urn versionSet, Urn member, String label) {
+    existing.add(member);
+    stored
+        .computeIfAbsent(member, k -> new HashMap<>())
+        .put(
+            VERSION_PROPERTIES_ASPECT_NAME,
+            new Aspect(
+                new VersionProperties()
+                    .setVersionSet(versionSet)
+                    .setVersion(new VersionTag().setVersionTag(label))
+                    .setSortId(label)
+                    .setVersioningScheme(CALLER)
+                    .data()));
   }
 
   @Test
