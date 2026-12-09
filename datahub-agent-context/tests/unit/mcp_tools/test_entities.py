@@ -150,6 +150,98 @@ class TestGetEntitiesQueryEntity:
         assert call_args_list[1].kwargs.get("operation_name") == "getRelatedDocuments"
 
 
+def _dataset_preview_selection(query: str) -> str:
+    """The Dataset part of the entityPreview fragment, as sent to the server."""
+    preview = query.split("fragment entityPreview on Entity {", 1)[1]
+    return preview.split("... on Dataset {", 1)[1].split("ownership {", 1)[0]
+
+
+class TestGetEntitiesDocumentationAttribution:
+    """Documentation entries reach the agent with who stated them and when."""
+
+    DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.accounts,PROD)"
+    CONTRACT_URN = "urn:li:dataContract:accounts-contract"
+
+    def _run(self, mock_client, frontend_base_url):
+        mock_client._graph.frontend_base_url = frontend_base_url
+        mock_client._graph.exists.return_value = True
+        mock_client._graph.execute_graphql.side_effect = [
+            {
+                "entity": {
+                    "urn": self.DATASET_URN,
+                    "type": "DATASET",
+                    "documentation": {
+                        "documentations": [
+                            {
+                                "documentation": "One row per account.",
+                                "attribution": {
+                                    "time": 1733600000000,
+                                    "source": {
+                                        "urn": self.CONTRACT_URN,
+                                        "type": "DATA_CONTRACT",
+                                        "__typename": "DataContract",
+                                    },
+                                    "sourceDetail": [
+                                        {"key": "contractVersion", "value": "1.2.0"}
+                                    ],
+                                },
+                            }
+                        ]
+                    },
+                }
+            },
+            {"entity": {}},
+        ]
+        with DataHubContext(mock_client):
+            result = get_entities([self.DATASET_URN])
+        query = mock_client._graph.execute_graphql.call_args_list[0].kwargs["query"]
+        return result, query
+
+    def test_entry_keeps_source_and_time(self, mock_client):
+        result, _ = self._run(mock_client, "https://example.acryl.io")
+
+        entry = result[0]["documentation"]["documentations"][0]
+        assert entry["documentation"] == "One row per account."
+        assert entry["attribution"]["source"] == {
+            "urn": self.CONTRACT_URN,
+            "type": "DATA_CONTRACT",
+        }
+        assert entry["attribution"]["time"] == 1733600000000
+
+    def test_query_asks_for_source_and_time(self, mock_client):
+        _, query = self._run(mock_client, "https://example.acryl.io")
+
+        attribution = query.split("fragment documentationFields on Documentation {", 1)[
+            1
+        ].split("sourceDetail", 1)[0]
+        live = [
+            line.strip()
+            for line in attribution.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        assert "time" in live
+        assert "source {" in live
+
+    def test_dataset_documentation_requested_on_cloud(self, mock_client):
+        _, query = self._run(mock_client, "https://example.acryl.io")
+
+        selection = _dataset_preview_selection(query)
+        assert any(
+            line.strip().startswith("documentation {")
+            for line in selection.splitlines()
+        )
+
+    def test_dataset_documentation_not_requested_without_cloud(self, mock_client):
+        # Core GMS has no Dataset.documentation field.
+        _, query = self._run(mock_client, None)
+
+        selection = _dataset_preview_selection(query)
+        assert not any(
+            line.strip().startswith("documentation {")
+            for line in selection.splitlines()
+        )
+
+
 class TestGetEntitiesRelatedDocuments:
     """Tests for related documents fetching in get_entities."""
 

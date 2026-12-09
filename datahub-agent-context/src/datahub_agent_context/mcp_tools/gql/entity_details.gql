@@ -524,6 +524,9 @@ fragment entityPreview on Entity {
                 value
             }
         }
+        documentation {                                         #[CLOUD]
+            ...documentationFields                              #[CLOUD]
+        }                                                       #[CLOUD]
         ownership {
             ...ownershipFields
         }
@@ -1402,16 +1405,16 @@ fragment documentationFields on Documentation {
     documentations {
         documentation
         attribution {
-            # time
+            time
             # actor {
             #   urn
             #   type
             #   ...entityDisplayNameFields
             # }
-            # source {
-            #   urn
-            #   type
-            # }
+            source {
+                urn
+                type
+            }
             sourceDetail {
                 key
                 value
