@@ -5,7 +5,7 @@ import uuid
 from typing import List, Optional, Tuple
 
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.metadata.schema_classes import DomainPropertiesClass
+from datahub.metadata.schema_classes import DomainPropertiesClass, StatusClass
 from datahub_agent_context.context import get_graph
 from datahub_agent_context.mcp_tools.base import execute_graphql
 
@@ -266,6 +266,30 @@ def _get_domain(
     return graph.get_aspect(domain_urn, DomainPropertiesClass)
 
 
+def _is_soft_deleted(graph: DataHubGraph, urn: str) -> bool:
+    """Whether the entity has been soft-deleted.
+
+    A soft-deleted entity keeps its other aspects, so reading its properties
+    alone would treat it as live.
+    """
+    status = graph.get_aspect(urn, StatusClass)
+    return bool(status is not None and status.removed)
+
+
+def _require_live_domain(graph: DataHubGraph, domain_urn: str) -> None:
+    """Raise ValueError unless the domain exists and has not been deleted."""
+    _validate_domain_urn(domain_urn)
+    try:
+        deleted = _is_soft_deleted(graph, domain_urn)
+    except Exception as e:
+        raise ValueError(f"Failed to validate domain URN: {str(e)}") from e
+    if deleted:
+        raise ValueError(
+            f"Domain not found: {domain_urn} has been deleted. "
+            f"Please use the search tool with entity_type filter to find existing domains."
+        )
+
+
 def _is_same_or_descendant(
     graph: DataHubGraph, candidate_urn: str, domain_urn: str
 ) -> bool:
@@ -279,7 +303,10 @@ def _is_same_or_descendant(
             return True
         seen.add(current)
         properties = _get_domain(graph, current)
-        current = properties.parentDomain if properties else None
+        if properties is None or _is_soft_deleted(graph, current):
+            # A missing or deleted ancestor ends the chain.
+            return False
+        current = properties.parentDomain
     return False
 
 
@@ -325,6 +352,7 @@ def _find_domain_by_name(
             properties is not None
             and properties.name == name
             and properties.parentDomain == parent_domain_urn
+            and not _is_soft_deleted(graph, domain["urn"])
         ):
             return domain["urn"]
     return None
@@ -369,12 +397,17 @@ def _walk_domain_slots(
         properties = _get_domain(graph, urn)
         if properties is None:
             return None, urn
+        # A deleted domain keeps its id and its properties. Creating into that id
+        # would rewrite the properties but leave the domain deleted, so the slot
+        # counts as taken.
+        if _is_soft_deleted(graph, urn):
+            continue
         if properties.name == name and properties.parentDomain == parent_domain_urn:
             return urn, None
     raise ValueError(
         f"Every id create_domain derives for '{name}' under "
         f"{_describe_parent(parent_domain_urn)} is held by a domain that has since "
-        f"been renamed or moved. Create this domain in the DataHub UI, or pick "
+        f"been renamed, moved or deleted. Create this domain in the DataHub UI, or pick "
         f"another name."
     )
 
@@ -426,7 +459,7 @@ def create_domain(
     if not name:
         raise ValueError("name cannot be empty")
     if parent_domain_urn:
-        _validate_domain_urn(parent_domain_urn)
+        _require_live_domain(graph, parent_domain_urn)
     else:
         parent_domain_urn = None
 
@@ -535,6 +568,7 @@ def move_domain(
 
     try:
         domain = _get_domain(graph, domain_urn)
+        deleted = domain is not None and _is_soft_deleted(graph, domain_urn)
     except Exception as e:
         raise ValueError(f"Failed to validate domain URN: {str(e)}") from e
     if domain is None:
@@ -542,8 +576,10 @@ def move_domain(
             f"Domain URN does not exist in DataHub: {domain_urn}. "
             f"Please use the search tool with entity_type filter to find existing domains."
         )
+    if deleted:
+        raise ValueError(f"Domain not found: {domain_urn} has been deleted.")
     if parent_domain_urn:
-        _validate_domain_urn(parent_domain_urn)
+        _require_live_domain(graph, parent_domain_urn)
 
     if domain.parentDomain == parent_domain_urn:
         return {

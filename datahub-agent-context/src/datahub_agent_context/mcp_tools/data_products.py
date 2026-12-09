@@ -10,7 +10,10 @@ from datahub.metadata.schema_classes import DataProductPropertiesClass, DomainsC
 from datahub.metadata.urns import Urn
 from datahub_agent_context.context import get_graph
 from datahub_agent_context.mcp_tools.base import execute_graphql
-from datahub_agent_context.mcp_tools.domains import _validate_domain_urn
+from datahub_agent_context.mcp_tools.domains import (
+    _is_soft_deleted,
+    _require_live_domain,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,12 +23,14 @@ class _DataProductState:
     name: Optional[str]
     domain_urn: Optional[str]
     parent_urn: Optional[str]
+    deleted: bool
 
 
 def _get_data_product(
     graph: DataHubGraph, data_product_urn: str
 ) -> Optional[_DataProductState]:
-    """Return a data product's name, domain and parent, or None if it does not exist.
+    """Return a data product's name, domain, parent and deleted flag, or None if
+    it does not exist.
 
     Read from the data product's own aspects rather than GraphQL entity
     resolution, which returns null for a parent or domain the caller cannot view
@@ -40,6 +45,7 @@ def _get_data_product(
         name=properties.name,
         domain_urn=domain_urn,
         parent_urn=properties.parentDataProduct,
+        deleted=_is_soft_deleted(graph, data_product_urn),
     )
 
 
@@ -51,6 +57,7 @@ def _matches(
 ) -> bool:
     return (
         state is not None
+        and not state.deleted
         and state.name == name
         and state.domain_urn == domain_urn
         and state.parent_urn == parent_data_product_urn
@@ -163,12 +170,14 @@ def _find_existing_data_product(
         if state is None:
             free_urn = urn
             break
+        # A deleted data product keeps its id and its properties. Creating into
+        # that id would leave the new data product deleted, so the slot is taken.
         if _matches(state, domain_urn, name, parent_data_product_urn):
             return {"data_product_urn": urn, "note": note}, None
     else:
         raise ValueError(
             f"Every id create_data_product derives for '{name}' in {domain_urn} is "
-            f"held by a data product that has since been renamed or moved. Create "
+            f"held by a data product that has since been renamed, moved or deleted. Create "
             f"this data product in the DataHub UI, or pick another name."
         )
 
@@ -227,7 +236,7 @@ def create_data_product(
     if not name:
         raise ValueError("name cannot be empty")
 
-    _validate_domain_urn(domain_urn)
+    _require_live_domain(graph, domain_urn)
 
     parent_data_product_urn = parent_data_product_urn or None
     if parent_data_product_urn:
@@ -240,6 +249,11 @@ def create_data_product(
         if parent is None:
             raise ValueError(
                 f"Parent data product does not exist in DataHub: {parent_data_product_urn}"
+            )
+        if parent.deleted:
+            raise ValueError(
+                f"Parent data product not found: {parent_data_product_urn} has been "
+                f"deleted."
             )
 
     try:
@@ -330,6 +344,7 @@ def _get_data_product_assets(graph: DataHubGraph, data_product_urn: str) -> List
 
     try:
         properties = graph.get_aspect(data_product_urn, DataProductPropertiesClass)
+        deleted = properties is not None and _is_soft_deleted(graph, data_product_urn)
     except Exception as e:
         raise RuntimeError(
             f"Error reading data product {data_product_urn}: {str(e)}"
@@ -339,6 +354,10 @@ def _get_data_product_assets(graph: DataHubGraph, data_product_urn: str) -> List
             f"Data product does not exist in DataHub: {data_product_urn}. "
             f"Please use the search tool with entity_type filter to find existing "
             f"data products, or create it first with create_data_product."
+        )
+    if deleted:
+        raise ValueError(
+            f"Data product not found: {data_product_urn} has been deleted."
         )
     return [str(asset.destinationUrn) for asset in properties.assets or []]
 

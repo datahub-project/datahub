@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from datahub.metadata.schema_classes import DomainPropertiesClass
+from datahub.metadata.schema_classes import DomainPropertiesClass, StatusClass
 from datahub_agent_context.context import DataHubContext
 from datahub_agent_context.mcp_tools.domains import (
     create_domain,
@@ -317,6 +317,8 @@ class FakeDomainServer:
         self.created_ids = []
         # Domains the caller cannot view: GraphQL parentDomains leaves them out.
         self.hidden = set()
+        # Soft-deleted domains: they keep their domainProperties aspect.
+        self.deleted = set()
         mock_client._graph.get_aspect.side_effect = self.get_aspect
         mock_client._graph.execute_graphql.side_effect = self.execute_graphql
 
@@ -324,6 +326,8 @@ class FakeDomainServer:
         self.domains[urn] = DomainPropertiesClass(name=name, parentDomain=parent)
 
     def get_aspect(self, urn, aspect_class):
+        if aspect_class is StatusClass:
+            return StatusClass(removed=urn in self.deleted)
         assert aspect_class is DomainPropertiesClass
         return self.domains.get(urn)
 
@@ -478,14 +482,58 @@ def test_create_domain_nested_under_hidden_parent_is_found(mock_client, server):
 
 
 def test_create_domain_all_slots_taken(mock_client):
-    mock_client._graph.get_aspect.side_effect = lambda urn, cls: DomainPropertiesClass(
-        name="Renamed"
+    mock_client._graph.get_aspect.side_effect = lambda urn, cls: (
+        StatusClass(removed=False)
+        if cls is StatusClass
+        else DomainPropertiesClass(name="Renamed")
     )
 
     with DataHubContext(mock_client):
-        with pytest.raises(ValueError, match="renamed or moved"):
+        with pytest.raises(ValueError, match="renamed, moved or deleted"):
             create_domain(name="Marketing")
-    assert mock_client._graph.get_aspect.call_count == 10
+    properties_reads = [
+        call
+        for call in mock_client._graph.get_aspect.call_args_list
+        if call.args[1] is DomainPropertiesClass
+    ]
+    assert len(properties_reads) == 10
+    assert _calls(mock_client, "createDomain") == []
+
+
+def test_create_domain_skips_slot_held_by_deleted_domain(mock_client, server):
+    """A deleted domain keeps its id; creating into it would leave the new domain
+    deleted, so the next slot is used instead of returning the deleted one."""
+    server.add(MARKETING_URN, "Marketing")
+    server.deleted = {MARKETING_URN}
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing")
+
+    assert result["created"] is True
+    assert result["domain_urn"] == MARKETING_SLOT_1_URN
+
+
+def test_create_domain_ignores_deleted_same_name_domain_from_search(
+    mock_client, server
+):
+    server.add("urn:li:domain:ui-made", "Marketing")
+    server.deleted = {"urn:li:domain:ui-made"}
+    server.listed = [("urn:li:domain:ui-made", "Marketing")]
+
+    with DataHubContext(mock_client):
+        result = create_domain(name="Marketing")
+
+    assert result["created"] is True
+    assert result["domain_urn"] == MARKETING_URN
+
+
+def test_create_domain_under_deleted_parent_is_refused(mock_client, server):
+    server.add(PARENT_URN, "Marketing")
+    server.deleted = {PARENT_URN}
+
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="deleted"):
+            create_domain(name="Campaigns", parent_domain_urn=PARENT_URN)
     assert _calls(mock_client, "createDomain") == []
 
 
@@ -671,6 +719,37 @@ def test_move_domain_descendant_walk_stops_on_cycle(mock_client, tree):
         result = move_domain(domain_urn=CHILD_URN, parent_domain_urn=OTHER_PARENT_URN)
 
     assert result["success"] is True
+
+
+def test_move_deleted_domain_is_refused(mock_client, tree):
+    tree.deleted = {CHILD_URN}
+
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="deleted"):
+            move_domain(domain_urn=CHILD_URN, parent_domain_urn=OTHER_PARENT_URN)
+    assert _calls(mock_client, "moveDomain") == []
+
+
+def test_move_domain_under_deleted_parent_is_refused(mock_client, tree):
+    tree.deleted = {OTHER_PARENT_URN}
+
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="deleted"):
+            move_domain(domain_urn=CHILD_URN, parent_domain_urn=OTHER_PARENT_URN)
+    assert _calls(mock_client, "moveDomain") == []
+
+
+def test_move_domain_descendant_walk_stops_at_deleted_ancestor(mock_client, tree):
+    """A deleted domain in the target's chain ends the walk without an error."""
+    tree.add(OTHER_PARENT_URN, "Sales", parent="urn:li:domain:gone")
+    tree.add("urn:li:domain:gone", "Gone", parent=CHILD_URN)
+    tree.deleted = {"urn:li:domain:gone"}
+
+    with DataHubContext(mock_client):
+        result = move_domain(domain_urn=CHILD_URN, parent_domain_urn=OTHER_PARENT_URN)
+
+    assert result["success"] is True
+    assert len(_calls(mock_client, "moveDomain")) == 1
 
 
 def test_move_domain_surfaces_server_rejection(mock_client, tree):

@@ -10,6 +10,7 @@ from datahub.metadata.schema_classes import (
     DataProductAssociationClass,
     DataProductPropertiesClass,
     DomainsClass,
+    StatusClass,
 )
 from datahub_agent_context.context import DataHubContext
 from datahub_agent_context.mcp_tools.data_products import (
@@ -50,6 +51,8 @@ class FakeDataProductServer:
         self.listed = []
         self.multiple = True
         self.hidden = set()
+        # Soft-deleted entities: they keep their other aspects.
+        self.deleted = set()
         mock_client._graph.get_aspect.side_effect = self.get_aspect
         mock_client._graph.execute_graphql.side_effect = self.execute_graphql
         mock_client._graph.get_related_entities.side_effect = self.related
@@ -73,6 +76,8 @@ class FakeDataProductServer:
         ]
 
     def get_aspect(self, urn, aspect_class):
+        if aspect_class is StatusClass:
+            return StatusClass(removed=urn in self.deleted)
         if aspect_class is DataProductPropertiesClass:
             return self.products.get(urn)
         if aspect_class is DomainsClass:
@@ -304,15 +309,68 @@ def test_create_data_product_skips_slot_held_by_moved_data_product(mock_client, 
 
 
 def test_create_data_product_all_slots_taken(mock_client, server):
-    mock_client._graph.get_aspect.side_effect = lambda urn, cls: (
-        DataProductPropertiesClass(name="Renamed")
-        if cls is DataProductPropertiesClass
-        else DomainsClass(domains=[DOMAIN_URN])
-    )
+    def renamed(urn, cls):
+        if cls is StatusClass:
+            return StatusClass(removed=False)
+        if cls is DataProductPropertiesClass:
+            return DataProductPropertiesClass(name="Renamed")
+        return DomainsClass(domains=[DOMAIN_URN])
+
+    mock_client._graph.get_aspect.side_effect = renamed
 
     with DataHubContext(mock_client):
-        with pytest.raises(ValueError, match="renamed or moved"):
+        with pytest.raises(ValueError, match="renamed, moved or deleted"):
             create_data_product(domain_urn=DOMAIN_URN, name="Campaigns")
+    assert _calls(mock_client, "createDataProduct") == []
+
+
+def test_create_data_product_skips_slot_held_by_deleted_data_product(
+    mock_client, server
+):
+    """A deleted data product at the derived id is not returned or re-created
+    into; the next slot is used."""
+    server.add(CAMPAIGNS_DP_URN, "Campaigns")
+    server.deleted = {CAMPAIGNS_DP_URN}
+
+    with DataHubContext(mock_client):
+        result = create_data_product(domain_urn=DOMAIN_URN, name="Campaigns")
+
+    assert result["created"] is True
+    assert result["data_product_urn"] not in (CAMPAIGNS_DP_URN, None)
+
+
+def test_create_data_product_ignores_deleted_same_name_from_search(mock_client, server):
+    server.add("urn:li:dataProduct:ui-made", "Campaigns")
+    server.deleted = {"urn:li:dataProduct:ui-made"}
+    server.listed = ["urn:li:dataProduct:ui-made"]
+
+    with DataHubContext(mock_client):
+        result = create_data_product(domain_urn=DOMAIN_URN, name="Campaigns")
+
+    assert result["created"] is True
+    assert result["data_product_urn"] == CAMPAIGNS_DP_URN
+
+
+def test_create_data_product_in_deleted_domain_is_refused(mock_client, server):
+    server.deleted = {DOMAIN_URN}
+
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="deleted"):
+            create_data_product(domain_urn=DOMAIN_URN, name="Campaigns")
+    assert _calls(mock_client, "createDataProduct") == []
+
+
+def test_create_data_product_under_deleted_parent_is_refused(mock_client, server):
+    server.add(PARENT_DP_URN, "Parent")
+    server.deleted = {PARENT_DP_URN}
+
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="deleted"):
+            create_data_product(
+                domain_urn=DOMAIN_URN,
+                name="Campaigns",
+                parent_data_product_urn=PARENT_DP_URN,
+            )
     assert _calls(mock_client, "createDataProduct") == []
 
 
@@ -525,6 +583,20 @@ def test_asset_tools_reject_missing_data_product(mock_client, server):
             remove_assets_from_data_product(
                 data_product_urn=DP_URN, entity_urns=[ASSET_A]
             )
+
+
+def test_asset_tools_reject_deleted_data_product(mock_client, server):
+    server.add(DP_URN, "Campaigns", assets=[ASSET_A])
+    server.deleted = {DP_URN}
+
+    with DataHubContext(mock_client):
+        with pytest.raises(ValueError, match="deleted"):
+            add_assets_to_data_product(data_product_urn=DP_URN, entity_urns=[ASSET_B])
+        with pytest.raises(ValueError, match="deleted"):
+            remove_assets_from_data_product(
+                data_product_urn=DP_URN, entity_urns=[ASSET_A]
+            )
+    mock_client._graph.execute_graphql.assert_not_called()
 
 
 def test_asset_tools_reject_bad_input(mock_client, server):
