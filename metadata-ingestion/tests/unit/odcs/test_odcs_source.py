@@ -5229,13 +5229,22 @@ def test_unattributed_column_synonyms_alone_are_taken_as_the_contracts(
     )
 
 
+@pytest.mark.parametrize(
+    "source, stated_by",
+    [
+        ("urn:li:dataPlatform:dbt", "urn:li:dataPlatform:dbt"),
+        # A person's edit names no source; its actor stated it.
+        (None, "urn:li:corpuser:someone"),
+    ],
+    ids=["another source", "a person"],
+)
 def test_column_synonyms_another_source_stated_are_theirs(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, source: Optional[str], stated_by: str
 ) -> None:
     existing = AiContextClass(
         synonyms=["theirs"],
         attribution=MetadataAttributionClass(
-            time=0, actor="urn:li:corpuser:someone", source="urn:li:dataPlatform:dbt"
+            time=0, actor="urn:li:corpuser:someone", source=source
         ),
     )
     src = _synonym_source(
@@ -5244,7 +5253,7 @@ def test_column_synonyms_another_source_stated_are_theirs(
     workunits = list(src.get_workunits_internal())
     assert not _ai_context_aspects(workunits)
     assert _col_a_description(workunits) == "**Synonyms:** fresh"
-    assert any("urn:li:dataPlatform:dbt" in str(w.context) for w in src.report.warnings)
+    assert any(f"stated_by={stated_by}" in str(w.context) for w in src.report.warnings)
 
 
 def test_column_synonyms_without_graph_are_attributed(tmp_path: pathlib.Path) -> None:
@@ -6770,12 +6779,16 @@ def _ai_context_graph(
     existing: Optional[AiContextClass] = None,
     supported: bool = True,
     read_error: bool = False,
+    probe_error: bool = False,
 ) -> MagicMock:
     """A graph whose tables exist, holding `existing` as every dataset's AI
-    context, on a server that does or doesn't store AI context on datasets."""
+    context, on a server that does or doesn't store AI context on datasets
+    (or fails when asked)."""
     graph = _graph_with_table_contracts({})
 
     def answer(query: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        if "aiContext" in query and probe_error:
+            raise RuntimeError("gms hiccup")
         if "aiContext" in query and not supported:
             raise _field_undefined(query)
         return {}
@@ -6876,6 +6889,22 @@ def _ai_context_stated_by(source: str, **fields: Any) -> AiContextClass:
             time=0, actor="urn:li:corpuser:datahub", source=source
         ),
     )
+
+
+def _ai_context_a_person_edited(**fields: Any) -> AiContextClass:
+    """As a person's edit leaves it: an actor and no source."""
+    return AiContextClass(
+        **fields,
+        attribution=MetadataAttributionClass(time=0, actor="urn:li:corpuser:someone"),
+    )
+
+
+_RESTATED = {
+    "another contract": lambda: _ai_context_stated_by(
+        "urn:li:dataContract:other/t", instructions="Theirs."
+    ),
+    "a person": lambda: _ai_context_a_person_edited(instructions="Theirs."),
+}
 
 
 def _added_documentation(workunits: List) -> str:
@@ -7014,12 +7043,11 @@ def test_the_contracts_attributed_ai_context_is_replaced_without_state(
     assert not src.report.ai_context_conflicts
 
 
+@pytest.mark.parametrize("restated_by", list(_RESTATED))
 def test_ai_context_restated_by_another_source_is_theirs_despite_the_state(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, restated_by: str
 ) -> None:
-    graph = _ai_context_graph(
-        _ai_context_stated_by("urn:li:dataContract:other/t", instructions="Theirs.")
-    )
+    graph = _ai_context_graph(_RESTATED[restated_by]())
     src, workunits = _context_run(tmp_path, graph, previous=[_PHYSICAL_AI_TARGET])
 
     assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
@@ -7098,12 +7126,11 @@ def test_unbinding_a_table_clears_the_contracts_ai_context(
     assert src.report.ai_context_cleared == 1
 
 
+@pytest.mark.parametrize("restated_by", list(_RESTATED))
 def test_unbinding_leaves_ai_context_another_source_restated(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, restated_by: str
 ) -> None:
-    graph = _ai_context_graph(
-        _ai_context_stated_by("urn:li:dataContract:other/t", instructions="Theirs.")
-    )
+    graph = _ai_context_graph(_RESTATED[restated_by]())
     src, workunits = _context_run(
         tmp_path, graph, bound=False, previous=[_PHYSICAL_AI_TARGET]
     )
@@ -7151,6 +7178,41 @@ def test_the_logical_datasets_ai_context_is_cleared_with_the_context(
     assert _ai_context_of(wu) == AiContextClass()
     assert wu.is_primary_source
     assert written not in src._term_state.recorded_targets()
+
+
+@pytest.mark.parametrize(
+    "bound, entity",
+    [(False, _CONTEXT_LOGICAL_URN), (True, _PHYSICAL_URN)],
+    ids=["logical dataset", "bound table"],
+)
+def test_ai_context_an_earlier_run_wrote_is_kept_when_the_server_cant_say(
+    tmp_path: pathlib.Path, bound: bool, entity: str
+) -> None:
+    """A failed probe doesn't clear what an earlier run wrote: the context goes
+    into the description, and the AI context stays until a run can check."""
+    src, _ = _context_run(tmp_path, _ai_context_graph(), bound=bound, previous=[])
+    [written] = [
+        t for t in src._term_state.recorded_targets() if t.aspect == "aiContext"
+    ]
+    assert written.entity_urn == entity
+
+    graph = _ai_context_graph(_CONTRACT_AI_CONTEXT, probe_error=True)
+    src, workunits = _context_run(tmp_path, graph, bound=bound, previous=[written])
+
+    assert not _dataset_ai_contexts(workunits)
+    assert written in src._term_state.recorded_targets()
+    if bound:
+        assert _GUIDANCE in _added_documentation(workunits)
+    else:
+        [props] = _aspects_of(workunits, DatasetPropertiesClass)
+        assert props.description is not None and _GUIDANCE in props.description
+    assert any(
+        w.title == "Could not read DataHub's dataset fields"
+        for w in src.report.warnings
+    )
+    [left] = [i for i in src.report.infos if i.title == "ODCS AI context left as it is"]
+    assert entity in str(left.context)
+    assert src.report.ai_context_cleared == 0
 
 
 def test_a_contract_that_lost_the_table_does_not_clear_the_new_writers_context(

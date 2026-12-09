@@ -316,7 +316,11 @@ def _has_contract_context(ai: AiContextClass) -> bool:
 
 
 def _ai_context_stated_by(ai: AiContextClass) -> Optional[str]:
-    return ai.attribution.source if ai.attribution is not None else None
+    """Who stated `ai`: its attribution's source, else its actor, since a
+    person's edit has no source. None only when it has no attribution."""
+    if ai.attribution is None:
+        return None
+    return ai.attribution.source or ai.attribution.actor
 
 
 def _ai_context_is_empty(ai: AiContextClass) -> bool:
@@ -775,6 +779,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Descriptions and AI context this run cleared from an entity itself.
         self._cleared_targets: Set[TermTarget] = set()
         self._dataset_ai_context_supported: Optional[bool] = None
+        self._dataset_ai_context_read = False
         # Physical table -> the attribution whose context it got this run.
         self._ai_context_writers: Dict[str, str] = {}
         # Normalised ODCS id -> the first file that used it this run.
@@ -1707,27 +1712,48 @@ class ODCSSource(StatefulIngestionSourceBase):
             self._contract_url_supported = supported
         return self._contract_url_supported
 
-    def _server_has_dataset_ai_context(self) -> bool:
+    def _server_has_dataset_ai_context(self) -> Optional[bool]:
         """Whether the DataHub server stores AI context on datasets. Older
         servers reject the aspect there, so v3.2 `context` stays in the
-        descriptions until the server's schema lists it. As for contract links,
-        a run without a server counts as one without it: the file may be
-        loaded into an older server."""
-        if self._dataset_ai_context_supported is None:
-            supported = False
+        descriptions until the server's schema lists it. None when this run
+        couldn't find out (no server, or the read failed): the context then
+        goes into the descriptions too, since the file may be loaded into an
+        older server, and AI context an earlier run wrote is left alone."""
+        if not self._dataset_ai_context_read:
+            self._dataset_ai_context_read = True
             graph = self.ctx.graph
             if graph is not None:
                 try:
-                    supported = _schema_has(graph, _DATASET_AI_CONTEXT_PROBE)
+                    self._dataset_ai_context_supported = _schema_has(
+                        graph, _DATASET_AI_CONTEXT_PROBE
+                    )
                 except Exception as e:
                     self.report.warning(
                         title="Could not read DataHub's dataset fields",
                         message="ODCS context is written into dataset "
-                        "descriptions this run instead of their AI context.",
+                        "descriptions this run instead of their AI context, and "
+                        "AI context an earlier run wrote is left as it is.",
                         exc=e,
                     )
-            self._dataset_ai_context_supported = supported
         return self._dataset_ai_context_supported
+
+    def _keep_earlier_ai_context(self, target: TermTarget) -> None:
+        """Keeps the AI context an earlier run wrote when this run couldn't
+        find out whether the server stores AI context on datasets, rather than
+        clearing it, so it doesn't flip with connectivity; reported."""
+        if (
+            self._server_has_dataset_ai_context() is None
+            and target in self._term_state.previous_targets()
+        ):
+            self._term_state.record(target)
+            self.report.info(
+                title="ODCS AI context left as it is",
+                message="This run couldn't find out whether the DataHub server "
+                "stores AI context on datasets, so the AI context an earlier run "
+                "wrote stays until a run can.",
+                context=f"entity={target.entity_urn} attribution={target.attribution}",
+                log=False,
+            )
 
     def _context_kept_in_description(self, dataset_urn: str) -> None:
         self.report.ai_context_in_descriptions += 1
@@ -2106,8 +2132,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._seen_logical_urns.add(logical_urn)
 
         ai_context = dataset_ai_context(contract, schema_entry)
-        use_ai_context = (
-            ai_context is not None and self._server_has_dataset_ai_context()
+        use_ai_context = ai_context is not None and bool(
+            self._server_has_dataset_ai_context()
         )
         if ai_context is not None and not use_ai_context:
             self._context_kept_in_description(logical_urn)
@@ -2629,6 +2655,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                 yield MetadataChangeProposalWrapper(
                     entityUrn=binding.logical_urn, aspect=ai_context
                 ).as_workunit()
+            else:
+                self._keep_earlier_ai_context(target)
         elif target in self._term_state.previous_targets():
             yield from self._clear_ai_context(
                 target,
@@ -2663,6 +2691,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
             return False
         if not self._server_has_dataset_ai_context():
+            self._keep_earlier_ai_context(target)
             self._context_kept_in_description(physical_urn)
             return True
         context = f"entity={physical_urn} attribution={attribution}"

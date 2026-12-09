@@ -57,13 +57,14 @@ replaces only what the contract gave and other sources' entries stay:
 
 The contract's v3.2 `context` becomes the table's AI context (instructions, custom instructions,
 examples), attributed to the contract like its description entry, when the table has none or has
-only what this contract stated. An AI context has one author: if another source or another
-contract stated any of it, synonyms included, it stays, the context goes into the contract's
+only what this contract stated. An AI context has one author: if another source, another contract or
+a person stated any of it, synonyms included, it stays, the context goes into the contract's
 description entry instead, and a warning names the table. That also happens when the table's AI
-context can't be read, and on servers without AI context on datasets or runs without a
-connection. The context is cleared from the AI context when the contract drops it, and, with
-stateful ingestion, when the table is unbound or the contract is retired or deleted, unless
-another source has restated it since; one that can't be read is retried on the next run.
+context can't be read, and on servers without AI context on datasets or runs without a connection.
+The context is cleared from the AI context when the contract drops it, and, with stateful ingestion,
+when the table is unbound or the contract is retired or deleted, unless another source has restated
+it since; one that can't be read is retried on the next run. A run that can't check whether the
+server has AI context on datasets leaves the AI context an earlier run wrote as it is.
 
 The rest of this mapping:
 
@@ -648,15 +649,15 @@ Glossary terms are removed separately, see [Glossary terms](#glossary-terms).
   set `deprecated: false`. On a schema object of an active contract, deleting the key clears
   the deprecation an earlier ODCS run set, with a DataHub connection.
 - **Synonyms.** A property's synonyms become its column's AI context on the logical dataset,
-  attributed to the contract, under the same one-author rule as a table's: when the column has
-  none, or only what this contract stated. Synonyms that earlier versions wrote without
-  attribution count as the contract's; the values they replace are reported. If another source
-  stated the column's AI context, or it can't be read, it stays as is, the synonyms go into the
-  column's description as `**Synonyms:**`, and a warning names the column. Deleting the key, or
-  a list whose entries are all off-spec, keeps earlier ones; `[]`, or a list of only
-  `status: deprecated` entries, clears the contract's. Without a DataHub connection the AI
-  context is written whole (reported once), and an empty list writes nothing, so clearing
-  synonyms needs a connection.
+  attributed to the contract, under the same one-author rule as a table's: when the column has none,
+  or only what this contract stated. Synonyms that earlier versions wrote without any attribution
+  count as the contract's (a person's edit is attributed to them); the values they replace are
+  reported. If another source or a person stated the column's AI context, or it can't be read, it
+  stays as is, the synonyms go into the column's description as `**Synonyms:**`, and a warning names
+  the column. Deleting the key, or a list whose entries are all off-spec, keeps earlier ones; `[]`,
+  or a list of only `status: deprecated` entries, clears the contract's. Without a DataHub
+  connection the AI context is written whole (reported once), and an empty list writes nothing, so
+  clearing synonyms needs a connection.
 - **Off-spec v3.2 values.** With `strict_validation: false`, invalid `deprecated`, `synonyms` or
   `semanticType` values are dropped with a warning; with `true` the contract fails validation.
 - **Links.** `authoritativeDefinitions` and `support` URLs DataHub can't store (relative paths like
