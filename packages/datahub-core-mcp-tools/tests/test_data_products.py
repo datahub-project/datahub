@@ -53,6 +53,9 @@ class FakeDataHub:
         self.write_error: Optional[Exception] = None
         # Another call makes the data product just before this one's create.
         self.made_meanwhile = False
+        # The graph index's DataProductContains links per asset, where they
+        # differ from the data products' own asset lists (index lag).
+        self.links: dict[str, list[str]] = {}
         graph.exists.side_effect = self.exists
         graph.get_entity_semityped.side_effect = self.aspects
         graph.execute_graphql.side_effect = self.execute
@@ -87,8 +90,25 @@ class FakeDataHub:
             "domains": DomainsClass(domains=[domain]),
         }
 
+    def linked(self, asset: str) -> list[str]:
+        if asset in self.links:
+            return self.links[asset]
+        return [urn for urn, held in self.products.items() if asset in held[3]]
+
     def execute(self, **kw: Any) -> dict:
         operation = kw["operation_name"]
+        if operation == "dataProductsContaining":
+            asset = kw["variables"]["urn"]
+            return {
+                "entity": {
+                    "urn": asset,
+                    "relationships": {
+                        "relationships": [
+                            {"entity": {"urn": urn}} for urn in self.linked(asset)
+                        ]
+                    },
+                }
+            }
         if operation == "search":
             return {
                 "searchAcrossEntities": {
@@ -129,6 +149,11 @@ class FakeDataHub:
             if self.made_meanwhile:
                 raise GraphError([{"message": "This Data product already exists!"}])
             return {"createDataProduct": {"urn": urn}}
+        if operation == "batchSetDataProduct" and variables["dataProductUrn"] is None:
+            # GMS's unset: out of every data product the index links it to.
+            for asset in variables["resourceUrns"]:
+                for urn in self.linked(asset):
+                    self.products[urn][3].remove(asset)
         return {operation: True}
 
 
@@ -286,11 +311,14 @@ def test_a_create_without_a_reply_names_the_data_product_to_check(
 
 def test_a_server_without_parent_data_products_says_so(datahub: FakeDataHub) -> None:
     datahub.product(CUSTOMER_360, "Customer 360")
+    # graphql-java's wording for an input field the schema does not have.
     datahub.write_error = GraphError(
         [
             {
-                "message": "Variable 'input' has an invalid value: Contains a field "
-                "not in 'CreateDataProductPropertiesInput': 'parentDataProduct'"
+                "message": "Variable 'input' has an invalid value: The variables "
+                "input contains a field name 'parentDataProduct' that is not "
+                "defined for input object type 'CreateDataProductPropertiesInput' ",
+                "extensions": {"classification": "ValidationError"},
             }
         ]
     )
@@ -301,6 +329,33 @@ def test_a_server_without_parent_data_products_says_so(datahub: FakeDataHub) -> 
             name="Orders",
             parent_data_product_urn=CUSTOMER_360,
         )
+
+
+def test_other_refusals_naming_the_parent_keep_their_reason(
+    datahub: FakeDataHub,
+) -> None:
+    # The resolver quotes the whole input, parentDataProduct included, in
+    # failures that have nothing to do with the server's version.
+    datahub.product(CUSTOMER_360, "Customer 360")
+    datahub.write_error = GraphError(
+        [
+            {
+                "message": "Unauthorized to perform this action. Failed to create "
+                "a new DataProduct from input {properties={name=Orders, "
+                f"parentDataProduct={CUSTOMER_360}}}}}"
+            }
+        ]
+    )
+
+    with pytest.raises(ToolError) as raised:
+        create_data_product(
+            domain_urn=MARKETING,
+            name="Orders",
+            parent_data_product_urn=CUSTOMER_360,
+        )
+
+    assert "rejected createDataProduct: Unauthorized" in str(raised.value)
+    assert "1.8.0" not in str(raised.value)
 
 
 @pytest.mark.parametrize(
@@ -425,6 +480,47 @@ def test_remove_unsets_on_a_server_with_one_data_product_per_asset(
     assert datahub.writes == [
         ("batchSetDataProduct", {"dataProductUrn": None, "resourceUrns": [ORDERS]})
     ]
+    assert datahub.products[CUSTOMER_360][3] == []
+
+
+def test_single_mode_remove_refuses_an_asset_linked_to_another_data_product(
+    datahub: FakeDataHub,
+) -> None:
+    # Unsetting would take ORDERS out of the other data product too.
+    other = "urn:li:dataProduct:orders"
+    datahub.product(CUSTOMER_360, "Customer 360", assets=[USERS, ORDERS])
+    datahub.product(other, "Orders", assets=[ORDERS])
+    datahub.multiple_per_asset = False
+
+    with pytest.raises(ToolError) as raised:
+        remove_assets_from_data_product(
+            data_product_urn=CUSTOMER_360, entity_urns=[USERS, ORDERS]
+        )
+
+    assert "nothing was removed" in str(raised.value)
+    assert f"{ORDERS} (also in {other})" in str(raised.value)
+    assert datahub.writes == []
+    assert datahub.products[other][3] == [ORDERS]
+
+
+def test_single_mode_remove_reports_assets_the_lagging_index_missed(
+    datahub: FakeDataHub,
+) -> None:
+    # The index has no link for ORDERS yet, so GMS's unset skips it and still
+    # answers true: the read-back must catch it.
+    datahub.product(CUSTOMER_360, "Customer 360", assets=[USERS, ORDERS])
+    datahub.links[ORDERS] = []
+    datahub.multiple_per_asset = False
+
+    with pytest.raises(ToolError) as raised:
+        remove_assets_from_data_product(
+            data_product_urn=CUSTOMER_360, entity_urns=[USERS, ORDERS]
+        )
+
+    message = str(raised.value)
+    assert f"still in {CUSTOMER_360}: {ORDERS}." in message
+    assert f"Removed: {USERS}." in message
+    assert datahub.products[CUSTOMER_360][3] == [ORDERS]
 
 
 def test_removing_assets_not_in_the_data_product_writes_nothing(

@@ -32,3 +32,25 @@ query dataProductMembershipMode {
     }
   }
 }
+
+# The data products linked to an asset by DataProductContains in the graph
+# index: what a null batchSetDataProduct takes the asset out of.
+query dataProductsContaining($urn: String!, $count: Int!) {
+  entity(urn: $urn) {
+    urn
+    relationships(
+      input: {
+        types: ["DataProductContains"]
+        direction: INCOMING
+        start: 0
+        count: $count
+      }
+    ) {
+      relationships {
+        entity {
+          urn
+        }
+      }
+    }
+  }
+}

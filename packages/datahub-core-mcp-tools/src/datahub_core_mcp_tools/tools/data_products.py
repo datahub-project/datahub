@@ -2,6 +2,7 @@
 add_assets_to_data_product and remove_assets_from_data_product change its
 assets."""
 
+import re
 import uuid
 from typing import Optional
 
@@ -28,6 +29,15 @@ _DATA_PRODUCT_ID_SLOTS = 10
 # near the top of a search for it.
 _NAME_MATCH_CANDIDATES = 50
 _PARENT_MIN_OSS = "1.8.0"
+# graphql-java's refusal of a variable naming an input field the schema lacks:
+# how a GMS older than parent data products answers parentDataProduct.
+_UNKNOWN_PARENT_FIELD = re.compile(
+    r"contains a field name 'parentDataProduct' that is not defined for input "
+    r"object type 'CreateDataProductPropertiesInput'"
+)
+# Data products whose DataProductContains edges are read per asset; GMS's own
+# unset walks at most 10.
+_CONTAINING_COUNT = 20
 
 
 def require_data_product(value: str, *, tool: str, param: str) -> str:
@@ -232,7 +242,7 @@ def create_data_product(
             urn, domain, product_name, parent
         ):
             return _existing(urn, description_given=described)
-        if parent is not None and "parentDataProduct" in str(e):
+        if parent is not None and _is_unknown_parent_field(e.__cause__):
             raise ToolError(
                 f"{tool}: this DataHub does not support parent data products "
                 f"(they need DataHub {_PARENT_MIN_OSS} or later). Leave "
@@ -245,6 +255,24 @@ def create_data_product(
         "data_product_urn": str(created or urn),
         "created": True,
     }
+
+
+def _graph_error_messages(error: Optional[BaseException]) -> list[str]:
+    errors = error.args[0] if isinstance(error, GraphError) and error.args else None
+    if not isinstance(errors, list):
+        return []
+    return [
+        str(e.get("message"))
+        for e in errors
+        if isinstance(e, dict) and e.get("message") is not None
+    ]
+
+
+def _is_unknown_parent_field(error: Optional[BaseException]) -> bool:
+    """Whether GMS refused the request because its schema has no
+    parentDataProduct input field. The resolver's own failures quote the whole
+    input, parentDataProduct included, so the name alone does not tell."""
+    return any(_UNKNOWN_PARENT_FIELD.search(m) for m in _graph_error_messages(error))
 
 
 def _members(data_product: str) -> set[str]:
@@ -272,7 +300,10 @@ def _multiple_per_asset() -> bool:
         )
     except GraphError as e:
         # A GMS older than the setting has single membership only.
-        if "multipleDataProductsPerAsset" in str(e):
+        if any(
+            "Field 'multipleDataProductsPerAsset'" in m and "is undefined" in m
+            for m in _graph_error_messages(e)
+        ):
             return False
         raise ToolError(graphql_helpers.describe_datahub_error(e)) from e
     except ToolError:
@@ -281,6 +312,74 @@ def _multiple_per_asset() -> bool:
         raise ToolError(graphql_helpers.describe_datahub_error(e)) from e
     flags = (result.get("appConfig") or {}).get("featureFlags") or {}
     return flags.get("multipleDataProductsPerAsset") is True
+
+
+def _containing(asset: str) -> set[str]:
+    """The data products the graph index says contain ``asset``: the ones GMS's
+    unset (batchSetDataProduct with no data product) takes it out of."""
+    try:
+        result = graphql_helpers.execute_graphql(
+            graphql_helpers.get_datahub_client()._graph,
+            query=graphql_helpers.load_gql_document("data_products.gql"),
+            operation_name="dataProductsContaining",
+            variables={"urn": asset, "count": _CONTAINING_COUNT},
+        )
+    except ToolError:
+        raise
+    except Exception as e:
+        raise ToolError(graphql_helpers.describe_datahub_error(e)) from e
+    entity = result.get("entity") or {}
+    edges = (entity.get("relationships") or {}).get("relationships") or []
+    return {
+        str(edge["entity"]["urn"])
+        for edge in edges
+        if isinstance(edge, dict)
+        and isinstance(edge.get("entity"), dict)
+        and isinstance(edge["entity"].get("urn"), str)
+    }
+
+
+def _unset(data_product: str, assets: list[str], *, tool: str, hint: str) -> None:
+    """Take ``assets`` out of ``data_product`` on a single-membership server.
+
+    The only write there is an unset, which removes each asset from every data
+    product the graph index links it to, and reports success even when the
+    index has no link yet. So the links are checked first, and the data
+    product itself is read back after.
+    """
+    elsewhere = {
+        asset: sorted(others)
+        for asset in assets
+        if (others := _containing(asset) - {data_product})
+    }
+    if elsewhere:
+        listed = "; ".join(
+            f"{asset} (also in {', '.join(others)})"
+            for asset, others in elsewhere.items()
+        )
+        raise ToolError(
+            f"{tool}: nothing was removed. This DataHub keeps one data product per "
+            "asset and can only take an asset out of all its data products at "
+            f"once, but these assets are also in other data products: {listed}. "
+            "Removing them would take them out of those too. Leave them out of "
+            "this call, or fix their memberships in the DataHub UI."
+        )
+    _write(
+        "batchSetDataProduct",
+        {"dataProductUrn": None, "resourceUrns": assets},
+        tool=tool,
+        hint=hint,
+    )
+    still_in = [asset for asset in assets if asset in _members(data_product)]
+    if still_in:
+        gone = [asset for asset in assets if asset not in still_in]
+        raise ToolError(
+            f"{tool}: these assets are still in {data_product}: "
+            f"{', '.join(still_in)}. DataHub finds an asset's data products "
+            "through its graph index, which can lag recent changes. Call "
+            f"{tool} again shortly; assets already removed are skipped."
+            + (f" Removed: {', '.join(gone)}." if gone else "")
+        )
 
 
 def _write(operation: str, variables: dict, *, tool: str, hint: str) -> None:
@@ -399,7 +498,10 @@ def remove_assets_from_data_product(
 
     Only this data product is changed: an asset stays in any other data
     product it belongs to. Assets that are not in this data product are
-    skipped and listed in `not_in_data_product`.
+    skipped and listed in `not_in_data_product`. On a DataHub that keeps one
+    data product per asset, the call removes nothing and says why if an asset
+    is also linked to another data product, since removing it there would take
+    it out of both.
 
     Requires the Manage Data Products privilege on the data product's domain,
     or the privilege to edit data products on each asset; which one DataHub
@@ -446,14 +548,7 @@ def remove_assets_from_data_product(
                 hint=hint,
             )
         else:
-            # With one data product per asset, this one is the only one these
-            # assets are in, so unsetting takes them out of it alone.
-            _write(
-                "batchSetDataProduct",
-                {"dataProductUrn": None, "resourceUrns": removed},
-                tool=tool,
-                hint=hint,
-            )
+            _unset(data_product, removed, tool=tool, hint=hint)
     return {
         "success": True,
         "removed": removed,
