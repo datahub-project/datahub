@@ -10,6 +10,7 @@ from datahub.metadata.schema_classes import (
     DataProductAssociationClass,
     DataProductPropertiesClass,
     DomainsClass,
+    StatusClass,
 )
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
@@ -49,6 +50,8 @@ class FakeDataHub:
         self.products: dict[str, tuple[str, str, Optional[str], list[str]]] = {}
         self.multiple_per_asset: object = True
         self.searchable: list[str] = []
+        # Soft-deleted: every aspect survives, with status.removed set.
+        self.deleted: set[str] = set()
         self.writes: list[tuple[str, dict]] = []
         self.write_error: Optional[Exception] = None
         # Another call makes the data product just before this one's create.
@@ -88,6 +91,7 @@ class FakeDataHub:
                 assets=[DataProductAssociationClass(destinationUrn=a) for a in assets],
             ),
             "domains": DomainsClass(domains=[domain]),
+            "status": StatusClass(removed=urn in self.deleted),
         }
 
     def linked(self, asset: str) -> list[str]:
@@ -294,6 +298,47 @@ def test_other_create_refusals_reach_the_caller(
 
     with pytest.raises(ToolError, match="rejected createDataProduct: Unauthorized"):
         create_data_product(domain_urn=MARKETING, name="Customer 360")
+
+
+def test_a_soft_deleted_data_product_at_the_derived_id_is_not_returned(
+    datahub: FakeDataHub,
+) -> None:
+    # Creating into its id would leave it deleted, hiding the new one.
+    first = create_data_product(domain_urn=MARKETING, name="Customer 360")
+    datahub.deleted.add(first["data_product_urn"])
+
+    second = create_data_product(domain_urn=MARKETING, name="Customer 360")
+
+    assert second["created"] is True
+    assert second["data_product_urn"] != first["data_product_urn"]
+
+
+def test_a_soft_deleted_namesake_found_by_search_is_skipped(
+    datahub: FakeDataHub,
+) -> None:
+    datahub.product(CUSTOMER_360, "Customer 360")
+    datahub.deleted.add(CUSTOMER_360)
+    datahub.searchable = [CUSTOMER_360]
+
+    result = create_data_product(domain_urn=MARKETING, name="Customer 360")
+
+    assert result["created"] is True
+    assert result["data_product_urn"] != CUSTOMER_360
+
+
+def test_a_soft_deleted_data_product_is_not_found(datahub: FakeDataHub) -> None:
+    datahub.product(CUSTOMER_360, "Customer 360", assets=[USERS])
+    datahub.deleted.add(CUSTOMER_360)
+
+    for tool in (add_assets_to_data_product, remove_assets_from_data_product):
+        with pytest.raises(ToolError, match="has been deleted"):
+            tool(data_product_urn=CUSTOMER_360, entity_urns=[USERS, ORDERS])
+    with pytest.raises(ToolError, match="has been deleted"):
+        create_data_product(
+            domain_urn=MARKETING, name="Orders", parent_data_product_urn=CUSTOMER_360
+        )
+
+    assert datahub.writes == []
 
 
 def test_a_create_without_a_reply_names_the_data_product_to_check(

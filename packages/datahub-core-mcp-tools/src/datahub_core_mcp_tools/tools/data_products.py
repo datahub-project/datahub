@@ -15,7 +15,7 @@ from ..arg_validation import StrList
 from ..label_writes import require_entity_urns
 from ..read_backend import JsonObject, get_read_backend
 from ..version_requirements import destructive, idempotent, min_version
-from .domains import require_domain
+from .domains import require_domain, require_existing_entity, soft_deleted
 
 DATA_PRODUCT_PREFIX = "urn:li:dataProduct:"
 _FIND_DATA_PRODUCTS = (
@@ -53,11 +53,9 @@ def require_data_product(value: str, *, tool: str, param: str) -> str:
             f"{tool}: `{param}` must be a data product URN ({DATA_PRODUCT_PREFIX}...), "
             f"got {urn!r}. {_FIND_DATA_PRODUCTS}."
         )
-    if not get_read_backend().exists(urn):
-        raise ToolError(
-            f"{tool}: data product {urn} does not exist in DataHub. "
-            f"{_FIND_DATA_PRODUCTS}."
-        )
+    require_existing_entity(
+        urn, tool=tool, kind="data product", hint=_FIND_DATA_PRODUCTS
+    )
     return urn
 
 
@@ -67,8 +65,8 @@ def _properties(urn: str) -> Optional[JsonObject]:
     return properties if isinstance(properties, dict) else None
 
 
-def _in_domain(urn: str, domain: str) -> bool:
-    aspect = (get_read_backend().aspects(urn) or {}).get("domains")
+def _in_domain(aspects: dict, domain: str) -> bool:
+    aspect = aspects.get("domains")
     domains = aspect.get("domains") if isinstance(aspect, dict) else None
     return isinstance(domains, list) and domain in domains
 
@@ -91,14 +89,20 @@ def _data_product_urn_for(
 
 def _holds(urn: str, domain: str, name: str, parent: Optional[str]) -> Optional[bool]:
     """Whether the data product at ``urn`` is ``name`` in ``domain`` under
-    ``parent``; None when the id is free."""
-    properties = _properties(urn)
-    if properties is None:
+    ``parent``; None when the id is free.
+
+    A soft-deleted data product holds its id for something else: creating into
+    it would leave status.removed set and the new data product hidden.
+    """
+    aspects = get_read_backend().aspects(urn) or {}
+    properties = aspects.get("dataProductProperties")
+    if not isinstance(properties, dict):
         return None
     return (
-        properties.get("name") == name
+        not soft_deleted(aspects)
+        and properties.get("name") == name
         and properties.get("parentDataProduct") == parent
-        and _in_domain(urn, domain)
+        and _in_domain(aspects, domain)
     )
 
 

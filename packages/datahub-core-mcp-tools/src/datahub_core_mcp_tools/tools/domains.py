@@ -2,7 +2,7 @@
 set_domains puts assets in a domain; remove_domains takes them out."""
 
 import uuid
-from typing import Optional
+from typing import Mapping, Optional
 
 from datahub.configuration.common import GraphError
 from fastmcp.exceptions import ToolError
@@ -31,6 +31,33 @@ _DOMAIN_ID_SLOTS = 10
 _MAX_DOMAIN_DEPTH = 100
 
 
+def soft_deleted(aspects: Mapping[str, object]) -> bool:
+    """Whether ``aspects`` belong to a soft-deleted entity. Its key and
+    properties aspects survive the delete, so exists() and a properties read
+    still find it; only status.removed tells."""
+    status = aspects.get("status")
+    return isinstance(status, dict) and status.get("removed") is True
+
+
+def live_aspects(urn: str) -> Optional[dict]:
+    """The aspects of the entity at ``urn``; None when it is missing or
+    soft-deleted."""
+    aspects = get_read_backend().aspects(urn)
+    return None if aspects is None or soft_deleted(aspects) else aspects
+
+
+def require_existing_entity(urn: str, *, tool: str, kind: str, hint: str) -> None:
+    """A ToolError unless ``urn`` exists and is not soft-deleted."""
+    aspects = get_read_backend().aspects(urn)
+    if aspects is None:
+        raise ToolError(f"{tool}: {kind} {urn} does not exist in DataHub. {hint}.")
+    if soft_deleted(aspects):
+        raise ToolError(
+            f"{tool}: {kind} {urn} was not found: it has been deleted in DataHub. "
+            f"{hint}."
+        )
+
+
 def require_domain(value: str, *, tool: str, param: str) -> str:
     """``value`` as the URN of an existing domain, or a ToolError."""
     problem = arg_validation.urn_error_message(
@@ -44,11 +71,9 @@ def require_domain(value: str, *, tool: str, param: str) -> str:
             f"{tool}: `{param}` must be a domain URN ({DOMAIN_PREFIX}...), got "
             f"{urn!r}. {_FIND_DOMAINS}."
         )
-    # GMS checks the domain too, but its refusal does not say which URN failed.
-    if not get_read_backend().exists(urn):
-        raise ToolError(
-            f"{tool}: domain {urn} does not exist in DataHub. {_FIND_DOMAINS}."
-        )
+    # GMS checks the domain too, but its refusal does not say which URN failed,
+    # and it accepts a soft-deleted one.
+    require_existing_entity(urn, tool=tool, kind="domain", hint=_FIND_DOMAINS)
     return urn
 
 
@@ -203,11 +228,20 @@ def _domain_urn_for(name: str, parent: Optional[str], slot: int) -> str:
 
 def _holds(urn: str, name: str, parent: Optional[str]) -> Optional[bool]:
     """Whether the domain at ``urn`` is ``name`` under ``parent``; None when the
-    id is free."""
-    properties = (get_read_backend().aspects(urn) or {}).get("domainProperties")
+    id is free.
+
+    A soft-deleted domain holds its id for something else: creating into it
+    would leave status.removed set and the new domain hidden.
+    """
+    aspects = get_read_backend().aspects(urn) or {}
+    properties = aspects.get("domainProperties")
     if not isinstance(properties, dict):
         return None
-    return properties.get("name") == name and properties.get("parentDomain") == parent
+    return (
+        not soft_deleted(aspects)
+        and properties.get("name") == name
+        and properties.get("parentDomain") == parent
+    )
 
 
 def _existing(urn: str, *, description_given: bool) -> dict:
@@ -226,8 +260,9 @@ def _sibling_named(name: str, parent: Optional[str]) -> Optional[str]:
     ):
         properties = domain.get("properties")
         display = properties.get("name") if isinstance(properties, dict) else None
-        # GMS compares names exactly, so this does too.
-        if display == name:
+        # GMS compares names exactly, so this does too. The search index can
+        # still list a domain deleted moments ago.
+        if display == name and live_aspects(str(domain["urn"])) is not None:
             return str(domain["urn"])
     return None
 
@@ -327,7 +362,9 @@ def create_domain(
 
 
 def _parent_of(domain_urn: str) -> Optional[str]:
-    properties = (get_read_backend().aspects(domain_urn) or {}).get("domainProperties")
+    """The domain's parent; None at the top level, and for a missing or
+    soft-deleted domain, where the hierarchy above it ends."""
+    properties = (live_aspects(domain_urn) or {}).get("domainProperties")
     parent = properties.get("parentDomain") if isinstance(properties, dict) else None
     return parent if isinstance(parent, str) else None
 

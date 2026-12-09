@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 from datahub.configuration.common import GraphError, OperationalError
-from datahub.metadata.schema_classes import DomainPropertiesClass
+from datahub.metadata.schema_classes import DomainPropertiesClass, StatusClass
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 
@@ -144,8 +144,8 @@ def test_an_unknown_remove_says_why_a_retry_is_safe(graph: MagicMock) -> None:
 
 def test_the_domain_is_checked_through_the_bound_backend() -> None:
     client = MagicMock()
-    backend = MagicMock(spec=["exists"])
-    backend.exists.return_value = False
+    backend = MagicMock(spec=["aspects"])
+    backend.aspects.return_value = None
 
     with with_datahub_client(
         client,
@@ -154,7 +154,7 @@ def test_the_domain_is_checked_through_the_bound_backend() -> None:
         with pytest.raises(ToolError, match="does not exist"):
             set_domains(domain_urn=MARKETING, entity_urns=[USERS])
 
-    backend.exists.assert_called_once_with(MARKETING)
+    backend.aspects.assert_called_once_with(MARKETING)
     client._graph.execute_graphql.assert_not_called()
 
 
@@ -470,13 +470,17 @@ FINANCE = "urn:li:domain:finance"
 EMAIL = "urn:li:domain:email"
 
 
-def _hierarchy(graph: MagicMock, parents: dict[str, str | None]) -> None:
-    """Domains and their parents; the URNs not named do not exist."""
+def _hierarchy(
+    graph: MagicMock, parents: dict[str, str | None], deleted: frozenset = frozenset()
+) -> None:
+    """Domains and their parents; the URNs not named do not exist, and those in
+    ``deleted`` are soft-deleted."""
     graph.exists.side_effect = lambda urn: urn in parents
     graph.get_entity_semityped.side_effect = lambda urn: {
         "domainProperties": DomainPropertiesClass(
             name=urn.rsplit(":", 1)[-1], parentDomain=parents[urn]
-        )
+        ),
+        "status": StatusClass(removed=urn in deleted),
     }
 
 
@@ -586,3 +590,84 @@ def test_a_move_without_a_reply_says_a_retry_is_safe(graph: MagicMock) -> None:
 
     assert "may or may not have been applied" in str(raised.value)
     assert "again is also safe" in str(raised.value)
+
+
+# ---------------------------------------------------------------------------
+# Soft-deleted domains: their key and properties aspects survive the delete.
+# ---------------------------------------------------------------------------
+
+
+def test_a_soft_deleted_domain_is_not_found(graph: MagicMock) -> None:
+    _hierarchy(graph, {CAMPAIGNS: None, FINANCE: None}, deleted=frozenset({FINANCE}))
+
+    with pytest.raises(ToolError, match="has been deleted"):
+        set_domains(domain_urn=FINANCE, entity_urns=[USERS])
+    with pytest.raises(ToolError, match="has been deleted"):
+        move_domain(domain_urn=CAMPAIGNS, parent_domain_urn=FINANCE)
+    with pytest.raises(ToolError, match="has been deleted"):
+        move_domain(domain_urn=FINANCE)
+    with pytest.raises(ToolError, match="has been deleted"):
+        create_domain(name="Campaigns", parent_domain=FINANCE)
+
+    graph.execute_graphql.assert_not_called()
+
+
+def test_a_soft_deleted_domain_at_the_derived_id_is_not_returned(
+    graph: MagicMock,
+) -> None:
+    # Creating into its id would leave it deleted, hiding the new domain.
+    _creates(graph)
+    first = create_domain(name="Campaigns", parent_domain=MARKETING)["urn"]
+    graph.get_entity_semityped.side_effect = lambda urn: (
+        {
+            "domainProperties": DomainPropertiesClass(
+                name="Campaigns", parentDomain=MARKETING
+            ),
+            "status": StatusClass(removed=True),
+        }
+        if urn == first
+        else {}
+    )
+
+    second = create_domain(name="Campaigns", parent_domain=MARKETING)
+
+    assert second["created"] is True
+    assert second["urn"] != first
+
+
+def test_a_soft_deleted_namesake_is_not_the_conflicting_domain(
+    graph: MagicMock,
+) -> None:
+    # The search index can still list a domain deleted moments ago.
+    deleted = "urn:li:domain:campaigns"
+    graph.get_entity_semityped.side_effect = lambda urn: (
+        {
+            "domainProperties": DomainPropertiesClass(
+                name="Campaigns", parentDomain=MARKETING
+            ),
+            "status": StatusClass(removed=True),
+        }
+        if urn == deleted
+        else {}
+    )
+    graph.execute_graphql.side_effect = [CONFLICT, _listed((deleted, "Campaigns"))]
+
+    with pytest.raises(ToolError, match="not found"):
+        create_domain(name="Campaigns", parent_domain=MARKETING)
+
+
+def test_a_soft_deleted_ancestor_ends_the_descendant_walk(graph: MagicMock) -> None:
+    # EMAIL sits under a deleted domain that once sat under CAMPAIGNS: that
+    # stale link does not make EMAIL a sub-domain of CAMPAIGNS.
+    old = "urn:li:domain:old"
+    _hierarchy(
+        graph,
+        {CAMPAIGNS: None, EMAIL: old, old: CAMPAIGNS},
+        deleted=frozenset({old}),
+    )
+    graph.execute_graphql.return_value = {"moveDomain": True}
+
+    result = move_domain(domain_urn=CAMPAIGNS, parent_domain_urn=EMAIL)
+
+    assert result["success"] is True
+    assert _moves(graph) == [{"resourceUrn": CAMPAIGNS, "parentDomain": EMAIL}]
