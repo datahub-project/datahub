@@ -6,15 +6,14 @@ The DataHub integration for Microsoft Fabric OneLake covers workspace, lakehouse
 
 ## Concept Mapping
 
-| Microsoft Fabric | DataHub Entity                            | Notes                                                                                                                                                           |
-| ---------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Workspace**    | `Container` (subtype: `Fabric Workspace`) | Top-level organizational unit; emitted on the shared `fabric` platform, not `fabric-onelake`                                                                    |
-| **Lakehouse**    | `Container` (subtype: `Fabric Lakehouse`) | Contains schemas and tables                                                                                                                                     |
-| **Warehouse**    | `Container` (subtype: `Fabric Warehouse`) | Contains schemas and tables                                                                                                                                     |
-| **Schema**       | `Container` (subtype: `Fabric Schema`)    | Logical grouping within lakehouse/warehouse; with `extract_schemas: false`, tables and views sit directly under the lakehouse/warehouse                         |
-| **Table**        | `Dataset` (subtype: `Table`)              | Tables within schemas                                                                                                                                           |
-| **View**         | `Dataset` (subtype: `View`)               | Lakehouse and Warehouse views; lineage extracted from view definition via SQL parsing                                                                           |
-| **Query**        | `Query`                                   | View definitions and queries from `queryinsights`; emitted only when `usage.include_usage_statistics` and `usage.include_queries` are enabled (both default on) |
+| Microsoft Fabric | DataHub Entity                            | Notes                                                                                 |
+| ---------------- | ----------------------------------------- | ------------------------------------------------------------------------------------- |
+| **Workspace**    | `Container` (subtype: `Fabric Workspace`) | Top-level organizational unit                                                         |
+| **Lakehouse**    | `Container` (subtype: `Fabric Lakehouse`) | Contains schemas and tables                                                           |
+| **Warehouse**    | `Container` (subtype: `Fabric Warehouse`) | Contains schemas and tables                                                           |
+| **Schema**       | `Container` (subtype: `Fabric Schema`)    | Logical grouping within lakehouse/warehouse                                           |
+| **Table**        | `Dataset`                                 | Tables within schemas                                                                 |
+| **View**         | `Dataset` (subtype: `View`)               | Lakehouse and Warehouse views; lineage extracted from view definition via SQL parsing |
 
 ### Hierarchy Structure
 

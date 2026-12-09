@@ -10,7 +10,6 @@ The DataHub integration for Power BI Report Server covers BI entities such as da
 | ---------------------- | ----------- |
 | `Paginated Report`     | `Dashboard` |
 | `Power BI Report`      | `Dashboard` |
-| `Mobile Report`        | `N/A`       |
+| `Mobile Report`        | `Dashboard` |
 | `Linked Report`        | `Dashboard` |
 | `Dataset, Datasource`  | `N/A`       |
-| `Report owner`         | `CorpUser`  |
