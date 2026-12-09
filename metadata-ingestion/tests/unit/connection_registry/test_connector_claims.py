@@ -274,6 +274,7 @@ def _redshift_source() -> RedshiftSource:
         {
             "host_port": "main.abc123xyz.us-east-1.redshift.amazonaws.com:5439",
             "database": "dev",
+            "platform_instance": "main",
         }
     )
     source = RedshiftSource(
@@ -296,8 +297,15 @@ def test_redshift_reads_its_namespace_id_on_a_connection_of_its_own() -> None:
     connection.close.assert_called_once()
     graph = source.ctx.graph
     assert isinstance(graph, _FakeGraph)
-    info = _stored(graph)["redshift://main.us-east-1:5439"]
-    assert info.fingerprints == ["redshift:namespace:ns-1"]
+    stored = _stored(graph)
+    # The account-unique endpoint, and the cluster.region form OpenLineage reports.
+    assert set(stored) == {
+        "redshift://main.abc123xyz.us-east-1.redshift.amazonaws.com:5439",
+        "redshift://main.us-east-1:5439",
+    }
+    assert all(
+        info.fingerprints == ["redshift:namespace:ns-1"] for info in stored.values()
+    )
 
 
 def test_redshift_claims_without_a_namespace_id_when_the_query_fails() -> None:
