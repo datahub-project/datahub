@@ -8,9 +8,9 @@ The connector also supports Amazon DocumentDB through its MongoDB-compatible API
 
 ## Concept Mapping
 
-| MongoDB Concept | DataHub Concept                                           | Notes                                                                                                                               |
-| --------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `"mongodb"`     | [Data Platform](../../metamodel/entities/dataPlatform.md) | `"documentdb"` when `platform` is set to `documentdb` (requires `hostingEnvironment: AWS_DOCUMENTDB`).                              |
-| Database        | [Container](../../metamodel/entities/container.md)        | Subtype `Database`. The `admin`, `config` and `local` databases are always skipped.                                                 |
-| Collection      | [Dataset](../../metamodel/entities/dataset.md)            | Named `<database>.<collection>`; `system.*` collections are skipped when `excludeSystemCollections` is enabled.                     |
-| Document field  | [SchemaField](../../metamodel/entities/schemaField.md)    | When `enableSchemaInference` is enabled; inferred from sampled documents, nested fields joined with `.`, capped at `maxSchemaSize`. |
+| Source Concept | DataHub Concept                                                          | Notes                                                                                                                               |
+| -------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `"mongodb"`    | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)   | `"documentdb"` when `platform` is set to `documentdb` (requires `hostingEnvironment: AWS_DOCUMENTDB`).                              |
+| Database       | [Container](../../metamodel/entities/container.md) (subtype: `Database`) | The `admin`, `config` and `local` databases are always skipped.                                                                     |
+| Collection     | [Dataset](../../metamodel/entities/dataset.md) (subtype: —)              | Named `<database>.<collection>`; `system.*` collections are skipped when `excludeSystemCollections` is enabled.                     |
+| Document field | [Schema Field](../../metamodel/entities/schemaField.md) (subtype: —)     | When `enableSchemaInference` is enabled; inferred from sampled documents, nested fields joined with `.`, capped at `maxSchemaSize`. |

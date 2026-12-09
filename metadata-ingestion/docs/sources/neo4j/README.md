@@ -6,9 +6,9 @@ The DataHub integration for Neo4J covers core metadata entities such as datasets
 
 ## Concept Mapping
 
-| Neo4j Concept     | DataHub Concept                                           | Notes                                                                                  |
-| ----------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `"neo4j"`         | [Data Platform](../../metamodel/entities/dataPlatform.md) |                                                                                        |
-| Node label        | [Dataset](../../metamodel/entities/dataset.md)            | Subtype `Neo4j Node`; description lists its relationship patterns.                     |
-| Relationship type | [Dataset](../../metamodel/entities/dataset.md)            | Subtype `Neo4j Relationship`; description lists the node labels it connects.           |
-| Property          | [SchemaField](../../metamodel/entities/schemaField.md)    | From `apoc.meta.schema()`; relationship-typed properties on nodes are typed as `node`. |
+| Source Concept    | DataHub Concept                                                                | Notes                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `"neo4j"`         | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)         |                                                                                        |
+| Node label        | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Neo4j Node`)         | Description lists its relationship patterns.                                           |
+| Relationship type | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Neo4j Relationship`) | Description lists the node labels it connects.                                         |
+| Property          | [Schema Field](../../metamodel/entities/schemaField.md) (subtype: —)           | From `apoc.meta.schema()`; relationship-typed properties on nodes are typed as `node`. |
