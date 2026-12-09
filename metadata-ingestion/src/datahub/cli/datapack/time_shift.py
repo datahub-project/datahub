@@ -229,7 +229,7 @@ def _scope_for(
 
 
 # Called with each timestamp and whether it is forward-looking.
-_Visit = Callable[[int, bool], int]
+_Visit = Callable[[int, bool], object]
 
 
 def _shift_value(value: int, delta_ms: int) -> int:
@@ -374,6 +374,22 @@ def _walk(
             )
             result[key] = _walk(value, visit, shift_fields, child_scope, aspect_paths)
     return result
+
+
+def map_shifted_timestamps(
+    obj: object,
+    visit: Callable[[int], object],
+    extra_fields: Optional[Set[str]] = None,
+    aspect_paths: Optional[AspectPaths] = None,
+) -> object:
+    """A copy of obj with visit applied to every value shift_timestamps would move."""
+    return _walk(
+        obj,
+        lambda value, _forward_looking: visit(value),
+        TIMESTAMP_FIELDS | (extra_fields or set()),
+        None,
+        aspect_paths,
+    )
 
 
 def iter_shifted_timestamps(
