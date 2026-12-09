@@ -23,6 +23,7 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    Type,
     Union,
     cast,
     overload,
@@ -568,6 +569,17 @@ def _search_lag_deadline(
     return deadlines[key]
 
 
+class ServerConfigFetchError(ConfigurationError):
+    """The GMS `/config` endpoint answered with a non-200 HTTP status."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+    def __reduce__(self) -> Tuple[Type["ServerConfigFetchError"], Tuple[str, int]]:
+        return (type(self), (self.args[0], self.status_code))
+
+
 class DataHubRestEmitter(Closeable, Emitter):
     _gms_server: str
     _token: Optional[str]
@@ -760,6 +772,7 @@ class DataHubRestEmitter(Closeable, Emitter):
 
         Raises:
             ConfigurationError: If there's an error fetching or validating the configuration
+            ServerConfigFetchError: If the server answers with a non-200 status
         """
 
         if self._server_config is None or (
@@ -802,7 +815,7 @@ class DataHubRestEmitter(Closeable, Emitter):
                     message = f"Unable to connect to {url} with status_code: {response.status_code}."
 
                 message += "\nPlease check your configuration and make sure you are talking to the DataHub GMS (usually <datahub-gms-host>:8080) or Frontend GMS API (usually <frontend>:9002/api/gms)."
-                raise ConfigurationError(message)
+                raise ServerConfigFetchError(message, response.status_code)
 
         return self._server_config
 

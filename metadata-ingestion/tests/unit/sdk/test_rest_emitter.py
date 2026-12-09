@@ -1,5 +1,6 @@
 import json
 import os
+import pickle
 import re
 import time
 import warnings
@@ -31,12 +32,14 @@ from datahub.emitter.rest_emitter import (
     EmitMode,
     RequestsSessionConfig,
     RestSinkEndpoint,
+    ServerConfigFetchError,
     _KeepAliveHTTPAdapter,
     logger,
     preserve_unicode_escapes,
 )
 from datahub.errors import APITracingWarning, DataHubDeprecationWarning
-from datahub.ingestion.graph.config import ClientMode
+from datahub.ingestion.graph.client import DataHubGraph
+from datahub.ingestion.graph.config import ClientMode, DatahubClientConfig
 from datahub.metadata.com.linkedin.pegasus2avro.common import (
     Status,
 )
@@ -1660,6 +1663,55 @@ class TestDataHubRestEmitter:
         config = emitter.fetch_server_config()
         assert mock_session.get.call_count == 2
         assert config is not None
+
+    @pytest.mark.parametrize(
+        "status_code, expected_message",
+        [
+            (
+                401,
+                f"Unable to connect to {MOCK_GMS_ENDPOINT}/config - got an authentication error: denied.",
+            ),
+            (
+                503,
+                f"Unable to connect to {MOCK_GMS_ENDPOINT}/config with status_code: 503.",
+            ),
+        ],
+    )
+    def test_fetch_server_config_error_carries_status_code(
+        self, status_code, expected_message
+    ):
+        emitter = DataHubRestEmitter(MOCK_GMS_ENDPOINT)
+        response = Mock(spec=Response, status_code=status_code, text="denied")
+
+        with (
+            patch.object(Session, "get", return_value=response),
+            pytest.raises(ConfigurationError) as excinfo,
+        ):
+            emitter.fetch_server_config()
+
+        assert isinstance(excinfo.value, ServerConfigFetchError)
+        assert excinfo.value.status_code == status_code
+        assert str(excinfo.value).startswith(expected_message)
+
+    def test_graph_test_connection_error_carries_status_code(self):
+        graph = DataHubGraph(DatahubClientConfig(server=MOCK_GMS_ENDPOINT))
+        response = Mock(spec=Response, status_code=503, text="")
+
+        with (
+            patch.object(Session, "get", return_value=response),
+            pytest.raises(ServerConfigFetchError) as excinfo,
+        ):
+            graph.test_connection()
+
+        assert excinfo.value.status_code == 503
+
+    def test_server_config_fetch_error_survives_pickle(self):
+        error = ServerConfigFetchError("Unable to connect", 503)
+
+        restored = pickle.loads(pickle.dumps(error))
+
+        assert isinstance(restored, ServerConfigFetchError)
+        assert (str(restored), restored.status_code) == ("Unable to connect", 503)
 
     def test_config_property_uses_fetch_method(self, mock_session, mock_response):
         """Test that server_config property uses fetch_server_config method"""
