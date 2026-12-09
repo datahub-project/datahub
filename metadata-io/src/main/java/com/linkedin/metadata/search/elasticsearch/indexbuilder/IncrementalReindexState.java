@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -573,10 +574,24 @@ public final class IncrementalReindexState {
   /** Returns true when every index with a T0 gap has terminal catch-up status. */
   public static boolean isCatchUpCompleteForAllIndices(
       @Nullable Map<String, String> phase1State, @Nullable Map<String, String> catchUpState) {
+    return isCatchUpCompleteForAllIndices(phase1State, catchUpState, indexName -> true);
+  }
+
+  /**
+   * Returns true when every index matched by {@code includeIndex} with a T0 gap has terminal
+   * catch-up status.
+   */
+  public static boolean isCatchUpCompleteForAllIndices(
+      @Nullable Map<String, String> phase1State,
+      @Nullable Map<String, String> catchUpState,
+      @Nonnull Predicate<String> includeIndex) {
     if (phase1State == null || phase1State.isEmpty()) {
       return true;
     }
     for (Map.Entry<String, Map<String, String>> entry : getAllIndexStates(phase1State).entrySet()) {
+      if (!includeIndex.test(entry.getKey())) {
+        continue;
+      }
       if (hasEmptyCatchUpWindow(entry.getValue())) {
         continue;
       }

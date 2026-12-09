@@ -13,6 +13,7 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.boot.BootstrapStep;
 import com.linkedin.metadata.config.search.BuildIndicesConfiguration;
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.EntityService;
@@ -105,6 +106,7 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
   private final String upgradeVersion;
   private final BuildIndicesConfiguration buildIndicesConfig;
   @Nullable private final UpdateIndicesService updateIndicesService;
+  @Nullable private final EntityIndexConfiguration entityIndexConfig;
   private final Urn upgradeIdUrn;
   private final Urn phase1UpgradeIdUrn;
 
@@ -117,6 +119,28 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
       String upgradeVersion,
       @Nullable BuildIndicesConfiguration buildIndicesConfig,
       @Nullable UpdateIndicesService updateIndicesService) {
+    this(
+        opContext,
+        entityService,
+        aspectDao,
+        indexedServices,
+        structuredProperties,
+        upgradeVersion,
+        buildIndicesConfig,
+        updateIndicesService,
+        null);
+  }
+
+  public IncrementalReindexCatchUpStep(
+      OperationContext opContext,
+      EntityService<?> entityService,
+      AspectDao aspectDao,
+      List<ElasticSearchIndexed> indexedServices,
+      Supplier<Set<Pair<Urn, StructuredPropertyDefinition>>> structuredProperties,
+      String upgradeVersion,
+      @Nullable BuildIndicesConfiguration buildIndicesConfig,
+      @Nullable UpdateIndicesService updateIndicesService,
+      @Nullable EntityIndexConfiguration entityIndexConfig) {
     this.opContext = opContext;
     this.entityService = entityService;
     this.aspectDao = aspectDao;
@@ -126,6 +150,7 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
     this.buildIndicesConfig =
         buildIndicesConfig != null ? buildIndicesConfig : new BuildIndicesConfiguration();
     this.updateIndicesService = updateIndicesService;
+    this.entityIndexConfig = entityIndexConfig;
     this.upgradeIdUrn = BootstrapStep.getUpgradeUrn(UPGRADE_ID_PREFIX + "_" + upgradeVersion);
     this.phase1UpgradeIdUrn =
         BootstrapStep.getUpgradeUrn(
@@ -172,7 +197,8 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
         if (previousCatchUpResult.isPresent()
             && DataHubUpgradeState.SUCCEEDED.equals(previousCatchUpResult.get().getState())
             && !fillOutstanding(phase1State)
-            && IncrementalReindexState.isCatchUpCompleteForAllIndices(phase1State, catchUpState)) {
+            && IncrementalReindexState.isCatchUpCompleteForAllIndices(
+                phase1State, catchUpState, indexName -> !isEntityIndexDisabled(indexName))) {
           log.info("Catch-up already completed for all indices, skipping");
           return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.SUCCEEDED);
         }
@@ -184,6 +210,13 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
         for (Map.Entry<String, Map<String, String>> entry : allIndexStates.entrySet()) {
           String indexName = entry.getKey();
           Map<String, String> indexState = entry.getValue();
+
+          if (isEntityIndexDisabled(indexName)) {
+            log.info(
+                "Index {} is disabled in the current entity index configuration; skipping catch-up",
+                indexName);
+            continue;
+          }
 
           // A fill in flight, or one that failed, is caught up once it completes and the row is
           // COMPLETED. A verdict or resume cursor recorded while it was failed must not survive the
@@ -255,6 +288,9 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
             && !fillLeftFailed) {
           for (Map.Entry<String, Map<String, String>> entry : allIndexStates.entrySet()) {
             String indexName = entry.getKey();
+            if (isEntityIndexDisabled(indexName)) {
+              continue;
+            }
             String status = entry.getValue().get(IncrementalReindexState.STATUS);
             Optional<CatchUpStatus> catchUpStatus =
                 IncrementalReindexState.getCatchUpStatus(catchUpState, indexName);
@@ -505,12 +541,28 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
         || IncrementalReindexState.isBackfillStatus(status);
   }
 
-  private static boolean fillOutstanding(@Nonnull Map<String, String> phase1State) {
+  private boolean fillOutstanding(@Nonnull Map<String, String> phase1State) {
     return IncrementalReindexState.getAllIndexStates(phase1State).keySet().stream()
+        .filter(indexName -> !isEntityIndexDisabled(indexName))
         .anyMatch(
             indexName ->
                 fillNotReady(
                     IncrementalReindexState.getStatus(phase1State, indexName).orElse(null)));
+  }
+
+  private boolean isEntityIndexDisabled(@Nonnull String indexName) {
+    if (entityIndexConfig == null) {
+      return false;
+    }
+    Optional<EntityIndexVersion> version =
+        opContext.getSearchContext().getIndexConvention().entityIndexVersionOf(indexName);
+    if (version.isEmpty()) {
+      return false;
+    }
+    return switch (version.get()) {
+      case V3 -> entityIndexConfig.getV3() == null || !entityIndexConfig.getV3().isEnabled();
+      case V2 -> entityIndexConfig.getV2() != null && !entityIndexConfig.getV2().isEnabled();
+    };
   }
 
   /**

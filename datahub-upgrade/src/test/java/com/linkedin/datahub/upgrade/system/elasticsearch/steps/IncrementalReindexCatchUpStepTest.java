@@ -30,6 +30,8 @@ import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.config.search.BuildIndicesConfiguration;
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
+import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.EntityService;
@@ -1789,5 +1791,140 @@ public class IncrementalReindexCatchUpStepTest {
               null));
     }
     return PartitionedStream.<EbeanAspectV2>builder().delegateStream(aspects.stream()).build();
+  }
+
+  @Test
+  public void testDisabledV3CompletedRowIsSkippedWithoutFailingOrRecordingVerdict()
+      throws Exception {
+    String alias = v3Alias();
+    setupPhase1Result(completedV3Row(alias, 1000L, 1000L));
+    EntityIndexConfiguration v2Only =
+        EntityIndexConfiguration.builder()
+            .v2(EntityIndexVersionConfiguration.builder().enabled(true).build())
+            .v3(EntityIndexVersionConfiguration.builder().enabled(false).build())
+            .build();
+
+    IncrementalReindexCatchUpStep v2OnlyStep =
+        new IncrementalReindexCatchUpStep(
+            opContext,
+            entityService,
+            aspectDao,
+            List.of(indexedService),
+            Set::of,
+            UPGRADE_VERSION,
+            new BuildIndicesConfiguration(),
+            updateIndicesService,
+            v2Only);
+
+    UpgradeStepResult result = v2OnlyStep.executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
+    verify(updateIndicesService, never()).deleteV3Tombstones(any(), anyString());
+    verify(indexBuilder, never()).markMigrationComplete(any(OperationContext.class), anyString());
+    assertTrue(
+        IncrementalReindexState.getCatchUpStatus(lastPersistedCatchUpResult(), alias).isEmpty());
+  }
+
+  @Test
+  public void testDisabledV3FailedRowDoesNotFailCatchUp() {
+    String alias = v3Alias();
+    Map<String, String> phase1State =
+        IncrementalReindexState.setPhase1State(
+            null,
+            alias,
+            alias,
+            null,
+            1000L,
+            0L,
+            null,
+            false,
+            IncrementalReindexState.Status.FAILED);
+    setupPhase1Result(phase1State);
+    EntityIndexConfiguration v2Only =
+        EntityIndexConfiguration.builder()
+            .v2(EntityIndexVersionConfiguration.builder().enabled(true).build())
+            .v3(EntityIndexVersionConfiguration.builder().enabled(false).build())
+            .build();
+
+    IncrementalReindexCatchUpStep v2OnlyStep =
+        new IncrementalReindexCatchUpStep(
+            opContext,
+            entityService,
+            aspectDao,
+            List.of(indexedService),
+            Set::of,
+            UPGRADE_VERSION,
+            new BuildIndicesConfiguration(),
+            updateIndicesService,
+            v2Only);
+
+    UpgradeStepResult result = v2OnlyStep.executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+  }
+
+  @Test
+  public void testFastPathSkipsWhenOnlyDisabledV3RowsRemainUncaughtUp() throws Exception {
+    String alias = v3Alias();
+    Map<String, String> phase1State =
+        IncrementalReindexState.setPhase1State(
+            null,
+            INDEX_NAME,
+            "datasetindex_v2_next",
+            null,
+            1000L,
+            0L,
+            null,
+            false,
+            IncrementalReindexState.Status.COMPLETED);
+    phase1State.putAll(completedV3Row(alias, 1000L, 1000L));
+
+    DataHubUpgradeResult phase1Result =
+        new DataHubUpgradeResult()
+            .setState(DataHubUpgradeState.SUCCEEDED)
+            .setResult(new StringMap(phase1State));
+    Map<String, String> catchUpState =
+        IncrementalReindexState.setCatchUpStatus(
+            null, INDEX_NAME, IncrementalReindexState.CatchUpStatus.COMPLETED);
+    DataHubUpgradeResult prevCatchUp =
+        new DataHubUpgradeResult()
+            .setState(DataHubUpgradeState.SUCCEEDED)
+            .setResult(new StringMap(catchUpState));
+    when(upgrade.getUpgradeResult(any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              Object urnArg = invocation.getArgument(1);
+              if (urnArg.toString().contains("BuildIndicesIncremental")) {
+                return Optional.of(phase1Result);
+              }
+              if (urnArg.toString().contains("IncrementalReindexCatchUp")) {
+                return Optional.of(prevCatchUp);
+              }
+              return Optional.empty();
+            });
+
+    EntityIndexConfiguration v2Only =
+        EntityIndexConfiguration.builder()
+            .v2(EntityIndexVersionConfiguration.builder().enabled(true).build())
+            .v3(EntityIndexVersionConfiguration.builder().enabled(false).build())
+            .build();
+
+    IncrementalReindexCatchUpStep v2OnlyStep =
+        new IncrementalReindexCatchUpStep(
+            opContext,
+            entityService,
+            aspectDao,
+            List.of(indexedService),
+            Set::of,
+            UPGRADE_VERSION,
+            new BuildIndicesConfiguration(),
+            updateIndicesService,
+            v2Only);
+
+    UpgradeStepResult result = v2OnlyStep.executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    verify(indexedService, never()).buildReindexConfigs(any(), any());
   }
 }
