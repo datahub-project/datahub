@@ -37,6 +37,7 @@ import com.linkedin.policy.PolicyMatchFilter;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.testng.annotations.Test;
 
@@ -313,5 +314,43 @@ public class ActorContextTest {
 
     verify(retriever, times(1))
         .getLatestAspectObjects(any(OperationFingerprint.class), any(), any());
+  }
+
+  @Test
+  public void inactiveReasonDistinguishesMissingRemovedAndSuspended() {
+    assertEquals(
+        inactiveReasonFor("nobody", Map.of()), Optional.of(ActorContext.InactiveReason.NOT_FOUND));
+    assertEquals(
+        inactiveReasonFor(
+            "gone",
+            Map.of(
+                "corpUserKey", new Aspect(new CorpUserKey().setUsername("gone").data()),
+                "status", new Aspect(new Status().setRemoved(true).data()))),
+        Optional.of(ActorContext.InactiveReason.REMOVED));
+    assertEquals(
+        inactiveReasonFor(
+            "paused",
+            Map.of(
+                "corpUserKey", new Aspect(new CorpUserKey().setUsername("paused").data()),
+                "corpUserStatus",
+                    new Aspect(new CorpUserStatus().setStatus(CORP_USER_STATUS_SUSPENDED).data()))),
+        Optional.of(ActorContext.InactiveReason.SUSPENDED));
+    assertEquals(
+        inactiveReasonFor(
+            "fine",
+            Map.of("corpUserKey", new Aspect(new CorpUserKey().setUsername("fine").data()))),
+        Optional.empty());
+  }
+
+  private static Optional<ActorContext.InactiveReason> inactiveReasonFor(
+      String username, Map<String, Aspect> aspects) {
+    Urn userUrn = UrnUtils.getUrn("urn:li:corpuser:" + username);
+    Authentication userAuth = new Authentication(new Actor(ActorType.USER, username), "");
+    ActorContext ctx =
+        ActorContext.asSessionRestricted(userAuth, Set.of(), List.of(), Set.of(), true);
+    AspectRetriever retriever = mock(AspectRetriever.class);
+    when(retriever.getLatestAspectObjects(any(OperationFingerprint.class), any(), any()))
+        .thenReturn(Map.of(userUrn, aspects));
+    return ctx.inactiveReason(mock(OperationContext.class), retriever);
   }
 }

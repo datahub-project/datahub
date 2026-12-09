@@ -1201,6 +1201,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "trace.executor.shutdown-timeout-seconds",
           "trace.executor.thread-pool-size",
           "trace.futures.cancel-on-timeout",
+          "trace.ingress.parentMode",
           "trace.kafka.consumerPool.borrowTimeoutMs",
           "trace.kafka.consumerPool.enabled",
           "trace.kafka.consumerPool.groupId.mclTimeseries",

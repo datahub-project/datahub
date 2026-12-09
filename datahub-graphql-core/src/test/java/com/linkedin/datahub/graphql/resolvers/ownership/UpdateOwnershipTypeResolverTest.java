@@ -14,6 +14,7 @@ import com.linkedin.datahub.graphql.exception.AuthorizationException;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.OwnershipTypeEntity;
 import com.linkedin.datahub.graphql.generated.UpdateOwnershipTypeInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.AspectType;
 import com.linkedin.entity.EntityResponse;
@@ -62,6 +63,22 @@ public class UpdateOwnershipTypeResolverTest {
             Mockito.eq(TEST_INPUT.getName()),
             Mockito.eq(TEST_INPUT.getDescription()),
             Mockito.anyLong());
+  }
+
+  @Test
+  public void testCommittedUpdateWithEmptyReadBackFailsAsSavedButUnreadable() throws Exception {
+    OwnershipTypeService mockService = initOwnershipTypeService();
+    Mockito.when(mockService.getOwnershipTypeEntityResponse(any(), Mockito.eq(TEST_URN)))
+        .thenReturn(null);
+    UpdateOwnershipTypeResolver resolver = new UpdateOwnershipTypeResolver(mockService);
+    QueryContext mockContext = getMockAllowContext(TEST_UNAUTHORIZED_USER.toString());
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("urn"))).thenReturn(TEST_URN.toString());
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnv).join()));
   }
 
   @Test

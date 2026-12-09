@@ -98,7 +98,9 @@ public class TraceServiceImpl implements TraceService {
       boolean detailed,
       boolean skipCache) {
 
-    long traceTimestampMillis = TraceIdGenerator.getTimestampMillis(traceId);
+    // Null when the trace ID was not issued by DataHub (e.g. a W3C trace ID propagated by a service
+    // mesh). Only the checks that match on the trace ID itself can run without it.
+    Long traceTimestampMillis = TraceIdGenerator.getTimestampMillis(traceId);
 
     // Get primary status for all URNs
     Map<Urn, LinkedHashMap<String, TraceStorageStatus>> primaryStatuses =
@@ -131,7 +133,7 @@ public class TraceServiceImpl implements TraceService {
   private Map<Urn, LinkedHashMap<String, TraceStorageStatus>> tracePrimaryInParallel(
       @Nonnull OperationContext opContext,
       @Nonnull String traceId,
-      long traceTimestampMillis,
+      @Nullable Long traceTimestampMillis,
       @Nonnull Map<Urn, List<String>> aspectNames,
       boolean detailed,
       boolean skipCache) {
@@ -211,6 +213,9 @@ public class TraceServiceImpl implements TraceService {
                 aspectStatuses.put(
                     aspectName, TraceStorageStatus.ok(TraceWriteStatus.ACTIVE_STATE));
               }
+            } else if (traceTimestampMillis == null) {
+              // Without the trace's timestamp a different trace ID can't be ordered against it.
+              continue;
             } else if (traceTimestampMillis <= extractTimestamp(systemTraceId, createdOnMillis)) {
               aspectStatuses.put(
                   aspectName, TraceStorageStatus.ok(TraceWriteStatus.HISTORIC_STATE));
@@ -238,10 +243,12 @@ public class TraceServiceImpl implements TraceService {
       }
     }
 
-    // Get remaining aspects from Kafka
+    // Get remaining aspects from Kafka, which is searched by the trace's timestamp
     Map<Urn, Map<String, TraceStorageStatus>> kafkaResults =
-        mcpTraceReader.tracePendingStatuses(
-            remainingAspects, traceId, traceTimestampMillis, skipCache);
+        traceTimestampMillis == null
+            ? unknownStatuses(remainingAspects)
+            : mcpTraceReader.tracePendingStatuses(
+                remainingAspects, traceId, traceTimestampMillis, skipCache);
 
     // Merge all results
     Map<Urn, LinkedHashMap<String, TraceStorageStatus>> finalResults = new HashMap<>();
@@ -253,7 +260,7 @@ public class TraceServiceImpl implements TraceService {
       finalResults.put(urn, merged);
     }
 
-    if (detailed) {
+    if (detailed && traceTimestampMillis != null) {
       handleFailedMCP(opContext, finalResults, traceId, traceTimestampMillis);
     }
 
@@ -354,7 +361,7 @@ public class TraceServiceImpl implements TraceService {
   private Map<Urn, LinkedHashMap<String, TraceStorageStatus>> traceSearchInParallel(
       @Nonnull OperationContext opContext,
       @Nonnull String traceId,
-      long traceTimestampMillis,
+      @Nullable Long traceTimestampMillis,
       @Nonnull Map<Urn, List<String>> aspectNames,
       @Nonnull Map<Urn, LinkedHashMap<String, TraceStorageStatus>> primaryStatuses,
       boolean skipCache) {
@@ -447,7 +454,8 @@ public class TraceServiceImpl implements TraceService {
             response.put(
                 summary.getAspectName(), TraceStorageStatus.ok(TraceWriteStatus.ACTIVE_STATE));
             remaining.remove(summary.getAspectName());
-          } else if (summary.hasTimestamp()
+          } else if (traceTimestampMillis != null
+              && summary.hasTimestamp()
               && summary.getTimestamp() > 0
               && traceTimestampMillis <= summary.getTimestamp()) {
             response.put(
@@ -464,14 +472,18 @@ public class TraceServiceImpl implements TraceService {
       // put, and system metadata is not visible until the next refresh. A recent write stays
       // pending for that allowance instead of being reported as a drop.
       Map<Urn, Map<String, TraceStorageStatus>> kafkaResults =
-          mcpTraceReader.tracePendingStatuses(
-              aspectsToResolve, traceId, traceTimestampMillis, skipCache);
+          traceTimestampMillis == null
+              ? unknownStatuses(aspectsToResolve)
+              : mcpTraceReader.tracePendingStatuses(
+                  aspectsToResolve, traceId, traceTimestampMillis, skipCache);
 
       // Merge Kafka results
       kafkaResults.forEach(
           (urn, statuses) ->
               finalResults.computeIfAbsent(urn, k -> new LinkedHashMap<>()).putAll(statuses));
-      deferSearchFailureWithinGrace(finalResults, traceTimestampMillis);
+      if (traceTimestampMillis != null) {
+        deferSearchFailureWithinGrace(finalResults, traceTimestampMillis);
+      }
     }
 
     return finalResults;
@@ -513,6 +525,25 @@ public class TraceServiceImpl implements TraceService {
                 Map.Entry::getValue,
                 (existing, replacement) -> existing,
                 LinkedHashMap::new));
+  }
+
+  /** UNKNOWN for each aspect whose status needs the trace's timestamp to look up. */
+  @Nonnull
+  private static Map<Urn, Map<String, TraceStorageStatus>> unknownStatuses(
+      @Nonnull final Map<Urn, List<String>> aspectNames) {
+    final TraceStorageStatus unknown =
+        TraceStorageStatus.ok(
+            TraceWriteStatus.UNKNOWN,
+            "Trace ID carries no DataHub timestamp; only writes tagged with this trace ID can be"
+                + " found.");
+    final Map<Urn, Map<String, TraceStorageStatus>> result = new HashMap<>();
+    aspectNames.forEach(
+        (urn, aspects) -> {
+          final Map<String, TraceStorageStatus> statuses = new LinkedHashMap<>();
+          aspects.forEach(aspectName -> statuses.put(aspectName, unknown));
+          result.put(urn, statuses);
+        });
+    return result;
   }
 
   private static boolean isSuccess(

@@ -9,6 +9,10 @@ on:
     paths:
       - "gradle.properties"
       - "smoke-test/env/**"
+      # The AI smoke leg's job layer; the Docker-free stack never reads it.
+      - "!smoke-test/env/gen-ai/**"
+      # The ZDU job layer; the Docker-free stack never reads it.
+      - "!smoke-test/env/zdu/**"
       - "smoke-test/check_env_parity.py"
       - "smoke-test/env-parity-allowlist.txt"
       - "smoke-test/tests/unit/test_check_env_parity.py"

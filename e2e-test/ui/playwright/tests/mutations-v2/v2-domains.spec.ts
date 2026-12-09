@@ -10,7 +10,7 @@
 
 import { test, expect } from '../../fixtures/base-test';
 import { DomainsPage } from '../../pages/domains/domains.page';
-import { DomainTag, TestTag } from '../../utils/test-tags';
+import { DomainTag, Requires, TestTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'mutations-v2' });
 
@@ -25,7 +25,7 @@ const CONTAINER_URN = 'urn:li:container:348c96555971d3f5c1ffd7dd2e7446cb';
 // Tests share server-side state (domain that is created in test 1 is used by tests 2-4).
 test.describe.configure({ mode: 'serial' });
 
-test.describe('add remove domain', { tag: [TestTag.P0] }, () => {
+test.describe('add remove domain', { tag: [TestTag.P0, Requires.DockerFreeInvestigation] }, () => {
   test.beforeEach(async ({ apiMock }) => {
     // Ensure the appConfig query is intercepted for feature flag control
     await apiMock.setFeatureFlags({ showNavBarRedesign: true });

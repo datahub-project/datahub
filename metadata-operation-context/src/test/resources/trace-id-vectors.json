@@ -1,0 +1,99 @@
+{
+  "description": "Which trace IDs carry a DataHub timestamp, and how one is built: the first 16 hex characters are epoch microseconds, and count only between 2020-01-01 UTC and 24 hours from now. Read by TraceIdGeneratorTest (Java), otelTraceIdGenerator.test.ts (datahub-web-react) and test_trace_id_vectors.py (metadata-ingestion, parse only). Change them together.",
+  "fixed": [
+    {
+      "name": "known 2025 timestamp",
+      "traceId": "000636092c06d5f87945d6c3b4f90f85",
+      "epochMillis": 1748262881515
+    },
+    {
+      "name": "exactly the 2020-01-01 floor",
+      "traceId": "00059b08c1fa40000123456789abcdef",
+      "epochMillis": 1577836800000
+    },
+    {
+      "name": "one millisecond before the floor",
+      "traceId": "00059b08c1fa3c180123456789abcdef",
+      "epochMillis": null
+    },
+    {
+      "name": "W3C sample trace ID",
+      "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "epochMillis": null
+    },
+    {
+      "name": "non-hex characters",
+      "traceId": "zzzzzzzzzzzzzzzz0000000000000000",
+      "epochMillis": null
+    },
+    {
+      "name": "shorter than 16 characters",
+      "traceId": "0123456789abcde",
+      "epochMillis": null
+    },
+    {
+      "name": "all zeros",
+      "traceId": "00000000000000000000000000000000",
+      "epochMillis": null
+    },
+    {
+      "name": "uppercase hex",
+      "traceId": "000636092C06D5F87945D6C3B4F90F85",
+      "epochMillis": 1748262881515
+    },
+    {
+      "name": "exactly 16 characters",
+      "traceId": "000636092c06d5f8",
+      "epochMillis": 1748262881515
+    },
+    {
+      "name": "leading plus sign",
+      "traceId": "+0059b08c1fa40000123456789abcdef",
+      "epochMillis": null
+    },
+    {
+      "name": "first half above the signed 64-bit range",
+      "traceId": "ffffffffffffffff0000000000000000",
+      "epochMillis": null
+    }
+  ],
+  "create": [
+    {
+      "name": "known 2025 timestamp",
+      "epochMillis": 1748262881515,
+      "prefix": "000636092c06d5f8"
+    },
+    {
+      "name": "exactly the 2020-01-01 floor",
+      "epochMillis": 1577836800000,
+      "prefix": "00059b08c1fa4000"
+    }
+  ],
+  "relative": [
+    {
+      "name": "now",
+      "offsetMillis": 0,
+      "carriesTimestamp": true
+    },
+    {
+      "name": "an hour ago",
+      "offsetMillis": -3600000,
+      "carriesTimestamp": true
+    },
+    {
+      "name": "23 hours ahead, within the 24 hour skew",
+      "offsetMillis": 82800000,
+      "carriesTimestamp": true
+    },
+    {
+      "name": "25 hours ahead, past the 24 hour skew",
+      "offsetMillis": 90000000,
+      "carriesTimestamp": false
+    },
+    {
+      "name": "a year ahead",
+      "offsetMillis": 31536000000,
+      "carriesTimestamp": false
+    }
+  ]
+}
