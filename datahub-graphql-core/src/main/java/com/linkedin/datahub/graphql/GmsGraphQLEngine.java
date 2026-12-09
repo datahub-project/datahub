@@ -1538,7 +1538,9 @@ public class GmsGraphQLEngine {
         "CustomFabricType",
         typeWiring ->
             typeWiring
-                .dataFetcher("relationships", new EntityRelationshipsResultResolver(graphClient))
+                .dataFetcher(
+                    "relationships",
+                    new EntityRelationshipsResultResolver(graphClient, entityService))
                 .dataFetcher("exists", new EntityExistsResolver(entityService, featureFlags)));
     builder.type(
         "Dataset",

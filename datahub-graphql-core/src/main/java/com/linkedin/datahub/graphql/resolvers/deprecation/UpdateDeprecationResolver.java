@@ -49,8 +49,7 @@ public class UpdateDeprecationResolver implements DataFetcher<CompletableFuture<
     return GraphQLConcurrencyUtils.supplyAsync(
         () -> {
           if (!DeprecationUtils.isAuthorizedToUpdateDeprecationForEntity(context, entityUrn)) {
-            throw new AuthorizationException(
-                "Unauthorized to perform this action. Please contact your DataHub administrator.");
+            throw new AuthorizationException(DeprecationUtils.unauthorizedMessage(entityUrn));
           }
           validateUpdateDeprecationInput(context.getOperationContext(), entityUrn, _entityService);
           try {

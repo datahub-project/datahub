@@ -56,6 +56,19 @@ public class DeprecationUtils {
         context, entityUrn.getEntityType(), entityUrn.toString(), orPrivilegeGroups);
   }
 
+  /**
+   * Denial text for {@link #isAuthorizedToUpdateDeprecationForEntity}. Environments name the
+   * privileges that actually apply; every other entity keeps the shared message.
+   */
+  @Nonnull
+  public static String unauthorizedMessage(@Nonnull Urn entityUrn) {
+    if (Constants.CUSTOM_FABRIC_TYPE_ENTITY_NAME.equals(entityUrn.getEntityType())) {
+      return "Unauthorized to deprecate environments: requires the Manage Environments privilege, or Edit Entity on this environment."
+          + " Please contact your DataHub administrator.";
+    }
+    return "Unauthorized to perform this action. Please contact your DataHub administrator.";
+  }
+
   public static void updateDeprecationForResources(
       @Nonnull OperationContext opContext,
       boolean deprecated,
