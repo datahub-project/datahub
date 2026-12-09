@@ -53,8 +53,8 @@ def test_stats_count_patterns_sizes_and_standalone_folders() -> None:
         _file("corpus/2025/10-Q_acme.pdf", size=50),
         _file("corpus/readme.md", size=5),
         # ADLS Gen2 lists directories as their own entries, empty ones included.
-        StoredFolder(key="corpus/2025"),
-        StoredFolder(key="corpus/empty"),
+        StoredFolder(uri="s3://bucket/corpus/2025", key="corpus/2025"),
+        StoredFolder(uri="s3://bucket/corpus/empty", key="corpus/empty"),
         # Outside the corpus: ignored.
         _file("other/x.pdf"),
     ]

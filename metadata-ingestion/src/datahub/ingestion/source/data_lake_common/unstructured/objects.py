@@ -29,6 +29,7 @@ class StoredFolder(BaseModel):
     """A folder that exists on its own, such as an ADLS Gen2 directory. Folders
     on flat stores only show up as prefixes of object keys."""
 
+    uri: str
     key: str
 
 

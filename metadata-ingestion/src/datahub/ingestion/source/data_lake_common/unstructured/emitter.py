@@ -1,6 +1,10 @@
 from datetime import datetime
 from typing import Callable, Dict, Iterable, Optional
 
+from datahub.emitter.mce_builder import (
+    make_data_platform_urn,
+    make_dataplatform_instance_urn,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
@@ -15,6 +19,7 @@ from datahub.ingestion.source.data_lake_common.unstructured.objects import (
     StoredObject,
 )
 from datahub.metadata.schema_classes import (
+    DataPlatformInstanceClass,
     DatasetPropertiesClass,
     SubTypesClass,
     TimeStampClass,
@@ -92,4 +97,14 @@ class FileObjectEmitter:
         yield MetadataChangeProposalWrapper(
             entityUrn=urn, aspect=SubTypesClass(typeNames=[DatasetSubTypes.FILE])
         ).as_workunit()
+        platform = self.container_creator.platform
+        instance = self.container_creator.instance
+        if instance:
+            yield MetadataChangeProposalWrapper(
+                entityUrn=urn,
+                aspect=DataPlatformInstanceClass(
+                    platform=make_data_platform_urn(platform),
+                    instance=make_dataplatform_instance_urn(platform, instance),
+                ),
+            ).as_workunit()
         yield from self.container_creator.create_container_hierarchy(obj.uri, urn)
