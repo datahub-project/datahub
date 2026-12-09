@@ -26,10 +26,11 @@ export default function OkfStatusPill({ status }: Props) {
     const declared = status?.trim();
     const shown = declared || OKF_DEFAULT_STATUS;
     const key = shown.toLowerCase();
+    const isKnown = STATUS_COLORS.has(key);
     let tooltip: string;
     if (!declared) {
         tooltip = t('document.okf.statusTooltip.default');
-    } else if (STATUS_COLORS.has(key)) {
+    } else if (isKnown) {
         tooltip = t(`document.okf.statusTooltip.${key}`);
     } else {
         tooltip = t('document.okf.statusTooltip.other', { status: declared });
@@ -38,7 +39,8 @@ export default function OkfStatusPill({ status }: Props) {
         <Tooltip title={tooltip}>
             <span>
                 <Pill
-                    label={toOkfTitleCase(shown)}
+                    // Known statuses get Title Case like the rest of the page; any other value is shown as written.
+                    label={isKnown ? toOkfTitleCase(shown) : shown}
                     size="sm"
                     variant={declared ? 'filled' : 'outline'}
                     color={STATUS_COLORS.get(key) ?? 'gray'}
