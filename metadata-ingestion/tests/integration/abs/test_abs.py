@@ -12,9 +12,10 @@ This is net-new integration coverage: the ABS source previously had only
 unit tests with a mocked SDK client and no golden.
 """
 
+import json
 import pathlib
 import time
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import pytest
 from azure.core.exceptions import ResourceExistsError
@@ -331,3 +332,75 @@ def test_abs_unstructured(abs_emulator, pytestconfig, tmp_path, mock_time):
         _run(config, tmp_path, "abs_unstructured_mces.json"),
         "abs_unstructured_mces_golden.json",
     )
+
+
+STATEFUL_CONTAINER = "stateful-container"
+
+
+def _stateful_run(tmp_path: pathlib.Path, run: int, max_objects: int) -> List[str]:
+    """One stateful run; returns the URNs it soft-deleted."""
+    output = tmp_path / f"stateful_{run}.json"
+    pipeline = Pipeline.create(
+        {
+            "run_id": f"abs-stateful-{run}",
+            "pipeline_name": "abs-unstructured-stateful",
+            "source": {
+                "type": "abs",
+                "config": {
+                    "path_specs": [
+                        {
+                            "include": f"https://{ACCOUNT}.blob.core.windows.net/{STATEFUL_CONTAINER}/docs/",
+                            "unstructured": {
+                                "enabled": True,
+                                "max_objects": max_objects,
+                            },
+                        }
+                    ],
+                    "azure_config": _azure_config(container_name=STATEFUL_CONTAINER),
+                    "stateful_ingestion": {
+                        "enabled": True,
+                        "remove_stale_metadata": True,
+                        "fail_safe_threshold": 100.0,
+                        "state_provider": {
+                            "type": "file",
+                            "config": {"filename": str(tmp_path / "state.json")},
+                        },
+                    },
+                },
+            },
+            "sink": {"type": "file", "config": {"filename": str(output)}},
+        }
+    )
+    pipeline.run()
+    pipeline.raise_from_status()
+    return [
+        record["entityUrn"]
+        for record in json.loads(output.read_text())
+        if record.get("aspectName") == "status"
+        and record["aspect"]["json"].get("removed") is True
+    ]
+
+
+@pytest.mark.integration
+def test_abs_unstructured_sampling_never_soft_deletes_existing_files(
+    abs_emulator, tmp_path
+):
+    """Lowering the cap leaves files out of the catalog run, but files an earlier
+    run cataloged stay until they are deleted from storage."""
+    container = _svc().get_container_client(STATEFUL_CONTAINER)
+    try:
+        container.create_container()
+    except ResourceExistsError:
+        pass
+    for name in "abcde":
+        container.upload_blob(name=f"docs/{name}.pdf", data=b"x", overwrite=True)
+
+    assert _stateful_run(tmp_path, 1, max_objects=5) == []
+    assert _stateful_run(tmp_path, 2, max_objects=2) == []
+
+    container.delete_blob("docs/e.pdf")
+    removed = _stateful_run(tmp_path, 3, max_objects=2)
+
+    assert removed == [
+        f"urn:li:dataset:(urn:li:dataPlatform:abs,{STATEFUL_CONTAINER}/docs/e.pdf,PROD)"
+    ]

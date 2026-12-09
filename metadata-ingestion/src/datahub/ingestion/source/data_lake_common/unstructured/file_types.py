@@ -18,9 +18,9 @@ def file_extension(name: str) -> str:
 def classify_file(name: str, content_type: Optional[str] = None) -> FileType:
     """Object type from the extension; MIME type from the store when it set a
     specific one, otherwise from the extension."""
-    object_type, mime_type = EXTENSION_TYPES.get(
-        file_extension(name), (ObjectType.OTHER, None)
+    file_type = EXTENSION_TYPES.get(
+        file_extension(name), FileType(object_type=ObjectType.OTHER)
     )
     if content_type and content_type.strip().lower() not in GENERIC_CONTENT_TYPES:
-        mime_type = content_type.strip()
-    return FileType(object_type=object_type, mime_type=mime_type)
+        return file_type.model_copy(update={"mime_type": content_type.strip()})
+    return file_type

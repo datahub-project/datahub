@@ -28,6 +28,18 @@ class StoreErrorKind(StrEnum):
     OTHER = "other"
 
 
+class PathKind(StrEnum):
+    FOLDER = "folder"
+    FILE = "file"
+    # Named without a trailing "/": a file if one exists, otherwise a folder.
+    FILE_OR_FOLDER = "file_or_folder"
+
+
+class CorpusPath(BaseModel):
+    uri: str
+    kind: PathKind
+
+
 class FileType(BaseModel):
     object_type: ObjectType
     mime_type: Optional[str] = None
@@ -89,16 +101,28 @@ class CorpusStats(BaseModel):
         return properties
 
 
-class CorpusScan(BaseModel):
-    stats: CorpusStats
+class Selection(BaseModel):
     # Files to catalog, ordered by key.
     selected: List[StoredObject]
     sampled: bool
 
 
+class CorpusScan(BaseModel):
+    stats: CorpusStats
+    selection: Selection
+    # Files sampling left out that an earlier run cataloged; kept so stale
+    # removal does not delete files that still exist.
+    kept_urns: List[str] = []
+
+
 class DetailFailure(BaseModel):
     uri: str
     message: str
+
+
+class DetailedObjects(BaseModel):
+    objects: List[StoredObject]
+    failures: List[DetailFailure]
 
 
 class CorpusResult(BaseModel):
@@ -108,6 +132,7 @@ class CorpusResult(BaseModel):
     uri: str
     scan: Optional[CorpusScan] = None
     single_file: Optional[StoredObject] = None
+    missing_file: bool = False
     error_kind: Optional[StoreErrorKind] = None
     error_message: Optional[str] = None
     detail_failures: List[DetailFailure] = []

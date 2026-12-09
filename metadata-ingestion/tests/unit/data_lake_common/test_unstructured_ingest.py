@@ -1,6 +1,7 @@
-from typing import Any, List, Optional, Set
+from typing import Any, FrozenSet, List, Optional, Set
 
 import pytest
+from pydantic import BaseModel, ConfigDict
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
@@ -16,8 +17,48 @@ from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
 from datahub.ingestion.source.data_lake_common.unstructured.report import (
     UnstructuredSourceReport,
 )
-from datahub.metadata.schema_classes import DatasetPropertiesClass
+from datahub.ingestion.source.data_lake_common.unstructured.state import (
+    CatalogedFileKeeper,
+)
+from datahub.metadata.schema_classes import (
+    ContainerPropertiesClass,
+    DatasetPropertiesClass,
+)
 from tests.unit.data_lake_common.unstructured_fakes import FakeLister
+
+
+class FakeKeeper(CatalogedFileKeeper):
+    def __init__(self, previous: FrozenSet[str] = frozenset()) -> None:
+        super().__init__(None, "s3")
+        self._previous = previous
+        self.kept: List[str] = []
+
+    def keep(self, urn: str) -> None:
+        self.kept.append(urn)
+
+
+class RunResult(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    workunits: List[MetadataWorkUnit]
+    report: UnstructuredSourceReport
+    lister: FakeLister
+    keeper: FakeKeeper
+
+    @property
+    def files(self) -> List[str]:
+        return [
+            wu.metadata.aspect.name or ""  # type: ignore[union-attr]
+            for wu in self.workunits
+            if isinstance(getattr(wu.metadata, "aspect", None), DatasetPropertiesClass)
+        ]
+
+
+def _emitter() -> FileObjectEmitter:
+    return FileObjectEmitter(
+        ContainerWUCreator("s3", None, "PROD"),
+        dataset_name=lambda uri: uri[len("s3://") :],
+    )
 
 
 def _run(
@@ -25,49 +66,41 @@ def _run(
     keys: List[str],
     denied: Optional[Set[str]] = None,
     detail_failures: Optional[Set[str]] = None,
+    previous: FrozenSet[str] = frozenset(),
     **unstructured: Any,
-) -> tuple:
+) -> RunResult:
     path_spec = PathSpec.model_validate(
         {"include": include, "unstructured": {"enabled": True, **unstructured}}
     )
     lister = FakeLister(keys, denied, detail_failures)
     report = UnstructuredSourceReport()
-    emitter = FileObjectEmitter(
-        ContainerWUCreator("s3", None, "PROD"),
-        dataset_name=lambda uri: uri[len("s3://") :],
+    keeper = FakeKeeper(previous)
+    workunits = list(
+        unstructured_workunits(path_spec, include, lister, _emitter(), report, keeper)
     )
-    wus = list(unstructured_workunits(path_spec, include, lister, emitter, report))
-    return wus, report, lister
-
-
-def _files(wus: List[MetadataWorkUnit]) -> List[str]:
-    return [
-        wu.metadata.aspect.name  # type: ignore[union-attr]
-        for wu in wus
-        if isinstance(getattr(wu.metadata, "aspect", None), DatasetPropertiesClass)
-    ]
+    return RunResult(workunits=workunits, report=report, lister=lister, keeper=keeper)
 
 
 def test_one_unreadable_folder_does_not_stop_the_others() -> None:
-    wus, report, _ = _run(
-        "s3://bucket/*/", ["a/1.pdf", "b/2.pdf", "c/3.pdf"], denied={"b/"}
-    )
+    run = _run("s3://bucket/*/", ["a/1.pdf", "b/2.pdf", "c/3.pdf"], denied={"b/"})
 
-    assert _files(wus) == ["1.pdf", "3.pdf"]
-    assert len(report.failures) == 1
-    assert report.unstructured_corpora_scanned == 3
+    assert run.files == ["1.pdf", "3.pdf"]
+    assert len(run.report.failures) == 1
+    assert run.report.unstructured_corpora_scanned == 3
 
 
 def test_a_detail_failure_keeps_the_file() -> None:
-    wus, report, _ = _run(
+    run = _run(
         "s3://bucket/docs/",
         ["docs/1.pdf", "docs/2.pdf"],
         detail_failures={"docs/2.pdf"},
     )
 
-    assert _files(wus) == ["1.pdf", "2.pdf"]
-    assert len(report.warnings) == 1
-    assert not report.failures
+    assert run.files == ["1.pdf", "2.pdf"]
+    assert [w.title for w in run.report.warnings] == [
+        "Unstructured file details could not be read"
+    ]
+    assert not run.report.failures
 
 
 @pytest.mark.parametrize(
@@ -75,38 +108,73 @@ def test_a_detail_failure_keeps_the_file() -> None:
     [
         ("s3://bucket/empty/", [], "Unstructured path holds no files"),
         ("s3://bucket/*/", [], "Unstructured path matched no folders"),
+        # A file name under a wildcard is looked up, never listed as a folder.
+        ("s3://bucket/*/missing.pdf", ["a/1.pdf"], "Unstructured file not found"),
     ],
 )
 def test_empty_results_warn(include: str, keys: List[str], warning: str) -> None:
-    wus, report, _ = _run(include, keys)
+    run = _run(include, keys)
 
-    assert not wus
-    assert [entry.title for entry in report.warnings] == [warning]
+    assert not run.files
+    assert [entry.title for entry in run.report.warnings] == [warning]
 
 
-def test_single_file_and_missing_file() -> None:
-    wus, report, _ = _run("s3://bucket/docs/a.pdf", ["docs/a.pdf"])
+@pytest.mark.parametrize(
+    "include, expected",
+    [
+        ("s3://bucket/docs/a.pdf", ["a.pdf"]),
+        # No trailing slash and no such file: treated as a folder.
+        ("s3://bucket/docs", ["a.pdf", "b.pdf"]),
+    ],
+)
+def test_file_or_folder_paths(include: str, expected: List[str]) -> None:
+    run = _run(include, ["docs/a.pdf", "docs/b.pdf"])
 
-    assert _files(wus) == ["a.pdf"]
-    assert report.unstructured_files_cataloged == 1
+    assert run.files == expected
+
+
+def test_a_folder_with_files_only_below_max_depth_still_reports_statistics() -> None:
+    run = _run("s3://bucket/docs/", ["docs/a/b/deep.pdf"], max_depth=1)
+
+    stats = [
+        wu.metadata.aspect.customProperties  # type: ignore[union-attr]
+        for wu in run.workunits
+        if isinstance(getattr(wu.metadata, "aspect", None), ContainerPropertiesClass)
+        and "number_of_files" in wu.metadata.aspect.customProperties  # type: ignore[union-attr]
+    ]
+    assert stats[0]["files_beyond_max_depth"] == "1"
+    assert not run.report.warnings
 
 
 def test_folders_are_emitted_in_path_order_using_several_threads() -> None:
     keys = [f"f{i:02d}/doc.pdf" for i in range(40)]
 
-    wus, report, lister = _run("s3://bucket/*/", keys, max_workers=8)
+    run = _run("s3://bucket/*/", keys, max_workers=8)
 
-    assert _files(wus) == ["doc.pdf"] * 40
-    urns = [wu.get_urn() for wu in wus if "doc.pdf" in wu.get_urn()]
-    assert urns == sorted(urns, key=lambda urn: urn.split("/")[1])
-    assert len(lister.threads) > 1
-    assert report.unstructured_files_cataloged == 40
+    urns = [
+        wu.get_urn()
+        for wu in run.workunits
+        if isinstance(getattr(wu.metadata, "aspect", None), DatasetPropertiesClass)
+    ]
+    assert urns == sorted(urns)
+    assert len(urns) == 40
+    assert len(run.lister.threads) > 1
 
 
-def test_sampled_folders_are_reported() -> None:
-    _, report, _ = _run(
-        "s3://bucket/docs/", [f"docs/{i}.pdf" for i in range(5)], max_objects=2
+def test_sampled_out_files_from_earlier_runs_are_kept_in_state() -> None:
+    emitter = _emitter()
+    previous = frozenset(
+        emitter.dataset_urn(f"s3://bucket/docs/{i}.pdf") for i in (0, 4)
     )
 
-    assert list(report.unstructured_corpora_sampled) == ["s3://bucket/docs/"]
-    assert report.unstructured_files_cataloged == 2
+    run = _run(
+        "s3://bucket/docs/",
+        [f"docs/{i}.pdf" for i in range(5)],
+        previous=previous,
+        max_objects=2,
+    )
+
+    assert run.files == ["0.pdf", "1.pdf"]
+    assert run.keeper.kept == [emitter.dataset_urn("s3://bucket/docs/4.pdf")]
+    assert run.report.unstructured_files_kept_from_earlier_runs == 1
+    assert list(run.report.unstructured_corpora_sampled) == ["s3://bucket/docs/"]
