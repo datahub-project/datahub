@@ -131,6 +131,23 @@ are reported as before (`NO_OP` in primary storage, `TRACE_NOT_IMPLEMENTED` in s
 detected. For Java code: `TraceIdGenerator.getTimestampMillis` has returned a nullable `Long` since v1.5.0
 ([#16577](https://github.com/datahub-project/datahub/pull/16577)); this release doesn't change it.
 
+### API tracing: a trace ID from outside DataHub no longer becomes the trace ID of the request ([#22001](https://github.com/datahub-project/datahub/pull/22001))
+
+**Affected:** callers that send a W3C `traceparent` header to DataHub APIs and expect the trace ID back, for
+example a service mesh or an OpenTelemetry-instrumented client, and tooling that then looks up the write by that ID.
+
+**Before:** DataHub continued the caller's trace and returned the caller's trace ID in the `traceparent` response
+header and in `telemetryTraceId`. The Trace API could not locate such writes by time, so failed writes stayed
+`UNKNOWN` and `ASYNC_WAIT` could wait up to its `wait_timeout`.
+
+**Now:** by default DataHub starts a new trace with a DataHub-issued trace ID and links it to the caller's span.
+Read the trace ID from the `traceparent` response header or `telemetryTraceId` instead of reusing your own. Trace
+IDs that DataHub issued with a timestamp within ±1 hour of server time, such as those the web UI sends, still
+continue; older or more skewed IDs are linked onto a new trace instead.
+
+**To keep the old behavior:** set `TRACE_INGRESS_PARENT_MODE=honor`. The Trace API limits for those IDs are
+described in [API Tracing](../advanced/api-tracing.md#trace-ids-from-outside-datahub).
+
 ### Dremio: glossary terms from Dremio tags no longer replace other terms on a dataset ([#21760](https://github.com/datahub-project/datahub/pull/21760))
 
 **Affected:** Dremio recipes where datasets have tags in Dremio. Each tag becomes a glossary term on the
