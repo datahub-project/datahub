@@ -41,7 +41,7 @@ public class VersionPropertiesMapper
     result.setComment(input.getComment());
     result.setIsLatest(Boolean.TRUE.equals(input.isIsLatest()));
     result.setIsSnapshot(Boolean.TRUE.equals(input.isIsSnapshot()));
-    result.setIsHead(VersionSnapshotMarker.isHead(input));
+    result.setIsHead(VersionSnapshotMarker.hasHeadLabel(input));
 
     if (input.getMetadataCreatedTimestamp() != null) {
       result.setCreated(MapperUtils.createResolvedAuditStamp(input.getMetadataCreatedTimestamp()));

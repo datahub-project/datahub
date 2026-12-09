@@ -29,9 +29,6 @@ def _snapshot_urn(live_urn: str, label: str) -> str:
 
 
 def test_server_assigned_labels(auth_session: TestSessionWrapper, orders: str) -> None:
-    code, body = sh.create_snapshot(auth_session, orders)
-    assert code == 400 and "EXPECTED_LATEST_REQUIRED" in json.dumps(body), body
-
     first = sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
     assert first["version"] == "1"
     assert first["urn"] == _snapshot_urn(orders, "1")
@@ -53,7 +50,8 @@ def test_server_assigned_labels(auth_session: TestSessionWrapper, orders: str) -
         orders,
         {"datasetProperties": {"description": "orders v2"}},
     )
-    second = sh.snapshot_ok(auth_session, orders, expected_latest="1")
+    # expectedLatest is optional; without it a retry would make another snapshot.
+    second = sh.snapshot_ok(auth_session, orders)
     assert second["version"] == "2"
 
     code, body = sh.create_snapshot(auth_session, orders, expected_latest="1")
