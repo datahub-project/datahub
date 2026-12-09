@@ -3,11 +3,13 @@ from typing import List
 from pydantic import Field, model_validator
 
 from datahub.configuration.common import ConfigModel
+from datahub.ingestion.source.data_lake_common.unstructured.constants import (
+    DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_WORKERS,
+    MAX_OBJECTS_PER_CORPUS,
+    MAX_WORKERS_LIMIT,
+)
 from datahub.utilities.str_enum import StrEnum
-
-# Introspecting more files than this per folder floods search and governance, and
-# files beyond it stay discoverable through the platforms that process them.
-MAX_OBJECTS_PER_CORPUS = 500
 
 
 class SamplingStrategy(StrEnum):
@@ -56,7 +58,7 @@ class UnstructuredConfig(ConfigModel):
         ),
     )
     max_depth: int = Field(
-        default=9,
+        default=DEFAULT_MAX_DEPTH,
         ge=0,
         description=(
             "How many subfolder levels below the path to traverse. Files and "
@@ -81,5 +83,14 @@ class UnstructuredConfig(ConfigModel):
         description=(
             "Glob patterns matched against file names. The folder statistics "
             "count the files matching each one."
+        ),
+    )
+    max_workers: int = Field(
+        default=DEFAULT_MAX_WORKERS,
+        ge=1,
+        le=MAX_WORKERS_LIMIT,
+        description=(
+            "Folders listed at the same time, and per-file detail requests made at "
+            "the same time where the store needs them (S3 and GCS)."
         ),
     )

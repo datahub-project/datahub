@@ -7,23 +7,29 @@ from azure.core.exceptions import (
 )
 from azure.storage.blob import BlobProperties, BlobServiceClient, ContainerClient
 
+from datahub.ingestion.source.azure.abs_listing_constants import (
+    ACCESS_DENIED_STATUSES,
+    HNS_FOLDER_METADATA_KEY,
+    LIST_PAGE_SIZE,
+)
 from datahub.ingestion.source.azure.abs_utils import parse_azure_path
-from datahub.ingestion.source.data_lake_common.unstructured.objects import (
-    ListedEntry,
+from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     StoreAccessError,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.models import (
+    ListedEntry,
     StoredFolder,
     StoredObject,
     StoreErrorKind,
 )
-
-PAGE_SIZE = 5000
 
 
 def _store_error(uri: str, error: Exception) -> StoreAccessError:
     if isinstance(error, ResourceNotFoundError):
         kind = StoreErrorKind.NOT_FOUND
     elif isinstance(error, ClientAuthenticationError) or (
-        isinstance(error, HttpResponseError) and error.status_code in (401, 403)
+        isinstance(error, HttpResponseError)
+        and error.status_code in ACCESS_DENIED_STATUSES
     ):
         kind = StoreErrorKind.ACCESS_DENIED
     else:
@@ -76,9 +82,9 @@ class AbsObjectLister:
             for blob in self._container(folder_uri).list_blobs(
                 name_starts_with=prefix or None,
                 include=["metadata"],
-                results_per_page=PAGE_SIZE,
+                results_per_page=LIST_PAGE_SIZE,
             ):
-                if (blob.metadata or {}).get("hdi_isfolder") == "true":
+                if (blob.metadata or {}).get(HNS_FOLDER_METADATA_KEY) == "true":
                     yield StoredFolder(uri=base_uri + blob.name, key=blob.name)
                 else:
                     yield self._to_object(base_uri, blob)
@@ -106,6 +112,10 @@ class AbsObjectLister:
             return None
         except (HttpResponseError, ClientAuthenticationError) as e:
             raise _store_error(uri, e) from e
-        if (properties.metadata or {}).get("hdi_isfolder") == "true":
+        if (properties.metadata or {}).get(HNS_FOLDER_METADATA_KEY) == "true":
             return None
         return self._to_object(self._base_uri(uri), properties)
+
+    def with_details(self, obj: StoredObject) -> StoredObject:
+        # The Blob listing already carries every field.
+        return obj

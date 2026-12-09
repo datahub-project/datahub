@@ -514,28 +514,40 @@ class ABSSource(StatefulIngestionSourceBase):
                 abs_uri.rstrip("/")
             )
 
+    def _blob_https_uri(self, uri: str) -> str:
+        assert self.source_config.azure_config is not None
+        https_uri = to_blob_https_uri(
+            uri, account_name=self.source_config.azure_config.account_name
+        )
+        return (
+            https_uri + "/"
+            if uri.endswith("/") and not https_uri.endswith("/")
+            else https_uri
+        )
+
     def _process_unstructured(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
         if self.source_config.azure_config is None:
             raise ValueError("azure_config not set. Cannot browse Azure Blob Storage")
         lister = AbsObjectLister(
             self.source_config.azure_config.get_blob_service_client()
         )
-        emitter = FileObjectEmitter(
-            self.container_WU_creator,
-            make_dataset_urn=lambda uri: make_dataset_urn_with_platform_instance(
-                self.source_config.platform,
-                strip_abs_prefix(uri),
-                self.source_config.platform_instance,
-                self.source_config.env,
-            ),
-        )
-        # Datasets from table path specs are named from https:// blob URIs, so an
-        # abfss:// include is rewritten to keep one URN per file.
-        include = to_blob_https_uri(path_spec.include)
-        if path_spec.include.endswith("/") and not include.endswith("/"):
-            include += "/"
+        emitter = FileObjectEmitter(self.container_WU_creator, strip_abs_prefix)
+        # Table datasets are named from blob https:// URIs, so abfss:// and the
+        # other Azure forms are rewritten to keep one URN per file, and excludes
+        # with them so they match the listed URIs.
+        if path_spec.exclude:
+            path_spec = PathSpec.model_validate(
+                {
+                    **path_spec.model_dump(),
+                    "exclude": [self._blob_https_uri(e) for e in path_spec.exclude],
+                }
+            )
         yield from unstructured_workunits(
-            path_spec, include, lister, emitter, self.report
+            path_spec,
+            self._blob_https_uri(path_spec.include),
+            lister,
+            emitter,
+            self.report,
         )
 
     def get_dir_to_process(

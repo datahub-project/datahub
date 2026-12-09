@@ -218,8 +218,7 @@ class PathSpec(ConfigModel):
         "format, inside a folder container that carries folder statistics. `include` names "
         "a folder (ending in `/`) or one file; `*` may stand for folder names, and each "
         "matching folder is cataloged separately. Table fields (`file_types`, "
-        "`default_extension`, `table_name`, `tables_filter_pattern`) are rejected. "
-        "Supported by the Azure Blob Storage source.",
+        "`default_extension`, `table_name`, `tables_filter_pattern`) are rejected.",
     )
     emit_folders_only: bool = Field(
         False,
@@ -227,7 +226,8 @@ class PathSpec(ConfigModel):
         "Container and creates no dataset entities. Folder depth is set by the number of "
         "wildcard levels in `include` (e.g. `.../*/` one level deep, `.../*/*/` two levels). "
         "`exclude` and `include_hidden_folders` still apply to the folder walk; file/dataset "
-        "fields (`file_types`, `default_extension`, `table_name`, `tables_filter_pattern`) are "
+        "fields (`file_types`, `default_extension`, `table_name`, `tables_filter_pattern`, "
+        "`extension_map`) are "
         "rejected since no datasets are produced. `include` must end at a folder and must not "
         "contain `{table}` or `**`.",
     )
@@ -526,37 +526,7 @@ class PathSpec(ConfigModel):
         # Folders-only path specs catalog storage paths; they have no dataset/table
         # concept, and depth must be explicit wildcard levels (not recursive **).
         if self.emit_folders_only:
-            if "{table}" in self.include:
-                raise ValueError(
-                    "path_spec.include cannot contain '{table}' when "
-                    "emit_folders_only is set"
-                )
-            if "**" in self.include:
-                raise ValueError(
-                    "path_spec.include cannot contain '**' when "
-                    "emit_folders_only is set; use explicit '*' levels to set depth"
-                )
-            # File/dataset-selection fields have no effect in folders-only mode. Reject
-            # them explicitly rather than silently ignoring a value the user set.
-            # (exclude and include_hidden_folders DO apply and are handled in the walk.)
-            if self.table_name is not None:
-                raise ValueError(
-                    "path_spec.table_name is not applicable when emit_folders_only is set"
-                )
-            if self.default_extension is not None:
-                raise ValueError(
-                    "path_spec.default_extension is not applicable when "
-                    "emit_folders_only is set"
-                )
-            if self.file_types != SUPPORTED_FILE_TYPES:
-                raise ValueError(
-                    "path_spec.file_types is not applicable when emit_folders_only is set"
-                )
-            if not self.tables_filter_pattern.is_allow_all():
-                raise ValueError(
-                    "path_spec.tables_filter_pattern is not applicable when "
-                    "emit_folders_only is set; use exclude to skip folders"
-                )
+            self._validate_folders_only()
             return self
 
         # Handle autodetect_partitions logic first
@@ -612,8 +582,51 @@ class PathSpec(ConfigModel):
                 f"file type specified ({include_ext}) in path_spec.include is not in specified file "
                 f'types. Please select one from {self.file_types} or specify ".*" to allow all types'
             )
+        mapped_ext = self.extension_map.get(include_ext.lower())
+        if mapped_ext is not None and mapped_ext not in self.file_types:
+            raise ValueError(
+                f"path_spec.include ends in .{include_ext}, which extension_map reads as "
+                f"{mapped_ext}, but {mapped_ext} is not in file_types {self.file_types}"
+            )
 
         return self
+
+    def _validate_folders_only(self) -> None:
+        if "{table}" in self.include:
+            raise ValueError(
+                "path_spec.include cannot contain '{table}' when "
+                "emit_folders_only is set"
+            )
+        if "**" in self.include:
+            raise ValueError(
+                "path_spec.include cannot contain '**' when "
+                "emit_folders_only is set; use explicit '*' levels to set depth"
+            )
+        # File/dataset-selection fields have no effect in folders-only mode. Reject
+        # them explicitly rather than silently ignoring a value the user set.
+        # (exclude and include_hidden_folders DO apply and are handled in the walk.)
+        if self.table_name is not None:
+            raise ValueError(
+                "path_spec.table_name is not applicable when emit_folders_only is set"
+            )
+        if self.default_extension is not None:
+            raise ValueError(
+                "path_spec.default_extension is not applicable when "
+                "emit_folders_only is set"
+            )
+        if self.file_types != SUPPORTED_FILE_TYPES:
+            raise ValueError(
+                "path_spec.file_types is not applicable when emit_folders_only is set"
+            )
+        if self.extension_map:
+            raise ValueError(
+                "path_spec.extension_map is not applicable when emit_folders_only is set"
+            )
+        if not self.tables_filter_pattern.is_allow_all():
+            raise ValueError(
+                "path_spec.tables_filter_pattern is not applicable when "
+                "emit_folders_only is set; use exclude to skip folders"
+            )
 
     def _validate_unstructured(self) -> None:
         validate_corpus_include(self.include)

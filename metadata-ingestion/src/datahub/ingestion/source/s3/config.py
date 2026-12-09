@@ -257,13 +257,12 @@ class DataLakeSourceConfig(
 
     @field_validator("path_specs", mode="after")
     @classmethod
-    def reject_unstructured_path_specs(
+    def _unstructured_not_supported_yet(
         cls, path_specs: List[PathSpec]
     ) -> List[PathSpec]:
         if any(path_spec.unstructured.enabled for path_spec in path_specs):
             raise ValueError(
-                "path_spec.unstructured is not supported by this source yet; "
-                "use the abs source for Azure Blob Storage"
+                "path_spec.unstructured is not supported by this source yet"
             )
         return path_specs
 
