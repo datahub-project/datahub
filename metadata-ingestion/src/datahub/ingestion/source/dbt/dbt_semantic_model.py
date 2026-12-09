@@ -1090,11 +1090,21 @@ class DbtSemanticModelMapper:
         # Metric -> Semantic Model Dataset -> Physical Dataset chain would be
         # broken for every ratio built over measures. Names that resolve to no
         # measure are dropped by `_locate_measure` below.
-        measure_names.extend(
+        ratio_side_names = [
             side.name
             for side in (metric_definition.numerator, metric_definition.denominator)
             if side is not None
-        )
+        ]
+        measure_names.extend(ratio_side_names)
+        # A side that names a metric reads that metric's measures, which dbt
+        # already lists in input_measures. A measure that only shares the
+        # metric's name is not one of them, so it gets no column edge.
+        column_folded = {name.casefold() for name in measure_names} - {
+            name.casefold()
+            for name in ratio_side_names
+            if name.casefold() in canonical_id_by_name
+            and name.casefold() not in declared_folded
+        }
         # A dbt 1.6-style ratio over measures lists the same measure both in
         # input_measures and as a ratio side; visit each name once so a missing
         # measure is counted once.
@@ -1117,7 +1127,7 @@ class DbtSemanticModelMapper:
             # Built from the field set the dataset annotation uses, so the
             # column is one the dataset's schema carries.
             field_urn = SchemaFieldUrn(located.dataset_urn, located.field_path)
-            if field_urn not in upstream_fields:
+            if folded in column_folded and field_urn not in upstream_fields:
                 upstream_fields.append(field_urn)
         for dbt_name in metric_definition.depends_on:
             if not dbt_name.startswith(_SEMANTIC_MODEL_DEPENDS_ON_PREFIX):

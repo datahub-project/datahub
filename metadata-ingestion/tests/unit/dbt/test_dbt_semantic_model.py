@@ -1029,6 +1029,42 @@ def test_a_ratio_side_naming_a_metric_is_not_counted_as_unresolved():
     assert mapper.report.num_metric_upstream_fields_unresolved == 0
 
 
+def test_a_ratio_side_naming_a_metric_skips_a_measure_that_only_shares_its_name():
+    # The metric customer_ltv aggregates orders.order_total; the measure of the
+    # same name on customers is not something the ratio reads.
+    mapper = _mapper()
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.customer_ltv": {
+                "name": "customer_ltv",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_total"}},
+            },
+            "metric.jaffle_shop.ltv_per_order": {
+                "name": "ltv_per_order",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "customer_ltv"},
+                    "denominator": {"name": "order_count"},
+                    "input_measures": [
+                        {"name": "order_total"},
+                        {"name": "order_count"},
+                    ],
+                },
+            },
+        }
+    )
+    orders = _sm_node("orders", _ORDERS)
+    customers = _sm_node("customers", _CUSTOMERS)
+    workunits = _emit(mapper, [orders, customers], metrics)
+
+    ratio = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,ltv_per_order)"
+    assert _field_upstreams(workunits)[ratio] == [
+        _field(orders, "order_total"),
+        _field(orders, "order_count"),
+    ]
+
+
 def test_no_metric_column_lineage_when_column_lineage_is_disabled():
     mapper = _mapper(include_column_lineage=False)
     metrics = _metrics(
