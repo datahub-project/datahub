@@ -446,6 +446,7 @@ public class RelationshipExtensionMergeTest {
             null,
             null,
             null,
+            false,
             extensible,
             List.of()),
         new StringDataSchema());
