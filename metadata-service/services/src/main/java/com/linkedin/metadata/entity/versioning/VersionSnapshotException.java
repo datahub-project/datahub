@@ -47,8 +47,6 @@ public class VersionSnapshotException extends RuntimeException {
     INVALID_SORT_ID(400),
     /** The storage backend can't give the single-transaction guarantee (Cassandra). */
     UNSUPPORTED_BACKEND(500),
-    /** Hard delete of a HEAD that still has a version set was refused; use deleteVersionSet. */
-    HEAD_DELETE_REFUSED(409),
     /** Version snapshots are turned off (ENTITY_SNAPSHOTTING_ENABLED is false); not retryable. */
     FEATURE_DISABLED(501);
 
