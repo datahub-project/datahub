@@ -1,7 +1,7 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Callable, Iterable, List, Optional, Union
+from typing import Callable, Iterable, Iterator, List, Optional, Union
 
 from pydantic import BaseModel, ConfigDict
 
@@ -27,6 +27,7 @@ from datahub.ingestion.source.data_lake_common.unstructured.models import (
     CorpusResult,
     DetailedObjects,
     DetailFailure,
+    ListedEntry,
     PathKind,
     StoredObject,
 )
@@ -86,12 +87,22 @@ def _scan_file(path: CorpusPath, obj: StoredObject, ctx: _ScanContext) -> Corpus
     )
 
 
+def _document_entries(
+    entries: Iterable[ListedEntry], path_spec: PathSpec
+) -> Iterator[ListedEntry]:
+    # Table-format files under a spec that also names tables are cataloged as
+    # tables, so they are neither documents nor counted in folder statistics.
+    for entry in entries:
+        if not (isinstance(entry, StoredObject) and path_spec.is_table_file(entry.uri)):
+            yield entry
+
+
 def _scan_folder(uri: str, ctx: _ScanContext) -> CorpusResult:
     object_store = get_object_store_for_uri(uri)
     assert object_store is not None
     scan = scan_corpus(
         object_store.get_object_key(uri),
-        ctx.lister.list_entries(uri),
+        _document_entries(ctx.lister.list_entries(uri), ctx.path_spec),
         ctx.path_spec.unstructured,
         allowed=ctx.path_spec.folder_allowed,
         cataloged_urn=ctx.cataloged_urn,
@@ -237,7 +248,7 @@ def unstructured_workunits(
     in path order from this thread. A missing or unreadable path is a failure
     for that path only.
     """
-    include = to_uri(path_spec.include)
+    include = to_uri(path_spec.unstructured_include)
     path_spec = with_literal_excludes(path_spec, to_uri)
     resolution_errors: List[StoreAccessError] = []
 

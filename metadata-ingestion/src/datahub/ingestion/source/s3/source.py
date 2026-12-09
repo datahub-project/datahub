@@ -1411,7 +1411,8 @@ class S3Source(StatefulIngestionSourceBase):
     def _ingest_path_spec(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
         if path_spec.unstructured.enabled:
             yield from self._process_unstructured(path_spec)
-            return
+            if not path_spec.ingests_tables:
+                return
         if path_spec.emit_folders_only:
             yield from self._process_folders(path_spec)
             return
