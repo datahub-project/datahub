@@ -261,7 +261,9 @@ public class DataHubOAuthAuthenticator implements Authenticator {
       ActorType actorType = ActorType.USER;
       return new Authentication(new Actor(actorType, userId), jwtToken);
     } catch (Exception e) {
-      throw new AuthenticationException("OAuth token validation failed: " + e.getMessage());
+      // Keep the cause: the authenticator chain logs the cause chain by class name, which is what
+      // tells a signature or claim refusal apart from a request this authenticator does not handle.
+      throw new AuthenticationException("OAuth token validation failed: " + e.getMessage(), e);
     }
   }
 

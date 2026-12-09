@@ -51,6 +51,7 @@ from datahub.ingestion.source.kafka_connect.config_constants import (
     parse_topic_regex_list,
     topics_from_regex_list,
 )
+from datahub.ingestion.source.kafka_connect.java_regex import java_pattern_class
 from datahub.ingestion.source.kafka_connect.pattern_matchers import (
     JavaRegexMatcher,
     PatternMatcher,
@@ -727,7 +728,7 @@ class ConfluentJDBCSourceConnector(BaseConnector):
         # JavaRegexMatcher answers "no match" when Java is missing or a pattern is
         # invalid, which here would keep an excluded table, so check both first.
         try:
-            from java.util.regex import Pattern as JavaPattern
+            JavaPattern = java_pattern_class()
 
             for pattern in patterns:
                 JavaPattern.compile(pattern)
@@ -1441,7 +1442,7 @@ class ConfluentJDBCSourceConnector(BaseConnector):
         for topic in topics:
             try:
                 # Use Java regex for exact Kafka Connect compatibility
-                from java.util.regex import Pattern
+                Pattern = java_pattern_class()
 
                 transform_regex = Pattern.compile(regex_pattern)
                 matcher = transform_regex.matcher(topic)
@@ -3653,7 +3654,7 @@ class DebeziumSourceConnector(BaseConnector):
 
             # Try to use Java regex for exact compatibility with Debezium
             try:
-                from java.util.regex import Pattern as JavaPattern
+                JavaPattern = java_pattern_class()
 
                 regex_pattern = JavaPattern.compile(pattern)
                 use_java_regex = True

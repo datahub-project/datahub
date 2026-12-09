@@ -10,7 +10,7 @@ import time
 import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import auto
 from json.decoder import JSONDecodeError
 from typing import (
@@ -19,6 +19,7 @@ from typing import (
     Callable,
     Dict,
     List,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -142,6 +143,18 @@ TRACE_PENDING_STATUS = "PENDING"
 # UNKNOWN is reported with success=true when no consumer offset is visible yet.
 # That is not a primary-storage write; wait_for_completion must keep polling.
 _TRACE_PRIMARY_UNRESOLVED_STATUSES = frozenset({TRACE_PENDING_STATUS, "UNKNOWN"})
+# Older servers report a search-index ERROR with this message when the search consumer
+# has committed past the write but the indexed document is not visible yet. It turns
+# into a confirmed write within seconds, so it is waited out for a bounded time
+# (newer servers report PENDING themselves for this case) before it counts as a failure.
+# The same servers also send it when no MCL message was found for the aspect, a real
+# failure that the grace delays too; newer servers make the same trade-off.
+TRACE_SEARCH_PROCESSED_PAST_MESSAGE = "Consumer has processed past the offset"
+TRACE_SEARCH_VISIBILITY_GRACE = timedelta(seconds=30)
+# A trace id whose embedded time is older than this is not a recent DataHub write
+# (a random or external id decodes to an arbitrary time), so it is not trusted.
+_TRACE_WRITE_TIME_MAX_AGE = timedelta(hours=1)
+_TRACE_PRIMARY_WRITTEN_STATUSES = frozenset({"ACTIVE_STATE", "HISTORIC_STATE", "NO_OP"})
 TRACE_INITIAL_BACKOFF = 1.0  # Start with 1 second
 TRACE_MAX_BACKOFF = 300.0  # Cap at 5 minutes
 TRACE_BACKOFF_FACTOR = 2.0  # Double the wait time each attempt
@@ -489,6 +502,63 @@ class _Chunk:
     @staticmethod
     def join(chunk: "_Chunk") -> str:
         return "[" + ",".join(item.payload for item in chunk.items) + "]"
+
+
+def _is_search_visibility_lag(aspect_status: Mapping[str, object]) -> bool:
+    """A trace status whose only problem is a search document not visible yet.
+
+    The primary store holds the write; only the search index reports the
+    "processed past the offset" error that a lagging index refresh produces.
+    """
+    primary = aspect_status.get("primaryStorage")
+    search = aspect_status.get("searchStorage")
+    if not isinstance(primary, dict) or not isinstance(search, dict):
+        return False
+    return (
+        primary.get("writeStatus") in _TRACE_PRIMARY_WRITTEN_STATUSES
+        and search.get("writeStatus") == "ERROR"
+        and str(search.get("writeMessage") or "").startswith(
+            TRACE_SEARCH_PROCESSED_PAST_MESSAGE
+        )
+    )
+
+
+def _trace_write_time(trace: TraceData, now: datetime) -> Optional[datetime]:
+    """When the server accepted the write, in UTC, if the trace id says so."""
+    try:
+        write_time = trace.extract_timestamp().astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
+    if write_time < now - _TRACE_WRITE_TIME_MAX_AGE:
+        return None
+    return write_time
+
+
+def _search_lag_deadline(
+    deadlines: Dict[Tuple[str, str], datetime],
+    key: Tuple[str, str],
+    now: datetime,
+    write_time: Optional[datetime],
+    await_start: datetime,
+) -> datetime:
+    """When the search-visibility grace for an aspect runs out.
+
+    Like the server, the grace counts from the write. It never runs past the grace
+    from when the lag was first seen, so a server clock ahead of this one can't
+    stretch it, and never starts before this client began waiting, so a server
+    clock behind this one can't use it up before the first poll.
+    """
+    if key not in deadlines:
+        start = now if write_time is None else min(now, write_time)
+        start = max(start, await_start)
+        deadlines[key] = start + TRACE_SEARCH_VISIBILITY_GRACE
+        logger.debug(
+            "search index not showing %s %s yet; waiting up to %.0fs",
+            key[0],
+            key[1],
+            max((deadlines[key] - now).total_seconds(), 0.0),
+        )
+    return deadlines[key]
 
 
 class DataHubRestEmitter(Closeable, Emitter):
@@ -1295,7 +1365,7 @@ class DataHubRestEmitter(Closeable, Emitter):
                 logger.debug("No trace data to verify")
                 return
 
-            start_time = datetime.now()
+            start_time = datetime.now(timezone.utc)
 
             for trace in trace_data:
                 logger.debug(
@@ -1304,9 +1374,12 @@ class DataHubRestEmitter(Closeable, Emitter):
                     len(trace.data),
                 )
                 current_backoff = TRACE_INITIAL_BACKOFF
+                # (urn, aspect) -> when its search-visibility grace runs out
+                search_lag_deadlines: Dict[Tuple[str, str], datetime] = {}
+                write_time = _trace_write_time(trace, datetime.now(timezone.utc))
 
                 while trace.data:
-                    if datetime.now() - start_time > wait_timeout:
+                    if datetime.now(timezone.utc) - start_time > wait_timeout:
                         raise TraceTimeoutError(
                             f"Timeout waiting for async write completion after {wait_timeout.total_seconds()} seconds"
                         )
@@ -1317,13 +1390,33 @@ class DataHubRestEmitter(Closeable, Emitter):
                     response = self._emit_generic(url, payload=trace.data)
                     json_data = response.json()
 
+                    lagging_deadlines: List[datetime] = []
                     for urn, aspects in json_data.items():
                         for aspect_name, aspect_status in aspects.items():
+                            lag_note = ""
+                            if not aspect_status[
+                                "success"
+                            ] and _is_search_visibility_lag(aspect_status):
+                                now = datetime.now(timezone.utc)
+                                deadline = _search_lag_deadline(
+                                    search_lag_deadlines,
+                                    (urn, aspect_name),
+                                    now,
+                                    write_time,
+                                    start_time,
+                                )
+                                if now < deadline:
+                                    lagging_deadlines.append(deadline)
+                                    continue  # still in the grace window: poll again
+                                waited = now - (
+                                    deadline - TRACE_SEARCH_VISIBILITY_GRACE
+                                )
+                                lag_note = f" (search index still lagging after {waited.total_seconds():.0f}s)"
                             if not aspect_status["success"]:
                                 error_msg = (
                                     f"Unable to validate async write {trace.trace_id} ({trace.extract_timestamp()}) to DataHub GMS: "
                                     f"Persistence failure for URN '{urn}' aspect '{aspect_name}'. "
-                                    f"Status: {aspect_status}"
+                                    f"Status: {aspect_status}{lag_note}"
                                 )
                                 raise TraceValidationError(error_msg, aspect_status)
 
@@ -1343,6 +1436,7 @@ class DataHubRestEmitter(Closeable, Emitter):
                                 and search_storage != TRACE_PENDING_STATUS
                             ):
                                 trace.data[urn].remove(aspect_name)
+                                search_lag_deadlines.pop((urn, aspect_name), None)
 
                         # Remove urns with all statuses resolved
                         if not trace.data[urn]:
@@ -1354,10 +1448,18 @@ class DataHubRestEmitter(Closeable, Emitter):
                         current_backoff = min(
                             current_backoff * TRACE_BACKOFF_FACTOR, TRACE_MAX_BACKOFF
                         )
+                        sleep_seconds = current_backoff
+                        # Without this cap the doubling backoff would stretch the
+                        # grace to the next power of two, e.g. 30s to 60s.
+                        if lagging_deadlines:
+                            grace_left = (
+                                min(lagging_deadlines) - datetime.now(timezone.utc)
+                            ).total_seconds()
+                            sleep_seconds = min(current_backoff, max(grace_left, 0.0))
                         logger.debug(
-                            f"Waiting {current_backoff} seconds before next check"
+                            f"Waiting {sleep_seconds} seconds before next check"
                         )
-                        time.sleep(current_backoff)
+                        time.sleep(sleep_seconds)
 
         except Exception as e:
             logger.error(f"Error during status verification: {str(e)}")

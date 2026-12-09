@@ -1,10 +1,16 @@
 import logging
 import time
+import uuid
 
 import pytest
 from opensearchpy import OpenSearch
 
-from tests.e2e.utils import delete_urn, delete_urns, wait_for_writes_to_sync
+from tests.e2e.utils import (
+    delete_urn,
+    delete_urns,
+    unique_dataset_urn,
+    wait_for_writes_to_sync,
+)
 from utilities import env_vars
 from utilities.domains import Domain
 
@@ -70,6 +76,52 @@ def test_successful_async_write(auth_session):
             }
         }
     }
+
+
+@pytest.mark.p0
+def test_external_trace_id_async_write(auth_session, graph_client):
+    """A write traced under a W3C trace ID from outside DataHub (e.g. a service mesh)."""
+    urn = unique_dataset_urn("apiTraceExternalTraceId", platform="test")
+    aspect_name = "status"
+    # The first 16 hex chars are not epoch micros, so the ID carries no DataHub timestamp.
+    external_trace_id = "4bf92f3577b34da6" + uuid.uuid4().hex[:16]
+
+    try:
+        resp = auth_session.post(
+            f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
+            params={"async": "true", "systemMetadata": "true"},
+            headers={
+                "traceparent": f"00-{external_trace_id}-{uuid.uuid4().hex[:16]}-01"
+            },
+            json=[{"urn": urn, aspect_name: {"value": {"removed": False}}}],
+        )
+
+        trace_id = compare_trace_header_system_metadata(
+            resp, resp.json()[0][aspect_name]["systemMetadata"]
+        )
+        assert trace_id == external_trace_id
+        wait_for_writes_to_sync()
+
+        resp = auth_session.post(
+            f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
+            params={"onlyIncludeErrors": "false", "detailed": "true"},
+            json={urn: [aspect_name]},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {
+            urn: {
+                aspect_name: {
+                    "success": True,
+                    "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                    "searchStorage": {"writeStatus": "ACTIVE_STATE"},
+                }
+            }
+        }
+    finally:
+        try:
+            delete_urn(graph_client, urn)
+        except Exception:
+            logger.warning("cleanup failed for %s", urn, exc_info=True)
 
 
 @pytest.mark.p0

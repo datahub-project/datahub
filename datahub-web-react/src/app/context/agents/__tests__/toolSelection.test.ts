@@ -6,6 +6,7 @@ import {
     isToolSelectionEnabled,
     materializeSelection,
     setAllToolsSelection,
+    setOptInGroupSelection,
     toolGroupOptions,
 } from '@app/context/agents/toolDefinitions';
 
@@ -54,5 +55,16 @@ describe('setAllToolsSelection', () => {
             { refType: ToolRefType.Tool, toolId: 'add_tags', enabled: false },
             agent('urn:li:aiAgent:a'),
         ]);
+    });
+});
+
+describe('setOptInGroupSelection', () => {
+    it('keeps a disabled ref when unchecking the only selected group, so it does not become "all tools"', () => {
+        expect(setOptInGroupSelection([group('evals')], 'evals', false, MATERIALIZED)).toEqual([group('evals', false)]);
+    });
+
+    it('drops the ref when other refs remain', () => {
+        const next = setOptInGroupSelection([group('read_metadata'), group('evals')], 'evals', false, MATERIALIZED);
+        expect(next).toEqual([group('read_metadata')]);
     });
 });

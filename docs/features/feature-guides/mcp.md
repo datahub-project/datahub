@@ -29,7 +29,7 @@ Trace data flow at table and column level, upstream or downstream, across multip
 Surface real SQL queries that reference a dataset — see join patterns, common filters, and aggregation behavior — then generate new queries grounded in actual usage.
 
 **Works Where You Work** <br />
-Works with Claude, ChatGPT, Cursor, Windsurf, and any other MCP-compatible client. Claude and ChatGPT also have one-click plugins.
+Works with Claude, ChatGPT, Codex, Cursor, Windsurf, and any other MCP-compatible client. Claude, ChatGPT, and Codex also have a [DataHub Cloud plugin](../../dev-guides/agent-context/plugins.md).
 
 **What You Can Ask** <br />
 Once connected, try questions like:
@@ -209,7 +209,7 @@ Substitute the scoped server's **Connection URL** wherever these steps use `http
 <details>
   <summary>Claude (web and desktop)</summary>
 
-The quickest option is the [DataHub Cloud plugin](../../dev-guides/agent-context/plugins.md#claude). To connect a scoped server instead, add a custom connector:
+Quickest option: search for **DataHub** in **Customize → Plugins** and install the [DataHub Cloud plugin](https://claude.com/plugins/datahub-cloud) ([setup](../../dev-guides/agent-context/plugins.md#claude)). For a scoped server, add a custom connector:
 
 1. Open **Customize → Connectors**. On Team/Enterprise, an owner adds it under **Organization settings → Connectors** and members connect individually.
 2. Click **+**, then **Add custom connector**.
@@ -226,7 +226,7 @@ Remote MCP connectors are configured via the Claude UI, not `claude_desktop_conf
 <details>
   <summary>Claude Code</summary>
 
-Claude Code supports OAuth-based remote MCP servers natively, including Dynamic Client Registration:
+Quickest option: run `/plugin`, search for **DataHub**, and install the [DataHub Cloud plugin](https://claude.com/plugins/datahub-cloud) ([setup](../../dev-guides/agent-context/plugins.md#claude)). For a scoped server, add it directly. Claude Code supports OAuth-based remote MCP servers natively, including Dynamic Client Registration:
 
 ```bash
 claude mcp add --transport http datahub https://mcp.datahub.com/mcp
@@ -268,12 +268,28 @@ Cursor supports remote MCP servers via the `url` field and handles OAuth flows a
 <details>
   <summary>ChatGPT</summary>
 
-The quickest option is the [DataHub Cloud plugin](../../dev-guides/agent-context/plugins.md#chatgpt-and-codex). To connect a scoped server instead, add a custom connector. Custom connectors require **Developer Mode** and are available on **Plus, Pro, Team, Enterprise, and Edu** plans (not Free).
+Quickest option: open **Plugins** in the sidebar, search for **DataHub**, and add the [DataHub Cloud plugin](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88) ([setup](../../dev-guides/agent-context/plugins.md#chatgpt)). For a scoped server, add a custom connector. Custom connectors require **Developer Mode** and are available on **Plus, Pro, Team, Enterprise, and Edu** plans (not Free).
 
 1. Enable Developer Mode: profile picture → **Settings → Connectors → Advanced**, then toggle **Developer mode** on. (On Team/Enterprise, an admin must first allow it under **Workspace Settings → Permissions & Roles → Connected Data → Developer mode / Create custom MCP connectors**.)
 2. Still under **Settings → Connectors**, click **Add custom connector** (or **Create**).
 3. Name: `DataHub`. MCP server URL: `https://mcp.datahub.com/mcp`. Authentication: **OAuth**.
 4. Save. ChatGPT walks you through the OAuth flow — enter your DataHub domain and sign in. Pick which DataHub tools to enable for the connector.
+
+</details>
+
+<details>
+  <summary>Codex</summary>
+
+Quickest option: run `/plugins`, search for **DataHub**, and install the DataHub Cloud plugin ([setup](../../dev-guides/agent-context/plugins.md#codex)). For a scoped server, add it directly. Codex supports OAuth-based remote MCP servers:
+
+```bash
+codex mcp add datahub --url https://mcp.datahub.com/mcp
+codex mcp login datahub
+```
+
+`codex mcp login` opens a browser for the DataHub OAuth flow. Enter your DataHub domain when prompted and sign in.
+
+To use your tenant URL directly, swap the URL for `https://<tenant>.acryl.io/mcp`.
 
 </details>
 

@@ -80,7 +80,8 @@ public class SemanticSearchAcrossEntitiesResolver
         bindArgument(environment.getArgument("input"), SearchAcrossEntitiesInput.class);
 
     final List<String> entityNames =
-        getSearchEntityNames(context.getOperationContext(), input.getTypes());
+        getSearchEntityNames(
+            context.getOperationContext(), input.getTypes(), input.getEntityTypeNames());
 
     // The query text feeds the embedding provider (kNN), or, when it is an entity URN the semantic
     // template routes to similarity, names the anchor. It never reaches a query_string clause, so
