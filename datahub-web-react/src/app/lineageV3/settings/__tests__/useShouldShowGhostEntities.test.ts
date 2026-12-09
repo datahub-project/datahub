@@ -8,24 +8,32 @@ import { EntityType } from '@types';
 
 const KEY = 'lineageV2__showGhostEntities';
 
+const flags = vi.hoisted(() => ({ lineageShowHiddenEdgesDefault: true, schemaFieldLineageIgnoreStatus: false }));
+
 vi.mock('@app/useAppConfig', () => ({
-    useAppConfig: () => ({
-        config: { featureFlags: { lineageShowHiddenEdgesDefault: true, schemaFieldLineageIgnoreStatus: false } },
-    }),
+    useAppConfig: () => ({ config: { featureFlags: flags } }),
 }));
 
 describe('useShouldShowGhostEntities', () => {
-    beforeEach(() => localStorage.clear());
-
-    it('uses the admin default when the user has no saved choice', () => {
-        const { result } = renderHook(() => useShouldShowGhostEntities(EntityType.Dataset));
-        expect(result.current[0]).toBe(true);
+    beforeEach(() => {
+        localStorage.clear();
+        flags.lineageShowHiddenEdgesDefault = true;
     });
 
-    it("prefers the user's saved choice over the admin default", () => {
-        localStorage.setItem(KEY, 'false');
+    it.each([true, false])('uses the admin default (%s) when the user has no saved choice', (adminDefault) => {
+        flags.lineageShowHiddenEdgesDefault = adminDefault;
         const { result } = renderHook(() => useShouldShowGhostEntities(EntityType.Dataset));
-        expect(result.current[0]).toBe(false);
+        expect(result.current[0]).toBe(adminDefault);
+    });
+
+    it.each([
+        { saved: false, adminDefault: true },
+        { saved: true, adminDefault: false },
+    ])("prefers the user's saved choice ($saved) over the admin default ($adminDefault)", ({ saved, adminDefault }) => {
+        flags.lineageShowHiddenEdgesDefault = adminDefault;
+        localStorage.setItem(KEY, String(saved));
+        const { result } = renderHook(() => useShouldShowGhostEntities(EntityType.Dataset));
+        expect(result.current[0]).toBe(saved);
     });
 
     it('persists the choice made through the setter', () => {
