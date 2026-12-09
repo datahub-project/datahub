@@ -4,7 +4,9 @@ import {
     __federation_method_setRemote as setRemote,
 } from 'virtual:__federation__';
 
-import { parseTrustedEsmOrigins, resolveEsmRemoteEntry } from '@app/mfeframework/esmRemoteEntry';
+// The fixture builds independently of the host's Vite aliases.
+// eslint-disable-next-line import-alias/import-alias
+import { parseTrustedEsmOrigins, resolveEsmRemoteEntry } from '../../../src/app/mfeframework/esmRemoteEntry';
 
 async function verify() {
     const config = await fetch('/fixture-config.json').then((response) => response.json());
