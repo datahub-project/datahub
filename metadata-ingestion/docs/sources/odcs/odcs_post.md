@@ -49,7 +49,9 @@ replaces only what the contract gave and other sources' entries stay:
 - the contract's description (table description, grain, contract description and context) as
   an entry in the table's `documentation`. It is removed when the contract has none, and, with
   stateful ingestion, when the table is unbound or the contract is retired or deleted, with the
-  same exceptions and table check as glossary terms;
+  same exceptions and table check as glossary terms. The entity page shows it only when the
+  table has no description of its own (edited or ingested) and no other source's
+  `documentation` entry; it is always searchable;
 - glossary terms (see [Glossary terms](#glossary-terms)).
 
 The rest of this mapping:

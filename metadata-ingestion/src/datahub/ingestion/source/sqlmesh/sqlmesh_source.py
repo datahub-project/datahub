@@ -59,6 +59,10 @@ from datahub.ingestion.source.sqlmesh.models import (
     _EffectiveProjectConfig,
     _probe_capabilities,
 )
+from datahub.ingestion.source.sqlmesh.name_variables import (
+    NameContext,
+    NameVariableIssue,
+)
 from datahub.ingestion.source.sqlmesh.profiling import ProfilingMixin
 from datahub.ingestion.source.sqlmesh.project_location import resolve_project_location
 from datahub.ingestion.source.sqlmesh.schema import SchemaMixin
@@ -150,6 +154,11 @@ class SqlmeshSource(
         # _ingest_project_with_worker populates it.
         self._effective_by_gateway: Dict[str, _EffectiveProjectConfig] = {}
         self._selected_gateway: Optional[str] = None
+        self._rendered_names: Dict[str, str] = {}
+        self._models_by_rendered_name: Dict[str, "SqlmeshModel"] = {}
+        self._name_variable_issues: Dict[str, NameVariableIssue] = {}
+        self._name_context = NameContext()
+        self._rendered_key_cache: Dict[str, Optional[str]] = {}
         # Capability probes (set after Context loads). Emitters consult these
         # to choose signal sources; e.g. pipeline-freshness prefers state but
         # falls back to engine_adapter, volume prefers engine_adapter but
@@ -416,6 +425,7 @@ class SqlmeshSource(
                     target_platform,
                 )
 
+                self._index_rendered_model_names(sqlmesh_ctx)
                 physical_name_by_model: Dict[str, str] = self._build_physical_name_map(
                     sqlmesh_ctx, effective
                 )
@@ -428,6 +438,9 @@ class SqlmeshSource(
                 for model_name_key, model in sqlmesh_ctx.models.items():
                     model_effective = self._effective_for_model(model)
                     fqn = self._build_logical_fqn(str(model_name_key), model_effective)
+                    # Warn before filtering: a pattern written for the rendered name
+                    # would otherwise drop an unrendered model without any warning.
+                    self._warn_if_name_variables_unresolved(str(model_name_key))
                     if not self.config.model_name_pattern.allowed(fqn):
                         continue
                     if self._is_filtered_by_kind(model):

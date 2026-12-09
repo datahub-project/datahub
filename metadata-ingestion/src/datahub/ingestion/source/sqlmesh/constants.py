@@ -154,3 +154,10 @@ _SQLMESH_AUDIT_MAP: Dict[str, _AuditAssertionParams] = {
         value_is_set=True,
     ),
 }
+
+# Placeholder for a SQLMesh variable reference while sqlglot parses a model
+# name (name_variables.render_model_key). The prefix is lengthened until the
+# name doesn't contain it, so a name's own text is never taken for one.
+SQLMESH_NAME_PLACEHOLDER_PREFIX = "__datahub_sqlmesh_var"
+SQLMESH_NAME_PLACEHOLDER = "{prefix}_{index}__"
+SQLMESH_NAME_PLACEHOLDER_PATTERN = r"{prefix}_(\d+)__"
