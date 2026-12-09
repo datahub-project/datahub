@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 from datahub.emitter.mcp_builder import (
     BucketKey,
@@ -101,7 +101,6 @@ class ContainerWUCreator:
         sub_types: List[str],
         parent_container_key: Optional[ContainerKey] = None,
         domain_urn: Optional[str] = None,
-        extra_properties: Optional[Dict[str, str]] = None,
     ) -> Iterable[MetadataWorkUnit]:
         if container_key.guid() not in self.processed_containers:
             container_wus = gen_containers(
@@ -110,7 +109,6 @@ class ContainerWUCreator:
                 sub_types=sub_types,
                 parent_container_key=parent_container_key,
                 domain_urn=domain_urn,
-                extra_properties=extra_properties,
             )
             self.processed_containers.append(container_key.guid())
             logger.debug(f"Creating container with key: {container_key}")
@@ -209,16 +207,12 @@ class ContainerWUCreator:
         return [], None, path
 
     def _emit_folder_chain(
-        self,
-        parent_key: Optional[ContainerKey],
-        folder_names: List[str],
-        leaf_properties: Optional[Dict[str, str]] = None,
+        self, parent_key: Optional[ContainerKey], folder_names: List[str]
     ) -> Tuple[List[MetadataWorkUnit], Optional[ContainerKey]]:
         """Emit a Container per name in ``folder_names``, chained under ``parent_key``.
-        ``leaf_properties`` go on the last folder. Returns the emitted workunits and
-        the leaf folder's key."""
+        Returns the emitted workunits and the leaf folder's key."""
         wus: List[MetadataWorkUnit] = []
-        for index, folder in enumerate(folder_names):
+        for folder in folder_names:
             abs_path = folder
             if parent_key:
                 prefix: str = ""
@@ -234,9 +228,6 @@ class ContainerWUCreator:
                     name=folder,
                     sub_types=[DatasetContainerSubTypes.FOLDER],
                     parent_container_key=parent_key,
-                    extra_properties=(
-                        leaf_properties if index == len(folder_names) - 1 else None
-                    ),
                 )
             )
             parent_key = folder_key
@@ -271,9 +262,16 @@ class ContainerWUCreator:
         assert parent_key is not None
         yield from add_dataset_to_container(parent_key, dataset_urn)
 
-    def create_folder_containers(
-        self, folder_path: str, leaf_properties: Optional[Dict[str, str]] = None
-    ) -> Iterable[MetadataWorkUnit]:
+    def container_key_for_folder(self, folder_path: str) -> ContainerKey:
+        """Key of the container `create_folder_containers` emits last for
+        `folder_path`: the bucket itself when the path has no folder part."""
+        bucket_name = self.get_bucket_name(folder_path)
+        relative = self.get_base_full_path(folder_path).strip("/")
+        if not relative:
+            return self.gen_bucket_key(bucket_name)
+        return self.gen_folder_key(f"{bucket_name}/{relative}")
+
+    def create_folder_containers(self, folder_path: str) -> Iterable[MetadataWorkUnit]:
         """
         Emit the bucket and every folder component of ``folder_path`` as Containers,
         WITHOUT creating or linking any dataset.
@@ -290,7 +288,5 @@ class ContainerWUCreator:
         if not base_full_path:
             return
 
-        chain_wus, _ = self._emit_folder_chain(
-            parent_key, base_full_path.split("/"), leaf_properties
-        )
+        chain_wus, _ = self._emit_folder_chain(parent_key, base_full_path.split("/"))
         yield from chain_wus

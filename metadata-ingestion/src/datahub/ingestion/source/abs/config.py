@@ -9,7 +9,7 @@ from datahub.configuration.source_common import DatasetSourceConfigMixin
 from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
 from datahub.ingestion.source.abs.datalake_profiler_config import DataLakeProfilerConfig
-from datahub.ingestion.source.azure.abs_utils import is_abs_uri
+from datahub.ingestion.source.azure.abs_utils import is_abs_uri, is_azure_path
 from datahub.ingestion.source.azure.azure_common import AzureConnectionConfig
 from datahub.ingestion.source.data_lake_common.config import PathSpecsConfigMixin
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
@@ -137,16 +137,23 @@ class DataLakeSourceConfig(
         objects.
         """
         if isinstance(path_spec, PathSpec):
-            return "abs" if path_spec.is_abs else "file"
-
-        include = None
-        if isinstance(path_spec, dict):
-            include = path_spec.get("include")
+            include: Optional[str] = path_spec.include
+            unstructured = path_spec.unstructured.enabled
+        else:
+            include = path_spec.get("include") if isinstance(path_spec, dict) else None
+            unstructured = bool(
+                isinstance(path_spec, dict)
+                and (path_spec.get("unstructured") or {}).get("enabled")
+            )
 
         if not include:
             raise ValueError("Each path_spec must specify a non-empty include path.")
 
-        return "abs" if is_abs_uri(include) else "file"
+        # Unstructured path specs also take abfss:// and the other Azure forms;
+        # table path specs read only blob https:// URIs.
+        if is_abs_uri(include) or (unstructured and is_azure_path(include)):
+            return "abs"
+        return "file"
 
     @model_validator(mode="after")
     def ensure_profiling_pattern_is_passed_to_profiling(self) -> "DataLakeSourceConfig":

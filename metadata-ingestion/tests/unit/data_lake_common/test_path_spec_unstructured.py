@@ -20,10 +20,17 @@ def _spec(include: str, **fields: Any) -> PathSpec:
     )
 
 
-def test_folder_and_file_includes_are_accepted() -> None:
-    assert _spec(ABS_FOLDER).unstructured.max_objects == 500
-    # Any extension: the include check for tabular types does not apply.
-    _spec("https://acct.blob.core.windows.net/raw/filings/report.pdf")
+@pytest.mark.parametrize(
+    "include",
+    [
+        ABS_FOLDER,
+        "https://acct.blob.core.windows.net/raw/filings/report.pdf",
+        "s3://bucket/filings/*/",
+        "gs://bucket/",
+    ],
+)
+def test_folder_and_file_includes_are_accepted(include: str) -> None:
+    assert _spec(include).unstructured.max_objects == 500
 
 
 @pytest.mark.parametrize(
@@ -38,7 +45,7 @@ def test_folder_and_file_includes_are_accepted() -> None:
     ],
 )
 def test_table_fields_are_rejected(fields: Dict[str, Any]) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="not applicable when unstructured"):
         _spec(ABS_FOLDER, **fields)
 
 
@@ -49,39 +56,25 @@ def test_disabled_path_specs_validate_as_before() -> None:
     assert spec.table_name == "{table}"
 
 
-def test_abs_source_accepts_unstructured_path_specs() -> None:
-    AbsConfig.model_validate(
-        {
-            "path_specs": [{"include": ABS_FOLDER, "unstructured": {"enabled": True}}],
-            "azure_config": {
-                "account_name": "acct",
-                "container_name": "raw",
-                "token_authentication": "default",
-            },
-        }
-    )
-
-
 @pytest.mark.parametrize(
-    "config_class, include, extra",
+    "config_class, config",
     [
-        (S3Config, "s3://bucket/filings/", {}),
+        (S3Config, {"path_specs": [{"include": "s3://bucket/filings/"}]}),
         (
             GCSSourceConfig,
-            "gs://bucket/filings/",
-            {"auth_type": "workload_identity"},
+            {
+                "path_specs": [{"include": "gs://bucket/filings/"}],
+                "auth_type": "workload_identity",
+            },
         ),
     ],
 )
 def test_s3_and_gcs_accept_unstructured_path_specs(
-    config_class: Type[ConfigModel], include: str, extra: Dict[str, Any]
+    config_class: Type[ConfigModel], config: Dict[str, Any]
 ) -> None:
-    config_class.model_validate(
-        {
-            "path_specs": [{"include": include, "unstructured": {"enabled": True}}],
-            **extra,
-        }
-    )
+    for path_spec in config["path_specs"]:
+        path_spec["unstructured"] = {"enabled": True}
+    config_class.model_validate(config)
 
 
 def test_gcs_keeps_unstructured_when_rewriting_path_specs() -> None:
@@ -91,3 +84,42 @@ def test_gcs_keeps_unstructured_when_rewriting_path_specs() -> None:
 
     assert s3_spec.include == "s3://bucket/filings/"
     assert s3_spec.unstructured.enabled and s3_spec.unstructured.max_depth == 3
+
+
+@pytest.mark.parametrize(
+    "include",
+    [
+        ABS_FOLDER,
+        "abfss://raw@acct.dfs.core.windows.net/filings/*/",
+        "abfss://raw@acct.dfs.core.windows.net/filings/report.pdf",
+    ],
+)
+def test_abs_accepts_unstructured_path_specs_in_any_azure_form(include: str) -> None:
+    config = AbsConfig.model_validate(
+        {
+            "path_specs": [{"include": include, "unstructured": {"enabled": True}}],
+            "azure_config": {
+                "account_name": "acct",
+                "container_name": "raw",
+                "token_authentication": "default",
+            },
+        }
+    )
+    assert config.platform == "abs"
+
+
+def test_abs_table_path_specs_still_need_blob_https_uris() -> None:
+    with pytest.raises(ValueError):
+        AbsConfig.model_validate(
+            {
+                "platform": "abs",
+                "path_specs": [
+                    {"include": "abfss://raw@acct.dfs.core.windows.net/t/*.csv"}
+                ],
+                "azure_config": {
+                    "account_name": "acct",
+                    "container_name": "raw",
+                    "account_key": "key",
+                },
+            }
+        )

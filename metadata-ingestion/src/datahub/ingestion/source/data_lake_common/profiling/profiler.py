@@ -212,9 +212,21 @@ class FileProfiler:
         extension = os.path.splitext(table_data.full_path)[1]
         table_path = table_data.table_path
         include_hidden = path_spec is not None and path_spec.include_hidden_folders
+        # A .gz/.bz2 suffix is only the compression, so files are matched on the
+        # format they resolve to (events.json.gz is not orders.csv.gz).
+        sample_format = (
+            path_spec.resolve_format_extension(table_data.full_path)
+            if path_spec is not None
+            else None
+        )
 
         def _is_data_file(key: str) -> bool:
             if not key.endswith(extension):
+                return False
+            if (
+                path_spec is not None
+                and path_spec.resolve_format_extension(key) != sample_format
+            ):
                 return False
             # Only the default_extension case (no suffix) risks matching
             # Spark/Hadoop side-car files (``_SUCCESS``, ``_committed_*``,

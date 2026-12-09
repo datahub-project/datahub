@@ -18,7 +18,6 @@ from typing import (
     Iterable,
     Iterator,
     List,
-    NamedTuple,
     Optional,
     Tuple,
 )
@@ -85,6 +84,7 @@ from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
 from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
     unstructured_workunits,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.models import FilePaths
 from datahub.ingestion.source.data_lake_common.zip_utils import (
     ZipEntry,
     is_zip_path,
@@ -205,12 +205,6 @@ class BrowsePath:
     size: int
     partitions: List[Folder]
     content_type: Optional[str] = None
-
-
-class _FilePaths(NamedTuple):
-    # The table_path / full_path shape the object store adapter builds URLs from.
-    table_path: str
-    full_path: str
 
 
 @dataclasses.dataclass
@@ -802,22 +796,15 @@ class S3Source(StatefulIngestionSourceBase):
     def resolve_templated_folders(self, prefix: str) -> Iterable[str]:
         return resolve_templated_folders(prefix, self.source_config.aws_config)
 
-    def _unstructured_dataset_urn(self, uri: str) -> str:
+    def _unstructured_dataset_name(self, uri: str) -> str:
         name = re.sub(URI_SCHEME_REGEX, "", uri).strip("/")
-        if self.source_config.convert_urns_to_lowercase:
-            name = name.lower()
-        return make_dataset_urn_with_platform_instance(
-            self.source_config.platform,
-            name,
-            self.source_config.platform_instance,
-            self.source_config.env,
-        )
+        return name.lower() if self.source_config.convert_urns_to_lowercase else name
 
     def _unstructured_external_url(self, uri: str) -> Optional[str]:
         if self.endpoint_kind == S3EndpointKind.OTHER:
             return None
         return self.object_store_adapter.get_external_url(
-            _FilePaths(table_path=uri, full_path=uri)
+            FilePaths(table_path=uri, full_path=uri)
         )
 
     def _process_unstructured(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
@@ -832,8 +819,8 @@ class S3Source(StatefulIngestionSourceBase):
         )
         emitter = FileObjectEmitter(
             self.container_WU_creator,
-            make_dataset_urn=self._unstructured_dataset_urn,
-            make_external_url=self._unstructured_external_url,
+            dataset_name=self._unstructured_dataset_name,
+            external_url=self._unstructured_external_url,
         )
         include = re.sub(URI_SCHEME_REGEX, scheme, path_spec.include)
         if path_spec.exclude:
