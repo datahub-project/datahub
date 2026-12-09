@@ -194,6 +194,19 @@ public class VersionSnapshotWriteValidatorTest {
   }
 
   @Test
+  public void testSystemWriterMarkingANewColumnUnderASnapshotIsRejected() {
+    storeSnapshots(SNAPSHOT);
+    OperationContext system = context(true, null);
+
+    SystemMetadata marked = VersionSnapshotMarker.mark(new SystemMetadata(), COLUMN_COPY);
+    assertEquals(proposed(system, item(COLUMN_COPY, "schemaFieldInfo", marked)).size(), 1);
+
+    SystemMetadata systemUpdate = VersionSnapshotMarker.mark(new SystemMetadata(), COLUMN_COPY);
+    systemUpdate.getProperties().put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
+    assertTrue(proposed(system, item(COLUMN_COPY, "schemaFieldInfo", systemUpdate)).isEmpty());
+  }
+
+  @Test
   public void testWritableStatusAndKeyAspectPassButTimeseriesIsRefused() {
     storeSnapshots(SNAPSHOT);
     OperationContext user = context(false, null);
