@@ -440,7 +440,11 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         )
         reference_map = {}
         for imported_schema in imported_json_schemas:
-            reference_schema = json.loads(imported_schema.content)
+            # Referenced schemas go through the same $ref merge, so they get the
+            # same sibling filter as the root schema.
+            reference_schema = _ref_siblings_to_annotations(
+                json.loads(imported_schema.content)
+            )
             if "title" not in reference_schema:
                 reference_schema["title"] = imported_schema.subject
             reference_map[imported_schema.name] = reference_schema

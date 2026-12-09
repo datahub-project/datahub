@@ -594,6 +594,53 @@ def test_json_schema_title_next_to_a_ref_keeps_field_paths() -> None:
     )
 
 
+def test_json_schema_title_next_to_a_ref_in_a_referenced_schema_keeps_field_paths() -> (
+    None
+):
+    # The referenced subject goes through the same $ref merge as the root.
+    def paths(billing: Dict) -> List[str]:
+        common = {
+            "definitions": {
+                "Address": {
+                    "title": "Address",
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                }
+            },
+            "title": "Common",
+            "type": "object",
+            "properties": {"billing": billing},
+        }
+        root = {
+            "title": "Order",
+            "type": "object",
+            "properties": {"common": {"$ref": "common.json"}},
+        }
+        subjects = {
+            "common": _registered("common", json.dumps(common), "JSON"),
+            "orders3-value": _registered(
+                "orders3-value",
+                json.dumps(root),
+                "JSON",
+                references=[
+                    SchemaReference(name="common.json", subject="common", version=1)
+                ],
+            ),
+        }
+        aspects = _aspects(
+            _workunits({**RECIPE, "write_semantics": "OVERRIDE"}, subjects=subjects),
+            TOPIC_URN.format("orders3"),
+        )
+        schema_metadata = aspects["schemaMetadata"]
+        assert isinstance(schema_metadata, SchemaMetadataClass)
+        return [f.fieldPath for f in schema_metadata.fields]
+
+    plain = {"$ref": "#/definitions/Address"}
+    plain_paths = paths(plain)
+    assert any("city" in p for p in plain_paths)
+    assert paths({**plain, "title": "Billing address"}) == plain_paths
+
+
 def test_json_schema_map_java_type_does_not_rename_the_value_field() -> None:
     value_schema = {"type": "object", "properties": {"text": {"type": "string"}}}
 
