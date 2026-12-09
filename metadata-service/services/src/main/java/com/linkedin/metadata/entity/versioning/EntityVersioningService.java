@@ -55,6 +55,10 @@ public interface EntityVersioningService {
    * moments. {@code ifUnmodifiedSince} on the request is the opt-in guard that fails the create
    * when any copied aspect changed after the given time.
    *
+   * <p>A large snapshot is one long transaction. A client that times out may not know the outcome:
+   * the commit can still go through. Retry with the same caller label, or check with {@link
+   * #resolveVersion} before creating again with a server label.
+   *
    * @return the snapshot, its label and set, whether it already existed (caller-supplied label
    *     retried) and the pin report of rewritten references
    * @throws VersionSnapshotException when a versioning rule is broken
@@ -70,6 +74,10 @@ public interface EntityVersioningService {
    * primary storage only. Returns a result with a null {@code entityUrn} when the label doesn't
    * exist. For an unversioned entity, HEAD and latest return the entity itself.
    *
+   * <p>The answer is an identifier, not the entity: HEAD, the set and its latest are read as the
+   * system, and only a label lookup in an append-only set searches as the caller. An API that
+   * returns the answer must check that the caller may read the resolved entity.
+   *
    * @throws VersionSnapshotException for a malformed request (e.g. NOT_SNAPSHOTTABLE type)
    */
   @Nonnull
@@ -78,7 +86,8 @@ public interface EntityVersioningService {
 
   /**
    * Resolves many (urn, label) pairs. Never throws for a bad item: each result carries either the
-   * resolved version or an error code and message, in request order.
+   * resolved version or an error code and message, in request order. As with {@link
+   * #resolveVersion}, an API that returns the answers must check the caller may read each one.
    *
    * @throws IllegalArgumentException when more than {@link #MAX_BATCH_RESOLVE_ITEMS} items are sent
    */

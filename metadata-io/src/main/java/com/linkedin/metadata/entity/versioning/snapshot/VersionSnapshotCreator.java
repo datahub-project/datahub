@@ -281,7 +281,7 @@ final class VersionSnapshotCreator {
     return new VersionSnapshotException(
         Code.NOT_SNAPSHOTTABLE,
         String.format(
-            "%s is version %s of %s, a version set without snapshots",
+            "%s is version %s of %s, not its HEAD",
             liveUrn, vp.getVersion().getVersionTag(), vp.getVersionSet()));
   }
 

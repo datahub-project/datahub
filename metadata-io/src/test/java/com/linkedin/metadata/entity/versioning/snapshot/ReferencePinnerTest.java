@@ -66,6 +66,16 @@ public class ReferencePinnerTest {
   private static final Urn REGULAR_LATEST =
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.e_v2,PROD)");
 
+  /** Labelled HEAD in SET_B, whose head is PINNABLE: an ordinary version with a free-text label. */
+  private static final Urn LABELLED_HEAD_NOT_HEAD =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.f,PROD)");
+
+  /** Labelled HEAD, but its version set row is gone. */
+  private static final Urn LABELLED_HEAD_SET_GONE =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.g,PROD)");
+
+  private static final Urn SET_GONE = UrnUtils.getUrn("urn:li:versionSet:(gone,dataset)");
+
   private static final Urn SET_B = UrnUtils.getUrn("urn:li:versionSet:(b,dataset)");
   private static final Urn SET_C = UrnUtils.getUrn("urn:li:versionSet:(c,dataset)");
   private static final Urn SET_E = UrnUtils.getUrn("urn:li:versionSet:(e,dataset)");
@@ -108,6 +118,11 @@ public class ReferencePinnerTest {
     stored.put(PINNABLE, Map.of(VERSION_PROPERTIES_ASPECT_NAME, versionProperties(SET_B)));
     stored.put(
         HEAD_WITHOUT_SNAPSHOT, Map.of(VERSION_PROPERTIES_ASPECT_NAME, versionProperties(SET_C)));
+    stored.put(
+        LABELLED_HEAD_NOT_HEAD, Map.of(VERSION_PROPERTIES_ASPECT_NAME, versionProperties(SET_B)));
+    stored.put(
+        LABELLED_HEAD_SET_GONE,
+        Map.of(VERSION_PROPERTIES_ASPECT_NAME, versionProperties(SET_GONE)));
     stored.put(
         SET_B, Map.of(VERSION_SET_PROPERTIES_ASPECT_NAME, versionSet(PINNABLE, PINNABLE_SNAPSHOT)));
     stored.put(
@@ -208,6 +223,15 @@ public class ReferencePinnerTest {
 
     assertTrue(plan.rewrites().isEmpty(), plan.rewrites().toString());
     assertEquals(plan.liveVersionable(), Set.of(HEAD_WITH_REGULAR_LATEST));
+  }
+
+  @Test
+  public void testLabelledHeadThatIsNotItsSetsHeadIsNeitherPinnedNorLive() {
+    final ReferencePinner.Plan plan =
+        plan(LABELLED_HEAD_NOT_HEAD.toString(), LABELLED_HEAD_SET_GONE.toString());
+
+    assertTrue(plan.rewrites().isEmpty(), plan.rewrites().toString());
+    assertTrue(plan.liveVersionable().isEmpty(), plan.liveVersionable().toString());
   }
 
   @Test

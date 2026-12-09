@@ -538,6 +538,12 @@ public class VersionSnapshotManagerTest {
 
     assertEquals(codeOf(() -> create(server(null))), Code.NOT_SNAPSHOTTABLE);
     assertNull(manager.resolveVersion(userContext, HEAD, "HEAD").entityUrn());
+    when(searchService.scrollAcrossEntities(
+            any(OperationContext.class), anyList(), any(), any(), anyList(), any(), any(), any()))
+        .thenReturn(
+            new ScrollResult()
+                .setEntities(new SearchEntityArray(List.of(new SearchEntity().setEntity(HEAD)))));
+    assertTrue(service.listCurrentVersions(userContext, "dataset", 10, null).results().isEmpty());
     assertNothingWritten();
   }
 
@@ -1130,7 +1136,7 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
-  public void testBatchResolveMatchesSingleResolvesInAFixedNumberOfReads() {
+  public void testBatchResolveAnswersEachItemInAFixedNumberOfReads() {
     final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
     headInSet(snapshot, 1L, SERVER);
     final Urn appendOnlySet = UrnUtils.getUrn("urn:li:versionSet:(appendOnly,dataset)");
@@ -1157,6 +1163,11 @@ public class VersionSnapshotManagerTest {
     final Urn unversioned = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.p,PROD)");
     existing.add(unversioned);
     final Urn missing = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.gone,PROD)");
+    final Urn liveColumn = UrnUtils.getUrn("urn:li:schemaField:(" + HEAD + ",col_a)");
+    existing.add(liveColumn);
+    final Urn columnCopy = UrnUtils.getUrn("urn:li:schemaField:(" + snapshot + ",col_a)");
+    existing.add(columnCopy);
+    markedSnapshots.add(columnCopy);
     final List<BatchResolveItem> items =
         List.of(
             new BatchResolveItem(HEAD, "HEAD"),
@@ -1168,22 +1179,43 @@ public class VersionSnapshotManagerTest {
             new BatchResolveItem(unversioned, "latest"),
             new BatchResolveItem(missing, "HEAD"),
             new BatchResolveItem(snapshot, "HEAD"),
-            new BatchResolveItem(UrnUtils.getUrn("urn:li:nope:x"), "HEAD"));
-    final List<BatchResolveResult> singles = new ArrayList<>();
-    for (BatchResolveItem item : items) {
-      try {
-        singles.add(
-            BatchResolveResult.ok(
-                item, manager.resolveVersion(userContext, item.liveUrn(), item.version())));
-      } catch (VersionSnapshotException e) {
-        singles.add(BatchResolveResult.error(item, e.getCode(), e.getMessage()));
-      }
-    }
+            new BatchResolveItem(UrnUtils.getUrn("urn:li:nope:x"), "HEAD"),
+            new BatchResolveItem(HEAD, "latest"),
+            new BatchResolveItem(liveColumn, "HEAD"),
+            new BatchResolveItem(columnCopy, "HEAD"));
+    final List<Object> expected =
+        List.of(
+            new ResolvedVersion(HEAD, "HEAD", HEAD),
+            new ResolvedVersion(HEAD, "1", snapshot),
+            new ResolvedVersion(HEAD, "1", snapshot),
+            new ResolvedVersion(HEAD, "9", null),
+            new ResolvedVersion(member, "v2", newestMember),
+            new ResolvedVersion(member, "v2", newestMember),
+            new ResolvedVersion(unversioned, null, unversioned),
+            new ResolvedVersion(missing, null, null),
+            Code.NOT_LIVE,
+            Code.NOT_SNAPSHOTTABLE,
+            new ResolvedVersion(HEAD, "1", snapshot),
+            new ResolvedVersion(liveColumn, null, liveColumn),
+            Code.NOT_LIVE);
     clearInvocations(aspectRetriever);
 
-    assertEquals(manager.resolveVersions(userContext, items), singles);
-    assertEquals(singles.get(4).resolved(), new ResolvedVersion(member, "v2", newestMember));
-    assertEquals(singles.get(8).errorCode(), Code.NOT_LIVE);
+    final List<BatchResolveResult> results = manager.resolveVersions(userContext, items);
+
+    assertEquals(results.size(), expected.size());
+    for (int i = 0; i < results.size(); i++) {
+      final BatchResolveResult result = results.get(i);
+      final Object actual = result.errorCode() != null ? result.errorCode() : result.resolved();
+      assertEquals(actual, expected.get(i), "item " + i + " " + items.get(i));
+    }
+    // Key and versionProperties, existence, sets, then the versions compared against.
+    verify(aspectRetriever, times(1))
+        .getLatestSystemAspects(any(OperationFingerprint.class), any());
+    verify(aspectRetriever, times(1)).entityExists(any(OperationFingerprint.class), anySet());
+    verify(aspectRetriever, times(2))
+        .getLatestAspectObjects(any(OperationFingerprint.class), anySet(), anySet());
+    verify(aspectRetriever, never())
+        .getLatestAspectObject(any(OperationFingerprint.class), any(Urn.class), any(String.class));
     // The label lookup in the append-only set ran as the caller, not as the system.
     verify(searchService, atLeastOnce())
         .scrollAcrossEntities(
@@ -1195,14 +1227,6 @@ public class VersionSnapshotManagerTest {
             any(),
             any(),
             any());
-    // Key and versionProperties, existence, sets, then the versions compared against.
-    verify(aspectRetriever, times(1))
-        .getLatestSystemAspects(any(OperationFingerprint.class), any());
-    verify(aspectRetriever, times(1)).entityExists(any(OperationFingerprint.class), anySet());
-    verify(aspectRetriever, times(2))
-        .getLatestAspectObjects(any(OperationFingerprint.class), anySet(), anySet());
-    verify(aspectRetriever, never())
-        .getLatestAspectObject(any(OperationFingerprint.class), any(Urn.class), any(String.class));
   }
 
   private void appendOnlyMember(Urn versionSet, Urn member, String label) {

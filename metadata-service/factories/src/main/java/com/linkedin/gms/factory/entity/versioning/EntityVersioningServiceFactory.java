@@ -27,7 +27,7 @@ public class EntityVersioningServiceFactory {
       @Qualifier("versionSnapshotRules") VersionSnapshotRules versionSnapshotRules,
       @Value("${entityVersioning.snapshot.maxColumns:5000}") int maxColumns,
       @Value("${entityVersioning.snapshot.maxAspects:50000}") int maxAspects,
-      @Value("${entityVersioning.snapshot.maxConcurrentAspectWrites:200000}")
+      @Value("${entityVersioning.snapshot.maxConcurrentAspectWrites:100000}")
           int maxConcurrentAspectWrites,
       @Value("${entityVersioning.snapshot.writeQueueTimeoutSeconds:60}")
           long writeQueueTimeoutSeconds,

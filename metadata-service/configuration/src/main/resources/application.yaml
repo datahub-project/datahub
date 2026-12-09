@@ -2776,7 +2776,9 @@ entityVersioning:
     maxAspects: ${VERSION_SNAPSHOT_MAX_ASPECTS:50000} # aspect rows written per snapshot, columns included
     # Aspect rows that snapshot creates on one GMS pod may write at once. A create waits in a queue
     # until its rows fit, then fails with the retryable CREATE_LIMIT_REACHED after the timeout.
-    maxConcurrentAspectWrites: ${VERSION_SNAPSHOT_MAX_CONCURRENT_ASPECT_WRITES:200000}
+    # The limit is per pod: the cluster can write pods x this many rows at once, so size it with
+    # the replica count in mind. Must be at least maxAspects.
+    maxConcurrentAspectWrites: ${VERSION_SNAPSHOT_MAX_CONCURRENT_ASPECT_WRITES:100000}
     writeQueueTimeoutSeconds: ${VERSION_SNAPSHOT_WRITE_QUEUE_TIMEOUT_SECONDS:60}
 
 icebergCatalog:
