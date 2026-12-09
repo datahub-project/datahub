@@ -935,12 +935,26 @@ class DbtSemanticModelMapper:
         canonical_id_by_name.update(
             {definition.name.casefold(): definition.name for definition in accepted}
         )
+        # The measures each metric aggregates, by folded metric name: a
+        # create_metric measure aggregates itself, and an accepted definition
+        # replaces it.
+        measures_by_metric: Dict[str, Set[str]] = {key: {key} for key in metrics}
+        measures_by_metric.update(
+            {
+                definition.name.casefold(): {
+                    measure_input.name.casefold()
+                    for measure_input in definition.measures
+                }
+                for definition in accepted
+            }
+        )
 
         for metric_definition in accepted:
             metrics[metric_definition.name.casefold()] = self._metric_from_definition(
                 metric_definition=metric_definition,
                 index=index,
                 canonical_id_by_name=canonical_id_by_name,
+                measures_by_metric=measures_by_metric,
             )
 
         return [metrics[key] for key in sorted(metrics)]
@@ -1070,6 +1084,7 @@ class DbtSemanticModelMapper:
         metric_definition: DBTMetric,
         index: _MeasureIndex,
         canonical_id_by_name: Dict[str, str],
+        measures_by_metric: Dict[str, Set[str]],
     ) -> Metric:
         resolved = self._resolve_metric_inputs(
             metric_definition, index, canonical_id_by_name
@@ -1096,14 +1111,15 @@ class DbtSemanticModelMapper:
             if side is not None
         ]
         measure_names.extend(ratio_side_names)
-        # A side that names a metric reads that metric's measures, which dbt
-        # already lists in input_measures. A measure that only shares the
-        # metric's name is not one of them, so it gets no column edge.
+        # A side that names a metric reads that metric's measures. A measure
+        # that only shares the metric's name, and that the metric does not
+        # aggregate, gets no column edge.
         column_folded = {name.casefold() for name in measure_names} - {
             name.casefold()
             for name in ratio_side_names
             if name.casefold() in canonical_id_by_name
             and name.casefold() not in declared_folded
+            and name.casefold() not in measures_by_metric.get(name.casefold(), set())
         }
         # A dbt 1.6-style ratio over measures lists the same measure both in
         # input_measures and as a ratio side; visit each name once so a missing

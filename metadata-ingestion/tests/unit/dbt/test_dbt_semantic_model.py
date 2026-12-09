@@ -1065,6 +1065,37 @@ def test_a_ratio_side_naming_a_metric_skips_a_measure_that_only_shares_its_name(
     ]
 
 
+def test_a_ratio_side_naming_a_metric_over_the_same_named_measure_keeps_its_column():
+    # Older manifests list no input_measures on a ratio; the side's metric
+    # aggregates the measure of its own name, so the ratio reads that column.
+    mapper = _mapper()
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.order_total": {
+                "name": "order_total",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_total"}},
+            },
+            "metric.jaffle_shop.average_order": {
+                "name": "average_order",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "order_total"},
+                    "denominator": {"name": "order_count"},
+                },
+            },
+        }
+    )
+    orders = _sm_node("orders", _ORDERS)
+    workunits = _emit(mapper, [orders], metrics)
+
+    ratio = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,average_order)"
+    assert _field_upstreams(workunits)[ratio] == [
+        _field(orders, "order_count"),
+        _field(orders, "order_total"),
+    ]
+
+
 def test_no_metric_column_lineage_when_column_lineage_is_disabled():
     mapper = _mapper(include_column_lineage=False)
     metrics = _metrics(
