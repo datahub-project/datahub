@@ -5,6 +5,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.versionset.VersionSetProperties;
 import java.net.URISyntaxException;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -36,7 +37,8 @@ public final class VersionSnapshotMarker {
 
   /**
    * Label carried by the live entity (HEAD) of a snapshot-style version set. Only the snapshot
-   * create call writes it; the versionProperties validator rejects it from every other writer.
+   * create call writes it; in a set with a HEAD the versionProperties validator rejects it from
+   * every other writer.
    */
   public static final String HEAD_LABEL = "HEAD";
 
@@ -54,12 +56,25 @@ public final class VersionSnapshotMarker {
   private VersionSnapshotMarker() {}
 
   /**
-   * True when {@code properties} belong to the live entity (HEAD) of a snapshot-style set: its
-   * label is {@link #HEAD_LABEL}. No other writer can set that label, so the label alone decides.
+   * True when {@code urn} is the live entity (HEAD) of a snapshot-style set: the set records it as
+   * its {@code head}. The label is not enough: labels are free text in sets without snapshots, so a
+   * version there may already be labelled {@link #HEAD_LABEL}.
+   *
+   * @param urn the entity to check
+   * @param set the stored properties of the entity's version set, or null when it has none
+   */
+  public static boolean isHead(@Nonnull Urn urn, @Nullable VersionSetProperties set) {
+    return set != null && set.hasHead() && set.getHead().equals(urn);
+  }
+
+  /**
+   * True when {@code properties} carry the label {@link #HEAD_LABEL}. Only a pre-check: every HEAD
+   * has this label, but {@link #isHead} decides. Callers that don't hold the set use it to skip
+   * reading the set for ordinary versions.
    *
    * @param properties versionProperties of the entity, or null when it has none
    */
-  public static boolean isHead(@Nullable VersionProperties properties) {
+  public static boolean hasHeadLabel(@Nullable VersionProperties properties) {
     return properties != null
         && properties.hasVersion()
         && HEAD_LABEL.equals(properties.getVersion().getVersionTag());
