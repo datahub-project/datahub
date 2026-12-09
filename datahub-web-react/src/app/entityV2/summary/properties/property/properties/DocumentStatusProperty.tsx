@@ -1,4 +1,4 @@
-import { Text, Tooltip } from '@components';
+import { Text, Tooltip, spacing } from '@components';
 import i18next from 'i18next';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -6,6 +6,7 @@ import styled from 'styled-components';
 
 import { useDocumentPermissions } from '@app/document/hooks/useDocumentPermissions';
 import { useUpdateDocument } from '@app/document/hooks/useUpdateDocument';
+import OkfStatusPill from '@app/entityV2/document/okf/OkfStatusPill';
 import { useEntityData, useRefetch } from '@app/entityV2/shared/EntityContext';
 import BaseProperty from '@app/entityV2/summary/properties/property/properties/BaseProperty';
 import { PropertyComponentProps } from '@app/entityV2/summary/properties/types';
@@ -14,6 +15,12 @@ import { SimpleSelect } from '@src/alchemy-components';
 import { Document, DocumentState } from '@types';
 
 const StatusSelectWrapper = styled.div``;
+
+const ValueRow = styled.div`
+    display: flex;
+    align-items: center;
+    gap: ${spacing.xsm};
+`;
 
 const statusOptions = [
     {
@@ -39,6 +46,8 @@ export default function DocumentStatusProperty(props: PropertyComponentProps) {
     const { updateStatus } = useUpdateDocument();
 
     const serverStatus = document?.info?.status?.state;
+    // Shown beside the native state, not mapped onto it: OKF's own `draft` is not DataHub's Unpublished.
+    const isOkfDocument = !!document?.okfProperties?.raw;
     const [optimisticStatus, setOptimisticStatus] = useState<DocumentState | undefined>(serverStatus);
 
     // Sync optimistic state with server state when it changes
@@ -66,7 +75,7 @@ export default function DocumentStatusProperty(props: PropertyComponentProps) {
         }
     };
 
-    const renderValue = () => {
+    const renderNativeValue = () => {
         if (!optimisticStatus) return <span>-</span>;
 
         if (!canEditState) {
@@ -93,10 +102,18 @@ export default function DocumentStatusProperty(props: PropertyComponentProps) {
         );
     };
 
+    const renderValue = () => (
+        <ValueRow>
+            {renderNativeValue()}
+            {isOkfDocument && <OkfStatusPill status={document.okfProperties?.status} />}
+        </ValueRow>
+    );
+
     return (
         <BaseProperty
             {...props}
-            values={optimisticStatus ? [optimisticStatus] : []}
+            // renderValue reads the state itself; a single value only keeps BaseProperty from showing "-".
+            values={optimisticStatus || isOkfDocument ? [true] : []}
             renderValue={renderValue}
             maxValues={1}
         />

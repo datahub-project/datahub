@@ -10,17 +10,37 @@ import { sanitizeRichText } from '@src/alchemy-components/components/Editor/util
 
 import { useUpdateDescriptionMutation } from '@graphql/mutations.generated';
 
+/** A read-only description from another source, shown only while the entity has no DataHub description. */
+export type FallbackDescription = {
+    text: string;
+    sourceLabel: string;
+};
+
+/** The DataHub description the About section shows for the current entity. */
+export function useDisplayedDescription(): string {
+    const { entityData } = useEntityData();
+    return getAssetDescriptionDetails({ entityProperties: entityData }).displayedDescription;
+}
+
+/** The fallback About shows: only when there is no DataHub description (which always wins) and it has text. */
+export function getShownFallbackDescription(
+    displayedDescription: string,
+    fallback?: FallbackDescription,
+): FallbackDescription | undefined {
+    const text = fallback?.text.trim();
+    if (displayedDescription || !fallback || !text) return undefined;
+    return { ...fallback, text };
+}
+
 export function useDescriptionUtils() {
-    const { entityData, entityType, urn } = useEntityData();
+    const { entityType, urn } = useEntityData();
     const entityRegistry = useEntityRegistry();
     const mutationUrn = useMutationUrn();
     const refetch = useRefetch();
 
     const [updateDescriptionMutation] = useUpdateDescriptionMutation();
 
-    const { displayedDescription } = getAssetDescriptionDetails({
-        entityProperties: entityData,
-    });
+    const displayedDescription = useDisplayedDescription();
 
     const [updatedDescription, setUpdatedDescription] = useState<string>(displayedDescription);
     const updateEntity = useEntityUpdate<GenericEntityUpdate>();
