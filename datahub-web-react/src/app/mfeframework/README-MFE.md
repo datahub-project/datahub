@@ -1,6 +1,6 @@
 # Micro-Frontends in DataHub
 
-DataHub now supports hosting micro-frontends (MFEs), which can be easily configured via YAML files. Each MFE must expose a `remoteEntry.js` file using [Module Federation](https://webpack.js.org/concepts/module-federation/).
+DataHub loads micro-frontends from a YAML registry. Remotes can use [webpack Module Federation](https://webpack.js.org/concepts/module-federation/) or [Vite ESM federation](#vite-remotes-and-mount-contract-v1).
 
 > **Note:** Exporting your `<App/>` component is not sufficient.  
 > You must export a `mount` function that accepts a DOM element and renders your app inside it.  
@@ -207,21 +207,24 @@ Trusting an origin lets its JavaScript run with the host page's privileges. Auth
 assets, redirects and release process you control. The remote must serve its entry and imported chunks with CORS
 headers permitting the host origin. Host Content Security Policy must also allow the remote assets.
 
-The remote bundles its own UI dependencies and mounts an independent root. Copy
-the v1 interface from [contract.ts](./contract.ts) into the remote:
+The remote bundles its own UI dependencies and mounts an independent root.
+Copy the [v1 mount contract](./contract.ts) and its theme type dependencies into
+the remote, adapting the imports to your local paths. For example, a remote that
+keeps its copy in `contract.ts` can expose:
 
 ```ts
-export interface HostServices {
-    theme: PresentationTheme;
-    subscribeTheme: (listener: (theme: PresentationTheme) => void) => () => void;
-    navigate: (path: string) => void;
-}
+import type { Mount } from './contract';
 
-export type SlotContext = { slot: 'nav.page'; area: 'app' | 'settings'; basePath: string };
-
-export type MountProps = HostServices & { contractVersion: 1 } & SlotContext;
-
-export type Mount = (element: HTMLElement, props: MountProps) => () => void;
+export const mount: Mount = (element, props) => {
+    element.textContent = props.theme.id;
+    const unsubscribe = props.subscribeTheme((theme) => {
+        element.textContent = theme.id;
+    });
+    return () => {
+        unsubscribe();
+        element.textContent = '';
+    };
+};
 ```
 
 `PresentationTheme` contains the resolved host theme’s `id`, optional
@@ -249,9 +252,9 @@ placement: { slot: nav.page, area: settings, path: /settings/example, navIcon: A
 
 Keep id, label, remoteEntry and module on the entry. Flat YAML remains accepted. A placement without a slot defaults to nav.page. Only page placements are supported.
 
-Roll out a remote that accepts both flat-slot mount props and named-slot mount props before switching the host.
+During a rolling upgrade, older hosts call `mount(element, {})`. Deploy a remote that checks for `contractVersion === 1` before accessing v1 services and supplies its own defaults for older hosts. The registry’s flat YAML format is independent of the runtime props.
 
-Return cleanup synchronously. During cleanup, unsubscribe from theme changes,
+ESM mounts must return a synchronous cleanup function. Legacy webpack mounts may return null or undefined. During cleanup, unsubscribe from theme changes,
 remove listeners and unmount the independent root.
 
 Page remotes can read the initial window location and listen for `datahub:mfe-location` events with pathname, search and hash on host history changes. Remove listeners during cleanup. App routes retain the /mfe prefix; settings pages use a path under /settings. Enabled pages with showInNav appear in their own area.

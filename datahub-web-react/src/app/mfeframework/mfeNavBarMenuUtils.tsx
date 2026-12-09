@@ -8,7 +8,7 @@ import { MFESchema } from '@app/mfeframework/mfeConfigLoader';
 
 /**
  * Returns menu items for MFEs when subNavigationMode is FALSE.
- * Only MFEs with showInNav=true are included.
+ * Includes enabled entries in the requested area with showInNav=true.
  */
 export function getMfeMenuItems(mfeConfig: MFESchema, area: 'app' | 'settings' = 'app'): NavBarMenuLinkItem[] {
     if (!mfeConfig?.microFrontends) return [];
@@ -29,7 +29,7 @@ export function getMfeMenuItems(mfeConfig: MFESchema, area: 'app' | 'settings' =
 
 /**
  * Returns dropdown menu items for MFEs when subNavigationMode is TRUE.
- * Only MFEs with showInNav=true are included.
+ * Includes enabled app entries with showInNav=true.
  */
 export function getMfeMenuDropdownItems(mfeConfig: MFESchema): NavBarMenuDropdownItemElement[] {
     if (!mfeConfig?.microFrontends) return [];

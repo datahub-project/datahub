@@ -1,9 +1,10 @@
 import yaml from 'js-yaml';
 import React, { useEffect, useState } from 'react';
-import { Route, Switch } from 'react-router';
+import { Route, Switch, matchPath } from 'react-router';
 
 import { DEFAULT_LOAD_TIMEOUT_MS, MFEBaseConfigurablePage } from '@app/mfeframework/MFEConfigurableContainer';
 import { parseTrustedEsmOrigins, resolveEsmRemoteEntry } from '@app/mfeframework/esmRemoteEntry';
+import { PATHS as settingsPaths } from '@app/settingsV2/settingsPaths';
 import { NoPageFound } from '@app/sharedV2/NoPageFound';
 import { resolveRuntimePath } from '@utils/runtimeBasePath';
 
@@ -98,6 +99,13 @@ function validateMFEConfig(entry: any, trustedOrigins: Set<string>): MFEConfig |
         errors.push('[MFE Loader] path must be a string starting with "/"');
     if (config.slot === 'settings' && (typeof config.path !== 'string' || !/^\/settings\/[^/]/.test(config.path)))
         errors.push('Settings placement requires a path under /settings/');
+    if (
+        config.slot === 'settings' &&
+        typeof config.path === 'string' &&
+        settingsPaths.some(({ path }) => matchPath(config.path, { path: `/settings/${path}` }))
+    ) {
+        errors.push('Settings placement overlaps a built-in route');
+    }
     if (typeof config.remoteEntry !== 'string') errors.push('[MFE Loader] remoteEntry must be a string');
     if (typeof config.module !== 'string' || !config.module.includes('/'))
         errors.push('[MFE Loader] module must be a string with pattern "moduleName/functionName"');
@@ -112,6 +120,7 @@ function validateMFEConfig(entry: any, trustedOrigins: Set<string>): MFEConfig |
 
     if (config.format !== undefined && !['var', 'esm'].includes(config.format)) errors.push('Invalid remote format');
     if (config.from !== undefined && !['webpack', 'vite'].includes(config.from)) errors.push('Invalid remote source');
+    if (config.from === 'vite' && config.format !== 'esm') errors.push('Vite remotes require ESM format');
     let { remoteEntry } = config;
     if (config.format === 'esm') {
         try {
@@ -171,30 +180,45 @@ export function loadMFEConfigFromYAML(yamlString: string): MFESchema {
     }
 }
 
-export function useMFEConfigFromBackend(): MFESchema | null {
-    const [config, setConfig] = useState<MFESchema | null>(null);
+async function fetchMFEConfig(): Promise<MFESchema> {
+    const response = await fetch(resolveRuntimePath('/mfe/config'));
+    if (!response.ok) throw new Error(`Failed to fetch YAML: ${response.statusText}`);
+    return loadMFEConfigFromYAML(await response.text());
+}
 
+// Reuse a successful registry response for as long as the UI has consumers.
+let registryRequest: Promise<MFESchema> | undefined;
+let consumers = 0;
+
+function useMFEConfigResult() {
+    const [config, setConfig] = useState<MFESchema | null>();
     useEffect(() => {
-        async function fetchConfig() {
-            try {
-                const response = await fetch(resolveRuntimePath('/mfe/config'));
-                if (!response.ok) throw new Error(`Failed to fetch YAML: ${response.statusText}`);
-                const yamlText = await response.text();
-
-                if (import.meta.env.DEV) {
-                    console.log('[MFE Loader] Fetched YAML: ', yamlText);
+        let mounted = true;
+        consumers += 1;
+        registryRequest ??= fetchMFEConfig();
+        const request = registryRequest;
+        request
+            .then((schema) => {
+                if (mounted) setConfig(schema);
+            })
+            .catch((error) => {
+                if (registryRequest === request) registryRequest = undefined;
+                if (mounted) {
+                    console.error('[MFE Loader] Config error:', error);
+                    setConfig(null);
                 }
-                const parsedConfig = loadMFEConfigFromYAML(yamlText);
-                setConfig(parsedConfig);
-            } catch (e) {
-                console.error('[MFE Loader] Config error:', e);
-                setConfig(null);
-            }
-        }
-        fetchConfig();
+            });
+        return () => {
+            mounted = false;
+            consumers -= 1;
+            if (!consumers) registryRequest = undefined;
+        };
     }, []);
-
     return config;
+}
+
+export function useMFEConfigFromBackend(): MFESchema | null {
+    return useMFEConfigResult() ?? null;
 }
 
 export function getPlacementRoutes(mfeConfig: MFESchema | null, area: 'app' | 'settings'): JSX.Element[] {

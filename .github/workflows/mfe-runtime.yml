@@ -12,6 +12,7 @@ permissions:
   contents: read
 jobs:
   browser:
+    timeout-minutes: 20
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -24,5 +25,6 @@ jobs:
           cache: yarn
           cache-dependency-path: datahub-web-react/yarn.lock
       - run: yarn install --frozen-lockfile
+      - run: yarn eslint devtools/mfe-fixture/host/main.js
       - run: npm ci --prefix devtools/mfe-fixture/remote --ignore-scripts
       - run: node devtools/mfe-fixture/build.mjs && python3 devtools/mfe-fixture/verify.py

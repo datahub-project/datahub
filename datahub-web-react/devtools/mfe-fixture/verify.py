@@ -34,7 +34,7 @@ class Remote(http.server.SimpleHTTPRequestHandler):
 with (
     tempfile.TemporaryDirectory() as temporary,
     http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), functools.partial(Host, directory=root)
+        ("127.0.0.1", 0), functools.partial(Host, directory=root / "host")
     ) as host,
     http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), functools.partial(Remote, directory=root)

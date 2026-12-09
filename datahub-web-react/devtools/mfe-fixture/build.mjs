@@ -20,7 +20,7 @@ if (!name) {
         base: name === 'host' ? '/' : `/${name}/`,
         build: {
             target: 'esnext',
-            outDir: path.join(fixture, 'build', name === 'host' ? '.' : name),
+            outDir: path.join(fixture, 'build', name),
             emptyOutDir: true,
             rollupOptions: { input: path.join(root, 'index.html') },
         },

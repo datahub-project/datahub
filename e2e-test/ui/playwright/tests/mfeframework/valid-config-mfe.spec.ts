@@ -168,6 +168,11 @@ for (const parentFirst of [true, false]) {
         .mfeContainer()
         .evaluate((root) => root.parentElement!.clientWidth - root.getBoundingClientRect().width);
       expect(Math.abs(remainingWidth)).toBeLessThanOrEqual(1);
+      await page.goto('/settings/preferences');
+      await expect(page.getByRole('menuitem', { name: 'Appearance', exact: true })).toHaveAttribute(
+        'aria-current',
+        'page',
+      );
     },
   );
 }

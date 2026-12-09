@@ -108,6 +108,17 @@ describe('mfeConfigLoader', () => {
         ) as typeof global.fetch;
     }
 
+    it('shares the loaded registry while another consumer is mounted', async () => {
+        mockFetchYaml('registry');
+        mockYamlLoad(validParsedYaml);
+        const { useMFEConfigFromBackend } = await import('../mfeConfigLoader');
+        const first = renderHook(() => useMFEConfigFromBackend());
+        await waitFor(() => expect(first.result.current).toBeTruthy());
+        const second = renderHook(() => useMFEConfigFromBackend());
+        await waitFor(() => expect(second.result.current).toBe(first.result.current));
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
     it('loadMFEConfigFromYAML parses valid YAML and validates config', async () => {
         mockYamlLoad(validParsedYaml);
         const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
@@ -119,12 +130,23 @@ describe('mfeConfigLoader', () => {
     });
 
     it('resolves same-origin ESM entries and keeps the first matching route', async () => {
-        const entry = { ...validParsedYaml.microFrontends[0], format: 'esm', from: 'vite', remoteEntry: '/remote.js' };
-        mockYamlLoad({ microFrontends: [entry, { ...entry, path: entry.path.toUpperCase() }] });
-        const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
-        expect(loadMFEConfigFromYAML('').microFrontends).toEqual([
-            { ...entry, remoteEntry: new URL('/remote.js', window.location.href).href },
-        ]);
+        const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const entry = {
+                ...validParsedYaml.microFrontends[0],
+                format: 'esm',
+                from: 'vite',
+                remoteEntry: '/remote.js',
+            };
+            mockYamlLoad({ microFrontends: [entry, { ...entry, path: entry.path.toUpperCase() }] });
+            const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
+            expect(loadMFEConfigFromYAML('').microFrontends).toEqual([
+                { ...entry, remoteEntry: new URL('/remote.js', window.location.href).href },
+            ]);
+            expect(spy).toHaveBeenCalledWith('[MFE Loader] Duplicate route:', entry.path.toUpperCase());
+        } finally {
+            spy.mockRestore();
+        }
     });
 
     it('loads an external ESM URL only from the configured HTTPS origin and port', async () => {
@@ -175,23 +197,103 @@ describe('mfeConfigLoader', () => {
         expect(loadMFEConfigFromYAML('').microFrontends.map((entry) => entry.path)).toEqual(['/local', '/legacy']);
     });
 
+    it.each([{ from: 'vite' }, { from: 'vite', format: 'var' }])(
+        'rejects Vite configuration without ESM format %#',
+        async (extra) => {
+            const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            try {
+                mockYamlLoad({ microFrontends: [{ ...validParsedYaml.microFrontends[0], ...extra }] });
+                const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
+                expect(loadMFEConfigFromYAML('').microFrontends).toEqual([]);
+                expect(spy).toHaveBeenCalledWith(
+                    expect.any(String),
+                    expect.arrayContaining(['Vite remotes require ESM format']),
+                );
+            } finally {
+                spy.mockRestore();
+            }
+        },
+    );
+
+    it('accepts same-origin HTTP on an HTTP deployment and requires HTTPS for external entries', async () => {
+        const { resolveEsmRemoteEntry } = await import('../esmRemoteEntry');
+        const base = new URL('http://metadata.example.org');
+        expect(resolveEsmRemoteEntry('/remote.js', base, new Set())).toBe('http://metadata.example.org/remote.js');
+        expect(() => resolveEsmRemoteEntry('http://elsewhere.example.org/remote.js', base, new Set())).toThrow();
+    });
+
+    it('deduplicates Settings routes without suppressing app routes with the same configured path', async () => {
+        const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const entry = validParsedYaml.microFrontends[0];
+            const placement = { area: 'settings', path: '/settings/example', navIcon: 'Gear', showInNav: true };
+            mockYamlLoad({
+                microFrontends: [
+                    { ...entry, placement },
+                    { ...entry, placement: { ...placement, path: '/settings/example/' } },
+                    { ...entry, placement: { ...placement, path: '/other' } },
+                    { ...entry, placement: { ...placement, path: '/settings/tokens/extra' } },
+                    { ...entry, path: '/settings/example' },
+                ],
+            });
+            const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
+            expect(loadMFEConfigFromYAML('').microFrontends.map(({ slot, path }) => [slot, path])).toEqual([
+                ['settings', '/settings/example'],
+                [undefined, '/settings/example'],
+            ]);
+            expect(spy).toHaveBeenCalledWith(
+                expect.any(String),
+                expect.arrayContaining(['Settings placement requires a path under /settings/']),
+            );
+            expect(spy).toHaveBeenCalledWith(
+                expect.any(String),
+                expect.arrayContaining(['Settings placement overlaps a built-in route']),
+            );
+            expect(spy).toHaveBeenCalledWith('[MFE Loader] Duplicate route:', '/settings/example/');
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     it('normalizes page placement and rejects unsupported slots', async () => {
-        const common = {
-            id: 'example',
-            label: 'Example',
-            remoteEntry: '/entry.js',
-            module: 'example/mount',
-            flags: { enabled: true },
-        };
-        mockYamlLoad({
-            microFrontends: [
-                { ...common, placement: { path: '/one', navIcon: 'Gear', showInNav: true } },
-                { ...common, placement: { slot: 'unsupported', path: '/two', navIcon: 'Gear', showInNav: true } },
-            ],
-        });
-        const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
-        const parsed = loadMFEConfigFromYAML('');
-        expect(parsed.microFrontends.map((entry) => entry.path)).toEqual(['/one']);
+        const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const common = {
+                id: 'example',
+                label: 'Example',
+                remoteEntry: '/entry.js',
+                module: 'example/mount',
+                flags: { enabled: true },
+            };
+            mockYamlLoad({
+                microFrontends: [
+                    {
+                        ...common,
+                        placement: {
+                            path: '/one',
+                            navIcon: 'Gear',
+                            showInNav: true,
+                            tabName: 'Ignored',
+                            entityTypes: ['dataset'],
+                        },
+                    },
+                    { ...common, placement: { slot: 'unsupported', path: '/two', navIcon: 'Gear', showInNav: true } },
+                ],
+            });
+            const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
+            const parsed = loadMFEConfigFromYAML('');
+            expect(parsed.microFrontends).toEqual([
+                expect.objectContaining({
+                    path: '/one',
+                    slot: 'app',
+                    navIcon: 'Gear',
+                    flags: { enabled: true, showInNav: true },
+                }),
+            ]);
+            expect(spy).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['Invalid page placement']));
+        } finally {
+            spy.mockRestore();
+        }
     });
 
     it.each([
@@ -203,11 +305,17 @@ describe('mfeConfigLoader', () => {
         '',
         'https://[',
     ])('rejects ESM entry %s', async (remoteEntry) => {
-        mockYamlLoad({
-            microFrontends: [{ ...validParsedYaml.microFrontends[0], format: 'esm', from: 'vite', remoteEntry }],
-        });
-        const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
-        expect(loadMFEConfigFromYAML('').microFrontends).toEqual([]);
+        const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            mockYamlLoad({
+                microFrontends: [{ ...validParsedYaml.microFrontends[0], format: 'esm', from: 'vite', remoteEntry }],
+            });
+            const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
+            expect(loadMFEConfigFromYAML('').microFrontends).toEqual([]);
+            expect(spy).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['Invalid ESM entry URL']));
+        } finally {
+            spy.mockRestore();
+        }
     });
 
     it('loadMFEConfigFromYAML filters out entries with missing required fields', async () => {

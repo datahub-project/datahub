@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, useHistory } from 'react-router-dom';
 import { ThemeProvider } from 'styled-components';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -48,21 +48,6 @@ const sampleTheme = {
     content: {},
 };
 
-// Mock useHistory
-const pushMock = vi.fn();
-const historyMock = {
-    push: pushMock,
-    location: { pathname: '/mfe/example/child', search: '?q=1', hash: '#section' },
-    listen: vi.fn((_listener: () => void) => () => {}),
-};
-vi.mock('react-router-dom', async () => {
-    const actual = await vi.importActual<any>('react-router-dom');
-    return {
-        ...actual,
-        useHistory: () => historyMock,
-    };
-});
-
 // Mock federation methods
 const { setRemoteMock } = vi.hoisted(() => ({ setRemoteMock: vi.fn() }));
 const { getRemoteMock } = vi.hoisted(() => ({ getRemoteMock: vi.fn() }));
@@ -90,11 +75,23 @@ describe('MFEBaseConfigurablePage', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        getRemoteMock.mockReset();
+        unwrapModuleMock.mockReset();
     });
 
-    const renderPage = (yaml: any, loadTimeoutMs?: number) => {
+    const renderPage = (
+        yaml: any,
+        loadTimeoutMs?: number,
+        onHistory?: (history: ReturnType<typeof useHistory>) => void,
+    ) => {
         return render(
-            <MemoryRouter>
+            <MemoryRouter initialEntries={[yaml.path]}>
+                <Route
+                    render={({ history }) => {
+                        onHistory?.(history);
+                        return null;
+                    }}
+                />
                 <ThemeProvider theme={sampleTheme as any}>
                     <MFEBaseConfigurablePage config={yaml} loadTimeoutMs={loadTimeoutMs} />
                 </ThemeProvider>
@@ -107,15 +104,9 @@ describe('MFEBaseConfigurablePage', () => {
         let unsubscribe: () => void;
         const cleanup = vi.fn();
         const mount = vi.fn((_element: HTMLElement, props: MountProps) => {
-            expect(props.theme).toEqual({
-                id: themeV2.id,
-                colors: themeV2.colors,
-                styles: themeV2.styles,
-                brandSeed: undefined,
-            });
-            expect(props.slot === 'nav.page' && props.basePath).toBe('/mfe/example-mfe-item');
-            props.navigate('/datasets');
+            const first = props.subscribeTheme(listener);
             unsubscribe = props.subscribeTheme(listener);
+            first();
             return () => {
                 unsubscribe();
                 cleanup();
@@ -130,45 +121,63 @@ describe('MFEBaseConfigurablePage', () => {
                 </ThemeProvider>
             </CustomThemeContext.Provider>
         );
-        const view = render(page(themeV2));
+        const view = render(<MemoryRouter>{page(themeV2)}</MemoryRouter>);
         await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
-        expect(pushMock).toHaveBeenCalledWith('/datasets');
-        const onLocation = vi.fn();
-        window.addEventListener('datahub:mfe-location', onLocation, { once: true });
-        historyMock.listen.mock.lastCall?.[0]();
-        expect(onLocation).toHaveBeenCalledWith(expect.objectContaining({ detail: historyMock.location }));
-        view.rerender(page({ ...themeV2, brandSeed: '#888888' }));
+        const props = mount.mock.calls[0][1];
+        expect(props.theme).toEqual({
+            id: themeV2.id,
+            colors: themeV2.colors,
+            styles: themeV2.styles,
+            brandSeed: undefined,
+        });
+        expect(props.slot === 'nav.page' && props.basePath).toBe('/mfe/example-mfe-item');
+        view.rerender(<MemoryRouter>{page({ ...themeV2, brandSeed: '#888888' })}</MemoryRouter>);
         expect(listener).toHaveBeenCalledWith(expect.objectContaining({ brandSeed: '#888888' }));
         expect(mount).toHaveBeenCalledTimes(1);
         unsubscribe!();
-        view.rerender(page({ ...themeV2, brandSeed: '#999999' }));
+        view.rerender(<MemoryRouter>{page({ ...themeV2, brandSeed: '#999999' })}</MemoryRouter>);
         expect(listener).toHaveBeenCalledTimes(1);
         view.unmount();
         expect(cleanup).toHaveBeenCalledTimes(1);
     });
 
     it('isolates a replacement from the previous remote’s listeners and cleanup', async () => {
-        const fail = vi.fn(() => {
+        const oldListener = vi.fn();
+        const newListener = vi.fn();
+        const oldCleanup = vi.fn(() => {
             throw Error('Retired remote');
         });
-        const mount = vi.fn((_element: HTMLElement, props: MountProps) => {
-            props.subscribeTheme(fail);
-            return fail;
-        });
-        unwrapModuleMock.mockResolvedValue({ mount });
+        const newCleanup = vi.fn();
+        const mount = vi
+            .fn((_element: HTMLElement, props: MountProps) => {
+                props.subscribeTheme(newListener);
+                return newCleanup;
+            })
+            .mockImplementationOnce((_element, props) => {
+                props.subscribeTheme(oldListener);
+                return oldCleanup;
+            });
+        getRemoteMock.mockResolvedValue({ mount });
         const config = validParsedYaml.microFrontends[0];
-        const page = (id: string) => (
-            <ThemeProvider theme={themeV2}>
-                <MFEBaseConfigurablePage config={{ ...config, id }} />
-            </ThemeProvider>
+        const page = (id: string, theme: typeof themeV2 & { brandSeed?: string }) => (
+            <MemoryRouter>
+                <CustomThemeContext.Provider value={{ theme, updateTheme: vi.fn() }}>
+                    <ThemeProvider theme={theme}>
+                        <MFEBaseConfigurablePage config={{ ...config, id }} />
+                    </ThemeProvider>
+                </CustomThemeContext.Provider>
+            </MemoryRouter>
         );
-        const view = render(page('old'));
+        const view = render(page('old', themeV2));
         await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
-        view.rerender(page('new'));
+        view.rerender(page('new', themeV2));
         await waitFor(() => expect(mount).toHaveBeenCalledTimes(2));
-        expect(fail).toHaveBeenCalledTimes(1);
+        view.rerender(page('new', { ...themeV2, brandSeed: '#123456' }));
+        expect(oldListener).not.toHaveBeenCalled();
+        expect(newListener).toHaveBeenCalledWith(expect.objectContaining({ brandSeed: '#123456' }));
+        expect(oldCleanup).toHaveBeenCalledTimes(1);
         view.unmount();
-        expect(fail).toHaveBeenCalledTimes(2);
+        expect(newCleanup).toHaveBeenCalledTimes(1);
     });
 
     it('does not mount a late import after the host unmounts', async () => {
@@ -224,6 +233,88 @@ describe('MFEBaseConfigurablePage', () => {
         );
         expect(mount).toHaveBeenCalledTimes(1);
         view.unmount();
+    });
+
+    it.each([null, undefined, 42])('reports a load error for an ESM mount returning %s', async (value) => {
+        getRemoteMock.mockResolvedValue({ mount: () => value });
+        renderPage({ ...validParsedYaml.microFrontends[0], format: 'esm' });
+        await waitFor(() =>
+            expect(trackEventMock).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'load_error' })),
+        );
+    });
+
+    it('reports an asynchronous mount and invokes its eventual cleanup', async () => {
+        const cleanup = vi.fn();
+        getRemoteMock.mockResolvedValue({ mount: async () => cleanup });
+        renderPage({ ...validParsedYaml.microFrontends[0], format: 'esm' });
+        await waitFor(() =>
+            expect(trackEventMock).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'load_error' })),
+        );
+        expect(cleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports an asynchronous cleanup and observes its rejection', async () => {
+        const error = new Error('cleanup rejected');
+        const log = vi.spyOn(console, 'error');
+        try {
+            getRemoteMock.mockResolvedValue({
+                mount: () => async () => {
+                    throw error;
+                },
+            });
+            const view = renderPage(validParsedYaml.microFrontends[0]);
+            await waitFor(() =>
+                expect(trackEventMock).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success' })),
+            );
+            view.unmount();
+            await waitFor(() =>
+                expect(log).toHaveBeenCalledWith('[MFE Loader] Remote cleanup failed', 'example-1', error),
+            );
+            expect(log).toHaveBeenCalledWith('[MFE Loader] Remote cleanup must be synchronous', 'example-1');
+        } finally {
+            log.mockRestore();
+        }
+    });
+
+    it('dispatches current router location on remote navigation and browser back until unmount', async () => {
+        let history!: ReturnType<typeof useHistory>;
+        const listener = vi.fn();
+        const mount = vi.fn((_element: HTMLElement, _props: MountProps) => vi.fn());
+        getRemoteMock.mockResolvedValue({ mount });
+        window.addEventListener('datahub:mfe-location', listener);
+        try {
+            const view = renderPage(
+                {
+                    ...validParsedYaml.microFrontends[0],
+                    id: 'data-agents-settings',
+                    slot: 'settings',
+                    path: '/settings/data-agents',
+                },
+                undefined,
+                (routerHistory) => {
+                    history = routerHistory;
+                },
+            );
+            await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
+            const props = mount.mock.calls[0][1];
+            expect(props).toMatchObject({ slot: 'nav.page', area: 'settings', basePath: '/settings/data-agents' });
+            act(() => props.navigate('/datasets?tab=details#description'));
+            expect(listener).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    detail: { pathname: '/datasets', search: '?tab=details', hash: '#description' },
+                }),
+            );
+            act(() => history.goBack());
+            expect(listener).toHaveBeenLastCalledWith(
+                expect.objectContaining({ detail: { pathname: '/settings/data-agents', search: '', hash: '' } }),
+            );
+            expect(mount).toHaveBeenCalledTimes(1);
+            view.unmount();
+            act(() => history.push('/another'));
+            expect(listener).toHaveBeenCalledTimes(2);
+        } finally {
+            window.removeEventListener('datahub:mfe-location', listener);
+        }
     });
 
     it('prefers a named ESM mount over a default component', async () => {

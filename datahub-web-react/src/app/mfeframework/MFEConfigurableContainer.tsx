@@ -51,6 +51,22 @@ interface MountMFEParams {
     loadTimeoutMs: number;
 }
 
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+    return typeof (value as PromiseLike<unknown> | null)?.then === 'function';
+}
+
+function runCleanup(cleanup: () => unknown, id: string) {
+    try {
+        const result = cleanup();
+        if (isThenable(result)) {
+            console.error('[MFE Loader] Remote cleanup must be synchronous', id);
+            Promise.resolve(result).catch((error) => console.error('[MFE Loader] Remote cleanup failed', id, error));
+        }
+    } catch (error) {
+        console.error('[MFE Loader] Remote cleanup failed', id, error);
+    }
+}
+
 async function mountMFE({
     config,
     getMountProps,
@@ -167,10 +183,16 @@ async function mountMFE({
         }
         const mountFnStart = performance.now();
         const cleanup = maybeFn(containerElement, getMountProps());
-        if (cleanup !== undefined && cleanup !== null && typeof cleanup !== 'function') {
-            // Observe rejected promises from remotes that accidentally export an async mount.
-            Promise.resolve(cleanup).catch((error) => console.error('[MFE Loader] Async mount failed', error));
-            throw new TypeError('MFE mount must return a synchronous cleanup function, null or undefined');
+        if (isThenable(cleanup)) {
+            Promise.resolve(cleanup).then(
+                (lateCleanup) => {
+                    if (typeof lateCleanup === 'function') runCleanup(() => lateCleanup(), config.id);
+                },
+                (error) => console.error('[MFE Loader] Async mount failed', config.id, error),
+            );
+        }
+        if (typeof cleanup !== 'function' && (config.format === 'esm' || cleanup != null)) {
+            throw new TypeError('MFE mount must return a synchronous cleanup function');
         }
         const mountFnEnd = performance.now();
         if (import.meta.env.DEV) {
@@ -183,14 +205,7 @@ async function mountMFE({
             console.log(`latency for successful MFE id: ${config.id}`, latency, 'ms');
         }
         trackLoad('success');
-        if (!cleanup) return undefined;
-        return () => {
-            try {
-                cleanup();
-            } catch (error) {
-                console.error('[MFE Loader] Remote cleanup failed', config.id, error);
-            }
-        };
+        return cleanup ? () => runCleanup(cleanup, config.id) : undefined;
     } catch (e) {
         if (import.meta.env.DEV) {
             console.log(`latency for unsuccessful MFE id: ${config.id}`, performance.now() - mountStart, 'ms');
@@ -231,12 +246,11 @@ const MountedRemote = (props: ContainerProps) => {
     const hasError = failedConfig === config;
     const { theme = themeV2 } = useCustomTheme();
     const snapshot = useRef<PresentationTheme>(theme);
-    const listeners = useRef(new Map<(value: PresentationTheme) => void, ContainerProps['config']>());
+    const listeners = useRef(new Set<(value: PresentationTheme) => void>());
     useLayoutEffect(() => {
         const { id, brandSeed, colors, styles }: PresentationTheme = theme;
         snapshot.current = { id, brandSeed, colors, styles };
-        listeners.current.forEach((owner, listener) => {
-            if (owner !== config) return;
+        listeners.current.forEach((listener) => {
             try {
                 listener(snapshot.current);
             } catch (error) {
@@ -267,8 +281,9 @@ const MountedRemote = (props: ContainerProps) => {
                 theme: snapshot.current,
                 navigate: (path) => history.push(path),
                 subscribeTheme: (listener) => {
-                    if (aliveRef.current) subscriptions.set(listener, config);
-                    return () => subscriptions.delete(listener);
+                    const registration = (value: PresentationTheme) => listener(value);
+                    if (aliveRef.current) subscriptions.add(registration);
+                    return () => subscriptions.delete(registration);
                 },
             }),
             containerElement: box.current,
