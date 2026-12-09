@@ -277,3 +277,51 @@ def s3_client_brackets() -> Iterator[None]:
         for key in ("docs/file[1].pdf", "docs/file1.pdf"):
             client.put_object(Bucket="brackets", Key=key, Body=b"x")
         yield
+
+
+LAKE_KEYS = ["finance/sales/part1.csv", "finance/sales/memo.docx", "finance/policy.pdf"]
+LAKE_INCLUDE = "s3://lake2/finance/{table}/*.*"
+
+
+@pytest.fixture
+def lake() -> Iterator[None]:
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        client.create_bucket(Bucket="lake2")
+        for key in LAKE_KEYS:
+            client.put_object(Bucket="lake2", Key=key, Body=b"a,b\n1,2\n")
+        yield
+
+
+def test_datasets_lists_tables_and_documents_of_one_spec(lake: None) -> None:
+    rows = _datasets(_recipe(LAKE_INCLUDE))
+
+    assert sorted(row["name"].rstrip("/") for row in rows) == [
+        "s3://lake2/finance/policy.pdf",
+        "s3://lake2/finance/sales",
+        "s3://lake2/finance/sales/memo.docx",
+    ]
+
+
+@pytest.mark.parametrize(
+    "name, kind, included",
+    [
+        ("s3://lake2/finance/sales", "Table", True),
+        ("s3://lake2/finance/policy.pdf", "Table", True),
+        ("s3://lake2/finance/sales/memo.docx", "Table", True),
+        ("s3://lake2/finance/sales/part1.csv", "Table", False),
+        ("s3://lake2/finance/sales", "Folder", True),
+    ],
+)
+def test_filter_judges_tables_and_documents_of_one_spec(
+    name: str, kind: str, included: bool
+) -> None:
+    result = check_filters(
+        source_type="s3",
+        config_dict=_recipe(LAKE_INCLUDE),
+        kind=kind,
+        parent_path=[],
+        names=[name],
+    )
+
+    assert result.results[0].included is included

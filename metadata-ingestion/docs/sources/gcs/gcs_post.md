@@ -243,6 +243,8 @@ datahub recipe probe filter --recipe gcs.yml --kind Folder --from-run folders.js
   folders it matches. `probe filter --kind Table` judges a file (reporting
   `unstructured.max_depth`, `exclude` or hidden paths), but cannot know which files sampling
   will pick, so it warns when a folder may be sampled.
+  When the path_spec also names tables, `datasets` lists its tables as well, and
+  `probe filter` judges a table-format file by the table rules.
 - A listing denied while `datasets` or `path_spec_folders` walks a path_spec (resolving its
   wildcards, or listing its table folders) is reported as a failure, at any depth: ingestion
   stops the whole run on it, so later path_specs are not ingested either. The rows listed
