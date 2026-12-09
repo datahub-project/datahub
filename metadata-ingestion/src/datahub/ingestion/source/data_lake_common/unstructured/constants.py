@@ -108,4 +108,6 @@ EXTENSION_TYPES: Dict[str, FileType] = {
     "js": FileType(object_type=ObjectType.SOURCE_CODE, mime_type="text/javascript"),
 }
 
-GLOB_CHARS: FrozenSet[str] = frozenset("*?[")
+# Only `*` is a wildcard in unstructured paths, so `?`, `[` and `]` in real
+# folder and file names are matched literally.
+WILDCARD = "*"
