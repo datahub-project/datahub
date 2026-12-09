@@ -1083,6 +1083,7 @@ public class PoliciesConfig {
               EXISTS_ENTITY_PRIVILEGE,
               EDIT_ENTITY_TAGS_PRIVILEGE,
               EDIT_ENTITY_OWNERS_PRIVILEGE,
+              EDIT_ENTITY_PROPERTIES_PRIVILEGE,
               EDIT_ENTITY_PRIVILEGE,
               CREATE_ENTITY_PRIVILEGE,
               DELETE_ENTITY_PRIVILEGE));

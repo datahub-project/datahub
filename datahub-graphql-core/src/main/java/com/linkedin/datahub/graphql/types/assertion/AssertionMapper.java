@@ -45,6 +45,7 @@ import com.linkedin.datahub.graphql.types.common.mappers.StringMapMapper;
 import com.linkedin.datahub.graphql.types.dataset.mappers.SchemaFieldMapper;
 import com.linkedin.datahub.graphql.types.dataset.mappers.SchemaMetadataMapper;
 import com.linkedin.datahub.graphql.types.mappers.PdlEnumMapper;
+import com.linkedin.datahub.graphql.types.structuredproperty.StructuredPropertiesMapper;
 import com.linkedin.datahub.graphql.types.tag.mappers.GlobalTagsMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
@@ -52,6 +53,7 @@ import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.utils.AssertionUtils;
 import com.linkedin.schema.SchemaField;
+import com.linkedin.structured.StructuredProperties;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -132,6 +134,16 @@ public class AssertionMapper {
     }
 
     AssertionOwnershipAspectMapper.applyOwnershipIfPresent(context, entityUrn, aspects, result);
+
+    final EnvelopedAspect envelopedStructuredProperties =
+        aspects.get(Constants.STRUCTURED_PROPERTIES_ASPECT_NAME);
+    if (envelopedStructuredProperties != null) {
+      result.setStructuredProperties(
+          StructuredPropertiesMapper.map(
+              context,
+              new StructuredProperties(envelopedStructuredProperties.getValue().data()),
+              entityUrn));
+    }
 
     return result;
   }

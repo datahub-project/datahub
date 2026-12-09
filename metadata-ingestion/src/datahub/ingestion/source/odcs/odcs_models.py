@@ -94,7 +94,6 @@ READ_BUT_UNMAPPED_PROPERTY_FIELDS = frozenset(
         "encryptedName",
         "partitionKeyPosition",
         "partitioned",
-        "physicalName",
         "primaryKeyPosition",
         "unique",
     )
