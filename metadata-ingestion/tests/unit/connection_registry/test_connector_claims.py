@@ -30,7 +30,8 @@ def test_fingerprint_is_read_on_its_own_connection() -> None:
 
 def test_failed_fingerprint_query_claims_without_it() -> None:
     source = MySQLSource(
-        MySQLConfig(host_port="db.internal:3306"), PipelineContext(run_id="t")
+        MySQLConfig(host_port="db.internal:3306"),
+        PipelineContext(run_id="t", pipeline_name="mysql-core"),
     )
     graph = _FakeGraph()
     source.ctx.graph = graph  # type: ignore[assignment]

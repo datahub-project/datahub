@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
 from datahub.ingestion.source.snowflake.snowflake_connection_claims import (
     build_snowflake_connection_claims,
 )
@@ -60,7 +61,9 @@ def test_connector_claims_the_accounts_claim_set(account: Dict[str, Any]) -> Non
     producer = account["snowflake"]
     config = make_v2_config(account_id=producer["accountId"])
 
-    claims = build_snowflake_connection_claims(config, _connection(producer))
+    claims = build_snowflake_connection_claims(
+        config, _connection(producer), ConnectionClaimReport()
+    )
 
     assert sorted(c.key.namespace for c in claims) == sorted(account["claims"])
 
@@ -72,7 +75,9 @@ def test_claims_carry_instance_env_and_fingerprints() -> None:
         account_id=producer["accountId"], platform_instance="prod_a", env="DEV"
     )
 
-    claims = build_snowflake_connection_claims(config, _connection(producer))
+    claims = build_snowflake_connection_claims(
+        config, _connection(producer), ConnectionClaimReport()
+    )
 
     assert {(c.instance, c.env) for c in claims} == {("prod_a", "DEV")}
     assert claims[0].fingerprints == [
@@ -85,8 +90,12 @@ def test_identity_failure_claims_without_fingerprints() -> None:
     config = make_v2_config(account_id="acme_prod")
     producer = {"identity": None, "hosts": None}
 
-    claims = build_snowflake_connection_claims(config, _connection(producer))
+    report = ConnectionClaimReport()
+
+    claims = build_snowflake_connection_claims(config, _connection(producer), report)
 
     assert [c.key.namespace for c in claims] == ["snowflake://acme-prod"]
     assert claims[0].instance is None
     assert claims[0].fingerprints == []
+    # The aliases it could not read must not look abandoned to the release step.
+    assert report.claims_incomplete is not None

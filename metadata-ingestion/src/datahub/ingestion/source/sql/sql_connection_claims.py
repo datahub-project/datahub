@@ -1,6 +1,3 @@
-"""Connection claims for sources configured with ``host_port``: the server a recipe
-connects to belongs to the recipe's platform instance."""
-
 import logging
 from dataclasses import dataclass
 from typing import List, Sequence

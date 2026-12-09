@@ -990,7 +990,9 @@ class SnowflakeV2Source(
         claim_platform_instance_connections(
             self.ctx,
             self.report,
-            lambda: build_snowflake_connection_claims(self.config, self.connection),
+            lambda: build_snowflake_connection_claims(
+                self.config, self.connection, self.report.platform_instance_claims
+            ),
             "Snowflake account",
             enabled=self.config.claim_platform_instance_connections,
         )

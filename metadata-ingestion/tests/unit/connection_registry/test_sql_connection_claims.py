@@ -9,6 +9,7 @@ from datahub.ingestion.source.sql.sql_connection_claims import (
     build_sql_connection_claims,
 )
 from datahub.ingestion.source_report.ingestion_stage import PLATFORM_INSTANCE_CLAIMS
+from datahub.metadata.schema_classes import DataPlatformConnectionClaimStateClass
 from tests.unit.connection_registry.test_claims import _FakeGraph
 
 
@@ -128,3 +129,58 @@ def test_a_run_through_localhost_warns_that_nothing_was_claimed() -> None:
 
     assert graph.store == {}
     assert len(source.report.warnings) == 1
+
+
+def test_dry_run_neither_claims_nor_retires() -> None:
+    graph = _FakeGraph()
+    source = MySQLSource(
+        MySQLConfig(host_port="db.internal:3306", platform_instance="core"),
+        PipelineContext(run_id="t", pipeline_name="mysql-core", dry_run=True),
+    )
+    source.ctx.graph = graph  # type: ignore[assignment]
+
+    source._claim_platform_instance_connections()
+
+    assert graph.writes == []
+    assert source.report.platform_instance_claims.claims_skipped is not None
+
+
+def test_turning_claims_off_retires_the_pipelines_claims() -> None:
+    graph = _FakeGraph()
+    claiming = MySQLSource(
+        MySQLConfig(host_port="db.internal:3306", platform_instance="core"),
+        PipelineContext(run_id="t", pipeline_name="mysql-core"),
+    )
+    claiming.ctx.graph = graph  # type: ignore[assignment]
+    claiming._claim_platform_instance_connections()
+
+    turned_off = MySQLSource(
+        MySQLConfig(
+            host_port="db.internal:3306",
+            platform_instance="core",
+            claim_platform_instance_connections=False,
+        ),
+        PipelineContext(run_id="t2", pipeline_name="mysql-core"),
+    )
+    turned_off.ctx.graph = graph  # type: ignore[assignment]
+    turned_off._claim_platform_instance_connections()
+
+    [(info, _)] = graph.store.values()
+    assert info.state == DataPlatformConnectionClaimStateClass.RETIRED
+    assert info.claimedBy == []
+
+
+def test_failed_claim_write_is_a_warning() -> None:
+    graph = _FakeGraph()
+    graph.fail_writes = True
+    source = MySQLSource(
+        MySQLConfig(host_port="db.internal:3306"),
+        PipelineContext(run_id="t", pipeline_name="mysql-core"),
+    )
+    source.ctx.graph = graph  # type: ignore[assignment]
+
+    source._claim_platform_instance_connections()
+
+    assert [w.title for w in source.report.warnings] == [
+        "Platform instance claim failed"
+    ]

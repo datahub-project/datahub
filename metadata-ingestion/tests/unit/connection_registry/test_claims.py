@@ -31,10 +31,13 @@ class _FakeGraph:
         self.fail_writes = False
         self.has_registry = True
         self.soft_deleted: Set[str] = set()
+        self.registry_unreachable = False
 
     def get_platform_instance_snapshot(
         self, platforms: Optional[Sequence[str]] = None
     ) -> Optional[Dict[str, Any]]:
+        if self.registry_unreachable:
+            raise ConnectionError("connection refused")
         return {"entries": []} if self.has_registry else None
 
     def get_connections_claimed_by(
@@ -232,10 +235,39 @@ def test_claim_shared_with_another_pipeline_cannot_be_moved() -> None:
     report = _run(graph, _claim("prod_b"), pipeline="sf-prod")
 
     assert len(report.claims_rejected) == 1
-    assert graph.store[_claim("prod_a").key.urn][0].claimedBy == [
-        "sf-prod",
-        "sf-prod-usage",
-    ]
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.instance is not None and stored.instance.endswith(",prod_a)")
+    # It no longer presents prod_a, so it stops holding the claim there.
+    assert stored.claimedBy == ["sf-prod-usage"]
+    assert list(report.claims_released) == ["snowflake://acme-prod"]
+
+
+def test_recipes_sharing_a_claim_can_move_it_together() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim("prod_a"), pipeline="sf-prod-usage")
+
+    _run(graph, _claim("prod_b"), pipeline="sf-prod")
+    moved = _run(graph, _claim("prod_b"), pipeline="sf-prod-usage")
+    joined = _run(graph, _claim("prod_b"), pipeline="sf-prod")
+
+    assert list(moved.claims_rejected) == []
+    assert list(joined.claims_rejected) == []
+    stored = graph.store[_claim("prod_b").key.urn][0]
+    assert stored.instance is not None and stored.instance.endswith(",prod_b)")
+    assert stored.claimedBy == ["sf-prod", "sf-prod-usage"]
+
+
+def test_recipe_that_disagrees_with_a_claim_it_never_held_changes_nothing() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+
+    _run(graph, _claim("prod_b"), pipeline="other")
+    report = _run(graph, _claim("prod_b"), pipeline="other")
+
+    assert len(report.claims_rejected) == 1
+    assert list(report.claims_released) == []
+    assert graph.store[_claim("prod_a").key.urn][0].claimedBy == ["sf-prod"]
 
 
 def test_version_conflict_is_retried() -> None:
@@ -368,14 +400,54 @@ def test_nothing_is_retired_when_a_claim_could_not_be_written() -> None:
     )
 
 
-def test_nothing_is_retired_without_a_pipeline_name() -> None:
+def test_connector_without_a_pipeline_name_claims_nothing() -> None:
     graph = _FakeGraph()
     old = _claim("prod_a", host=_OLD_HOST)
     _run(graph, old)
 
-    _run(graph, _claim("prod_a"), pipeline=None)
+    report = _run(graph, _claim("prod_a"), pipeline=None)
 
+    # A claim no pipeline is listed on could never be moved or retired.
+    assert report.claims_skipped is not None
+    assert len(graph.writes) == 1
     assert graph.store[old.key.urn][0].claimedBy == ["sf-prod"]
+
+
+def test_run_that_presents_nothing_retires_its_claims() -> None:
+    graph = _FakeGraph()
+    old = _claim("prod_a", host=_OLD_HOST)
+    _run(graph, old)
+
+    report = ConnectionClaimReport()
+    claim_connections(graph, [], report, pipeline_name="sf-prod")
+
+    assert graph.store[old.key.urn][0].state == (
+        DataPlatformConnectionClaimStateClass.RETIRED
+    )
+    assert list(report.claims_retired) == ["snowflake://xy12345"]
+
+
+def test_nothing_is_retired_when_the_claim_set_is_incomplete() -> None:
+    graph = _FakeGraph()
+    old = _claim("prod_a", host=_OLD_HOST)
+    _run(graph, old)
+
+    report = ConnectionClaimReport(claims_incomplete="could not read the aliases")
+    claim_connections(graph, [_claim("prod_a")], report, pipeline_name="sf-prod")
+
+    assert graph.store[old.key.urn][0].state == (
+        DataPlatformConnectionClaimStateClass.ACTIVE
+    )
+
+
+def test_unreachable_registry_is_a_failure() -> None:
+    graph = _FakeGraph()
+    graph.registry_unreachable = True
+
+    report = _run(graph, _claim("prod_a"))
+
+    assert len(report.claims_failed) == 1
+    assert graph.writes == []
 
 
 def test_server_without_registry_is_not_claimed_against() -> None:
