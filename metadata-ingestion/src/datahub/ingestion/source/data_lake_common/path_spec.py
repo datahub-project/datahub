@@ -19,6 +19,8 @@ from datahub.ingestion.source.data_lake_common.unstructured.config import (
     UnstructuredConfig,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
+    documents_include,
+    names_tables,
     validate_corpus_include,
 )
 from datahub.ingestion.source.data_lake_common.zip_utils import (
@@ -214,11 +216,12 @@ class PathSpec(ConfigModel):
 
     unstructured: UnstructuredConfig = Field(
         default_factory=UnstructuredConfig,
-        description="Catalog every file under `include` as a File dataset, whatever its "
-        "format, inside a folder container that carries folder statistics. `include` names "
-        "a folder (ending in `/`) or one file; `*` may stand for folder names, and each "
-        "matching folder is cataloged separately. Table fields (`file_types`, "
-        "`default_extension`, `table_name`, `tables_filter_pattern`) are rejected.",
+        description="Also catalog documents (PDFs, Word files, images and other files "
+        "that are not tables) as File datasets, inside folder containers that carry "
+        "folder statistics. When `include` names tables (e.g. `{table}/*.*`), files of a "
+        "`file_types` format stay tables and every other file under the folder before "
+        "`{table}` becomes a File dataset. When `include` names a folder (ending in `/`) "
+        "or one file, every file there is a File dataset.",
     )
     emit_folders_only: bool = Field(
         False,
@@ -275,6 +278,10 @@ class PathSpec(ConfigModel):
         if os.path.splitext(path)[1].strip(".").lower() == "*":
             return None
 
+        return self._format_rejection_reason(path)
+
+    def _format_rejection_reason(self, path: str) -> Optional[str]:
+        """The field that rejects `path` by its format, or None for a table file."""
         fmt = self._recognised_format(path)
         if fmt is not None:
             # A recognised format: keep it only if this path_spec wants it.
@@ -289,6 +296,19 @@ class PathSpec(ConfigModel):
             # fallback must not admit it.
             return "enable_compression"
         return None
+
+    @property
+    def ingests_tables(self) -> bool:
+        return not self.unstructured.enabled or names_tables(self.include)
+
+    @property
+    def unstructured_include(self) -> str:
+        return documents_include(self.include)
+
+    def is_table_file(self, path: str) -> bool:
+        """Whether table ingestion, not unstructured ingestion, owns this file:
+        the spec names tables and the file is of a table format."""
+        return self.ingests_tables and self._format_rejection_reason(path) is None
 
     def allowed(self, path: str, ignore_ext: bool = False) -> bool:
         return self.rejection_reason(path, ignore_ext=ignore_ext) is None
@@ -521,7 +541,8 @@ class PathSpec(ConfigModel):
         """
         if self.unstructured.enabled:
             self._validate_unstructured()
-            return self
+            if not self.ingests_tables:
+                return self
 
         # Folders-only path specs catalog storage paths; they have no dataset/table
         # concept, and depth must be explicit wildcard levels (not recursive **).
@@ -629,9 +650,16 @@ class PathSpec(ConfigModel):
             )
 
     def _validate_unstructured(self) -> None:
-        validate_corpus_include(self.include)
+        validate_corpus_include(self.unstructured_include)
+        if self.emit_folders_only:
+            raise ValueError(
+                "path_spec.emit_folders_only is not applicable when unstructured is enabled"
+            )
+        if self.ingests_tables:
+            return
+        # A folder or single-file include catalogs no tables, so table fields
+        # would be silently ignored.
         conflicting = {
-            "emit_folders_only": self.emit_folders_only,
             "table_name": self.table_name is not None,
             "default_extension": self.default_extension is not None,
             "file_types": self.file_types != SUPPORTED_FILE_TYPES,
@@ -641,7 +669,8 @@ class PathSpec(ConfigModel):
         for field_name, is_set in conflicting.items():
             if is_set:
                 raise ValueError(
-                    f"path_spec.{field_name} is not applicable when unstructured is enabled"
+                    f"path_spec.{field_name} only applies when include also names "
+                    f"tables, e.g. {{table}}/*.*: {self.include}"
                 )
 
     @field_validator("file_types", mode="before")
