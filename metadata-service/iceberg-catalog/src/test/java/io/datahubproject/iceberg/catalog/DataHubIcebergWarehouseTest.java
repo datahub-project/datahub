@@ -23,6 +23,9 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.GraphReferenceLimitExceededException;
+import com.linkedin.metadata.entity.HardDeleteService;
+import com.linkedin.metadata.entity.RollbackRunResult;
 import com.linkedin.metadata.search.client.CacheEvictionService;
 import com.linkedin.platformresource.PlatformResourceInfo;
 import com.linkedin.secret.DataHubSecretValue;
@@ -43,6 +46,7 @@ import org.testng.annotations.Test;
 public class DataHubIcebergWarehouseTest {
 
   @Mock private EntityService entityService;
+  @Mock private HardDeleteService hardDeleteService;
 
   @Mock private SecretService secretService;
 
@@ -117,7 +121,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     CredentialProvider.StorageProviderCredentials credentials =
         warehouse.getStorageProviderCredentials();
@@ -144,7 +153,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     assertNotNull(warehouse);
     assertEquals(warehouse.getPlatformInstance(), platformInstance);
@@ -162,7 +176,12 @@ public class DataHubIcebergWarehouseTest {
         .thenReturn(null);
 
     DataHubIcebergWarehouse.of(
-        platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+        platformInstance,
+        entityService,
+        hardDeleteService,
+        secretService,
+        cacheEvictionService,
+        operationContext);
   }
 
   @Test(expectedExceptions = BadRequestException.class)
@@ -195,7 +214,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     warehouse.getStorageProviderCredentials();
   }
@@ -234,7 +258,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     warehouse.getStorageProviderCredentials();
   }
@@ -277,7 +306,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     warehouse.getStorageProviderCredentials();
   }
@@ -312,7 +346,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     warehouse.getStorageProviderCredentials();
   }
@@ -354,7 +393,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     warehouse.getStorageProviderCredentials();
   }
@@ -374,7 +418,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     String result = warehouse.getDataRoot();
 
@@ -408,6 +457,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -461,6 +511,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -514,6 +565,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -572,6 +624,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -632,6 +685,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -678,6 +732,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -693,6 +748,160 @@ public class DataHubIcebergWarehouseTest {
     verify(mockIcebergBatch).softDeleteEntity(eq(resourceUrn), eq(PLATFORM_RESOURCE_ENTITY_NAME));
     verify(mockIcebergBatch).softDeleteEntity(eq(datasetUrn), eq(DATASET_ENTITY_NAME));
     verify(entityService).ingestProposal(same(operationContext), same(mockAspectsBatch), eq(false));
+    verify(hardDeleteService).deleteEntity(eq(operationContext), eq(datasetUrn));
+    verify(entityService).deleteUrn(eq(operationContext), eq(resourceUrn));
+    verify(entityService, never()).deleteUrn(eq(operationContext), eq(datasetUrn));
+  }
+
+  /** A drop the dependents limit refuses writes nothing: no tombstone, no resource delete. */
+  @Test
+  public void testDeleteDatasetRefusedOverTheDependentsLimitWritesNothing() throws Exception {
+    TableIdentifier tableId = TableIdentifier.of("db", "table");
+    Urn resourceUrn =
+        Urn.createFromString("urn:li:platformResource:iceberg.test-platform.db.table");
+    DatasetUrn datasetUrn =
+        new DatasetUrn(
+            DataPlatformUrn.createFromString("urn:li:dataPlatform:iceberg"),
+            "uuid",
+            FabricType.PROD);
+    when(entityService.exists(eq(operationContext), eq(resourceUrn))).thenReturn(true);
+    PlatformResourceInfo resourceInfo = new PlatformResourceInfo();
+    resourceInfo.setPrimaryKey(datasetUrn.toString());
+    when(entityService.getLatestAspects(
+            same(operationContext),
+            eq(Set.of(resourceUrn)),
+            eq(Set.of(STATUS_ASPECT_NAME, PLATFORM_RESOURCE_INFO_ASPECT_NAME)),
+            eq(false)))
+        .thenReturn(Map.of(resourceUrn, List.of(new Status().setRemoved(false), resourceInfo)));
+    doThrow(new GraphReferenceLimitExceededException(datasetUrn, 101, 100))
+        .when(hardDeleteService)
+        .refuseIfDependentsOverLimit(operationContext, datasetUrn);
+
+    DataHubIcebergWarehouse warehouse =
+        new DataHubIcebergWarehouse(
+            "test-platform",
+            new IcebergWarehouseInfo(),
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext) {
+          @Override
+          IcebergBatch newIcebergBatch(OperationContext operationContext) {
+            return mockIcebergBatch;
+          }
+        };
+
+    expectThrows(
+        GraphReferenceLimitExceededException.class, () -> warehouse.deleteDataset(tableId));
+
+    verify(mockIcebergBatch, never()).softDeleteEntity(any(), any());
+    verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    verify(entityService, never()).deleteUrn(any(), any(Urn.class));
+    verify(hardDeleteService, never()).deleteEntity(any(), any());
+  }
+
+  /**
+   * A drop whose dataset hard delete fails keeps the resource, and the retry finishes the dataset
+   * delete (with its assertions) from the tombstoned resource.
+   */
+  @Test
+  public void testDeleteDatasetRetryFinishesFailedDatasetDelete() throws Exception {
+    TableIdentifier tableId = TableIdentifier.of("db", "table");
+    Urn resourceUrn =
+        Urn.createFromString("urn:li:platformResource:iceberg.test-platform.db.table");
+    DatasetUrn datasetUrn =
+        new DatasetUrn(
+            DataPlatformUrn.createFromString("urn:li:dataPlatform:iceberg"),
+            "uuid",
+            FabricType.PROD);
+    when(entityService.exists(eq(operationContext), eq(resourceUrn))).thenReturn(true);
+    PlatformResourceInfo resourceInfo = new PlatformResourceInfo();
+    resourceInfo.setPrimaryKey(datasetUrn.toString());
+    // First attempt sees a live resource; the retry sees the tombstone the first attempt wrote.
+    when(entityService.getLatestAspects(
+            same(operationContext),
+            eq(Set.of(resourceUrn)),
+            eq(Set.of(STATUS_ASPECT_NAME, PLATFORM_RESOURCE_INFO_ASPECT_NAME)),
+            eq(false)))
+        .thenReturn(Map.of(resourceUrn, List.of(new Status().setRemoved(false), resourceInfo)))
+        .thenReturn(Map.of(resourceUrn, List.of(new Status().setRemoved(true), resourceInfo)));
+    when(entityService.getLatestAspect(
+            same(operationContext), eq(resourceUrn), eq(PLATFORM_RESOURCE_INFO_ASPECT_NAME)))
+        .thenReturn(resourceInfo);
+    when(entityService.exists(eq(operationContext), eq(datasetUrn), eq(false))).thenReturn(false);
+    when(entityService.ingestProposal(same(operationContext), same(mockAspectsBatch), eq(false)))
+        .thenReturn(List.of());
+    doThrow(new RuntimeException("assertion delete failed"))
+        .doReturn(new RollbackRunResult(List.of(), 1, List.of()))
+        .when(hardDeleteService)
+        .deleteEntity(operationContext, datasetUrn);
+
+    DataHubIcebergWarehouse warehouse =
+        new DataHubIcebergWarehouse(
+            "test-platform",
+            new IcebergWarehouseInfo(),
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext) {
+          @Override
+          IcebergBatch newIcebergBatch(OperationContext operationContext) {
+            return mockIcebergBatch;
+          }
+        };
+
+    expectThrows(RuntimeException.class, () -> warehouse.deleteDataset(tableId));
+    verify(entityService, never()).deleteUrn(any(), any(Urn.class));
+
+    assertFalse(warehouse.deleteDataset(tableId));
+
+    verify(hardDeleteService, times(2)).deleteEntity(operationContext, datasetUrn);
+    verify(entityService).deleteUrn(eq(operationContext), eq(resourceUrn));
+  }
+
+  /**
+   * A rename tombstones the old resource but its dataset lives on: dropping the old name keeps it.
+   */
+  @Test
+  public void testDeleteDatasetOfRenamedResourceKeepsLiveDataset() throws Exception {
+    TableIdentifier tableId = TableIdentifier.of("db", "table");
+    Urn resourceUrn =
+        Urn.createFromString("urn:li:platformResource:iceberg.test-platform.db.table");
+    DatasetUrn datasetUrn =
+        new DatasetUrn(
+            DataPlatformUrn.createFromString("urn:li:dataPlatform:iceberg"),
+            "uuid",
+            FabricType.PROD);
+    when(entityService.exists(eq(operationContext), eq(resourceUrn))).thenReturn(true);
+    PlatformResourceInfo resourceInfo = new PlatformResourceInfo();
+    resourceInfo.setPrimaryKey(datasetUrn.toString());
+    when(entityService.getLatestAspects(
+            same(operationContext),
+            eq(Set.of(resourceUrn)),
+            eq(Set.of(STATUS_ASPECT_NAME, PLATFORM_RESOURCE_INFO_ASPECT_NAME)),
+            eq(false)))
+        .thenReturn(Map.of(resourceUrn, List.of(new Status().setRemoved(true), resourceInfo)));
+    when(entityService.getLatestAspect(
+            same(operationContext), eq(resourceUrn), eq(PLATFORM_RESOURCE_INFO_ASPECT_NAME)))
+        .thenReturn(resourceInfo);
+    when(entityService.exists(eq(operationContext), eq(datasetUrn), eq(false))).thenReturn(true);
+
+    DataHubIcebergWarehouse warehouse =
+        new DataHubIcebergWarehouse(
+            "test-platform",
+            new IcebergWarehouseInfo(),
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
+
+    assertFalse(warehouse.deleteDataset(tableId));
+
+    verify(hardDeleteService, never()).deleteEntity(any(), any());
+    verify(entityService).deleteUrn(eq(operationContext), eq(resourceUrn));
   }
 
   @Test
@@ -705,6 +914,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo().setEnv(FabricType.PROD),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -786,6 +996,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -870,6 +1081,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {

@@ -13,6 +13,20 @@ PROGRESS_LOG_INTERVAL = 100
 # Example: "my-pipeline-20241107083959" -> extract "my-pipeline"
 KUBEFLOW_TIMESTAMP_SUFFIX_PATTERN = re.compile(r"-\d{14}$")
 
+# Label Vertex puts on a pipeline run and on every CustomJob it starts for that run.
+PIPELINE_BILLING_LABEL = "vertex-ai-pipelines-run-billing-id"
+# Display name of such a CustomJob: the run's billing id, then the task id (can be negative).
+PIPELINE_BACKING_JOB_NAME = re.compile(r"^caip_pipelines_(-?\d+)_(-?\d+)$")
+
+# Custom properties of a task run, naming the jobs that ran it (resource names and record URNs).
+TASK_RUN_MAIN_JOB = "main_job"
+TASK_RUN_MAIN_JOB_RECORD = "main_job_record"
+TASK_RUN_FAILED_JOBS = "failed_jobs"
+TASK_RUN_FAILED_JOB_RECORDS = "failed_job_records"
+TASK_RUN_JOB_SEPARATOR = ","
+# Custom property of a job record, naming the task run it belongs to.
+JOB_PIPELINE_TASK_RUN = "pipeline_task_run"
+
 # Field names for object attributes
 UPDATE_TIME_FIELD = "update_time"
 CREATE_TIME_FIELD = "create_time"
@@ -59,11 +73,15 @@ class DetailCalls:
     MODEL_LOOKUP = "model_lookup"
     ENDPOINT_LIST = "endpoint_list"
     EVALUATION_LOOKUP = "evaluation_lookup"
+    EXPERIMENT_CONTEXT = "experiment_context"
+    EXPERIMENT_RUN_INIT = "experiment_run_init"
+    EXPERIMENT_RUN_LEGACY_METRICS = "experiment_run_legacy_metrics"
     EXPERIMENT_RUN_EXECUTIONS = "experiment_run_executions"
     EXPERIMENT_RUN_LOGGED_JOBS = "experiment_run_logged_jobs"
     EXPERIMENT_RUN_DETAIL = "experiment_run_detail"
     EXPERIMENT_RUN_ARTIFACTS = "experiment_run_artifacts"
     PIPELINE_LOOKUP = "pipeline_lookup"
+    PIPELINE_BUILD = "pipeline_build"
     PIPELINE_TASK_ARTIFACTS = "pipeline_task_artifacts"
     AUTOML_JOB_CONFIG = "automl_job_config"
     REGION_DISCOVERY = "region_discovery"
@@ -89,7 +107,7 @@ DETAIL_SWITCHES: Dict[str, str] = {
 LINKS_LOST_ON_STOP = frozenset({DetailCalls.PIPELINE_LOOKUP})
 # Only the lost pipeline's own region is held back.
 PIPELINE_LINKS_ELSEWHERE = 'Models in other regions or projects used by these pipelines may lose their pipeline "used by" links until a run reads these pipelines again.'
-REGION_DISCOVERY_FAILED = "Could not list regions, so only the configured region is read. Entity names do not carry their region, so every earlier entity of the project is kept, except experiment folders when an 'Experiment folders not kept while unreadable' warning names the project: stale-entity removal is paused for this project until discovery works again. A refusal needs aiplatform.locations.list; to skip discovery, set `discover_regions: false` and list `regions`."
+REGION_DISCOVERY_FAILED = "Could not list regions, so only the listed regions (`regions`, else `region`) are read. Entity names do not carry their region, so every earlier entity of the project is kept, except experiment folders when an 'Experiment folders not kept while unreadable' warning names the project: stale-entity removal is paused for this project until discovery works again. A refusal needs aiplatform.locations.list; to skip discovery, set `discover_regions: false` and list `regions`."
 LOCATIONS_SKIPPED_TITLE = "Vertex AI locations skipped"
 LOCATIONS_SKIPPED = "These locations of the project are not read. `newer_regions` are Vertex AI regions the installed Google Cloud SDK (google-cloud-aiplatform) cannot read yet; `multi_regions` are multi-region locations and `unsupported` is the `global` location, which the connector does not read yet. Full coverage is planned for a later release."
 GLOBAL_LOCATION = "global"
@@ -99,16 +117,45 @@ SKIPPED_UNSUPPORTED = "unsupported"
 REGION_UNKNOWN_TITLE = "Configured region is not a Vertex AI location"
 REGION_UNKNOWN = "A region set in `regions` (or the deprecated `region`) is not in Google's list of Vertex AI locations, so no project is read. Earlier entities are kept and not soft-deleted. Correct the region name in the recipe."
 REGION_UNCHECKED_TITLE = "Configured region could not be checked"
-REGION_UNCHECKED = "A region set in `regions` (or the deprecated `region`) is not one the installed Google Cloud SDK (google-cloud-aiplatform) can read, and Google's list of Vertex AI locations could not be read to tell a newer region from a misspelt one, so this project is not read. Its earlier entities are kept, except experiment folders when an 'Experiment folders not kept while unreadable' warning names the project. Remove the region from the recipe, or grant aiplatform.locations.list so it can be checked."
+REGION_UNCHECKED = "A region set in `regions` (or the deprecated `region`) is not one the installed Google Cloud SDK (google-cloud-aiplatform) can read, and Google's list of Vertex AI locations could not be read to tell a newer region from a misspelt one, so no project is read. Each project's earlier entities are kept, except experiment folders when an 'Experiment folders not kept while unreadable' warning names the project. Remove the region from the recipe, or grant aiplatform.locations.list so it can be checked."
+REGION_UNCHECKED_AFTER_DISCOVERY = "A region set in `regions` (or the deprecated `region`) is not one the installed Google Cloud SDK (google-cloud-aiplatform) can read, and discovery could not list Google's Vertex AI locations to tell a newer region from a misspelt one, so the regions named in the context are not read. The other listed regions are. The project's earlier entities are kept, except experiment folders when an 'Experiment folders not kept while unreadable' warning names the project. Remove the region from the recipe, or grant aiplatform.locations.list so it can be checked."
+REGION_UNCHECKED_AFTER_DISCOVERY_NONE_READ = "A region set in `regions` (or the deprecated `region`) is not one the installed Google Cloud SDK (google-cloud-aiplatform) can read, and discovery could not list Google's Vertex AI locations to tell a newer region from a misspelt one, so no listed region can be read and this project is not read. The project's earlier entities are kept, except experiment folders when an 'Experiment folders not kept while unreadable' warning names the project. Remove the region from the recipe, or grant aiplatform.locations.list so it can be checked."
+LEGACY_RUN_EXECUTIONS_TITLE = (
+    "Experiment runs from Vertex Experiment Preview read without executions"
+)
+LEGACY_RUN_EXECUTIONS = (
+    "Experiment runs created during the Vertex Experiment Preview have no "
+    "executions or logged custom jobs, so they are written without them, and "
+    "nothing is kept for them."
+)
 UNSCOPED_KEPT_TITLE = "Pipelines and containers kept in every project"
 UNSCOPED_KEPT = "A read was lost in the project named in the context, so earlier pipelines, pipeline tasks or containers of every project are kept this run: their URNs do not show their project, so their stale-entity removal pauses."
 UNSCOPED_KEPT_DISCOVERED = "A read was lost in the discovered project named in the context, so earlier pipelines, pipeline tasks or containers of every project are kept this run: their URNs do not show their project, so their stale-entity removal pauses. If this repeats on every run, exclude the project with `project_id_pattern`, or restore its access."
 UNSCOPED_REMOVED_TITLE = "Experiment folders not kept while unreadable"
 UNSCOPED_REMOVED = "A read in the discovered project named in the context was refused, or failed in a way that repeats, so its earlier experiment folders are not kept for it this run, and stale-entity removal can soft-delete them. They come back on the first run that reads them. To stop this, exclude the project with `project_id_pattern`, or restore its access."
+INCREMENTAL_LINEAGE_IGNORED_TITLE = "Incremental lineage has no effect"
+INCREMENTAL_LINEAGE_IGNORED = "`incremental_lineage` has no effect for Vertex AI, because pipeline task lineage is always added. You can remove it from the recipe."
 UNEXPECTED_ERROR_TITLE = "Unexpected error while reading Vertex AI"
 UNEXPECTED_ERROR = "This looks like an error in the connector, not one from Google Cloud. Earlier entities are kept, because the error says nothing about what Vertex AI holds. Report it to DataHub with this entry and the ingestion log run with debug logging."
 UNEXPECTED_DETAIL_ERROR = "This looks like an error in the connector, not one from Google Cloud, so this detail was skipped. What depends on it is written without it, or kept as it was when it cannot be written without it. Report it to DataHub with this entry and the ingestion log run with debug logging."
 EVALUATIONS_KEPT_PROJECT_WIDE = "Earlier model evaluations in this project are kept until this model's evaluation list can be read, and evaluations deleted from other models are removed once it reads again. Evaluation names carry only the evaluation id, so they cannot be tied to one model."
+PIPELINE_LIST_LOST_JOBS = "Pipeline-backed custom jobs of pipeline runs that were not read get no job record in this run; their job records from earlier runs are kept."
+BACKING_JOBS_SKIPPED_TITLE = "Pipeline-backed jobs skipped"
+BACKING_JOBS_SKIPPED = "Pipeline-backed custom jobs were skipped because their pipeline runs were not read in this ingestion (the run was deleted, was not updated since the last ingestion, or could not be read), or because their run was read but has no task run for them. These jobs get no job record in this run."
+BACKING_JOBS_NOT_LINKED_TITLE = "Pipeline-backed jobs not linked"
+BACKING_JOBS_NOT_LINKED = "Linking pipeline-backed custom jobs to their task runs failed in a region whose training job listing had already failed, so the jobs held from that listing get no job record in this run."
+# The count is in pipeline_task_details_without_step; the context keeps only a sample.
+UNMATCHED_DETAILS_TITLE = "Pipeline task details match no step"
+UNMATCHED_DETAILS = "Some task details of a pipeline run match no step of its pipeline spec, so they get no task run."
+EXTRA_ROOT_DETAILS_TITLE = "Pipeline task details at the root were skipped"
+EXTRA_ROOT_DETAILS = "A pipeline run has more than one task detail at the root. Only the detail named after the run, if any, is used as its root; the others, and the details under them, get no task run and no task lineage."
+# The sample size of both warnings above.
+UNMATCHED_SAMPLE_SIZE = 10
+
+# Pending task lineage links: about 48 MB is held at the flush threshold.
+LINEAGE_FLUSH_PENDING_LINKS = 200_000
+# Links per add patch: about 391 KB per 1,000 links bounds the message size.
+LINEAGE_MAX_LINKS_PER_PATCH = 1_000
 
 # The switch that turns each read off, named when a read is lost for good.
 READ_SWITCHES: Dict[str, str] = {
@@ -133,6 +180,21 @@ class ResourceKinds:
     PIPELINE_RUN = "pipeline_run"
     PIPELINE_TASK_RUN = "pipeline_task_run"
     MODEL_EVALUATION = "model_evaluation"
+
+
+class PipelineSpecKeys:
+    """Keys of the compiled pipeline spec that the step tree reads."""
+
+    ROOT = "root"
+    DAG = "dag"
+    TASKS = "tasks"
+    COMPONENTS = "components"
+    COMPONENT_REF = "componentRef"
+    NAME = "name"
+    DEPENDENT_TASKS = "dependentTasks"
+    TASK_INFO = "taskInfo"
+    PARAMETER_ITERATOR = "parameterIterator"
+    ARTIFACT_ITERATOR = "artifactIterator"
 
 
 # Type for external data platforms referenced in Vertex AI lineage
@@ -477,13 +539,6 @@ class DurationUnit:
     MINUTES = "m"
     SECONDS = "s"
     MILLISECONDS = "ms"
-
-
-# Date/time format strings
-class DateTimeFormat:
-    """Standard date/time format strings used across the connector."""
-
-    TIMESTAMP = "%Y-%m-%d %H:%M:%S"
 
 
 # Label formatting constants

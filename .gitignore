@@ -120,6 +120,7 @@ skills-lock.json
 !.claude/skills/
 .claude/skills/*
 !.claude/skills/datahub-test-taxonomy
+!.claude/skills/datahub-cli
 
 # Kiro Ignores
 .kiro
@@ -127,8 +128,11 @@ skills-lock.json
 # Environment files with credentials
 .env*
 *.env
-# Exception: ZDU test compose override (no secrets — only authz bypass flags)
-!docker/profiles/zdu-test.env
+# Checked-in service env layers for the local stacks (no secrets; see env/README.md).
+!/env/**/*.env
+!/smoke-test/env/**/*.env
+!/e2e-test/ui/playwright/env/**/*.env
+!/metadata-integration/java/acryl-spark-lineage/spark-smoke-test/env/**/*.env
 
 # A bunch of binaries we never ever want to add
 datahub-frontend/bin/main/

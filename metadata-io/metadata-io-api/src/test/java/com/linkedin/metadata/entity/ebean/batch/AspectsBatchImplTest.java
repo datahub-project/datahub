@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertThrows;
@@ -22,6 +23,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.ByteString;
 import com.linkedin.data.schema.annotation.PathSpecBasedSchemaAnnotationVisitor;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
@@ -51,6 +53,7 @@ import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import com.linkedin.util.Pair;
@@ -171,6 +174,25 @@ public class AspectsBatchImplTest {
   }
 
   @Test
+  public void testBuildingKeepsFailsOnRejection() {
+    // Both builds keep the caller's choice; buildSkippingRejected goes through build.
+    assertTrue(
+        AspectsBatchImpl.builder()
+            .items(List.of())
+            .retrieverContext(retrieverContext)
+            .failsOnRejection(true)
+            .build(TestOperationContexts.systemContextNoSearchAuthorization())
+            .failsOnRejection());
+    assertTrue(
+        AspectsBatchImpl.builder()
+            .items(List.of())
+            .retrieverContext(retrieverContext)
+            .failsOnRejection(true)
+            .buildWithoutValidation()
+            .failsOnRejection());
+  }
+
+  @Test
   public void toUpsertBatchItemsChangeItemTest() {
     List<ChangeItemImpl> testItems =
         List.of(
@@ -214,6 +236,96 @@ public class AspectsBatchImplTest {
             (changeMCP, systemAspect) -> systemAspect),
         Pair.of(Map.of(), testItems),
         "Expected noop, pass through with no additional MCPs or changes");
+  }
+
+  @Test
+  public void buildStripsAppSourceAndSemanticApplyTogether() {
+    StringMap properties = new StringMap();
+    properties.put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
+    properties.put(SEMANTIC_APPLY_PROPERTY, "true");
+    SystemMetadata systemMetadata = new SystemMetadata().setProperties(properties);
+    ChangeItemImpl item =
+        ChangeItemImpl.builder()
+            .urn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)"))
+            .changeType(ChangeType.UPSERT)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(testRegistry.getEntitySpec(DATASET_ENTITY_NAME))
+            .aspectSpec(
+                testRegistry.getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(STATUS_ASPECT_NAME))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .recordTemplate(new Status().setRemoved(false))
+            .systemMetadata(systemMetadata)
+            .build(mockAspectRetriever);
+
+    AspectsBatchImpl.builder().items(List.of(item)).retrieverContext(retrieverContext).build(null);
+
+    StringMap remaining = item.getSystemMetadata().getProperties();
+    assertFalse(remaining.containsKey(APP_SOURCE));
+    assertFalse(remaining.containsKey(SEMANTIC_APPLY_PROPERTY));
+  }
+
+  @Test
+  public void buildStripsAspectCreatedFromANonSystemWrite() {
+    SystemMetadata systemMetadata =
+        new SystemMetadata().setAspectCreated(AuditStampUtils.createDefaultAuditStamp());
+    ChangeItemImpl item =
+        ChangeItemImpl.builder()
+            .urn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)"))
+            .changeType(ChangeType.UPSERT)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(testRegistry.getEntitySpec(DATASET_ENTITY_NAME))
+            .aspectSpec(
+                testRegistry.getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(STATUS_ASPECT_NAME))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .recordTemplate(new Status().setRemoved(false))
+            .systemMetadata(systemMetadata)
+            .build(mockAspectRetriever);
+
+    AspectsBatchImpl.builder().items(List.of(item)).retrieverContext(retrieverContext).build(null);
+
+    assertFalse(item.getSystemMetadata().hasAspectCreated());
+  }
+
+  @Test
+  public void anIfMatchPatchOnAMissingAspectIsSkippedWithoutDroppingTheRest() {
+    Urn missing =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)");
+    Urn created =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_deleted,PROD)");
+    PatchItemImpl conditional =
+        PatchItemImpl.builder()
+            .build(
+                new DatasetPropertiesPatchBuilder()
+                    .urn(missing)
+                    .setDescription("only if present")
+                    .ifAspectExists()
+                    .build(),
+                AuditStampUtils.createDefaultAuditStamp(),
+                testRegistry);
+    PatchItemImpl plain =
+        PatchItemImpl.builder()
+            .build(
+                new DatasetPropertiesPatchBuilder().urn(created).setDescription("always").build(),
+                AuditStampUtils.createDefaultAuditStamp(),
+                testRegistry);
+
+    List<ChangeMCP> upserts =
+        AspectsBatchImpl.builder()
+            .items(List.of(conditional, plain))
+            .retrieverContext(retrieverContext)
+            .build(null)
+            .toUpsertBatchItems(
+                OperationFingerprint.EMPTY,
+                new HashMap<>(),
+                new HashMap<>(),
+                (changeMCP, systemAspect) -> systemAspect)
+            .getSecond();
+
+    assertTrue(conditional.requiresExistingAspect());
+    assertEquals(upserts.size(), 1);
+    assertEquals(upserts.get(0).getUrn(), created);
   }
 
   @Test
@@ -775,6 +887,46 @@ public class AspectsBatchImplTest {
     assertEquals(
         batch.getRejectedProposals().stream().map(Pair::getFirst).toList(),
         List.of(malformedUrn, unknownAspect));
+  }
+
+  @Test
+  public void mcpsRecordsTheProposalsItSkips() {
+    MetadataChangeProposal valid = datasetStatus("valid");
+    MetadataChangeProposal malformedUrn =
+        datasetStatus("malformed")
+            .setEntityUrn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"));
+
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcps(
+                List.of(valid, malformedUrn),
+                AuditStampUtils.createDefaultAuditStamp(),
+                retrieverContext)
+            .build(null);
+
+    assertEquals(batch.getItems().size(), 1);
+    assertEquals(
+        batch.getRejectedProposals().stream().map(Pair::getFirst).toList(), List.of(malformedUrn));
+  }
+
+  @Test
+  public void mcpsStaysLenientUntilACallerAsksToFail() {
+    // Upgrade and bootstrap steps build batches this way and rely on invalid proposals (e.g.
+    // legacy rows) being skipped; only API-facing callers opt into throwIfAllRejected.
+    MetadataChangeProposal malformedUrn =
+        datasetStatus("malformed")
+            .setEntityUrn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"));
+
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcps(
+                List.of(malformedUrn), AuditStampUtils.createDefaultAuditStamp(), retrieverContext)
+            .build(null);
+
+    assertTrue(batch.getItems().isEmpty());
+    assertThrows(IllegalArgumentException.class, batch::throwIfAllRejected);
   }
 
   @Test

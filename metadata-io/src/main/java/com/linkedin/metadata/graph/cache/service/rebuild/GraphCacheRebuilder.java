@@ -95,7 +95,7 @@ public class GraphCacheRebuilder {
     if (status == CacheStatus.ACTIVE) {
       EntityGraphSnapshot snapshot = distributedStore.getSnapshot(cacheKey);
       if (snapshot != null
-          && !SnapshotFreshnessEvaluator.isStale(snapshot, definition)
+          && !SnapshotFreshnessEvaluator.isStaleOrSuperseded(distributedStore, snapshot, definition)
           && SnapshotFreshnessEvaluator.coverageSatisfies(
               definition, snapshot.getTraversalCoverage(), direction)) {
         return;
@@ -295,6 +295,24 @@ public class GraphCacheRebuilder {
       releaseOrphanedRebuildClaim(definition.getGraphId(), source, publishKeyHint, seeds);
       return;
     }
+    if (definition.getScope().getMode() == ScopeMode.PARTIAL
+        && publishKeyHint != null
+        && !EntityGraphCacheKeys.isFailureMarkerKey(publishKeyHint)
+        && "empty_component".equals(failureReason)) {
+      // A clean zero-edge scroll on a stale or superseded partial key means the root no longer has
+      // edges in the source index; drop the old component and record cooldown on per-seed markers
+      // instead of keeping pre-delete edges or leaving an unreachable tombstone at publishKeyHint.
+      distributedStore.dropCacheKey(publishKeyHint);
+      distributedStore.clearRebuildSuppression(publishKeyHint);
+      localViews.evict(publishKeyHint);
+      if (seeds != null) {
+        for (String seed : seeds) {
+          distributedStore.markCooldown(
+              PartialGraphRebuildStrategy.failureMarkerKey(definition.getGraphId(), source, seed));
+        }
+      }
+      return;
+    }
     CacheStatus status = GraphBuildFailure.statusForFailedBuild(failureReason);
     // A refresh that serves the previous snapshot must not replace it with an empty tombstone.
     // Suppression stops the retry loop; reads still see the embedded ACTIVE snapshot.
@@ -363,15 +381,22 @@ public class GraphCacheRebuilder {
     }
 
     if (distributedStore.shouldSkipPublish(publishKey, snapshot)) {
+      // When the rebuild confirmed the stored topology, move its build time forward; otherwise a
+      // snapshot older than a visibility watermark would be rebuilt again on every read.
+      distributedStore.refreshBuiltAt(publishKey, snapshot);
       distributedStore.releaseRebuildClaim(claimKey);
       distributedStore.clearRebuildSuppression(publishKey);
       hydrateLocalView(definition, publishKey, snapshot);
       return;
     }
 
-    distributedStore.publish(snapshot, CacheStatus.ACTIVE);
+    boolean published = distributedStore.publish(snapshot, CacheStatus.ACTIVE);
     distributedStore.clearRebuildSuppression(publishKey);
     distributedStore.releaseRebuildClaim(claimKey);
+    if (!published) {
+      // A build that read its source later is already stored; this one finished late.
+      return;
+    }
     if (definition.getScope().getMode() == ScopeMode.PARTIAL && seeds != null && !seeds.isEmpty()) {
       distributedStore.dropFailureMarkerKeysForRoots(
           definition.getGraphId(), definition.getBuildSource(), seeds);

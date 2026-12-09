@@ -201,26 +201,47 @@ jobs:
             exit 0
           fi
 
-          # Static mapping: datahub integration test dir name → connector-tests connector name
-          # Update this when acryldata/connector-tests adds or removes connectors
-          # TODO: Remove this mapping once both of the following are true:
-          #   (i)  ci-decisions.json surfaces the canonical connector name (not the test-dir name)
-          #   (ii) acryldata/connector-tests organises its tests in directories using those same names
-          CONNECTORS=$(jq -r '.test_matrix[].connector' ci-decisions/ci-decisions.json 2>/dev/null | \
+          # affected_connectors lists the setup.py plugins whose code changed, including
+          # connectors with no integration tests in this repo (e.g. glue).
+          # Artifacts from runs before that field existed only have test_matrix, whose
+          # names are integration test dir names; fall back to those.
+          if jq -e 'has("affected_connectors")' ci-decisions/ci-decisions.json > /dev/null; then
+            NAMES=$(jq -r '.affected_connectors[]' ci-decisions/ci-decisions.json)
+          else
+            NAMES=$(jq -r '.test_matrix[].connector' ci-decisions/ci-decisions.json 2>/dev/null)
+          fi
+
+          # Static mapping: setup.py plugin name → connector-tests connector name
+          # (the directories under smoke-test/integration/ in acryldata/connector-tests).
+          # Each connector's connector.test.config.yaml lists the plugins it covers under
+          # `plugins:`; keep this in sync when acryldata/connector-tests adds or removes
+          # connectors.
+          # Names marked "legacy" are test dir names for the test_matrix fallback above;
+          # drop them once no run older than the ci-decisions artifact retention remains.
+          # TODO: Remove this mapping once acryldata/connector-tests organises its tests
+          # in directories named after setup.py plugins.
+          CONNECTORS=$(printf '%s\n' "$NAMES" | \
             while IFS= read -r name; do
               case "$name" in
-                athena)              echo "athena" ;;
-                azure_data_factory)  echo "azure_data_factory" ;;
-                bigquery_v2)         echo "bigquery" ;;
-                fabric)              echo "fabric_onelake" ;;
-                fivetran)            echo "fivetran" ;;
-                looker)              echo "looker" ;;
-                powerbi)             echo "powerbi" ;;
-                redshift)            echo "redshift" ;;
-                sigma)               echo "sigma" ;;
-                snowflake)           echo "snowflake" ;;
-                tableau)             echo "tableau" ;;
-                unity)               echo "databricks" ;;
+                athena)                                  echo "athena" ;;
+                azure-data-factory|azure_data_factory)   echo "azure_data_factory" ;;  # azure_data_factory: legacy
+                bigquery|bigquery_v2)                    echo "bigquery" ;;  # bigquery_v2: legacy
+                dataplex)                                echo "dataplex" ;;
+                dbt-cloud)                               echo "dbt_cloud" ;;
+                dynamodb)                                echo "dynamodb" ;;
+                fabric-onelake|fabric)                   echo "fabric_onelake" ;;  # fabric: legacy
+                fivetran)                                echo "fivetran" ;;
+                glue)                                    echo "glue" ;;
+                looker|lookml)                           echo "looker" ;;
+                powerbi)                                 echo "powerbi" ;;
+                redshift)                                echo "redshift" ;;
+                s3)                                      echo "s3" ;;
+                sigma)                                   echo "sigma" ;;
+                # snowflake_v2 imports snowflake_queries, so a change there affects
+                # the snowflake source that connector-tests runs.
+                snowflake|snowflake-queries)             echo "snowflake" ;;
+                tableau)                                 echo "tableau" ;;
+                unity-catalog|unity)                     echo "databricks" ;;  # unity: legacy
               esac
             done | sort -u | paste -sd ',')
 

@@ -2,6 +2,7 @@ from typing import Any, Dict, Optional
 
 import pytest
 
+from datahub.ingestion.source.microstrategy.lineage import metric_formula_references
 from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
     DatasetObject,
@@ -11,6 +12,7 @@ from datahub.ingestion.source.microstrategy.models import (
     PersonalFolderResolution,
     ReportDefinition,
     extract_document_derived_metric_definitions,
+    extract_embedded_metric_definitions,
     is_document_object,
     is_dossier_view_media,
     is_personal_folder_object,
@@ -111,6 +113,104 @@ def test_dashboard_definition_preserves_visualization_chapter_key() -> None:
     assert visualization.page_key == "page-1"
 
 
+def test_panel_stack_visualizations_carry_their_chapter_and_page() -> None:
+    definition = DashboardDefinition.from_api_response(
+        object_id="dash-1",
+        object_name="Executive Sales",
+        response={
+            "chapters": [
+                {
+                    "key": "chapter-1",
+                    "name": "Summary",
+                    "pages": [
+                        {
+                            "key": "page-1",
+                            "name": "Overview",
+                            "visualizations": [{"key": "viz-1", "name": "Top"}],
+                        },
+                        {
+                            "key": "page-2",
+                            "name": "Detail",
+                            "panelStacks": [
+                                {
+                                    "key": "stack-1",
+                                    "panels": [
+                                        {
+                                            "key": "panel-1",
+                                            "visualizations": [
+                                                {"key": "viz-2", "name": "Sales"}
+                                            ],
+                                            "panelStacks": [
+                                                {
+                                                    "key": "stack-2",
+                                                    "panels": [
+                                                        {
+                                                            "key": "panel-2",
+                                                            "visualizations": [
+                                                                {
+                                                                    "key": "viz-3",
+                                                                    "name": "Units",
+                                                                }
+                                                            ],
+                                                        }
+                                                    ],
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                }
+                            ],
+                        },
+                    ],
+                }
+            ]
+        },
+    )
+
+    placement = {
+        visualization.key: (
+            visualization.chapter_name,
+            visualization.page_name,
+            visualization.page_index,
+        )
+        for visualization in definition.visualizations
+    }
+
+    assert placement == {
+        "viz-1": ("Summary", "Overview", 1),
+        "viz-2": ("Summary", "Detail", 2),
+        "viz-3": ("Summary", "Detail", 2),
+    }
+
+
+def test_visualization_without_a_native_key_is_one_chart() -> None:
+    definition = DashboardDefinition.from_api_response(
+        object_id="dash-1",
+        object_name="Executive Sales",
+        response={
+            "chapters": [
+                {
+                    "key": "chapter-1",
+                    "name": "Summary",
+                    "pages": [
+                        {
+                            "key": "page-1",
+                            "name": "Overview",
+                            "panelStacks": [
+                                {"panels": [{"visualizations": [{"name": "Sales"}]}]}
+                            ],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    (visualization,) = definition.visualizations
+    assert visualization.name == "Sales"
+    assert visualization.page_name == "Overview"
+
+
 def test_datasource_extracts_source_type_and_connection() -> None:
     datasource = Datasource.model_validate(
         {
@@ -161,7 +261,7 @@ def test_datasource_connection_parses_jdbc_url_query_params() -> None:
     connection = DatasourceConnection.model_validate(
         {
             "id": "conn-1",
-            "name": "SNOWFLAKE_DWH_JDBC_Connection",
+            "name": "MY_SNOWFLAKE_JDBC_CONNECTION",
             "database": {"type": "snow_flake"},
             "connectionString": (
                 ";JDBC;DRIVER={net.snowflake.client.jdbc.SnowflakeDriver};"
@@ -314,10 +414,6 @@ def _model_report_payload() -> dict:
 
 
 def test_extract_embedded_metric_definitions_finds_derived_metrics_only() -> None:
-    from datahub.ingestion.source.microstrategy.models import (
-        extract_embedded_metric_definitions,
-    )
-
     definitions = {
         definition.id: definition
         for definition in extract_embedded_metric_definitions(_model_report_payload())
@@ -339,10 +435,6 @@ def test_extract_embedded_metric_definitions_finds_derived_metrics_only() -> Non
 def test_extract_embedded_metric_definitions_names_flagged_derived_without_formula() -> (
     None
 ):
-    from datahub.ingestion.source.microstrategy.models import (
-        extract_embedded_metric_definitions,
-    )
-
     # v2 report definitions may flag a derived metric without exposing its
     # expression; the object name is still worth having.
     payload = {
@@ -367,10 +459,6 @@ def test_extract_embedded_metric_definitions_names_flagged_derived_without_formu
 
 
 def test_metric_formula_references_accept_braces_and_brackets() -> None:
-    from datahub.ingestion.source.microstrategy.lineage import (
-        metric_formula_references,
-    )
-
     assert metric_formula_references("([Net Sales Amt]/[Store Net Sales Amt])-1") == [
         "Net Sales Amt",
         "Store Net Sales Amt",
@@ -577,10 +665,6 @@ def test_dossier_definition_has_no_layouts() -> None:
 
 
 def test_extract_embedded_metric_definitions_follow_data_template_order() -> None:
-    from datahub.ingestion.source.microstrategy.models import (
-        extract_embedded_metric_definitions,
-    )
-
     def derived(object_id: str, name: str) -> Dict[str, Any]:
         return {
             "id": object_id,
@@ -708,3 +792,30 @@ def test_view_media_is_read_from_search_results() -> None:
     assert mstr_object.view_media == 1879072805
     assert is_dossier_view_media(1879072805)
     assert not is_dossier_view_media(1073741827)
+
+
+def test_visualization_without_a_native_key_is_not_enriched_by_key() -> None:
+    definition = DashboardDefinition.from_api_response(
+        object_id="dash-1",
+        object_name="Executive Sales",
+        response={
+            "chapters": [
+                {
+                    "key": "chapter-1",
+                    "pages": [
+                        {
+                            "key": "page-1",
+                            "visualizations": [
+                                {"key": "viz-1", "name": "Top"},
+                                {"name": "No Key"},
+                            ],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    native = {viz.name: viz.native_key for viz in definition.visualizations}
+
+    assert native == {"Top": True, "No Key": False}

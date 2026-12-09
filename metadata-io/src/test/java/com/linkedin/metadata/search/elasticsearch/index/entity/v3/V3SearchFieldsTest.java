@@ -153,6 +153,8 @@ public class V3SearchFieldsTest {
     Map<String, List<String>> documentFields =
         V3SearchFields.fullTextFields(List.of(REGISTRY.getEntitySpec("document")));
     assertTrue(documentFields.containsKey("text"), documentFields.toString());
+    assertEquals(
+        documentFields.get(DESCRIPTION), List.of("description"), documentFields.toString());
     assertFalse(documentFields.get(OTHER).contains("text"), documentFields.toString());
     List<String> freeText = List.of("semanticText", "customProperties");
     assertTrue(documentFields.get(OTHER).containsAll(freeText), documentFields.toString());

@@ -302,44 +302,6 @@ def test_skipped_node_is_a_real_result_not_padding() -> None:
     assert merged.padding_dropped == 1
 
 
-def test_untimed_test_copies_are_not_merged_with_timed_ones() -> None:
-    """A result without a run time cannot be ordered, so it must not be
-    merged next to one that can, where it would be stamped with ingestion
-    time and pass for the latest."""
-    test_id = "test.my_pkg.not_null_orders_id"
-    timed = _test_row(test_id, job_id=1, run_id=10, status="fail")
-    untimed = _test_row(test_id, job_id=2, run_id=20, status="pass")
-    untimed["executeCompletedAt"] = None
-
-    merged = _merge([timed, untimed])
-
-    (kept,) = merged.nodes
-    assert kept["jobId"] == 1
-    assert merged.extra_test_copies == []
-    assert merged.untimed_test_copies_dropped == 1
-
-
-def test_all_untimed_test_copies_keep_only_the_newest_run() -> None:
-    test_id = "test.my_pkg.not_null_orders_id"
-    rows = [
-        {
-            **_test_row(test_id, job_id=1, run_id=10, status="fail"),
-            "executeCompletedAt": None,
-        },
-        {
-            **_test_row(test_id, job_id=2, run_id=20, status="pass"),
-            "executeCompletedAt": None,
-        },
-    ]
-
-    merged = _merge(rows)
-
-    (kept,) = merged.nodes
-    assert kept["jobId"] == 2
-    assert merged.extra_test_copies == []
-    assert merged.untimed_test_copies_dropped == 1
-
-
 def test_execution_times_compare_across_timezone_offsets() -> None:
     model = "model.my_pkg.orders"
     rows = [

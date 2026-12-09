@@ -25,6 +25,7 @@ from datahub.emitter.mce_builder import (
     make_chart_urn,
     make_dashboard_urn,
     make_data_platform_urn,
+    make_dataplatform_instance_urn,
     make_dataset_urn,
     make_dataset_urn_with_platform_instance,
     make_domain_urn,
@@ -77,6 +78,7 @@ from datahub.metadata.schema_classes import (
     ChartInfoClass,
     ChartTypeClass,
     DashboardInfoClass,
+    DataPlatformInstanceClass,
     DatasetLineageTypeClass,
     DatasetPropertiesClass,
     FineGrainedLineageClass,
@@ -297,7 +299,7 @@ class SupersetDataset(BaseModel):
 class SupersetConfig(
     StatefulIngestionConfigBase, EnvConfigMixin, PlatformInstanceConfigMixin
 ):
-    # TODO: Add support for missing dataPlatformInstance/containers
+    # TODO: Add support for missing containers
     # See the Superset /security/login endpoint for details
     # https://superset.apache.org/docs/rest-api
     connect_uri: str = Field(
@@ -415,6 +417,7 @@ def get_filter_name(filter_obj):
 )
 @capability(SourceCapability.DOMAINS, "Enabled by `domain` config to assign domain_key")
 @capability(SourceCapability.LINEAGE_COARSE, "Supported by default")
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 @capability(SourceCapability.TAGS, "Supported by default")
 class SupersetSource(StatefulIngestionSourceBase):
     """
@@ -866,8 +869,13 @@ class SupersetSource(StatefulIngestionSourceBase):
         return payload
 
     def get_datasource_urn_from_id(
-        self, dataset_response: dict, platform_instance: str
+        self, dataset_response: dict, platform: str, *, with_instance: bool = False
     ) -> str:
+        """Build the dataset URN on ``platform``.
+
+        ``with_instance`` applies the configured ``platform_instance``; only this
+        source's own datasets set it, never the upstream warehouse tables.
+        """
         result = dataset_response.get("result", {})
         if not result:
             dataset_id = dataset_response.get("id", "unknown")
@@ -884,21 +892,29 @@ class SupersetSource(StatefulIngestionSourceBase):
         # Druid do not have a database concept and has a limited schema concept, but they are nonetheless reported
         # from superset. There is only one database per platform instance, and one schema named druid, so it would be
         # redundant to systemically store them both in the URN.
-        if platform_instance in platform_without_databases:
+        if platform in platform_without_databases:
             database_name = None
 
-        if platform_instance == "druid" and schema_name == "druid":
+        if platform == "druid" and schema_name == "druid":
             # Follow DataHub's druid source convention.
             schema_name = None
 
         # If the information about the datasource is already contained in the dataset response,
         # can just return the urn directly
         if table_name and database_id:
+            dataset_name = ".".join(
+                name for name in [database_name, schema_name, table_name] if name
+            )
+            if with_instance:
+                return make_dataset_urn_with_platform_instance(
+                    platform=platform,
+                    name=dataset_name,
+                    platform_instance=self.config.platform_instance,
+                    env=self.config.env,
+                )
             return make_dataset_urn(
-                platform=platform_instance,
-                name=".".join(
-                    name for name in [database_name, schema_name, table_name] if name
-                ),
+                platform=platform,
+                name=dataset_name,
                 env=self.config.env,
             )
 
@@ -907,13 +923,29 @@ class SupersetSource(StatefulIngestionSourceBase):
             f"dataset_id={result.get('id', 'unknown')}"
         )
 
+    def get_data_platform_instance(self) -> DataPlatformInstanceClass:
+        """Return the dataPlatformInstance aspect; instance is None when unset."""
+        return DataPlatformInstanceClass(
+            platform=make_data_platform_urn(self.platform),
+            instance=(
+                make_dataplatform_instance_urn(
+                    self.platform, self.config.platform_instance
+                )
+                if self.config.platform_instance
+                else None
+            ),
+        )
+
     def construct_dashboard_from_api_data(
         self,
         dashboard_data: dict,
         position_data: Optional[Dict[str, Any]] = None,
     ) -> List[_Aspect]:
         dashboard_urn = self._dashboard_urn(dashboard_data)
-        aspects: List[_Aspect] = [Status(removed=False)]
+        aspects: List[_Aspect] = [
+            Status(removed=False),
+            self.get_data_platform_instance(),
+        ]
 
         modified_actor = f"urn:li:corpuser:{self.owner_info.get((dashboard_data.get('changed_by') or {}).get('id', -1), 'unknown')}"
         now = datetime.now().strftime("%I:%M%p on %B %d, %Y")
@@ -1159,7 +1191,7 @@ class SupersetSource(StatefulIngestionSourceBase):
                     dashboard_title=dashboard_title,
                 )
 
-            if self.config.database_pattern != AllowDenyPattern.allow_all():
+            if not self.config.database_pattern.is_allow_all():
                 self._report_filtered_chart_references(
                     position_data=position_data,
                     dashboard_id=dashboard_id,
@@ -1524,7 +1556,10 @@ class SupersetSource(StatefulIngestionSourceBase):
             name=str(chart_data["id"]),
             platform_instance=self.config.platform_instance,
         )
-        aspects: List[_Aspect] = [Status(removed=False)]
+        aspects: List[_Aspect] = [
+            Status(removed=False),
+            self.get_data_platform_instance(),
+        ]
 
         modified_actor = f"urn:li:corpuser:{self.owner_info.get((chart_data.get('changed_by') or {}).get('id', -1), 'unknown')}"
         now = datetime.now().strftime("%I:%M%p on %B %d, %Y")
@@ -1563,7 +1598,7 @@ class SupersetSource(StatefulIngestionSourceBase):
             dataset_response = self.get_dataset_info(datasource_id)
             try:
                 datasource_urn = self.get_datasource_urn_from_id(
-                    dataset_response, self.platform
+                    dataset_response, self.platform, with_instance=True
                 )
             except ValueError as e:
                 # Detail payload was structurally fine for caching but
@@ -1723,7 +1758,7 @@ class SupersetSource(StatefulIngestionSourceBase):
                 return
 
             # TODO: Make helper methods for database_pattern
-            if self.config.database_pattern != AllowDenyPattern.allow_all():
+            if not self.config.database_pattern.is_allow_all():
                 datasource_id = chart_data.get("datasource_id")
 
                 if datasource_id:
@@ -1797,7 +1832,7 @@ class SupersetSource(StatefulIngestionSourceBase):
                                     title="Incomplete Ingestion",
                                 )
 
-            if self.config.dataset_pattern != AllowDenyPattern.allow_all():
+            if not self.config.dataset_pattern.is_allow_all():
                 datasource_id = chart_data.get("datasource_id")
                 if datasource_id:
                     dataset_response = self.get_dataset_info(datasource_id)
@@ -1902,14 +1937,6 @@ class SupersetSource(StatefulIngestionSourceBase):
             fields=column_fields + metric_fields,
         )
         return schema_metadata
-
-    def gen_dataset_urn(self, datahub_dataset_name: str) -> str:
-        return make_dataset_urn_with_platform_instance(
-            platform=self.platform,
-            name=datahub_dataset_name,
-            platform_instance=self.config.platform_instance,
-            env=self.config.env,
-        )
 
     def _apply_database_alias_to_urn(self, urn: str) -> str:
         """Apply database_alias mapping to transform database names in URNs.
@@ -2054,7 +2081,7 @@ class SupersetSource(StatefulIngestionSourceBase):
         dataset = SupersetDataset(**result)
 
         datasource_urn = self.get_datasource_urn_from_id(
-            dataset_response, self.platform
+            dataset_response, self.platform, with_instance=True
         )
         dataset_url = f"{self.config.display_uri}/explore/?datasource_type=table&datasource_id={dataset.id}"
 
@@ -2129,6 +2156,7 @@ class SupersetSource(StatefulIngestionSourceBase):
             self.gen_schema_metadata(dataset_response),
             dataset_info,
             upstream_lineage,
+            self.get_data_platform_instance(),
         ]
 
         if tags:
@@ -2225,7 +2253,7 @@ class SupersetSource(StatefulIngestionSourceBase):
                     f"Dataset '{dataset_name}' filtered by dataset_pattern"
                 )
                 return
-            if self.config.database_pattern != AllowDenyPattern.allow_all():
+            if not self.config.database_pattern.is_allow_all():
                 dataset_response = self.get_dataset_info(dataset_id)
                 database_name = (
                     dataset_response.get("result", {})

@@ -59,6 +59,7 @@ public class FeatureFlags {
   private boolean dataProcessInstanceEntityEnabled = true;
   private boolean entityVersioning = false;
   private boolean showHasSiblingsFilter = false;
+  private boolean showIngestionSourceLastRunControls = false;
   private boolean showSearchBarAutocompleteRedesign = false;
   private boolean showManageTags = false;
   private boolean showIntroducePage = false;
@@ -109,6 +110,9 @@ public class FeatureFlags {
   // Gates browser Core Web Vitals (LCP/CLS/FID/FCP/TTFB) emission as OTel spans. Independent of
   // browserTracingEnabled so vitals can stay off while browser request tracing is validated.
   private boolean browserWebVitalsEnabled = false;
+  // Lets admins create scoped MCP servers (/mcp/:slug) next to the default one. Off: only servers
+  // already stored in mcpSettings, and the default server's overrides, can be changed.
+  private boolean createMcpServersEnabled = false;
   private boolean datasetStatsSummaryBatchLoadEnabled = true;
   private boolean entityHealthBatchLoadEnabled = true;
   private boolean siblingsSearchBatchLoadEnabled = true;
@@ -126,6 +130,9 @@ public class FeatureFlags {
   // existed when the request arrived; false restores the previous delete behavior. The default is
   // set in application.yaml (featureFlags.reliableHardDelete).
   private boolean reliableHardDelete;
+  // Turns on DataHub's built-in MCP server: /mcp on the datahub-ai-service, and the MCP settings
+  // page and home page module in the UI. On by default from v1.10.0.
+  private boolean mcpServerEnabled = true;
 
   /** Per-operation read: the operation's resolved value, else the bound one. */
   public boolean isMetricsEnabled(@Nonnull final OperationFingerprint operation) {

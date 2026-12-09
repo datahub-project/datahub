@@ -1,11 +1,11 @@
 # DataHub Cloud Plugins
 
-Give Claude, ChatGPT, or Codex access to your enterprise data context in DataHub with a one-click plugin. The plugin includes:
+Give Claude, ChatGPT, or Codex access to your enterprise data context in DataHub with a plugin. The plugin includes:
 
 - **The DataHub MCP server.** You sign in with your DataHub account, so there are no tokens to manage.
 - **Skills** for search, lineage, data quality, and SQL.
 
-The plugin can only see and change what your DataHub account can. Source code: [datahub-project/datahub-cloud-ai-plugins](https://github.com/datahub-project/datahub-cloud-ai-plugins).
+To install it, search for **DataHub** in the plugins of [Claude](https://claude.com/plugins/datahub-cloud), [ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88), or Codex. The plugin can only see and change what your DataHub account can.
 
 ## Prerequisites
 
@@ -16,7 +16,7 @@ The plugin can only see and change what your DataHub account can. Source code: [
 
 Works in Claude on the web and desktop, in Cowork, and in Claude Code.
 
-1. Sign in to Claude, go to **Customize → Plugins**, and search for **DataHub Cloud**.
+1. In Claude, open **Customize → Plugins** and search for **DataHub** ([direct link](https://claude.com/plugins/datahub-cloud)). In Claude Code, run `/plugin` instead.
 2. Click **Install**. On Team and Enterprise plans, an owner can install it for everyone.
 3. The first time you use it, click **Connect**, enter your DataHub domain (e.g. `<tenant>` for `https://<tenant>.acryl.io`), and sign in. In Claude Code, run `/mcp`, select `datahub`, and choose **Authenticate** instead.
 
@@ -34,21 +34,23 @@ Using Claude Code without signing in to a Claude account (for example, with an A
 
 ### ChatGPT
 
-1. Open the [DataHub Cloud plugin](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88), or search for **DataHub Cloud** in ChatGPT's plugin directory.
+1. In ChatGPT, open **Plugins** in the sidebar and search for **DataHub** ([direct link](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88)).
 2. Click **Add**. On Team and Enterprise plans, an admin may need to turn it on first.
 3. Enter your DataHub domain (e.g. `<tenant>` for `https://<tenant>.acryl.io`) and sign in.
 
 ### Codex
 
-Install the latest [release](https://github.com/datahub-project/datahub-cloud-ai-plugins/releases) from the source repository:
+1. In Codex, run `/plugins` and search for **DataHub**.
+2. Install **DataHub Cloud**.
+3. The first time Codex uses DataHub, it asks you to sign in.
+
+To install from the [source repository](https://github.com/datahub-project/datahub-cloud-ai-plugins) instead:
 
 ```bash
-git clone --branch v1.0.0 https://github.com/datahub-project/datahub-cloud-ai-plugins.git
+git clone https://github.com/datahub-project/datahub-cloud-ai-plugins.git
 codex plugin marketplace add "$PWD/datahub-cloud-ai-plugins"
 codex plugin add datahub-cloud@datahub-cloud-ai-plugins
 ```
-
-The first time Codex uses DataHub, it asks you to sign in.
 
 ## Example Questions
 

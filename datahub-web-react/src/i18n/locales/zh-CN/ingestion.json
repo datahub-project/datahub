@@ -55,6 +55,7 @@
     "executions.summaryRunning": "数据引入正在运行…",
     "executions.summarySucceededWithWarnings": "数据引入已完成，但存在一些警告。",
     "executions.summarySuccess": "数据引入已完成，无错误和警告。",
+    "executions.summaryTimedOut": "数据引入未在时间限制内完成。",
     "executions.summaryUnknown": "无法识别数据引入状态。",
     "executions.viewMore": "查看更多",
     "filters.allStatuses": "所有状态",
@@ -123,6 +124,8 @@
     "source.createError": "创建数据引入源失败！",
     "source.createErrorInterpolated": "创建数据引入源失败：\n {{error}}",
     "source.createSuccess": "已成功创建数据引入源！",
+    "source.emptyLastRunFilterSubtitle": "升级前运行过的数据源可能需要几分钟才会显示，因为其上次运行正在建立索引。",
+    "source.emptyLastRunFilterTitle": "没有上次运行处于此状态的数据源",
     "source.emptySearchSubtitle": "请尝试使用至少 3 个字符的其他搜索词…",
     "source.emptySearchTitle": "无搜索结果！",
     "source.emptyTitle": "尚无 {{sourceType}}！",
@@ -161,5 +164,6 @@
     "status.succeeded": "成功",
     "status.succeededWithWarnings": "成功（有警告）",
     "status.success": "成功",
+    "status.timedOut": "超时",
     "status.upForRetry": "待重试"
 }

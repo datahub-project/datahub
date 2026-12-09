@@ -74,6 +74,7 @@ public class SiblingsSearchResolver implements DataFetcher<CompletableFuture<Scr
     final QueryContext context = environment.getContext();
     final ScrollAcrossEntitiesInput input =
         bindArgument(environment.getArgument("input"), ScrollAcrossEntitiesInput.class);
+    SearchUtils.rejectEntityTypeNames(input.getEntityTypeNames());
 
     final List<EntityType> entityTypes = resolveEntityTypes(input);
 
@@ -148,7 +149,7 @@ public class SiblingsSearchResolver implements DataFetcher<CompletableFuture<Scr
 
     return new SiblingsSearchBatchLoader.Key(
         entity.getUrn(),
-        SearchUtils.getSearchEntityNames(context.getOperationContext(), entityTypes),
+        SearchUtils.getSearchEntityNames(context.getOperationContext(), entityTypes, null),
         query,
         ResolverUtils.buildFilter(null, input.getOrFilters()),
         input.getSearchFlags() == null

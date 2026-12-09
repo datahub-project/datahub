@@ -1,9 +1,11 @@
 import json
 import os
+import re
 import time
 import warnings
-from datetime import timedelta
-from typing import Any, Dict, Optional
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 from unittest.mock import ANY, MagicMock, Mock, PropertyMock, patch
 
 import pytest
@@ -18,6 +20,7 @@ from datahub.configuration.common import (
     TraceValidationError,
 )
 from datahub.emitter import rest_emitter
+from datahub.emitter.generic_emitter import MCE_DEPRECATION_MESSAGE, warn_mce_deprecated
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.response_helper import TraceData
 from datahub.emitter.rest_emitter import (
@@ -32,7 +35,7 @@ from datahub.emitter.rest_emitter import (
     logger,
     preserve_unicode_escapes,
 )
-from datahub.errors import APITracingWarning
+from datahub.errors import APITracingWarning, DataHubDeprecationWarning
 from datahub.ingestion.graph.config import ClientMode
 from datahub.metadata.com.linkedin.pegasus2avro.common import (
     Status,
@@ -45,6 +48,9 @@ from datahub.metadata.schema_classes import (
     KEY_ASPECT_NAMES,
     KEY_ASPECTS,
     ChangeTypeClass,
+    DatasetSnapshotClass,
+    MetadataChangeEventClass,
+    SystemMetadataClass,
 )
 from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.utilities.server_config_util import RestServiceConfig
@@ -88,6 +94,40 @@ def mock_response(sample_config):
     response.json.return_value = sample_config
     response.text = str(sample_config)
     return response
+
+
+_TRACE_DONE = {
+    "success": True,
+    "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+    "searchStorage": {"writeStatus": "ACTIVE_STATE"},
+}
+_TRACE_PENDING = {
+    "success": True,
+    "primaryStorage": {"writeStatus": "PENDING"},
+    "searchStorage": {"writeStatus": "PENDING"},
+}
+
+
+class _FakeClock:
+    """Stands in for rest_emitter.datetime; the patched time.sleep advances it."""
+
+    def __init__(self) -> None:
+        self.current = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        self.sleeps: List[float] = []
+        self.calls = 0
+
+    def now(self, tz: Optional[timezone] = None) -> datetime:
+        return self.current
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.current += timedelta(seconds=seconds)
+
+
+def _trace_id_at(write_time: datetime) -> str:
+    """A trace id whose embedded write time is `write_time`."""
+    micros = int(write_time.timestamp() * 1_000_000)
+    return f"{micros:016x}{0:016x}"
 
 
 class TestDataHubRestEmitter:
@@ -980,6 +1020,43 @@ class TestDataHubRestEmitter:
                 openapi_emitter._await_status([trace], timedelta(seconds=0.1))
             assert "Timeout waiting for async write completion" in str(exc_info.value)
 
+    def test_await_status_caps_wait_for_trace_id_without_datahub_timestamp(
+        self, openapi_emitter, caplog
+    ):
+        """A trace ID from outside DataHub cannot report failures, so waiting out wait_timeout
+        for it would only delay the error."""
+        with (
+            patch("datahub.emitter.rest_emitter.time.sleep"),
+            patch(
+                "datahub.emitter.rest_emitter.TRACE_UNTIMESTAMPED_MAX_WAIT",
+                timedelta(seconds=0.1),
+            ),
+            patch(
+                "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic"
+            ) as mock_emit,
+        ):
+            trace = TraceData(
+                trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
+                data={"urn:li:dataset:test": ["status"]},
+            )
+            mock_emit.return_value = Mock(
+                json=lambda: {
+                    "urn:li:dataset:test": {
+                        "status": {
+                            "success": True,
+                            "primaryStorage": {"writeStatus": "UNKNOWN"},
+                            "searchStorage": {"writeStatus": "UNKNOWN"},
+                        }
+                    }
+                }
+            )
+
+            with pytest.raises(TraceTimeoutError) as exc_info:
+                openapi_emitter._await_status([trace], timedelta(seconds=3600))
+
+            assert "no DataHub timestamp" in str(exc_info.value)
+            assert "has no DataHub timestamp" in caplog.text
+
     def test_await_status_persistence_failure(self, openapi_emitter):
         with patch(
             "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic"
@@ -1003,6 +1080,222 @@ class TestDataHubRestEmitter:
             with pytest.raises(TraceValidationError) as exc_info:
                 openapi_emitter._await_status([trace], timedelta(seconds=10))
             assert "Persistence failure" in str(exc_info.value)
+
+    @staticmethod
+    def _search_lag_status() -> dict:
+        return {
+            "success": False,
+            "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+            "searchStorage": {
+                "writeStatus": "ERROR",
+                "writeMessage": "Consumer has processed past the offset.",
+            },
+        }
+
+    @staticmethod
+    def _run_trace(
+        emitter: DataHubRestEmitter,
+        clock: "_FakeClock",
+        polls: List[Dict[str, dict]],
+        grace: timedelta = timedelta(seconds=1.5),
+        written_ago: timedelta = timedelta(0),
+    ) -> TraceData:
+        """Await one trace whose server replies are `polls`, on `clock`."""
+        trace = TraceData(
+            trace_id=_trace_id_at(clock.current - written_ago),
+            data={"urn:li:dataset:test": list(polls[0])},
+        )
+        replies = [{"urn:li:dataset:test": poll} for poll in polls]
+
+        def _reply(*_args: Any, **_kwargs: Any) -> Mock:
+            clock.calls += 1
+            return Mock(json=lambda payload=replies.pop(0): payload)
+
+        with (
+            patch("datahub.emitter.rest_emitter.datetime", clock),
+            patch("datahub.emitter.rest_emitter.time.sleep", side_effect=clock.sleep),
+            patch("datahub.emitter.rest_emitter.TRACE_SEARCH_VISIBILITY_GRACE", grace),
+            patch(
+                "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic",
+                side_effect=_reply,
+            ),
+        ):
+            emitter._await_status([trace], timedelta(seconds=600))
+        return trace
+
+    def test_await_status_waits_out_search_visibility_lag(self, openapi_emitter):
+        """A written record whose search document is not visible yet is polled again.
+
+        The first backoff is 2s; the wait must not stretch the 1.5s grace to it.
+        """
+        clock = _FakeClock()
+        trace = self._run_trace(
+            openapi_emitter,
+            clock,
+            [{"status": self._search_lag_status()}, {"status": _TRACE_DONE}],
+        )
+        assert not trace.data
+        assert clock.calls == 2
+        assert clock.sleeps == [1.5]
+
+    def test_await_status_search_visibility_lag_fails_after_grace(
+        self, openapi_emitter
+    ):
+        """A lag that outlasts the grace fails, after waiting only the grace."""
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError, match="still lagging after 2s"):
+            self._run_trace(
+                openapi_emitter, clock, [{"status": self._search_lag_status()}] * 5
+            )
+        assert clock.calls == 2
+        assert clock.sleeps == [1.5]
+
+    def test_await_status_search_visibility_grace_counts_from_the_wait(
+        self, openapi_emitter
+    ):
+        """The grace starts when the wait began, not when lag is first seen."""
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError, match="still lagging after 30s"):
+            self._run_trace(
+                openapi_emitter,
+                clock,
+                [{"status": _TRACE_PENDING}] * 3
+                + [{"status": self._search_lag_status()}] * 5,
+                grace=timedelta(seconds=30),
+            )
+        # Lag first shows at 14s, after pending sleeps of 2, 4 and 8s, so 16s are left.
+        assert clock.sleeps == [2.0, 4.0, 8.0, 16.0]
+
+    def test_await_status_search_visibility_grace_survives_a_server_clock_behind(
+        self, openapi_emitter
+    ):
+        """A write time from before the wait began can't use up the grace early."""
+        clock = _FakeClock()
+        trace = self._run_trace(
+            openapi_emitter,
+            clock,
+            [{"status": self._search_lag_status()}, {"status": _TRACE_DONE}],
+            written_ago=timedelta(seconds=120),
+        )
+        assert not trace.data
+        assert clock.sleeps == [1.5]
+
+    @pytest.mark.parametrize(
+        "written_ago", [timedelta(days=2), timedelta(days=365 * 50)]
+    )
+    def test_await_status_search_visibility_grace_ignores_an_implausible_write_time(
+        self, openapi_emitter: DataHubRestEmitter, written_ago: timedelta
+    ) -> None:
+        """A trace id that does not encode a recent write gets the full grace."""
+        clock = _FakeClock()
+        trace = self._run_trace(
+            openapi_emitter,
+            clock,
+            [{"status": self._search_lag_status()}, {"status": _TRACE_DONE}],
+            written_ago=written_ago,
+        )
+        assert not trace.data
+        assert clock.sleeps == [1.5]
+
+    def test_await_status_search_visibility_grace_ignores_a_server_clock_ahead(
+        self, openapi_emitter
+    ):
+        """A write time in the future can't stretch the grace past the first poll's."""
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError):
+            self._run_trace(
+                openapi_emitter,
+                clock,
+                [{"status": self._search_lag_status()}] * 5,
+                written_ago=timedelta(seconds=-60),
+            )
+        assert clock.sleeps == [1.5]
+
+    def test_await_status_ended_lag_does_not_shorten_later_sleeps(
+        self, openapi_emitter
+    ):
+        """After the lag clears, a record still pending keeps the normal backoff."""
+        clock = _FakeClock()
+        trace = self._run_trace(
+            openapi_emitter,
+            clock,
+            [
+                {"status": self._search_lag_status()},
+                {"status": _TRACE_PENDING},
+                {"status": _TRACE_PENDING},
+                {"status": _TRACE_DONE},
+            ],
+        )
+        assert not trace.data
+        assert clock.sleeps == [1.5, 4.0, 8.0]
+
+    def test_await_status_returning_lag_keeps_its_first_deadline(self, openapi_emitter):
+        """A pending report between two lag reports does not restart the grace."""
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError):
+            self._run_trace(
+                openapi_emitter,
+                clock,
+                [
+                    {"status": self._search_lag_status()},
+                    {"status": _TRACE_PENDING},
+                    {"status": self._search_lag_status()},
+                    {"status": self._search_lag_status()},
+                    {"status": _TRACE_DONE},
+                ],
+                grace=timedelta(seconds=10),
+            )
+        assert clock.calls == 4
+        assert clock.sleeps == [2.0, 4.0, 4.0]
+
+    def test_await_status_lag_then_real_error_fails_on_that_poll(self, openapi_emitter):
+        failed = {
+            "success": False,
+            "primaryStorage": {"writeStatus": "ERROR"},
+            "searchStorage": {"writeStatus": "ERROR", "writeMessage": "boom"},
+        }
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError) as exc_info:
+            self._run_trace(
+                openapi_emitter,
+                clock,
+                [{"status": self._search_lag_status()}, {"status": failed}],
+                grace=timedelta(seconds=30),
+            )
+        assert clock.calls == 2
+        assert "boom" in str(exc_info.value)
+        assert "still lagging" not in str(exc_info.value)
+
+    def test_await_status_one_aspect_lags_while_another_is_written(
+        self, openapi_emitter
+    ):
+        clock = _FakeClock()
+        trace = self._run_trace(
+            openapi_emitter,
+            clock,
+            [
+                {"status": self._search_lag_status(), "ownership": _TRACE_DONE},
+                {"status": _TRACE_DONE},
+            ],
+        )
+        assert not trace.data
+        assert clock.calls == 2
+
+    def test_await_status_search_error_without_primary_write_fails_at_once(
+        self, openapi_emitter
+    ):
+        """The grace applies only when the primary store holds the write."""
+        status = self._search_lag_status()
+        status["primaryStorage"] = {"writeStatus": "ERROR"}
+        clock = _FakeClock()
+        with pytest.raises(TraceValidationError):
+            self._run_trace(
+                openapi_emitter,
+                clock,
+                [{"status": status}] * 5,
+                grace=timedelta(seconds=30),
+            )
+        assert clock.calls == 1
 
     def test_await_status_multiple_aspects(self, openapi_emitter):
         with patch(
@@ -2168,13 +2461,14 @@ class TestGetTraceStatus:
 
 
 class TestOpenApiModeSelection:
-    def test_sdk_client_mode_no_env_var(self, mock_session, mock_response):
-        """Test that SDK client mode defaults to OpenAPI when no env var is present"""
+    @pytest.mark.parametrize("client_mode", [ClientMode.SDK, ClientMode.MCP])
+    def test_sdk_client_mode_no_env_var(self, mock_session, mock_response, client_mode):
+        """Test that SDK and MCP client modes default to OpenAPI when no env var is present"""
         mock_session.get.return_value = mock_response
 
         # Ensure no env vars
         with patch.dict(os.environ, {}, clear=True):
-            emitter = DataHubRestEmitter(MOCK_GMS_ENDPOINT, client_mode=ClientMode.SDK)
+            emitter = DataHubRestEmitter(MOCK_GMS_ENDPOINT, client_mode=client_mode)
             emitter._session = mock_session
             emitter.test_connection()
             assert emitter._openapi_ingestion is True
@@ -3078,3 +3372,292 @@ class TestAsyncUnlessSyncMarker:
             restli_emitter.emit_mcps([plain], emit_mode=EmitMode.ASYNC)
             payload = json.loads(mock_emit.call_args[0][1])
             assert payload.get("async") == "true"
+
+
+_MCE_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)"
+
+
+@pytest.fixture
+def mce_emitter() -> DataHubRestEmitter:
+    warn_mce_deprecated.cache_clear()
+    return DataHubRestEmitter(
+        MOCK_GMS_ENDPOINT, openapi_ingestion=False, default_emit_mode=EmitMode.ASYNC
+    )
+
+
+def test_emit_mce_method_is_deprecated_and_uses_default_emit_mode(
+    mce_emitter: DataHubRestEmitter,
+) -> None:
+    mce = MetadataChangeEventClass(
+        proposedSnapshot=DatasetSnapshotClass(
+            urn=_MCE_URN, aspects=[Status(removed=False)]
+        )
+    )
+    with (
+        patch.object(mce_emitter, "emit_mcps") as emit_mcps,
+        pytest.warns(DataHubDeprecationWarning),
+    ):
+        mce_emitter.emit_mce(mce)
+
+    emit_mcps.assert_called_once()
+    assert emit_mcps.call_args.kwargs["emit_mode"] == EmitMode.ASYNC
+
+
+def test_emit_mce_posts_one_ingest_proposal_batch(
+    mce_emitter: DataHubRestEmitter,
+) -> None:
+    mce = MetadataChangeEventClass(
+        proposedSnapshot=DatasetSnapshotClass(
+            urn=_MCE_URN,
+            aspects=[Status(removed=False), DatasetProperties(description="d")],
+        ),
+        systemMetadata=SystemMetadataClass(runId="run-1", lastObserved=1),
+    )
+    response = Mock(spec=Response)
+    response.status_code = 200
+    response.headers = {}
+    callback = Mock()
+    with (
+        patch.object(
+            mce_emitter, "_emit_generic", return_value=response
+        ) as emit_generic,
+        pytest.warns(DataHubDeprecationWarning),
+    ):
+        mce_emitter.emit(mce, callback=callback, emit_mode=EmitMode.SYNC_PRIMARY)
+
+    # One request, so GMS stamps every aspect with the same time (one timeline change).
+    emit_generic.assert_called_once()
+    url, body = emit_generic.call_args.args
+    assert url == f"{MOCK_GMS_ENDPOINT}/aspects?action=ingestProposalBatch"
+    payload = json.loads(body)
+    proposals = payload["proposals"]
+    assert [p["aspectName"] for p in proposals] == ["status", "datasetProperties"]
+    assert [p["systemMetadata"]["runId"] for p in proposals] == ["run-1"] * 2
+    # The fixture's default is ASYNC, so "false" shows the explicit emit_mode won.
+    assert payload["async"] == "false"
+    callback.assert_called_once_with(None, "success")
+
+
+def test_emit_mce_posts_one_openapi_request() -> None:
+    emitter = DataHubRestEmitter(MOCK_GMS_ENDPOINT, openapi_ingestion=True)
+    emitter._server_config = RestServiceConfig(
+        raw_config={"versions": {"acryldata/datahub": {"version": "v1.0.1rc0"}}}
+    )
+    mce = MetadataChangeEventClass(
+        proposedSnapshot=DatasetSnapshotClass(
+            urn=_MCE_URN,
+            aspects=[Status(removed=False), DatasetProperties(description="d")],
+        )
+    )
+    response = Mock(spec=Response)
+    response.status_code = 200
+    response.headers = {}
+    response.json.return_value = []
+    with (
+        patch.object(emitter, "_emit_generic", return_value=response) as emit_generic,
+        pytest.warns(DataHubDeprecationWarning),
+    ):
+        emitter.emit(mce, emit_mode=EmitMode.SYNC_PRIMARY)
+
+    emit_generic.assert_called_once()
+    assert (
+        emit_generic.call_args.args[0]
+        == f"{MOCK_GMS_ENDPOINT}/openapi/v3/entity/dataset?async=false"
+    )
+    entities = json.loads(emit_generic.call_args.kwargs["payload"])
+    assert [set(e) - {"urn"} for e in entities] == [{"status"}, {"datasetProperties"}]
+
+
+def test_emit_mce_without_aspects_sends_nothing(
+    mce_emitter: DataHubRestEmitter,
+) -> None:
+    mce = MetadataChangeEventClass(
+        proposedSnapshot=DatasetSnapshotClass(urn=_MCE_URN, aspects=[])
+    )
+    callback = Mock()
+    with (
+        patch.object(mce_emitter, "_emit_generic") as emit_generic,
+        pytest.warns(DataHubDeprecationWarning),
+    ):
+        mce_emitter.emit(mce, callback=callback)
+
+    emit_generic.assert_not_called()
+    callback.assert_called_once()
+    assert callback.call_args.args[0] is None
+
+
+def test_emit_mce_failure_reaches_callback(
+    mce_emitter: DataHubRestEmitter,
+) -> None:
+    mce = MetadataChangeEventClass(
+        proposedSnapshot=DatasetSnapshotClass(
+            urn=_MCE_URN,
+            aspects=[Status(removed=False), DatasetProperties(description="d")],
+        )
+    )
+    error = OperationalError("rejected")
+    callback = Mock()
+    with (
+        patch.object(mce_emitter, "emit_mcps", side_effect=error) as emit_mcps,
+        pytest.warns(DataHubDeprecationWarning),
+        pytest.raises(OperationalError),
+    ):
+        mce_emitter.emit(mce, callback=callback)
+
+    emit_mcps.assert_called_once()
+    callback.assert_called_once_with(error, str(error))
+
+
+def test_mce_deprecation_logged_once_per_process(
+    mce_emitter: DataHubRestEmitter, caplog: pytest.LogCaptureFixture
+) -> None:
+    mce = MetadataChangeEventClass(
+        proposedSnapshot=DatasetSnapshotClass(
+            urn=_MCE_URN, aspects=[Status(removed=False)]
+        )
+    )
+    with (
+        patch.object(mce_emitter, "emit_mcps"),
+        pytest.warns(DataHubDeprecationWarning),
+    ):
+        mce_emitter.emit(mce)
+        mce_emitter.emit(mce)
+
+    assert caplog.text.count(MCE_DEPRECATION_MESSAGE) == 1
+
+
+@pytest.mark.parametrize(
+    "aspect_status, expected",
+    [
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            True,
+            id="search_lag",
+        ),
+        pytest.param(
+            {"primaryStorage": {"writeStatus": "ACTIVE_STATE"}},
+            False,
+            id="no_search_status",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ERROR"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            False,
+            id="primary_failed",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": "Failed to index document",
+                },
+            },
+            False,
+            id="other_search_error",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                "searchStorage": {"writeStatus": "ERROR"},
+            },
+            False,
+            id="search_error_without_message",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                "searchStorage": {"writeStatus": "ERROR", "writeMessage": None},
+            },
+            False,
+            id="search_error_with_null_message",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                "searchStorage": {
+                    "writeStatus": "PENDING",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            False,
+            id="search_not_error",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "PENDING"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            False,
+            id="primary_pending",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "UNKNOWN"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            False,
+            id="primary_unknown",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "HISTORIC_STATE"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            True,
+            id="primary_historic",
+        ),
+        pytest.param(
+            {
+                "primaryStorage": {"writeStatus": "NO_OP"},
+                "searchStorage": {
+                    "writeStatus": "ERROR",
+                    "writeMessage": rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE,
+                },
+            },
+            True,
+            id="primary_no_op",
+        ),
+    ],
+)
+def test_is_search_visibility_lag(
+    aspect_status: Dict[str, object], expected: bool
+) -> None:
+    assert rest_emitter._is_search_visibility_lag(aspect_status) == expected
+
+
+def test_search_lag_message_matches_the_server() -> None:
+    """A server rewording must fail here instead of silently turning the grace off.
+
+    Best-effort on purpose: it reads the server's Java source, so it only runs
+    from a full repository checkout and skips in packaged or sdist test runs.
+    """
+    messages = (
+        Path(__file__).parents[4]
+        / "metadata-io/src/main/java/com/linkedin/metadata/trace/TraceOffsetMessages.java"
+    )
+    if not messages.exists():
+        pytest.skip("server sources are not in this checkout")
+    match = re.search(r'PROCESSED_PAST\s*=\s*"([^"]*)"', messages.read_text())
+    assert match is not None
+    assert match.group(1).startswith(rest_emitter.TRACE_SEARCH_PROCESSED_PAST_MESSAGE)

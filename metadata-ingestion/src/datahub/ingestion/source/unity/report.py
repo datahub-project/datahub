@@ -2,6 +2,9 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional, Tuple
 
 from datahub.ingestion.api.report import EntityFilterReport
+from datahub.ingestion.source.common.semantic_model_gate import (
+    SemanticModelEmissionReport,
+)
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.utilities.lossy_collections import LossyDict, LossyList, LossySet
 from datahub.utilities.perf_timer import PerfTimer
@@ -13,7 +16,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class UnityCatalogReport(SQLSourceReport):
+class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
     metastores: EntityFilterReport = EntityFilterReport.field(type="metastore")
     catalogs: EntityFilterReport = EntityFilterReport.field(type="catalog")
     schemas: EntityFilterReport = EntityFilterReport.field(type="schema")
@@ -111,6 +114,10 @@ class UnityCatalogReport(SQLSourceReport):
     num_metric_view_unresolved_qualifiers: int = 0
     num_metric_view_unparseable_sources: int = 0
     num_metric_view_skipped_dim_measure_entries: int = 0
+    num_metric_view_entries_without_name: int = 0
+    num_metric_view_duplicate_field_names: int = 0
+    num_metric_view_duplicate_measure_names: int = 0
+    num_metric_view_columns_metadata_invalid: int = 0
     num_metric_view_expr_empty_tree: int = 0
     num_metric_view_unresolved_measure_refs: int = 0
     num_metric_view_display_name_truncated: int = 0
@@ -118,6 +125,16 @@ class UnityCatalogReport(SQLSourceReport):
     num_metric_view_synonyms_truncated: int = 0
     num_metric_view_synonyms_dropped_invalid: int = 0
     num_metric_view_format_unknown_subkeys: int = 0
+
+    semantic_models_emitted: int = 0
+    semantic_model_datasets_emitted: int = 0
+    metrics_emitted: int = 0
+    num_metric_views_semantic_model_failed: int = 0
+    num_metric_view_dimensions_on_source_multi_alias: int = 0
+    num_metric_view_relationships_skipped: int = 0
+    num_metric_view_unknown_join_cardinality: int = 0
+    num_metric_view_datasets_without_upstreams: int = 0
+    num_metric_view_lineage_redirected: int = 0
 
     # Platform resource repository for automatic cache statistics via SupportsAsObj
     tag_urn_resolver_cache: Optional["UnityCatalogPlatformResourceRepository"] = None

@@ -1,0 +1,17 @@
+# Lint settings for the CI scripts under .github/scripts. CI checks the files
+# listed in LINTED_SCRIPTS in .github/workflows/test-github-scripts.yml; add a
+# script there once it passes.
+line-length = 100
+target-version = "py311"
+
+[lint]
+select = [
+    "B",      # flake8-bugbear
+    "E",      # pycodestyle errors
+    "F",      # pyflakes
+    "I",      # isort
+    "UP",     # pyupgrade
+    "W",      # pycodestyle warnings
+    "EXE",    # shebang vs executable bit
+    "RUF100", # unused noqa
+]

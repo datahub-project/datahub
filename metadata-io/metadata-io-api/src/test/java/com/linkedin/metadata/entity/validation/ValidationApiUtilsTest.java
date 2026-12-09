@@ -46,6 +46,14 @@ public class ValidationApiUtilsTest {
     ValidationApiUtils.validateOrThrow(recordTemplate);
   }
 
+  /** A value of the wrong shape (an object where an array is declared) is a client error. */
+  @Test(expectedExceptions = ValidationException.class)
+  public void testValidateTrimOrThrow_WrongShape() {
+    DataMap data = new DataMap();
+    data.put("tags", new DataMap());
+    ValidationApiUtils.validateTrimOrThrow(new DatasetProperties(data));
+  }
+
   @Test
   public void testValidateTrimOrThrow_InvalidRecord() {
     RecordTemplate recordTemplate = new DatasetProperties();

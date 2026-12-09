@@ -53,7 +53,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import lombok.extern.slf4j.Slf4j;
 import org.opensearch.OpenSearchException;
+import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest;
 import org.opensearch.action.admin.indices.alias.get.GetAliasesRequest;
 import org.opensearch.action.admin.indices.delete.DeleteIndexRequest;
 import org.opensearch.action.index.IndexRequest;
@@ -61,6 +63,7 @@ import org.opensearch.action.index.IndexResponse;
 import org.opensearch.client.GetAliasesResponse;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.client.core.CountRequest;
+import org.opensearch.client.indices.CreateIndexRequest;
 import org.opensearch.client.indices.GetIndexRequest;
 import org.opensearch.cluster.metadata.AliasMetadata;
 import org.opensearch.common.xcontent.XContentType;
@@ -72,6 +75,7 @@ import org.testng.annotations.BeforeClass;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
+@Slf4j
 public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTests {
 
   @Nonnull
@@ -260,6 +264,51 @@ public abstract class IndexBuilderTestBase extends AbstractTestNGSpringContextTe
         }
       }
     }
+  }
+
+  @Test
+  public void testAliasLookupByNameOnTheRealEngine() throws Exception {
+    String concreteIndex = "estest_aliaslookup_v1_1700000000";
+    String alias = "estest_aliaslookup_v1";
+    try {
+      getSearchClient()
+          .createIndex(
+              OperationFingerprint.EMPTY,
+              new CreateIndexRequest(concreteIndex),
+              RequestOptions.DEFAULT);
+      getSearchClient()
+          .updateIndexAliases(
+              OperationFingerprint.EMPTY,
+              new IndicesAliasesRequest()
+                  .addAliasAction(
+                      IndicesAliasesRequest.AliasActions.add().index(concreteIndex).alias(alias)),
+              RequestOptions.DEFAULT);
+
+      assertEquals(aliasLookupTargets(alias), Set.of(concreteIndex), "alias resolves to its index");
+      assertTrue(
+          aliasLookupTargets(concreteIndex).isEmpty(), "a concrete index name is not an alias");
+      assertTrue(
+          aliasLookupTargets("estest_aliaslookup_missing").isEmpty(),
+          "a missing name matches nothing");
+    } finally {
+      try {
+        getSearchClient()
+            .deleteIndex(
+                OperationFingerprint.EMPTY,
+                new DeleteIndexRequest(concreteIndex),
+                RequestOptions.DEFAULT);
+      } catch (Exception e) {
+        log.debug("Cleanup of {} failed", concreteIndex, e);
+      }
+    }
+  }
+
+  private Set<String> aliasLookupTargets(String name) throws IOException {
+    return getSearchClient()
+        .getIndexAliases(
+            OperationFingerprint.EMPTY, new GetAliasesRequest(name), RequestOptions.DEFAULT)
+        .getAliases()
+        .keySet();
   }
 
   public GetIndexResponse getTestIndex() throws IOException {

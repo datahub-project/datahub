@@ -11,8 +11,12 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -81,11 +85,13 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v3.UpdateIndicesV
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.ESBrowseDAO;
 import com.linkedin.metadata.search.elasticsearch.query.ESSearchDAO;
+import com.linkedin.metadata.search.elasticsearch.query.MatchedFieldSourceRequests;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateBootstrap;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCapabilities;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateComponentRegistry;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCoordinator;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateFailClosedException;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateFixtures;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateGates;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateKeywordRerank;
@@ -133,6 +139,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ForkJoinPool;
@@ -140,7 +147,9 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import org.mockito.AdditionalAnswers;
+import org.mockito.ArgumentCaptor;
 import org.opensearch.action.admin.indices.delete.DeleteIndexRequest;
+import org.opensearch.action.search.SearchRequest;
 import org.opensearch.client.RequestOptions;
 import org.springframework.cache.concurrent.ConcurrentMapCacheManager;
 import org.springframework.test.context.testng.AbstractTestNGSpringContextTests;
@@ -192,6 +201,8 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
   private MappingsBuilder mappingsBuilder;
   private ESSearchDAO keywordSearch;
   private ESSearchDAO hybridSearch;
+  // Searches read through this spy, so a test can see the requests a search sends
+  private SearchClientShim<?> searchClient;
 
   @Nonnull
   protected abstract SearchClientShim<?> getSearchClient();
@@ -206,9 +217,10 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
     }
     ModelEmbeddingConfig model = new ModelEmbeddingConfig();
     model.setVectorDimension(QUERY_VECTOR.length);
-    semanticSearch =
-        new SemanticSearchConfiguration(
-            true, Set.of("document"), Map.of(MODEL_KEY, model), null, null, null);
+    semanticSearch = new SemanticSearchConfiguration();
+    semanticSearch.setEnabled(true);
+    semanticSearch.setEnabledEntities(Set.of("document"));
+    semanticSearch.setModels(Map.of(MODEL_KEY, model));
     entityIndex =
         V2_V3_ENABLED_ENTITY_INDEX_CONFIGURATION.toBuilder()
             .v2(EntityIndexVersionConfiguration.builder().enabled(false).build())
@@ -236,11 +248,12 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
     MultiEntitySettingsBuilder settingsBuilder =
         new MultiEntitySettingsBuilder(
             entityIndex, indexConvention, getSearchClient(), semanticSearch);
+    searchClient = spy(getSearchClient());
     opContext =
         TestOperationContexts.systemContextNoSearchAuthorization(
                 SearchContext.builder()
                     .indexConvention(indexConvention)
-                    .searchClusterAccess(SearchClusterAccess.fixed(getSearchClient()))
+                    .searchClusterAccess(SearchClusterAccess.fixed(searchClient))
                     .searchableFieldTypes(
                         ESUtils.buildSearchableFieldTypes(entityRegistry, mappingsBuilder))
                     .searchableFieldPaths(ESUtils.buildSearchableFieldPaths(entityRegistry))
@@ -276,29 +289,7 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
     keywordSearch =
         new ESSearchDAO(
             false, config, null, QueryFilterRewriteChain.EMPTY, TEST_SEARCH_SERVICE_CONFIG);
-    EmbeddingProvider embeddingProvider = mock(EmbeddingProvider.class);
-    when(embeddingProvider.embed(
-            anyString(), any(), any(EmbeddingTaskType.class), any(Duration.class)))
-        .thenReturn(QUERY_VECTOR);
-    hybridSearch =
-        new ESSearchDAO(
-            false,
-            config,
-            null,
-            QueryFilterRewriteChain.EMPTY,
-            false,
-            TEST_SEARCH_SERVICE_CONFIG,
-            new Sha256UrnEntityDocumentIdHasher(),
-            new HybridSearchResultReranker(
-                new HybridQueryEmbeddingService(
-                    embeddingProvider, null, MODEL_KEY, QUERY_VECTOR.length),
-                new V3HybridKnnRequestBuilder(semanticSearch),
-                new HybridScoreMapBuilder(
-                    new HybridVectorScoreNormalizer(
-                        getSearchClient().getEngineType(), model.getSpaceType())),
-                new HybridCandidateMerger(
-                    new HybridLexicalScoreNormalizer(), new HybridScoreCombiner())),
-            null);
+    hybridSearch = hybridSearch(config);
 
     ElasticSearchService searchService =
         new ElasticSearchService(
@@ -411,6 +402,33 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
     syncAfterWrite(getBulkProcessor());
   }
 
+  @Nonnull
+  private ESSearchDAO hybridSearch(@Nonnull ElasticSearchConfiguration searchConfig) {
+    EmbeddingProvider embeddingProvider = mock(EmbeddingProvider.class);
+    when(embeddingProvider.embed(
+            anyString(), any(), any(EmbeddingTaskType.class), any(Duration.class)))
+        .thenReturn(QUERY_VECTOR);
+    return new ESSearchDAO(
+        false,
+        searchConfig,
+        null,
+        QueryFilterRewriteChain.EMPTY,
+        false,
+        TEST_SEARCH_SERVICE_CONFIG,
+        new Sha256UrnEntityDocumentIdHasher(),
+        new HybridSearchResultReranker(
+            new HybridQueryEmbeddingService(
+                embeddingProvider, null, MODEL_KEY, QUERY_VECTOR.length),
+            new V3HybridKnnRequestBuilder(semanticSearch),
+            new HybridScoreMapBuilder(
+                new HybridVectorScoreNormalizer(
+                    getSearchClient().getEngineType(),
+                    semanticSearch.getModels().get(MODEL_KEY).getSpaceType())),
+            new HybridCandidateMerger(
+                new HybridLexicalScoreNormalizer(), new HybridScoreCombiner())),
+        null);
+  }
+
   @AfterClass(alwaysRun = true)
   public void deleteV3Indices() throws IOException {
     for (String index : createdIndices) {
@@ -458,35 +476,13 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
   public void testShippedFulltextKeepsTheKeywordResultWithNoEligibleRows() {
     String fulltext = "urn:li:searchTemplate:fulltext";
     String keywordOnlyUrn = "urn:li:searchTemplate:fulltextKeywordOnly";
-    Map<String, SearchTemplateProperties> catalog = new HashMap<>();
-    for (String urn : SearchTemplateBootstrap.urns()) {
-      catalog.put(urn, SearchTemplateBootstrap.get(urn));
-    }
+    Map<String, SearchTemplateProperties> catalog = shippedCatalog();
     SearchTemplateProperties keywordOnly = SearchTemplateBootstrap.get(fulltext);
     keywordOnly.removeRetrieval();
     keywordOnly.removeKnn();
     keywordOnly.setApiVersion(SearchTemplateCapabilities.API_VERSION);
     catalog.put(keywordOnlyUrn, keywordOnly);
-    SearchTemplateConfiguration templates = new SearchTemplateConfiguration();
-    templates.setEnabled(true);
-    SearchTemplateFixtures.setShippedLimits(templates);
-    OperationContext searching =
-        opContext.withSearchTemplateRuntime(
-            new SearchTemplateCoordinator(
-                config.toBuilder()
-                    .search(
-                        config.getSearch().toBuilder()
-                            .v3(new SearchV3Configuration().setTemplates(templates))
-                            .build())
-                    .build(),
-                null,
-                new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH, catalog),
-                ForkJoinPool.commonPool(),
-                SearchTemplateComponentRegistry.empty(),
-                SearchTemplateGates.of(
-                    EmbeddingProfileRegistry.fromSemanticSearch(semanticSearch, MODEL_KEY),
-                    semanticSearch,
-                    true)));
+    OperationContext searching = withTemplates(catalog);
     // The window holds the dataset and one document, and one document row cannot be blended
     Filter oneDocument =
         new Filter()
@@ -778,9 +774,9 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
   @Test
   public void testTheDocumentDefaultsDecideWhichDocumentsCanAnchorSimilarity() throws IOException {
     if (!engineCanServeTheSemanticTemplate()) {
-      // Before 3.5, OpenSearch applies the kNN entity type filter at chunk scope, where it
-      // matches nothing
-      throw new SkipException("Similarity finds no neighbors on OpenSearch before 3.5");
+      // Before 3.5, OpenSearch applies the kNN entity type filter at chunk scope, where it can
+      // match nothing, so a rung that serves neighbors fails closed instead
+      throw new SkipException("Similarity fails closed on OpenSearch before 3.5");
     }
     Filter viewer = documentDefaults(false);
     Filter manager = documentDefaults(true);
@@ -805,23 +801,33 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
   /**
    * Document search's visibility rule names the lifecycle stage, so it takes the place of the
    * hidden-stage clause for the anchor as it does for the results: with in review hidden from
-   * search, the owner's document in review still anchors document search. The document defaults
-   * admit no document in a stage other than published, so, hidden or not, they still refuse it.
+   * search, the owner's document in review still anchors document search. On OpenSearch before 3.5
+   * that anchor passes too, and the rung then fails closed as unavailable, not as noAnchor, instead
+   * of searching for neighbors. The document defaults admit no document in a stage other than
+   * published, so, hidden or not, they still refuse it.
    */
   @Test
-  public void testAnOwnersDocumentInAHiddenStageAnchorsDocumentSearch() {
+  public void testAnOwnersDocumentInAHiddenStageAnchorsDocumentSearch() throws IOException {
     LifecycleStageTypeService stages = mock(LifecycleStageTypeService.class);
     when(stages.getHiddenStageUrns(anySet())).thenReturn(Set.of(IN_REVIEW.toString()));
     LifecycleStageTypeService previous = ESUtils.getLifecycleStageTypeService();
     ESUtils.setLifecycleStageTypeService(stages);
     try {
-      SearchResult owned =
-          similar(
-              IN_REVIEW_DOCUMENT,
-              DocumentSearchFilterUtils.buildCombinedFilter(
-                  List.of(), List.of(OWNER.toString()), true, false));
-      assertTrue(urns(owned).contains(FORECAST_SEMANTIC_MATCH), urns(owned).toString());
-      assertFalse(urns(owned).contains(UNPUBLISHED_DOCUMENT), urns(owned).toString());
+      Filter ownerRule =
+          DocumentSearchFilterUtils.buildCombinedFilter(
+              List.of(), List.of(OWNER.toString()), true, false);
+      if (engineCanServeTheSemanticTemplate()) {
+        SearchResult owned = similar(IN_REVIEW_DOCUMENT, ownerRule);
+        assertTrue(urns(owned).contains(FORECAST_SEMANTIC_MATCH), urns(owned).toString());
+        assertFalse(urns(owned).contains(UNPUBLISHED_DOCUMENT), urns(owned).toString());
+      } else {
+        SearchTemplateFailClosedException unavailable =
+            expectThrows(
+                SearchTemplateFailClosedException.class,
+                () -> similar(IN_REVIEW_DOCUMENT, ownerRule));
+        assertFalse(unavailable instanceof SearchTemplateNoAnchorException, unavailable.toString());
+        assertTrue(unavailable.getMessage().contains("OpenSearch 3.5"), unavailable.toString());
+      }
 
       // Another viewer's rule does not admit the owner's document in review
       expectThrows(
@@ -918,6 +924,91 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
             null)
         .search(
             searching, List.of("document"), anchor.toString(), visibility, null, 0, 10, List.of());
+  }
+
+  /**
+   * A hybrid keyword window reads the page rows' matched-field source in one request after the
+   * rerank, and reports the same matched fields as a search that fetches it with the window.
+   */
+  @Test
+  public void testHybridWindowReadsMatchedFieldSourceForThePageOnly() throws IOException {
+    OperationContext searching =
+        withTemplates(shippedCatalog())
+            .withSearchFlags(
+                flags ->
+                    flags.setSearchTemplate(UrnUtils.getUrn("urn:li:searchTemplate:fulltext")));
+    clearInvocations(searchClient);
+    SearchResult deferred =
+        hybridSearch(withDeferMatchedFieldSource(true))
+            .search(searching, ENTITY_TYPES, "revenue", null, null, 0, 1, List.of());
+    List<Map<String, Set<String>>> late = lateFetches();
+    clearInvocations(searchClient);
+    SearchResult whole =
+        hybridSearch(withDeferMatchedFieldSource(false))
+            .search(searching, ENTITY_TYPES, "revenue", null, null, 0, 1, List.of());
+
+    assertEquals(late.size(), 1, late.toString());
+    assertEquals(
+        late.get(0).values().stream().mapToInt(Set::size).sum(), deferred.getEntities().size());
+    assertTrue(lateFetches().isEmpty());
+    assertEquals(urns(deferred), urns(whole));
+    assertFalse(deferred.getEntities().get(0).getMatchedFields().isEmpty());
+    assertEquals(
+        deferred.getEntities().get(0).getMatchedFields(),
+        whole.getEntities().get(0).getMatchedFields());
+  }
+
+  private ElasticSearchConfiguration withDeferMatchedFieldSource(boolean defer) {
+    return config.toBuilder()
+        .search(
+            config.getSearch().toBuilder()
+                .v3(
+                    new SearchV3Configuration()
+                        .setTemplates(config.getSearch().getV3().getTemplates())
+                        .setDeferMatchedFieldSource(defer))
+                .build())
+        .build();
+  }
+
+  /** The by-ID matched-field source reads sent since the client's invocations were cleared. */
+  private List<Map<String, Set<String>>> lateFetches() throws IOException {
+    ArgumentCaptor<SearchRequest> sent = ArgumentCaptor.forClass(SearchRequest.class);
+    verify(searchClient, atLeast(0)).search(any(OperationContext.class), sent.capture(), any());
+    return sent.getAllValues().stream()
+        .map(MatchedFieldSourceRequests::idsByIndex)
+        .filter(Objects::nonNull)
+        .toList();
+  }
+
+  private static Map<String, SearchTemplateProperties> shippedCatalog() {
+    Map<String, SearchTemplateProperties> catalog = new HashMap<>();
+    for (String urn : SearchTemplateBootstrap.urns()) {
+      catalog.put(urn, SearchTemplateBootstrap.get(urn));
+    }
+    return catalog;
+  }
+
+  @Nonnull
+  private OperationContext withTemplates(@Nonnull Map<String, SearchTemplateProperties> catalog) {
+    SearchTemplateConfiguration templates = new SearchTemplateConfiguration();
+    templates.setEnabled(true);
+    SearchTemplateFixtures.setShippedLimits(templates);
+    return opContext.withSearchTemplateRuntime(
+        new SearchTemplateCoordinator(
+            config.toBuilder()
+                .search(
+                    config.getSearch().toBuilder()
+                        .v3(new SearchV3Configuration().setTemplates(templates))
+                        .build())
+                .build(),
+            null,
+            new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH, catalog),
+            ForkJoinPool.commonPool(),
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.of(
+                EmbeddingProfileRegistry.fromSemanticSearch(semanticSearch, MODEL_KEY),
+                semanticSearch,
+                true)));
   }
 
   private static List<Double> scores(SearchResult result) {
