@@ -527,6 +527,12 @@ class AzureADSource(StatefulIngestionSourceBase):
             if not url:
                 break
             response = self.session.get(url, headers=headers)
+            if response.status_code == 401:
+                # Runs can outlive the token; get a fresh one and retry this page once.
+                # The new header also carries over to the following pages.
+                self.token = self.get_token()
+                headers = {"Authorization": f"Bearer {self.token}"}
+                response = self.session.get(url, headers=headers)
             if response.status_code == 200:
                 json_data = json.loads(response.text)
                 try:

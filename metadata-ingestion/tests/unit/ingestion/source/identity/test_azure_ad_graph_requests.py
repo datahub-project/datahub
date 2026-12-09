@@ -127,7 +127,11 @@ def test_permission_errors_do_not_blame_the_username_setting(status_code: int) -
         source, status_code, '{"error": {"code": "Authorization_RequestDenied"}}'
     )
 
-    with pytest.raises(Exception) as raised:
+    # A 401 triggers one token refresh and a retry before the error surfaces.
+    with (
+        patch.object(AzureADSource, "get_token", return_value="token"),
+        pytest.raises(Exception) as raised,
+    ):
         list(source._get_azure_ad_users())
 
     assert "azure_ad_response_to_username_attr" not in str(raised.value)
@@ -234,3 +238,34 @@ def test_no_account_enabled_warning_when_graph_returns_it() -> None:
         list(source.get_workunits_internal())
 
     assert not list(source.report.warnings)
+
+
+def test_expired_token_is_refreshed_once_and_the_page_is_retried() -> None:
+    source = _make_source()
+    session = MagicMock()
+    session.get.side_effect = [
+        MagicMock(status_code=401, text="Invalid token lifetime"),
+        MagicMock(status_code=200, text='{"value": [1]}'),
+    ]
+    source.session = session
+
+    with patch.object(AzureADSource, "get_token", return_value="fresh") as refresh:
+        assert list(source._get_azure_ad_users()) == [[1]]
+
+    refresh.assert_called_once()
+    assert session.get.call_count == 2
+    assert session.get.call_args.kwargs["headers"] == {"Authorization": "Bearer fresh"}
+
+
+def test_token_refresh_is_attempted_only_once_per_page() -> None:
+    source = _make_source()
+    session = MagicMock()
+    session.get.return_value = MagicMock(status_code=401, text="Invalid token lifetime")
+    source.session = session
+
+    with patch.object(AzureADSource, "get_token", return_value="fresh") as refresh:
+        with pytest.raises(Exception, match="error 401"):
+            list(source._get_azure_ad_users())
+
+    refresh.assert_called_once()
+    assert session.get.call_count == 2
