@@ -1,11 +1,18 @@
-import re
 from typing import TYPE_CHECKING, Iterator, Optional, Tuple
 
 from botocore.exceptions import ClientError
 
-from datahub.ingestion.source.data_lake_common.unstructured.objects import (
-    ListedEntry,
+from datahub.ingestion.source.aws.s3_listing_constants import (
+    ACCESS_DENIED_CODES,
+    NOT_FOUND_CODES,
+    NULL_VERSION_ID,
+    URI_SCHEME,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     StoreAccessError,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.models import (
+    ListedEntry,
     StoredFolder,
     StoredObject,
     StoreErrorKind,
@@ -14,16 +21,12 @@ from datahub.ingestion.source.data_lake_common.unstructured.objects import (
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
-_SCHEME = re.compile(r"^[a-z0-9]+://")
-_NOT_FOUND_CODES = {"NoSuchBucket", "NoSuchKey", "404", "NotFound"}
-_ACCESS_DENIED_CODES = {"AccessDenied", "403", "Forbidden", "AllAccessDisabled"}
-
 
 def _store_error(uri: str, error: ClientError) -> StoreAccessError:
     code = str(error.response.get("Error", {}).get("Code", ""))
-    if code in _NOT_FOUND_CODES:
+    if code in NOT_FOUND_CODES:
         kind = StoreErrorKind.NOT_FOUND
-    elif code in _ACCESS_DENIED_CODES:
+    elif code in ACCESS_DENIED_CODES:
         kind = StoreErrorKind.ACCESS_DENIED
     else:
         kind = StoreErrorKind.OTHER
@@ -31,9 +34,8 @@ def _store_error(uri: str, error: ClientError) -> StoreAccessError:
 
 
 def _version_id(head: dict) -> Optional[str]:
-    # Buckets with versioning suspended report "null" for unversioned objects.
     version_id = head.get("VersionId")
-    return None if version_id in (None, "null") else version_id
+    return None if version_id in (None, NULL_VERSION_ID) else version_id
 
 
 class S3ObjectLister:
@@ -48,7 +50,7 @@ class S3ObjectLister:
 
     @staticmethod
     def _split(uri: str) -> Tuple[str, str]:
-        bucket, _, key = _SCHEME.sub("", uri).partition("/")
+        bucket, _, key = URI_SCHEME.sub("", uri).partition("/")
         return bucket, key
 
     def _uri(self, bucket: str, key: str) -> str:

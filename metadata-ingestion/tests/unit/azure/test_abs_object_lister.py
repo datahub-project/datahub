@@ -7,8 +7,10 @@ from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from azure.storage.blob import BlobPrefix, BlobProperties, ContentSettings
 
 from datahub.ingestion.source.azure.abs_object_lister import AbsObjectLister
-from datahub.ingestion.source.data_lake_common.unstructured.objects import (
+from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     StoreAccessError,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.models import (
     StoredFolder,
     StoredObject,
     StoreErrorKind,

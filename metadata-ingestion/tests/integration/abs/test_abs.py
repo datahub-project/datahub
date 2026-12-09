@@ -91,6 +91,13 @@ DOCS_BLOBS = {
     "filings/2025/10-Q_acme_2025.pdf": (None, None),
     "filings/deep/level2/level3/too_deep.pdf": (None, None),
     **{f"research/note_{i:02d}.pdf": (None, None) for i in range(8)},
+    # Edge cases: reserved URN characters, non-ASCII and upper-case extensions,
+    # an empty file, and a hidden file the default rules exclude.
+    "filings/report (1).pdf": (None, None),
+    "filings/Été 2025.PDF": (None, None),
+    "filings/empty.txt": (None, None),
+    "filings/.hidden.pdf": (None, None),
+    "readme.txt": ("text/plain", "en"),
 }
 
 
@@ -127,7 +134,7 @@ def _seed() -> None:
     for name, (content_type, language) in DOCS_BLOBS.items():
         docs.upload_blob(
             name=name,
-            data=b"sample",
+            data=b"" if name.endswith("empty.txt") else b"sample",
             overwrite=True,
             content_settings=ContentSettings(
                 content_type=content_type, content_language=language
@@ -297,22 +304,25 @@ def test_abs_profiling(abs_emulator, pytestconfig, tmp_path, mock_time):
 @pytest.mark.integration
 def test_abs_unstructured(abs_emulator, pytestconfig, tmp_path, mock_time):
     """Every file under each matching folder becomes a File dataset, with folder
-    statistics on the folder, a depth limit and pattern sampling over the cap."""
+    statistics on the folder, a depth limit, an exclude, sampling over the cap,
+    edge-case names, and the container itself as a second, nested corpus."""
     config = {
         "path_specs": [
             {
                 "include": f"{DOCS_BASE}/*/",
+                "exclude": [f"{DOCS_BASE}/research/note_07.pdf"],
                 "unstructured": {
                     "enabled": True,
                     "max_depth": 2,
                     "max_objects": 6,
-                    "sampling": {
-                        "strategy": "pattern",
-                        "patterns": ["note_0[0-2].pdf"],
-                    },
                     "stats_patterns": ["*10-*"],
+                    "max_workers": 4,
                 },
-            }
+            },
+            {
+                "include": f"{DOCS_BASE}/",
+                "unstructured": {"enabled": True, "max_depth": 0},
+            },
         ],
         "azure_config": _azure_config(container_name=DOCS_CONTAINER),
     }

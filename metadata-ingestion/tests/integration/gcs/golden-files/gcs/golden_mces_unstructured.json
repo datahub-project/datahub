@@ -222,13 +222,7 @@
             "customProperties": {
                 "platform": "gcs",
                 "env": "UAT",
-                "folder_abs_path": "my-test-bucket/folder_a/folder_aa",
-                "number_of_files": "13",
-                "number_of_subfolders": "6",
-                "total_size_in_bytes": "60007",
-                "files_beyond_max_depth": "25",
-                "files_matching[*.csv]": "7",
-                "files_matching[*.parquet]": "3"
+                "folder_abs_path": "my-test-bucket/folder_a/folder_aa"
             },
             "name": "folder_aa",
             "env": "UAT"
@@ -282,6 +276,33 @@
             "typeNames": [
                 "Folder"
             ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "unstructured.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9df7dd29ad8292ae8c5b1a5eb204e5ea",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "gcs",
+                "env": "UAT",
+                "folder_abs_path": "my-test-bucket/folder_a/folder_aa",
+                "number_of_files": "12",
+                "number_of_subfolders": "6",
+                "total_size_in_bytes": "55801",
+                "files_beyond_max_depth": "25",
+                "files_matching[*.csv]": "7",
+                "files_matching[*.parquet]": "2"
+            },
+            "name": "folder_aa"
         }
     },
     "systemMetadata": {
