@@ -3239,6 +3239,54 @@ def test_unqualified_ref_to_a_same_table_metric_is_derived_from():
     assert fields == []
 
 
+def test_unqualified_ref_that_is_also_a_same_table_column_is_not_derived_from():
+    # TOTAL is both a fact and a metric of ORDERS, so `total` is ambiguous. CNT
+    # is also a dimension of CUSTOMERS, which does not make `cnt` ambiguous in
+    # an ORDERS metric.
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "TOTAL": [
+                _col("TOTAL", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS"),
+                _col(
+                    "TOTAL",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="SUM(orders.total)",
+                ),
+            ],
+            "CNT": [
+                _col("CNT", "NUMBER", SemanticViewColumnSubtype.DIMENSION, "CUSTOMERS"),
+                _col(
+                    "CNT",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="COUNT(*)",
+                ),
+            ],
+            "AVG_VALUE": [
+                _col(
+                    "AVG_VALUE",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="total / cnt",
+                )
+            ],
+        },
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    avg_urn = _orders_metric_urn(mapper, "AVG_VALUE")
+    relationships = _aspects_for(workunits, avg_urn, MetricRelationshipsClass)
+    assert [d.destinationUrn for d in relationships[0].derivedFrom] == [
+        _orders_metric_urn(mapper, "CNT")
+    ]
+
+
 def test_metric_refs_are_counted_once_per_resolved_column_and_skip_stars():
     # `o_custkey` and `orders.o_custkey` in an ORDERS metric are one column, and
     # `customers.*` names no column at all.

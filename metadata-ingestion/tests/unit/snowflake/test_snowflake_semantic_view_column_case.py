@@ -676,6 +676,7 @@ class TestMetricNamesFollowTheColumnRule:
                     if key.logical_table is None
                 },
                 shadowed_metric_names=mapper._shadowed_metric_names(view),
+                shadowed_table_metrics=mapper._shadowed_table_metrics(view),
                 schema_name="SCH",
                 db_name="DB",
                 logical_table=None,

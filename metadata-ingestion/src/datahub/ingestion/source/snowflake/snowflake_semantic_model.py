@@ -219,6 +219,7 @@ class SnowflakeSemanticModelMapper:
         }
         table_columns = self._table_columns(semantic_view)
         shadowed_metric_names = self._shadowed_metric_names(semantic_view)
+        shadowed_table_metrics = self._shadowed_table_metrics(semantic_view)
         lineages_by_dataset = self._route_lineages(
             fine_grained_lineages,
             logical_dataset_urns,
@@ -275,6 +276,7 @@ class SnowflakeSemanticModelMapper:
                 table_bound_metrics=table_bound_metrics,
                 view_scoped_metrics=view_scoped_metrics,
                 shadowed_metric_names=shadowed_metric_names,
+                shadowed_table_metrics=shadowed_table_metrics,
                 table_columns=table_columns,
                 model_urn=model_urn,
                 logical_dataset_urns=logical_dataset_urns,
@@ -889,6 +891,7 @@ class SnowflakeSemanticModelMapper:
         table_bound_metrics: "Dict[Tuple[str, str], SemanticViewColumnMetadata]",
         view_scoped_metrics: Dict[str, SemanticViewColumnMetadata],
         shadowed_metric_names: Set[str],
+        shadowed_table_metrics: "Set[Tuple[str, str]]",
         table_columns: "Dict[Tuple[str, str], SemanticViewColumnMetadata]",
         model_urn: str,
         logical_dataset_urns: "Dict[str, str]",
@@ -940,6 +943,7 @@ class SnowflakeSemanticModelMapper:
                 table_bound_metrics=table_bound_metrics,
                 view_scoped_metrics=view_scoped_metrics,
                 shadowed_metric_names=shadowed_metric_names,
+                shadowed_table_metrics=shadowed_table_metrics,
                 semantic_view=semantic_view,
                 schema_name=schema_name,
                 db_name=db_name,
@@ -1133,6 +1137,7 @@ class SnowflakeSemanticModelMapper:
         table_bound_metrics: "Dict[Tuple[str, str], SemanticViewColumnMetadata]",
         view_scoped_metrics: Dict[str, SemanticViewColumnMetadata],
         shadowed_metric_names: Set[str],
+        shadowed_table_metrics: "Set[Tuple[str, str]]",
         semantic_view: SnowflakeSemanticView,
         schema_name: str,
         db_name: str,
@@ -1172,6 +1177,10 @@ class SnowflakeSemanticModelMapper:
                 logical_table is not None
                 and (logical_table, name_key) in table_bound_metrics
             ):
+                # Also a fact or dimension of the same table: ambiguous, so no
+                # edge. A column of another table does not make it ambiguous.
+                if (logical_table, name_key) in shadowed_table_metrics:
+                    continue
                 metric = table_bound_metrics[(logical_table, name_key)]
                 metric_table = logical_table
             else:
@@ -1449,6 +1458,20 @@ class SnowflakeSemanticModelMapper:
             for occurrences in semantic_view.column_occurrences.values()
             for occurrence in occurrences
             if occurrence.subtype != SemanticViewColumnSubtype.METRIC
+        }
+
+    @staticmethod
+    def _shadowed_table_metrics(
+        semantic_view: SnowflakeSemanticView,
+    ) -> "Set[Tuple[str, str]]":
+        # (table, identity key) of every table-bound fact and dimension, so an
+        # unqualified ref that is also a metric of that table can be told apart.
+        return {
+            (occurrence.table_name, occurrence.identity_key)
+            for occurrences in semantic_view.column_occurrences.values()
+            for occurrence in occurrences
+            if occurrence.table_name
+            and occurrence.subtype != SemanticViewColumnSubtype.METRIC
         }
 
     @staticmethod
