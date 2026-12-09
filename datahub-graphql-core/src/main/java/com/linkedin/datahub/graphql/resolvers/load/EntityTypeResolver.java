@@ -58,11 +58,17 @@ public class EntityTypeResolver implements DataFetcher<CompletableFuture<Entity>
       return CompletableFuture.completedFuture(javaObject);
     }
 
+    final List<com.linkedin.datahub.graphql.types.EntityType<?, ?>> loadingTypes =
+        _entityTypes.stream()
+            .filter(entity -> javaObject.getClass().isAssignableFrom(entity.objectClass()))
+            .collect(Collectors.toList());
+    if (loadingTypes.isEmpty()) {
+      // A type GraphQL names but this build doesn't load (a plugin may register it, as for
+      // DataContract) resolves to its urn and type, not an error.
+      return CompletableFuture.completedFuture(javaObject);
+    }
     final com.linkedin.datahub.graphql.types.EntityType filteredEntity =
-        Iterables.getOnlyElement(
-            _entityTypes.stream()
-                .filter(entity -> javaObject.getClass().isAssignableFrom(entity.objectClass()))
-                .collect(Collectors.toList()));
+        Iterables.getOnlyElement(loadingTypes);
     final DataLoader loader =
         environment.getDataLoaderRegistry().getDataLoader(filteredEntity.name());
     final Object key = filteredEntity.getKeyProvider().apply(resolvedEntity);
