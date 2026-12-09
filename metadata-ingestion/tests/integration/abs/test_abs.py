@@ -98,6 +98,7 @@ DOCS_BLOBS = {
     "filings/Été 2025.PDF": (None, None),
     "filings/empty.txt": (None, None),
     "filings/.hidden.pdf": (None, None),
+    "filings/notes#1?.pdf": (None, None),
     "readme.txt": ("text/plain", "en"),
 }
 
@@ -311,7 +312,11 @@ def test_abs_unstructured(abs_emulator, pytestconfig, tmp_path, mock_time):
         "path_specs": [
             {
                 "include": f"{DOCS_BASE}/*/",
-                "exclude": [f"{DOCS_BASE}/research/note_07.pdf"],
+                # The second exclude is percent-encoded, as copied from the portal.
+                "exclude": [
+                    f"{DOCS_BASE}/research/note_07.pdf",
+                    f"{DOCS_BASE}/filings/report%20%281%29.pdf",
+                ],
                 "unstructured": {
                     "enabled": True,
                     "max_depth": 2,

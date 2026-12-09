@@ -6,13 +6,22 @@ import pytest
 
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
     resolve_corpus_paths,
+    segment_matches,
     validate_corpus_include,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.lister import (
+    StoreAccessError,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.models import PathKind
 from datahub.ingestion.source.data_lake_common.unstructured.parallel import (
     ordered_parallel_map,
 )
 from tests.unit.data_lake_common.unstructured_fakes import FakeLister
+
+
+def _raise(error: StoreAccessError) -> None:
+    raise error
+
 
 _KEYS = [
     "filings/2024/a.pdf",
@@ -21,6 +30,8 @@ _KEYS = [
     "research/2025/note.pdf",
     "research/2025/q1/deep.pdf",
     "top.pdf",
+    "data[2024]/x.pdf",
+    "why?/y.pdf",
 ]
 
 
@@ -49,10 +60,21 @@ _KEYS = [
         ("s3://bucket/filings/", ["s3://bucket/filings/"]),
         ("s3://bucket/top.pdf", ["s3://bucket/top.pdf"]),
         ("s3://bucket/", ["s3://bucket/"]),
+        # Only * is a wildcard: brackets and ? in real names match literally.
+        ("s3://bucket/data[2024]/*/", []),
+        (
+            "s3://bucket/*/",
+            [
+                "s3://bucket/data[2024]/",
+                "s3://bucket/filings/",
+                "s3://bucket/research/",
+                "s3://bucket/why?/",
+            ],
+        ),
     ],
 )
 def test_resolve_corpus_paths(include: str, expected: List[str]) -> None:
-    paths = list(resolve_corpus_paths(include, FakeLister(_KEYS)))
+    paths = list(resolve_corpus_paths(include, FakeLister(_KEYS), _raise))
 
     assert [path.uri for path in paths] == expected
 
@@ -67,7 +89,7 @@ def test_resolve_corpus_paths(include: str, expected: List[str]) -> None:
     ],
 )
 def test_resolved_path_kinds(include: str, kind: PathKind) -> None:
-    paths = list(resolve_corpus_paths(include, FakeLister(_KEYS)))
+    paths = list(resolve_corpus_paths(include, FakeLister(_KEYS), _raise))
 
     assert {path.kind for path in paths} == {kind}
 
@@ -78,6 +100,7 @@ def test_resolved_path_kinds(include: str, kind: PathKind) -> None:
         "s3://bucket/{table}/",
         "s3://bucket/filings/**",
         "s3://bucket/filings/*.pdf",
+        "s3://bucket-*/filings/",
         "ftp://host/filings/",
         "/local/filings/",
     ],
@@ -126,3 +149,27 @@ def test_ordered_parallel_map_bounds_work_in_flight() -> None:
     # Only about 2 * max_workers items are submitted before the first is consumed.
     assert len(started) <= 5
     results.close()
+
+
+@pytest.mark.parametrize(
+    "name, segment, matches",
+    [
+        ("data[2024]", "data[2024]", True),
+        ("data2", "data[2024]", False),
+        ("why?", "why?", True),
+        ("whyx", "why?", False),
+        ("2025", "20*", True),
+    ],
+)
+def test_only_star_is_a_wildcard(name: str, segment: str, matches: bool) -> None:
+    assert segment_matches(name, segment) is matches
+
+
+def test_an_unreadable_folder_does_not_stop_its_siblings() -> None:
+    errors: List[StoreAccessError] = []
+    lister = FakeLister(_KEYS, denied_prefixes={"filings/"})
+
+    paths = list(resolve_corpus_paths("s3://bucket/*/20*/", lister, errors.append))
+
+    assert [path.uri for path in paths] == ["s3://bucket/research/2025/"]
+    assert [error.uri for error in errors] == ["s3://bucket/filings/"]
