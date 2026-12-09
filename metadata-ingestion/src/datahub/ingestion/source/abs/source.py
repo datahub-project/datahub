@@ -552,6 +552,7 @@ class ABSSource(StatefulIngestionSourceBase):
             emitter,
             self.report,
             CatalogedFileKeeper(self.state_provider, self.source_config.platform),
+            self.source_config.max_workers,
         )
 
     def get_dir_to_process(

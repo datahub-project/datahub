@@ -5,6 +5,7 @@ import pytest
 
 from datahub.ingestion.source.data_lake_common.unstructured.config import (
     UnstructuredConfig,
+    UnstructuredWorkersConfigMixin,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.corpus import scan_corpus
 from datahub.ingestion.source.data_lake_common.unstructured.models import (
@@ -191,8 +192,6 @@ def test_empty_folder() -> None:
         {"max_objects": 501},
         {"max_objects": 0},
         {"max_depth": -1},
-        {"max_workers": 0},
-        {"max_workers": 65},
         {"sampling": {"strategy": "pattern"}},
         {"sampling": {"strategy": "first_n", "patterns": ["*.pdf"]}},
         {"sampling": {"strategy": "newest"}},
@@ -227,3 +226,9 @@ def test_nothing_is_kept_when_the_folder_is_within_the_cap() -> None:
     )
 
     assert scan.kept_urns == []
+
+
+@pytest.mark.parametrize("max_workers", [0, 65])
+def test_invalid_worker_counts_are_rejected(max_workers: int) -> None:
+    with pytest.raises(ValueError):
+        UnstructuredWorkersConfigMixin.model_validate({"max_workers": max_workers})
