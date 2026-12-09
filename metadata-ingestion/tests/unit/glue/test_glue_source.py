@@ -1,6 +1,7 @@
 import base64
 import copy
 import json
+import time
 from pathlib import Path
 from typing import (
     Any,
@@ -100,6 +101,7 @@ from tests.unit.glue.test_glue_source_stubs import (
     get_tables_response_profiling_1,
     get_tables_response_views,
     mixed_database,
+    mock_get_object_response,
     normal_table_in_mixed_database,
     resource_link_database,
     resource_link_table_in_mixed_database,
@@ -4043,6 +4045,410 @@ def test_glue_redact_job_script_secret_fields(secret_name):
     assert _redact_secret_fields_in_dataflow_script(script) == script.replace(
         secret_value, "*****"
     )
+
+
+# Built at runtime so the secret scanner does not mistake the fixture for a
+# committed credential.
+_JOB_SECRET = "-".join(["pl4ceholder", "value"])
+_JOB_FLOW_URN = "urn:li:dataFlow:(glue,my-job,PROD)"
+_JOB_SCRIPT_BUCKET = "my-bucket"
+_JOB_SCRIPT_KEY = "scripts/my-job.py"
+
+
+def _published_job_scripts(workunits: Iterable[MetadataWorkUnit]) -> List[str]:
+    logic = [wu.get_aspect_of_type(models.DataTransformLogicClass) for wu in workunits]
+    return [
+        transform.queryStatement.value
+        for aspect in logic
+        if aspect is not None
+        for transform in aspect.transforms
+        if transform.queryStatement is not None
+    ]
+
+
+def _run_one_job(
+    script: str, dag: Dict[str, Any]
+) -> Tuple[GlueSource, List[MetadataWorkUnit]]:
+    source = glue_source(use_s3_bucket_tags=False, use_s3_object_tags=False)
+    jobs = {
+        "Jobs": [
+            {
+                "Name": "my-job",
+                "Role": "arn:aws:iam::123412341234:role/my-role",
+                "Command": {
+                    "Name": "glueetl",
+                    "ScriptLocation": f"s3://{_JOB_SCRIPT_BUCKET}/{_JOB_SCRIPT_KEY}",
+                },
+            }
+        ]
+    }
+    with (
+        Stubber(source.glue_client) as glue_stubber,
+        Stubber(source.s3_client) as s3_stubber,
+    ):
+        glue_stubber.add_response("get_databases", {"DatabaseList": []}, {})
+        glue_stubber.add_response("get_jobs", jobs, {})
+        glue_stubber.add_response("get_dataflow_graph", dag, {"PythonScript": script})
+        s3_stubber.add_response(
+            "get_object",
+            mock_get_object_response(script),
+            {"Bucket": _JOB_SCRIPT_BUCKET, "Key": _JOB_SCRIPT_KEY},
+        )
+        workunits = list(source.get_workunits())
+        glue_stubber.assert_no_pending_responses()
+        s3_stubber.assert_no_pending_responses()
+    return source, workunits
+
+
+# What the published job script looks like for each way a credential can be written. "<S>"
+# stands for the credential. Rows whose expected text still contains "<S>" are known limits:
+# the value is not a single string literal under a secret-looking name, or it is unquoted
+# outside a URL, so it is published as written. Rows named "over-masks-..." mask values that are
+# not secrets.
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        pytest.param(
+            "opts = {'user': 'my_user', 'password': '<S>'}",
+            "opts = {'user': 'my_user', 'password': '*****'}",
+            id="single-quoted-dict",
+        ),
+        pytest.param(
+            'opts = {"user": "my_user", "password": "<S>"}',
+            'opts = {"user": "my_user", "password": "*****"}',
+            id="double-quoted-dict",
+        ),
+        pytest.param(
+            'conn = connect(user="my_user", password="<S>")',
+            'conn = connect(user="my_user", password="*****")',
+            id="keyword-argument",
+        ),
+        pytest.param('db_password = "<S>"', 'db_password = "*****"', id="assignment"),
+        pytest.param(
+            'if password == "<S>":', 'if password == "*****":', id="comparison"
+        ),
+        pytest.param(
+            'df = spark.read.option("password", "<S>").load()',
+            'df = spark.read.option("password", "*****").load()',
+            id="spark-option",
+        ),
+        pytest.param(
+            'val opts = Map("sfUser" -> "my_user", "sfPassword" -> "<S>")',
+            'val opts = Map("sfUser" -> "my_user", "sfPassword" -> "*****")',
+            id="scala-map",
+        ),
+        pytest.param(
+            'headers = {"token": "<S>", "api_key": "<S>", "pwd": "<S>"}',
+            'headers = {"token": "*****", "api_key": "*****", "pwd": "*****"}',
+            id="token-api-key-pwd",
+        ),
+        pytest.param(
+            'conn = connect(password=f"<S>-{suffix}")',
+            'conn = connect(password=f"*****")',
+            id="f-string-literal-value",
+        ),
+        pytest.param(
+            'raw = "{\\"password\\": \\"<S>\\"}"',
+            'raw = "{\\"password\\": \\"*****\\"}"',
+            id="escaped-json",
+        ),
+        pytest.param(
+            'url = "jdbc:postgresql://my-host:5432/my_db?user=my_user&password=<S>&ssl=true"',
+            'url = "jdbc:postgresql://my-host:5432/my_db?user=my_user&password=*****&ssl=true"',
+            id="url-query-parameter",
+        ),
+        pytest.param(
+            'url = "jdbc:postgresql://my_user:<S>@my-host:5432/my_db"',
+            'url = "jdbc:postgresql://my_user:*****@my-host:5432/my_db"',
+            id="url-userinfo",
+        ),
+        pytest.param(
+            'url = f"jdbc:postgresql://my-host/my_db?user=my_user&password={db_password}"',
+            'url = f"jdbc:postgresql://my-host/my_db?user=my_user&password=*****"',
+            id="f-string-url-reference-masked",
+        ),
+        pytest.param(
+            'url = "jdbc:oracle:thin:my_user/<S>@//my-host:1521/my_service"',
+            'url = "jdbc:oracle:thin:my_user/*****@//my-host:1521/my_service"',
+            id="oracle-thin-url",
+        ),
+        pytest.param(
+            'url = "jdbc:postgresql://my_user:<S>/x@my-host:5432/my_db"',
+            'url = "jdbc:postgresql://my_user:*****@my-host:5432/my_db"',
+            id="url-userinfo-password-with-slash",
+        ),
+        pytest.param(
+            'url = "jdbc:postgresql://my_user:<S>@x@my-host:5432/my_db"',
+            'url = "jdbc:postgresql://my_user:*****@my-host:5432/my_db"',
+            id="url-userinfo-password-with-at",
+        ),
+        pytest.param(
+            'url = "https://my_user:<S>@my-host/path?email=a@b"',
+            'url = "https://my_user:*****@my-host/path?email=a@b"',
+            id="url-userinfo-later-at-in-path-kept",
+        ),
+        pytest.param(
+            'ref = "https://my-host:443/path@ref"',
+            'ref = "https://my-host:443/path@ref"',
+            id="url-port-and-path-with-at-kept",
+        ),
+        pytest.param(
+            'password = """<S>"""', 'password = """*****"""', id="triple-quoted"
+        ),
+        pytest.param(
+            "PEM_PRIVATE_KEY = '''\n-----BEGIN KEY-----\n<S>\n-----END KEY-----\n'''",
+            "PEM_PRIVATE_KEY = '''*****'''",
+            id="triple-quoted-multiline-private-key",
+        ),
+        pytest.param(
+            'password: str = "<S>"',
+            'password: str = "*****"',
+            id="annotated-assignment",
+        ),
+        pytest.param(
+            'headers = {"Authorization": "Bearer <S>"}',
+            'headers = {"Authorization": "Bearer *****"}',
+            id="authorization-bearer",
+        ),
+        pytest.param(
+            'opts = {"sfPrivateKeyPassphrase": "<S>"}',
+            'opts = {"sfPrivateKeyPassphrase": "*****"}',
+            id="passphrase",
+        ),
+        pytest.param(
+            'spark.conf.set("fs.azure.account.key.myaccount.dfs.core.windows.net", "<S>")',
+            'spark.conf.set("fs.azure.account.key.myaccount.dfs.core.windows.net", "*****")',
+            id="spark-conf-set-account-key",
+        ),
+        pytest.param(
+            'secret = get_secret(secret_name="my-secret-id")',
+            'secret = get_secret(secret_name="*****")',
+            id="over-masks-secret-name",
+        ),
+        pytest.param(
+            'words = split(text, tokenizer="whitespace")',
+            'words = split(text, tokenizer="*****")',
+            id="over-masks-tokenizer",
+        ),
+        pytest.param(
+            'resp = client.get_secret_value(SecretId="prod/db")',
+            'resp = client.get_secret_value(SecretId="*****")',
+            id="over-masks-secret-id",
+        ),
+        pytest.param(
+            'print("token", "expires soon")',
+            'print("token", "*****")',
+            id="over-masks-string-after-quoted-name",
+        ),
+        pytest.param(
+            'log("Bearer tokens rotate daily")',
+            'log("Bearer ***** rotate daily")',
+            id="over-masks-word-after-bearer",
+        ),
+        pytest.param(
+            'dsn = "host=my-host user=my_user password=<S>"',
+            'dsn = "host=my-host user=my_user password=<S>"',
+            id="not-covered-unquoted-value-outside-url",
+        ),
+        pytest.param(
+            'dsn = f"host={host} user=my_user password=<S>"',
+            'dsn = f"host={host} user=my_user password=<S>"',
+            id="not-covered-unquoted-value-in-f-string",
+        ),
+        pytest.param('pw = "<S>"', 'pw = "<S>"', id="not-covered-unrecognised-name"),
+        pytest.param(
+            f'{"x" * 65}_password = "<S>"',
+            f'{"x" * 65}_password = "<S>"',
+            id="not-covered-name-longer-than-64-around-the-word",
+        ),
+        pytest.param(
+            'conn = connect("my-host", "my_user", "<S>")',
+            'conn = connect("my-host", "my_user", "<S>")',
+            id="not-covered-positional-argument",
+        ),
+        pytest.param(
+            'opts = {"password": PREFIX + "<S>"}',
+            'opts = {"password": PREFIX + "<S>"}',
+            id="not-covered-expression-value",
+        ),
+        pytest.param(
+            'conn = connect(password=args["DB_PASSWORD"])',
+            'conn = connect(password=args["DB_PASSWORD"])',
+            id="runtime-reference-kept",
+        ),
+        pytest.param(
+            'dsn = f"host=my-host password={db_password}"',
+            'dsn = f"host=my-host password={db_password}"',
+            id="f-string-reference-kept",
+        ),
+    ],
+)
+def test_job_script_redaction_coverage(line: str, expected: str) -> None:
+    source = glue_source()
+    script = f'import sys\n{line.replace("<S>", _JOB_SECRET)}\ndf.write.save("s3://my-bucket/out")\n'
+
+    published = _published_job_scripts(
+        source.get_datajob_wus_for_dataflow(_JOB_FLOW_URN, "my-job", script)
+    )
+
+    assert published == [
+        f'import sys\n{expected.replace("<S>", _JOB_SECRET)}\ndf.write.save("s3://my-bucket/out")\n'
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param("token_" * 40_000, id="repeated-sensitive-word"),
+        pytest.param("a." * 120_000, id="identifier-characters"),
+        pytest.param("?token" * 40_000, id="repeated-url-parameter"),
+        pytest.param("'" + "password" * 30_000, id="unclosed-quoted-name"),
+        pytest.param('password = """' + "a" * 240_000, id="unclosed-triple-quote"),
+        pytest.param("://a:" * 48_000, id="repeated-userinfo-without-at"),
+        pytest.param(":thin:a/" * 30_000, id="repeated-oracle-thin-without-at"),
+        pytest.param("https://h:p/" * 20_000, id="repeated-url-with-port-like-text"),
+    ],
+)
+def test_job_script_redaction_is_linear_on_long_lines(line: str) -> None:
+    script = f'{line}\ndb_password = "{_JOB_SECRET}"\n'
+
+    start = time.perf_counter()
+    redacted = _redact_secret_fields_in_dataflow_script(script)
+    elapsed = time.perf_counter() - start
+
+    # Quadratic matching took 19 to 56 seconds on these lines; bounded matching takes well under one.
+    assert elapsed < 5.0
+    assert _JOB_SECRET not in redacted
+
+
+def test_job_script_without_dag_is_published_without_inline_credentials() -> None:
+    script = (
+        "import sys\n"
+        "glueContext.write_dynamic_frame.from_options(\n"
+        "    frame=frame,\n"
+        "    connection_type='postgresql',\n"
+        "    connection_options={'url': 'jdbc:postgresql://my-host:5432/my_db',\n"
+        f"        'user': 'my_user', 'password': '{_JOB_SECRET}'}},\n"
+        ")\n"
+        f'conn = psycopg2.connect(host="my-host", user="my_user", password="{_JOB_SECRET}")\n'
+        f'url = "jdbc:postgresql://my_user:{_JOB_SECRET}@my-host:5432/my_db"\n'
+        f'headers = {{"token": "{_JOB_SECRET}", "api_key": "{_JOB_SECRET}", "pwd": "{_JOB_SECRET}"}}\n'
+    )
+
+    _, workunits = _run_one_job(script, {"DagNodes": [], "DagEdges": []})
+
+    published = _published_job_scripts(workunits)
+    assert len(published) == 1
+    assert _JOB_SECRET not in published[0]
+    assert "jdbc:postgresql://my-host:5432/my_db" in published[0]
+
+
+def _job_node_with_credentials(
+    node_type: str, connection_type: str = "my-custom-connector"
+) -> Dict[str, Any]:
+    return {
+        "Id": "Node0",
+        "NodeType": node_type,
+        "Args": [
+            {"Name": "connection_type", "Value": json.dumps(connection_type)},
+            {
+                "Name": "connection_options",
+                "Value": json.dumps(
+                    {
+                        "url": "jdbc:my-driver://my-host:1234/my_db",
+                        "user": "my_user",
+                        "password": _JOB_SECRET,
+                    }
+                ),
+            },
+            {"Name": "transformation_ctx", "Value": '"Node0"'},
+        ],
+        "LineNumber": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    "connection_type",
+    ["mongodb", "documentdb", "snowflake", "opensearch", "custom.jdbc"],
+)
+def test_unrecognized_job_node_is_reported_without_its_credentials(
+    connection_type: str,
+) -> None:
+    source = glue_source()
+
+    result = source.process_dataflow_node(
+        _job_node_with_credentials("DataSource", connection_type), _JOB_FLOW_URN
+    )
+
+    assert result is None
+    warnings = list(source.report.warnings)
+    assert [w.message for w in warnings] == ["Unrecognized node in Glue flow"]
+    assert "DataSource-Node0" in str(warnings[0].context)
+    assert connection_type in str(warnings[0].context)
+    assert _JOB_SECRET not in source.report.as_string()
+
+
+def test_unrecognized_job_node_in_a_run_keeps_credentials_out_of_the_report() -> None:
+    sink = {
+        "Id": "DataSink0",
+        "NodeType": "DataSink",
+        "Args": [
+            {"Name": "connection_type", "Value": '"s3"'},
+            {"Name": "format", "Value": '"json"'},
+            {
+                "Name": "connection_options",
+                "Value": '{"path": "s3://my-bucket/out/", "partitionKeys": []}',
+            },
+        ],
+        "LineNumber": 2,
+    }
+    dag = {
+        "DagNodes": [_job_node_with_credentials("DataSource", "mongodb"), sink],
+        "DagEdges": [
+            {"Source": "Node0", "Target": "DataSink0", "TargetParameter": "frame"}
+        ],
+    }
+
+    source, workunits = _run_one_job("import sys\n", dag)
+
+    assert "Unrecognized node in Glue flow" in [
+        w.message for w in source.report.warnings
+    ]
+    assert _JOB_SECRET not in source.report.as_string()
+    assert not any(_JOB_SECRET in str(wu.metadata) for wu in workunits)
+
+
+def test_unrecognized_job_node_error_omits_its_credentials() -> None:
+    source = glue_source()
+    source.source_config.ignore_unsupported_connectors = False
+
+    with pytest.raises(ValueError, match="Unrecognized Glue data object type") as info:
+        source.process_dataflow_node(
+            _job_node_with_credentials("DataSource"), _JOB_FLOW_URN
+        )
+
+    assert "DataSource-Node0" in str(info.value)
+    assert _JOB_SECRET not in str(info.value)
+
+
+def test_job_node_properties_are_published_without_inline_credentials() -> None:
+    source = glue_source()
+    node = {
+        **_job_node_with_credentials("CustomCode"),
+        "urn": f"urn:li:dataJob:({_JOB_FLOW_URN},CustomCode-Node0)",
+        "inputDatasets": [],
+        "outputDatasets": [],
+        "inputDatajobs": [],
+    }
+
+    workunits = list(source.gen_datajob_workunits(node, "my-job"))
+
+    infos = [wu.get_aspect_of_type(models.DataJobInfoClass) for wu in workunits]
+    properties = [info.customProperties for info in infos if info is not None]
+    assert len(properties) == 1
+    assert _JOB_SECRET not in str(properties[0])
+    assert "jdbc:my-driver://my-host:1234/my_db" in properties[0]["connection_options"]
+    assert properties[0]["transformation_ctx"] == '"Node0"'
 
 
 # ── incremental_properties (PATCH mode) ──────────────────────────────────────

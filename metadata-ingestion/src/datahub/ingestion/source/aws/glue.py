@@ -263,6 +263,58 @@ DYNAMODB_TABLE_ARN_PATTERN = re.compile(
     r"^arn:aws[a-z-]*:dynamodb:([^:\s]+):(\d{12}):table/([^/\s]+)$"
 )
 DYNAMODB_STS_ROLE_ARN_PATTERN = ROLE_ARN_PATTERN
+
+_REDACTED = "*****"
+# The name parts around the sensitive word are bounded: unbounded repeats on both sides make a
+# long run of identifier characters (minified code, embedded data) take time quadratic in its
+# length. A name with more than 64 characters on either side of the word is not matched.
+_SECRET_KEY = (
+    r"[\w.\-]{0,64}"
+    r"(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|private[_-]?key|account[_.\-]?key)"
+    r"[\w.\-]{0,64}"
+)
+# A quoted secret key followed by ":", "=", "==", "," or "->", or a bare identifier followed by
+# ":", "=", "==" or a type annotation and "=", then one string literal (any quote, triple quotes,
+# optional r/b/u/f prefix, optionally backslash-escaped). Values built from expressions or written
+# unquoted outside a URL are not matched.
+_SCRIPT_SECRET_ASSIGNMENT_RE = re.compile(
+    rf"""
+    (?P<prefix>
+        (?:
+            \\?(?P<key_quote>["']){_SECRET_KEY}\\?(?P=key_quote)\s*(?:->|==?|[:,])
+          | (?<![\w.\-"']){_SECRET_KEY}\s*(?::\s*[\w.\[\]]{{1,64}}\s*=|==?|:)
+        )
+        \s*
+        (?:[rbuf]{{1,2}}(?=\\?["']))?
+    )
+    (?:
+        (?P<triple_quote>\"\"\"|''')(?:(?!(?P=triple_quote))[\s\S])*(?P=triple_quote)
+      | \\(?P<escaped_quote>["'])(?:(?!\\(?P=escaped_quote))[^\n])*\\(?P=escaped_quote)
+      | (?P<quote>["'])(?:\\.|(?!(?P=quote))[^\\\n])*(?P=quote)
+    )
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_URL_SECRET_PARAM_RE = re.compile(
+    rf"(?P<prefix>[?&;]{_SECRET_KEY}=)[^&;'\"\s\\]+", re.IGNORECASE
+)
+# A password that may contain "/" otherwise rescans the rest of a long line from every "://" or
+# ":thin:" with no "@" after it. The parts are bounded, and the password is captured once in a
+# lookahead and consumed by backreference so a failed "@" check cannot backtrack into it (an atomic
+# group, which Python 3.10 lacks). The password may contain "/", and "@" when another "@" follows
+# before the next "/" (p@ss@host); a digits-then-"/" value is a port followed by a path
+# (https://host:443/path@ref), not a password.
+_URL_PASSWORD = (
+    r"(?=(?P<password>(?:[^\s@'\"\\]|@(?=[^\s@'\"\\/]{0,256}@)){1,256}))(?P=password)"
+)
+_URL_USERINFO_PASSWORD_RE = re.compile(
+    rf"(?P<prefix>://[^/\s:@'\"\\]{{1,256}}:)(?!\d+/){_URL_PASSWORD}(?=@)"
+)
+# Oracle thin URLs put credentials before the host: jdbc:oracle:thin:user/password@//host:1521/svc
+_ORACLE_THIN_PASSWORD_RE = re.compile(
+    rf"(?P<prefix>:thin:[^/\s:@'\"\\]{{1,256}}/){_URL_PASSWORD}(?=@)", re.IGNORECASE
+)
+_BEARER_TOKEN_RE = re.compile(r"(?P<prefix>\bBearer\s+)[\w\-.~+/]+=*")
 # Cap STS GetCallerIdentity retries: building a session + client is expensive (~seconds with an
 # SSO profile) and _aws_config() already retries internally, so don't re-attempt once per node for
 # a persistent failure (AccessDenied) or sustained throttling across an unbounded node count.
@@ -1850,12 +1902,14 @@ class GlueSource(StatefulIngestionSourceBase):
                 if self.source_config.ignore_unsupported_connectors:
                     self.report.warning(
                         message="Unrecognized node in Glue flow",
-                        context=f"{flow_urn}: {node['NodeType']}-{node['Id']}, args={node_args}",
+                        context=f"{flow_urn}: {_describe_unrecognized_node(node, node_args)}",
                         log=False,
                     )
                     return None
                 else:
-                    raise ValueError(f"Unrecognized Glue data object type: {node_args}")
+                    raise ValueError(
+                        f"Unrecognized Glue data object type: {_describe_unrecognized_node(node, node_args)}"
+                    )
 
         # otherwise, a node represents a transformation
         else:
@@ -2044,7 +2098,10 @@ class GlueSource(StatefulIngestionSourceBase):
                 # there's no way to view an individual job node by link, so just show the graph
                 externalUrl=f"https://{region}.console.aws.amazon.com/gluestudio/home?region={region}#/editor/job/{job_name}/graph",
                 customProperties={
-                    **{x["Name"]: x["Value"] for x in node["Args"]},
+                    **{
+                        x["Name"]: _redact_secret_fields_in_dataflow_script(x["Value"])
+                        for x in node["Args"]
+                    },
                     "transformType": node["NodeType"],
                     "nodeId": node["Id"],
                 },
@@ -3560,12 +3617,33 @@ class GlueSource(StatefulIngestionSourceBase):
         return self.report
 
 
-def _redact_secret_fields_in_dataflow_script(script: str) -> str:
-    # It's possible for Glue Job nodes to contain sensitive values in their connection_info
-    # arguments. Redact all string values that are preceded by a key containing "password" or
-    # "secret".
-    return re.sub(
-        r'(?i)("(\\"|[^"])*(?:password|secret)(\\"|[^"])*"\s*:\s*)"(\\"|[^"])*"',
-        r'\1"*****"',
-        script,
+def _describe_unrecognized_node(node: Dict[str, Any], node_args: Dict[str, Any]) -> str:
+    # Argument values carry connection options, which can hold credentials; name only the
+    # node and its argument keys.
+    return (
+        f"{node['NodeType']}-{node['Id']}, "
+        f"connection_type={node_args.get('connection_type')!r}, "
+        f"arg_names={sorted(node_args)}"
     )
+
+
+def _redact_quoted_secret_value(match: "re.Match[str]") -> str:
+    quote = (
+        match.group("triple_quote")
+        or match.group("escaped_quote")
+        or match.group("quote")
+    )
+    escape = "\\" if match.group("escaped_quote") else ""
+    return f"{match.group('prefix')}{escape}{quote}{_REDACTED}{escape}{quote}"
+
+
+def _redact_secret_fields_in_dataflow_script(script: str) -> str:
+    # Job scripts and job node arguments are published to DataHub, and Glue scripts commonly pass
+    # credentials inline: dicts, keyword arguments, Spark `.option(key, value)` and
+    # `spark.conf.set(key, value)` calls, Scala `->` maps, and JDBC URLs. This is a best-effort
+    # floor, not a parser; the unit tests pin which shapes are and are not masked.
+    script = _SCRIPT_SECRET_ASSIGNMENT_RE.sub(_redact_quoted_secret_value, script)
+    script = _URL_SECRET_PARAM_RE.sub(rf"\g<prefix>{_REDACTED}", script)
+    script = _URL_USERINFO_PASSWORD_RE.sub(rf"\g<prefix>{_REDACTED}", script)
+    script = _ORACLE_THIN_PASSWORD_RE.sub(rf"\g<prefix>{_REDACTED}", script)
+    return _BEARER_TOKEN_RE.sub(rf"\g<prefix>{_REDACTED}", script)
