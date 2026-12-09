@@ -24,8 +24,8 @@ import javax.annotation.Nullable;
 
 /**
  * Everything about columns, the one special case of snapshot copying. A dataset's columns are
- * separate schemaField entities whose URNs embed the dataset's URN, so a snapshot copies them as
- * well (one column copy per field path of HEAD's schemaMetadata), and a reference to a column is a
+ * separate schemaField entities whose URNs embed the dataset's URN, so a snapshot copies the ones
+ * that have schemaField metadata to copy (see {@link #read}), and a reference to a column is a
  * reference into its dataset. Generic snapshot code calls this class wherever it meets a column.
  */
 final class SnapshotColumns {
