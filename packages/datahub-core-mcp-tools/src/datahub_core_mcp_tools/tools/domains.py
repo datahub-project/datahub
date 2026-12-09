@@ -1,5 +1,5 @@
-"""Domain tools: create_domain makes a domain; set_domains puts assets in a
-domain; remove_domains takes them out."""
+"""Domain tools: create_domain makes a domain; move_domain changes its parent;
+set_domains puts assets in a domain; remove_domains takes them out."""
 
 import uuid
 from typing import Optional
@@ -26,6 +26,9 @@ _DOMAIN_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:li:domain")
 _NAME_MATCH_CANDIDATES = 50
 # Derived ids create_domain tries for one name and parent (see _domain_urn_for).
 _DOMAIN_ID_SLOTS = 10
+# Parents move_domain follows up from the new parent looking for the domain
+# itself; deeper than any real hierarchy, and a guard against a parent cycle.
+_MAX_DOMAIN_DEPTH = 100
 
 
 def require_domain(value: str, *, tool: str, param: str) -> str:
@@ -321,3 +324,109 @@ def create_domain(
             ) from e
         return _existing(existing, description_given=bool(description_text))
     return {"urn": str(result.get("createDomain") or urn), "created": True}
+
+
+def _parent_of(domain_urn: str) -> Optional[str]:
+    properties = (get_read_backend().aspects(domain_urn) or {}).get("domainProperties")
+    parent = properties.get("parentDomain") if isinstance(properties, dict) else None
+    return parent if isinstance(parent, str) else None
+
+
+def _is_within(candidate: str, domain: str) -> bool:
+    """Whether ``candidate`` is ``domain`` or one of its sub-domains."""
+    current: Optional[str] = candidate
+    seen: set[str] = set()
+    while current is not None and current not in seen and len(seen) < _MAX_DOMAIN_DEPTH:
+        if current == domain:
+            return True
+        seen.add(current)
+        current = _parent_of(current)
+    return False
+
+
+@destructive
+@idempotent
+@min_version(cloud="0.3.16", oss="1.4.0")
+def move_domain(
+    domain_urn: str,
+    parent_domain_urn: Optional[str] = None,
+) -> dict:
+    """Move a domain under another parent domain, or to the top level.
+
+    The domain keeps its URN, its assets, its data products and its sub-domains,
+    which move with it. Calling move_domain again with the same arguments is
+    safe: when the domain is already under the requested parent, nothing is
+    changed and the call succeeds.
+
+    A domain cannot be moved under itself or under one of its own sub-domains.
+    Names are unique among a parent's direct children, so the move fails when
+    the new parent already has a sub-domain with the same name.
+
+    Requires the Manage Domains privilege.
+
+    Args:
+        domain_urn: URN of the domain to move, e.g. "urn:li:domain:campaigns".
+        parent_domain_urn: URN of the existing domain to move it under, e.g.
+            "urn:li:domain:marketing". Leave it out to make it a top-level domain.
+
+    Returns:
+        Dictionary with:
+        - success: True when the domain is under the requested parent
+        - message: What was done
+
+    Examples:
+        # Nest Campaigns under Marketing
+        move_domain(
+            domain_urn="urn:li:domain:campaigns",
+            parent_domain_urn="urn:li:domain:marketing",
+        )
+
+        # Make Campaigns a top-level domain
+        move_domain(domain_urn="urn:li:domain:campaigns")
+    """
+    tool = "move_domain"
+    domain = require_domain(domain_urn, tool=tool, param="domain_urn")
+    parent = (
+        require_domain(parent_domain_urn, tool=tool, param="parent_domain_urn")
+        if parent_domain_urn and parent_domain_urn.strip()
+        else None
+    )
+    destination = f"under {parent}" if parent else "at the top level"
+    if _parent_of(domain) == parent:
+        return {
+            "success": True,
+            "message": f"Domain {domain} is already {destination}; nothing changed.",
+        }
+    if parent is not None and _is_within(parent, domain):
+        raise ToolError(
+            f"{tool}: cannot move {domain} under {parent}, which is the domain "
+            "itself or one of its own sub-domains. Pick a parent outside it, or "
+            "leave parent_domain_urn out for the top level."
+        )
+    try:
+        result = graphql_helpers.execute_write(
+            graphql_helpers.get_datahub_client()._graph,
+            query=graphql_helpers.load_gql_document("domains.gql"),
+            operation_name="moveDomain",
+            variables={"input": {"resourceUrn": domain, "parentDomain": parent}},
+            unknown_outcome_hint=(
+                f"Check the domain's parent with get_entities; calling {tool} again "
+                "is also safe, since it changes nothing once the domain is "
+                f"{destination}."
+            ),
+        )
+    except ToolError as e:
+        # GMS runs the same descendant check; this one keeps the reason clear
+        # when its view of the hierarchy is ahead of the read above.
+        if "descendant" in str(e):
+            raise ToolError(
+                f"{tool}: cannot move {domain} under {parent}, which is one of its "
+                "own sub-domains. Pick a parent outside it, or leave "
+                "parent_domain_urn out for the top level."
+            ) from e
+        raise
+    if not result.get("moveDomain"):
+        raise ToolError(
+            f"{tool}: DataHub did not apply the move (moveDomain returned false)."
+        )
+    return {"success": True, "message": f"Moved domain {domain} {destination}."}

@@ -24,11 +24,16 @@ from .result_policy import trust_label_tags
 from .schema_matching import SchemaFieldMatcher
 from .tool_context import BackgroundExecution
 from .tools.aspect_history import get_aspect_history
+from .tools.data_products import (
+    add_assets_to_data_product,
+    create_data_product,
+    remove_assets_from_data_product,
+)
 from .tools.dataset_queries import get_dataset_queries
 from .tools.dataset_usage import get_dataset_usage_history
 from .tools.descriptions import update_description
 from .tools.documents import grep_documents, search_documents
-from .tools.domains import create_domain, remove_domains, set_domains
+from .tools.domains import create_domain, move_domain, remove_domains, set_domains
 from .tools.entities import (
     SchemaFieldsTool,
     get_entities,
@@ -317,6 +322,18 @@ def register_tools(
     add("create_domain", create_domain, ToolType.MUTATION)
     add("set_domains", set_domains, ToolType.MUTATION)
     add("remove_domains", remove_domains, ToolType.MUTATION)
+    add("move_domain", move_domain, ToolType.MUTATION)
+    add("create_data_product", create_data_product, ToolType.MUTATION)
+    add(
+        "add_assets_to_data_product",
+        add_assets_to_data_product,
+        ToolType.MUTATION,
+    )
+    add(
+        "remove_assets_from_data_product",
+        remove_assets_from_data_product,
+        ToolType.MUTATION,
+    )
     add("add_owners", add_owners, ToolType.MUTATION)
     add("remove_owners", remove_owners, ToolType.MUTATION)
     add("update_description", update_description, ToolType.MUTATION)

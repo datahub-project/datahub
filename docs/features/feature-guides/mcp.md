@@ -110,7 +110,7 @@ Document tools (`search_documents`, `grep_documents`) are automatically hidden i
 Mutation tools are available in [mcp-server-datahub](https://github.com/acryldata/mcp-server-datahub) v0.5.0+ and on DataHub Cloud v0.3.17+. They are enabled via the `TOOLS_IS_MUTATION_ENABLED=true` environment variable. Each tool is annotated with `readOnlyHint: false` so MCP clients can require confirmation before invoking them.
 :::
 
-**Metadata Editing** — Apply tags, glossary terms, ownership, domains, descriptions, and structured properties to entities or individual columns. Also handles entity/term lifecycle stage transitions and document authoring.
+**Metadata Editing** — Apply tags, glossary terms, ownership, domains, data products, descriptions, and structured properties to entities or individual columns. Also handles entity/term lifecycle stage transitions and document authoring.
 
 <details>
   <summary>Tools</summary>
@@ -122,6 +122,14 @@ Mutation tools are available in [mcp-server-datahub](https://github.com/acryldat
 `add_owners` / `remove_owners` — Add or remove ownership assignments from entities. Supports different ownership types (technical owner, data owner, etc.).
 
 `set_domains` / `remove_domains` — Assign or remove domain membership for entities. Each entity can belong to one domain.
+
+`create_domain` — Create a domain, optionally under a parent domain. Calling it again with the same name and parent returns the existing domain.
+
+`move_domain` — Move a domain under another parent domain, or to the top level. Its assets, data products and sub-domains move with it.
+
+`create_data_product` — Create a data product in a domain. Calling it again with the same domain, name and parent returns the existing data product.
+
+`add_assets_to_data_product` / `remove_assets_from_data_product` — Add or remove assets in a data product. Assets already in it, or not in it, are skipped.
 
 `update_description` — Update, append to, or remove descriptions for entities or schema fields. Supports markdown formatting.
 
