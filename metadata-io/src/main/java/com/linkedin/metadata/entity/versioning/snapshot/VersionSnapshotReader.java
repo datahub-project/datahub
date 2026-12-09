@@ -114,8 +114,13 @@ final class VersionSnapshotReader {
       return resolveUnversioned(primary, liveUrn, requested);
     }
     final VersionProperties vp = new VersionProperties(vpAspect.getRecordTemplate().data());
-    return VersionSnapshotMarker.isHead(vp)
-        ? resolveInSnapshotSet(primary, spec, liveUrn, vp, requested, version)
+    // The label pre-filters, so members of append-only sets don't read their set here.
+    final VersionSetProperties headSet =
+        VersionSnapshotMarker.hasHeadLabel(vp)
+            ? support.versionSetProperties(primary, vp.getVersionSet())
+            : null;
+    return VersionSnapshotMarker.isHead(liveUrn, headSet)
+        ? resolveInSnapshotSet(primary, spec, liveUrn, vp, headSet, requested, version)
         : resolveInAppendOnlySet(primary, spec, liveUrn, vp, requested, version);
   }
 
@@ -140,13 +145,12 @@ final class VersionSnapshotReader {
       @Nonnull EntitySpec spec,
       @Nonnull Urn liveUrn,
       @Nonnull VersionProperties headProperties,
+      @Nonnull VersionSetProperties set,
       @Nonnull Requested requested,
       @Nonnull String version) {
     return switch (requested) {
       case HEAD -> new ResolvedVersion(liveUrn, VersionSnapshotMarker.HEAD_LABEL, liveUrn);
       case LATEST -> {
-        final VersionSetProperties set =
-            support.versionSetProperties(primary, headProperties.getVersionSet());
         final Snapshot latest =
             VersionSnapshotSupport.snapshotOnly(support.latestMember(primary, liveUrn, set));
         // Only a snapshot counts as latest: a regular version written into the set is not one.
@@ -157,7 +161,9 @@ final class VersionSnapshotReader {
       }
       case LABEL ->
           new ResolvedVersion(
-              liveUrn, version, snapshotLabelled(primary, spec, liveUrn, headProperties, version));
+              liveUrn,
+              version,
+              snapshotLabelled(primary, spec, liveUrn, headProperties, set, version));
     };
   }
 
@@ -172,14 +178,14 @@ final class VersionSnapshotReader {
       @Nonnull EntitySpec spec,
       @Nonnull Urn liveUrn,
       @Nonnull VersionProperties headProperties,
+      @Nonnull VersionSetProperties set,
       @Nonnull String label) {
     if (!VersionSnapshotSupport.LABEL_PATTERN.matcher(label).matches()) {
       return null;
     }
     final Urn versionSetUrn = headProperties.getVersionSet();
-    final VersionSetProperties set = support.versionSetProperties(primary, versionSetUrn);
     final Optional<String> urnKeyField =
-        set != null && set.hasUrnKeyField()
+        set.hasUrnKeyField()
             ? Optional.of(set.getUrnKeyField())
             : snapshotRules.rule(spec.getName()).map(SnapshotRule::urnKeyField);
     if (urnKeyField.isEmpty()) {
@@ -312,7 +318,7 @@ final class VersionSnapshotReader {
     readAspects(retriever, primary, hits, VERSION_PROPERTIES_ASPECT_NAME, VersionProperties::new)
         .forEach(
             (urn, vp) -> {
-              if (VersionSnapshotMarker.isHead(vp)) {
+              if (VersionSnapshotMarker.hasHeadLabel(vp)) {
                 heads.put(urn, vp);
               }
             });
@@ -323,6 +329,11 @@ final class VersionSnapshotReader {
             heads.values().stream().map(VersionProperties::getVersionSet).toList(),
             VERSION_SET_PROPERTIES_ASPECT_NAME,
             VersionSetProperties::new);
+    // The label only pre-filters: a HEAD label in a set without snapshots is an ordinary version.
+    heads
+        .entrySet()
+        .removeIf(
+            e -> !VersionSnapshotMarker.isHead(e.getKey(), sets.get(e.getValue().getVersionSet())));
     final Map<Urn, Urn> latestOf = new HashMap<>();
     heads.forEach(
         (head, vp) -> {

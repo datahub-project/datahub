@@ -17,8 +17,6 @@ public class VersionSnapshotException extends RuntimeException {
     INVALID_LABEL,
     SORT_ID_NOT_ABOVE_LATEST,
     STALE_LATEST,
-    /** Server-assigned labels need expectedLatest. */
-    EXPECTED_LATEST_REQUIRED,
     /** HEAD (or a column) was modified after the caller's ifUnmodifiedSince. */
     HEAD_MODIFIED,
     /** The snapshot policy files are missing, unreadable or fail validation; a server error. */

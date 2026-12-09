@@ -515,12 +515,28 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
-  public void testServerSetRejectsSuppliedLabelAndNeedsExpectedLatest() {
+  public void testServerSetRejectsSuppliedLabelButNotAMissingExpectedLatest() {
     final Urn latest = addSnapshot("1", "AAAAAAAB", SERVER);
     headInSet(latest, 1L, SERVER);
 
     assertEquals(codeOf(() -> create(caller("2.0", "200"))), Code.LABEL_MODE_MISMATCH);
-    assertEquals(codeOf(() -> create(server(null))), Code.EXPECTED_LATEST_REQUIRED);
+    assertEquals(create(server(null)).label(), "2");
+  }
+
+  @Test
+  public void testVersionLabelledHeadInASetWithoutHeadIsAnOrdinaryVersion() {
+    // Labels are free text in sets without snapshots, so the label alone doesn't make HEAD.
+    headInSet(HEAD, null, SERVER);
+    stored
+        .get(SET)
+        .put(
+            VERSION_SET_PROPERTIES_ASPECT_NAME,
+            new Aspect(
+                new VersionSetProperties().setVersioningScheme(SERVER).setLatest(HEAD).data()));
+
+    assertEquals(codeOf(() -> create(server(null))), Code.NOT_SNAPSHOTTABLE);
+    assertNull(manager.resolveVersion(HEAD, "HEAD").entityUrn());
+    assertNothingWritten();
   }
 
   @Test
