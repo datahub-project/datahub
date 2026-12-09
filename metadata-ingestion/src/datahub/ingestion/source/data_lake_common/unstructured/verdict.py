@@ -1,14 +1,9 @@
 from typing import List, Optional
 
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
-from datahub.ingestion.source.data_lake_common.unstructured.constants import (
-    WILDCARD,
-)
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
+    has_glob,
     segment_matches,
-)
-from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
-    with_literal_excludes,
 )
 
 SAMPLING_WARNING = (
@@ -53,9 +48,8 @@ def _hidden_reason(spec: PathSpec, folder: str) -> Optional[str]:
 
 def _names_one_file_per_folder(spec: PathSpec) -> bool:
     # e.g. s3://bucket/*/report.pdf: ingestion only looks that file up.
-    return (
-        not spec.unstructured_include.endswith("/")
-        and WILDCARD in spec.unstructured_include
+    return not spec.unstructured_include.endswith("/") and has_glob(
+        spec.unstructured_include
     )
 
 
@@ -65,7 +59,7 @@ def unstructured_file_reason(spec: PathSpec, uri: str) -> Optional[str]:
     glob_parts = _parts(spec.unstructured_include)
     path_parts = _parts(uri)
     if is_named_file(spec, uri):
-        return with_literal_excludes(spec).folder_rejection_reason(uri)
+        return spec.folder_rejection_reason(uri)
     if _names_one_file_per_folder(spec):
         return ""
     if len(path_parts) <= len(glob_parts) or not _segment_matches(
@@ -74,7 +68,7 @@ def unstructured_file_reason(spec: PathSpec, uri: str) -> Optional[str]:
         return ""
     if len(path_parts) - len(glob_parts) - 1 > spec.unstructured.max_depth:
         return "unstructured.max_depth"
-    return with_literal_excludes(spec).folder_rejection_reason(uri)
+    return spec.folder_rejection_reason(uri)
 
 
 def unstructured_folder_reason(spec: PathSpec, folder: str) -> Optional[str]:
@@ -99,4 +93,4 @@ def unstructured_folder_reason(spec: PathSpec, folder: str) -> Optional[str]:
         return ""
     if len(path_parts) - len(glob_parts) > spec.unstructured.max_depth:
         return "unstructured.max_depth"
-    return with_literal_excludes(spec).folder_rejection_reason(folder)
+    return spec.folder_rejection_reason(folder)

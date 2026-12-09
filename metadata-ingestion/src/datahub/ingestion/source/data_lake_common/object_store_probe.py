@@ -57,7 +57,6 @@ from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver impo
 )
 from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
     document_entries,
-    with_literal_excludes,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     StoreAccessError,
@@ -435,7 +434,6 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
     def _unstructured_files(self, spec: PathSpec) -> Iterator[Dict[str, str]]:
         """The files ingestion would catalog, chosen as ingestion chooses them,
         from listings alone: a named file is found by listing its key."""
-        spec = with_literal_excludes(spec)
         lister = self._lister()
         for path in self._unstructured_paths(spec):
             try:
