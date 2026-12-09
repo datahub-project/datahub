@@ -2,24 +2,28 @@ package com.linkedin.metadata.entity.versioning.snapshot;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.versioning.BatchResolveItem;
+import com.linkedin.metadata.entity.versioning.BatchResolveResult;
 import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotResult;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.List;
 import java.util.Optional;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 /**
  * Snapshot versioning: one live entity (HEAD) edited in place, plus read-only, inert snapshots with
- * their own URN, grouped in a version set. Creates go to {@link VersionSnapshotCreator}, reads and
- * lists to {@link VersionSnapshotReader}.
+ * their own URN, grouped in a version set. Creates go to {@link VersionSnapshotCreator}, resolves
+ * to {@link VersionResolver}, and lists and other reads to {@link VersionSnapshotReader}.
  */
 public class VersionSnapshotManager {
 
   private final VersionSnapshotCreator creator;
+  private final VersionResolver resolver;
   private final VersionSnapshotReader reader;
 
   /**
@@ -36,7 +40,8 @@ public class VersionSnapshotManager {
       @Nonnull VersionSnapshotLimits limits) {
     final VersionSnapshotSupport support = new VersionSnapshotSupport(systemOperationContext);
     this.creator = new VersionSnapshotCreator(entityService, snapshotRules, limits, support);
-    this.reader = new VersionSnapshotReader(snapshotRules, support);
+    this.resolver = new VersionResolver(snapshotRules, support);
+    this.reader = new VersionSnapshotReader(support);
   }
 
   /**
@@ -64,7 +69,19 @@ public class VersionSnapshotManager {
    */
   @Nonnull
   public ResolvedVersion resolveVersion(@Nonnull Urn liveUrn, @Nonnull String version) {
-    return reader.resolveVersion(liveUrn, version);
+    return resolver.resolveVersion(liveUrn, version);
+  }
+
+  /**
+   * The entity at a version for each item, reading primary storage in a fixed number of calls
+   * rather than per item.
+   *
+   * @param items live URNs with {@code HEAD}, {@code latest} or a label
+   * @return one result per item, in order; a versioning-rule failure is the item's error
+   */
+  @Nonnull
+  public List<BatchResolveResult> resolveVersions(@Nonnull List<BatchResolveItem> items) {
+    return resolver.resolveVersions(items);
   }
 
   /**

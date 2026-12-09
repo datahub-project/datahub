@@ -27,9 +27,13 @@ import io.datahubproject.metadata.context.ReadPreference;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -118,6 +122,38 @@ public final class VersionSnapshotSupport {
         .getAspectRetriever()
         .getLatestSystemAspects(primary, Map.of(urn, aspectNames))
         .getOrDefault(urn, Map.of());
+  }
+
+  /**
+   * Reads one aspect of many entities in a single call.
+   *
+   * @param primary context reading primary storage
+   * @param urns the entities; duplicates are read once
+   * @param aspectName the aspect to read
+   * @param wrap builds the aspect's record from its data
+   * @return the aspect of each entity that has it
+   */
+  @Nonnull
+  static <T> Map<Urn, T> readAspects(
+      @Nonnull OperationContext primary,
+      @Nonnull Collection<Urn> urns,
+      @Nonnull String aspectName,
+      @Nonnull Function<DataMap, T> wrap) {
+    if (urns.isEmpty()) {
+      return Map.of();
+    }
+    final Map<Urn, T> result = new HashMap<>();
+    primary
+        .getAspectRetriever()
+        .getLatestAspectObjects(primary, new HashSet<>(urns), Set.of(aspectName))
+        .forEach(
+            (urn, aspects) -> {
+              final Aspect aspect = aspects.get(aspectName);
+              if (aspect != null) {
+                result.put(urn, wrap.apply(aspect.data()));
+              }
+            });
+    return result;
   }
 
   /**
