@@ -4904,6 +4904,23 @@ def test_resolve_paths_skips_remote_uris(tmp_path: pathlib.Path) -> None:
     assert [str(p) for p in src._resolve_paths()] == [str(local)]
 
 
+def test_an_unparseable_url_is_reported_redacted_and_the_rest_are_read(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _make_source(
+        tmp_path,
+        path=["https://[::1/contracts/c.odcs.yaml", "https://x.example/a.odcs.yaml"],
+    )
+
+    assert src._resolve_remote_uris() == ["https://x.example/a.odcs.yaml"]
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Glob patterns not supported for HTTP(S) URIs"
+    ]
+    assert list(warning.context) == ["https://<redacted>"]
+
+
 def test_resolve_remote_uris_returns_http_and_s3_singletons(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -6209,6 +6226,11 @@ def test_server_checks_need_no_introspection(tmp_path: pathlib.Path) -> None:
         (
             # An `@` in the query: what follows it is part of the query.
             "https://contracts.example.com/c.odcs.yaml?sig=abc@s3cr3t",
+            "https://<redacted>",
+        ),
+        (
+            # Unparseable: where its host ends can't be told.
+            "https://contracts.example.com]/c.odcs.yaml",
             "https://<redacted>",
         ),
         # Nothing to hide: the library's error is kept.
