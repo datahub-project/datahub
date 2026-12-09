@@ -912,6 +912,15 @@ def _field_description(prop: ODCSProperty) -> Optional[str]:
     return "\n\n".join(p for p in parts if p) or None
 
 
+def field_description_with_synonyms(
+    description: Optional[str], synonyms: List[str]
+) -> str:
+    """A field's description followed by its synonyms, for a column whose AI
+    context another source wrote."""
+    line = f"**Synonyms:** {', '.join(synonyms)}"
+    return f"{description}\n\n{line}" if description else line
+
+
 def _alphanumeric(text: str) -> str:
     # Unicode-aware, so different non-Latin names do not both reduce to "".
     return "".join(c for c in text.casefold() if c.isalnum())

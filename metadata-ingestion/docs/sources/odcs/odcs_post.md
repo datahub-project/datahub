@@ -424,10 +424,10 @@ The source rebuilds the descriptions of the logical dataset and its fields from 
 on every run, so text never duplicates and removed fields lose theirs. Descriptions edited in
 DataHub are kept and shown instead.
 
-| Description | Built from, in order                                                                                                                                                                                                                                              |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dataset     | The table's `description`; `**Grain:**` from `dataGranularityDescription`; the contract `description` (purpose, usage, limitations), repeated on each table; v3.2 `context` only where it can't be the AI context (below), as `**Guidance for AI and analysts:**` |
-| Field       | The property's `description`; `**Derivation:**` from `transformDescription` with `transformLogic` as a SQL block; `**Allowed values:**` from the v3.2 `enum`; `**Business name:**`                                                                                |
+| Description | Built from, in order                                                                                                                                                                                                                                                                                       |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dataset     | The table's `description`; `**Grain:**` from `dataGranularityDescription`; the contract `description` (purpose, usage, limitations), repeated on each table; v3.2 `context` only where it can't be the AI context (below), as `**Guidance for AI and analysts:**`                                          |
+| Field       | The property's `description`; `**Business name:**`; `**Derivation:**` from `transformDescription` with `transformLogic` as a SQL block; `**Allowed values:**` from the v3.2 `enum`; v3.2 `synonyms` only where they can't be the column's AI context (see [Limitations](#limitations)), as `**Synonyms:**` |
 
 - `context`, contract level then table level, becomes the dataset's AI context: its instructions
   (or string form) as instructions, `constraints` as custom instructions, and
@@ -641,12 +641,16 @@ Glossary terms are removed separately, see [Glossary terms](#glossary-terms).
 - **`deprecated` keys.** Deleting a property's `deprecated` key doesn't undo an earlier run;
   set `deprecated: false`. On a schema object of an active contract, deleting the key clears
   the deprecation an earlier ODCS run set, with a DataHub connection.
-- **Synonyms.** The contract replaces a field's synonyms. Deleting the key, or a list whose
-  entries are all off-spec, keeps earlier ones; `[]`, or a list of only `status: deprecated`
-  entries, clears them when the field's AI context can be read. With a DataHub connection the field's other AI context (instructions, examples) is kept, and the field is
-  skipped with a warning if it can't be read. Without one, the AI context aspect is written
-  whole (reported once), and an empty list writes nothing, so clearing synonyms needs a
-  connection.
+- **Synonyms.** A property's synonyms become its column's AI context on the logical dataset,
+  attributed to the contract, under the same one-author rule as a table's: when the column has
+  none, or only what this contract stated. Synonyms that earlier versions wrote without
+  attribution count as the contract's; the values they replace are reported. If another source
+  stated the column's AI context, or it can't be read, it stays as is, the synonyms go into the
+  column's description as `**Synonyms:**`, and a warning names the column. Deleting the key, or
+  a list whose entries are all off-spec, keeps earlier ones; `[]`, or a list of only
+  `status: deprecated` entries, clears the contract's. Without a DataHub connection the AI
+  context is written whole (reported once), and an empty list writes nothing, so clearing
+  synonyms needs a connection.
 - **Off-spec v3.2 values.** With `strict_validation: false`, invalid `deprecated`, `synonyms` or
   `semanticType` values are dropped with a warning; with `true` the contract fails validation.
 - **Links.** `authoritativeDefinitions` and `support` URLs DataHub can't store (relative paths like

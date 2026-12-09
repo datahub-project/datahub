@@ -156,7 +156,17 @@
             "synonyms": [
                 "state",
                 "health"
-            ]
+            ],
+            "attribution": {
+                "time": 0,
+                "actor": "urn:li:corpuser:datahub",
+                "source": "urn:li:dataContract:4695840b3b49c10fdec4c5be9a2c3cbc",
+                "sourceDetail": {
+                    "odcs.id": "00000000-0000-0000-0000-000000000032",
+                    "odcs.file": "odcs_v32.odcs.yaml",
+                    "odcs.version": "1.0.0"
+                }
+            }
         }
     },
     "systemMetadata": {

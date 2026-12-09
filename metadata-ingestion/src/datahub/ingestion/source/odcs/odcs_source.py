@@ -64,6 +64,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     dataset_deprecation,
     dataset_description,
     duplicate_latency_slas,
+    field_description_with_synonyms,
     has_object_placeholder,
     has_object_reference,
     is_contract_active,
@@ -652,6 +653,8 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     ai_context_cleared: int = 0
     ai_context_conflicts: int = 0
     ai_context_in_descriptions: int = 0
+    # Columns whose v3.2 `synonyms` went into their description, not their AI context.
+    column_synonyms_in_descriptions: int = 0
     physical_urns_verified: int = 0
     physical_urns_unverified: int = 0
     physical_urns_link_conflicts: int = 0
@@ -2108,15 +2111,36 @@ class ODCSSource(StatefulIngestionSourceBase):
             self._deprecated_by_flag.add(logical_urn)
         elif is_contract_active(contract):
             self._deprecations_to_check.setdefault(logical_urn, []).append(contract)
+        attribution = self._terms_attribution_urn(contract, binding)
+        # Field URN -> synonyms written into the field's description instead.
+        synonyms_in_descriptions: Dict[str, List[str]] = {}
+        resolved: List[MetadataChangeProposalWrapper] = []
         for mcp in logical_mcps:
             is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"
             if is_field and isinstance(mcp.aspect, AiContextClass):
-                merged = self._merge_ai_context(
-                    mcp.entityUrn or "", mcp.aspect, source_uri
+                field_ai, in_description = self._field_ai_context(
+                    mcp.entityUrn or "", mcp.aspect, attribution, source_uri
                 )
-                if merged is None:
+                if in_description:
+                    synonyms_in_descriptions[mcp.entityUrn or ""] = list(
+                        mcp.aspect.synonyms or []
+                    )
+                if field_ai is None:
                     continue
-                mcp.aspect = merged
+                mcp.aspect = field_ai
+            resolved.append(mcp)
+        for mcp in resolved:
+            is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"
+            if synonyms_in_descriptions and isinstance(mcp.aspect, SchemaMetadataClass):
+                for field in mcp.aspect.fields:
+                    synonyms = synonyms_in_descriptions.get(
+                        make_schema_field_urn(logical_urn, field.fieldPath)
+                    )
+                    if synonyms:
+                        field.description = field_description_with_synonyms(
+                            field.description, synonyms
+                        )
+                        self.report.column_synonyms_in_descriptions += 1
             # Field-level aspects (v3.2 deprecation/aiContext) are not
             # primary-source: a schemaField URN in the checkpoint would be
             # soft-deleted once a later contract drops the flag.
@@ -2347,18 +2371,27 @@ class ODCSSource(StatefulIngestionSourceBase):
                 context=f"{source_uri}: {'; '.join(found)}",
             )
 
-    def _merge_ai_context(
-        self, field_urn: str, contract_ai: AiContextClass, source_uri: str
-    ) -> Optional[AiContextClass]:
-        """The field's aiContext with only `synonyms` taken from the contract.
+    def _field_ai_context(
+        self,
+        field_urn: str,
+        contract_ai: AiContextClass,
+        attribution: str,
+        source_uri: str,
+    ) -> Tuple[Optional[AiContextClass], bool]:
+        """The column's AI context to write, if any, and whether the contract's
+        synonyms go into the column's description instead.
 
-        `aiContext` is written as a whole aspect, so the contract's synonyms
-        replace the field's synonyms while its instructions and examples are
-        kept. Without a graph the aspect is written as is, unless it would be
-        empty: loaded later, an empty aspect would erase that context.
-        Returns None when the existing aspect cannot be read: overwriting it
-        blindly could erase user-entered context.
+        A column's AI context has one author, like a table's. The contract
+        writes its synonyms there, attributed to it, when the column has none
+        or only what this contract wrote: attributed to it, or unattributed
+        synonyms alone, which earlier versions wrote and replaced every run.
+        Context another source wrote is left as is, and the synonyms go into
+        the column's description, which the contract writes; so do they when
+        the column's AI context can't be read. Without a graph the aspect is
+        written whole, unless it would be empty: loaded later, an empty aspect
+        would erase that context.
         """
+        synonyms = list(contract_ai.synonyms or [])
         graph = self.ctx.graph
         if graph is None:
             if not self._ai_context_unmerged_reported:
@@ -2372,25 +2405,81 @@ class ODCSSource(StatefulIngestionSourceBase):
                     ),
                     context=source_uri,
                 )
-            return contract_ai if contract_ai.synonyms else None
+            if not synonyms:
+                return None, False
+            return (
+                AiContextClass(
+                    synonyms=synonyms,
+                    attribution=self._ai_context_attribution(attribution),
+                ),
+                False,
+            )
+        context = f"entity={field_urn} attribution={attribution}"
         try:
             existing = graph.get_aspect(field_urn, AiContextClass)
         except Exception as e:
             self.report.ai_context_merge_skipped += 1
             self.report.warning(
-                title="Could not read existing AI context; synonyms not written",
-                message="Skipped this field's ODCS synonyms to avoid overwriting "
-                "user-entered AI context.",
-                context=field_urn,
+                title="Could not read a column's AI context; ODCS synonyms kept in "
+                "its description",
+                message="The contract's synonyms were written into the column's "
+                "description instead, so AI context from other sources is not "
+                "overwritten. Synonyms an earlier run wrote there stay until a run "
+                "can read it.",
+                context=context,
                 exc=e,
             )
-            return None
-        if existing is None:
-            # Nothing to clear: skip writing an empty aspect.
-            return contract_ai if contract_ai.synonyms else None
-        # The contract owns the field's synonyms: they replace the existing ones.
-        existing.synonyms = contract_ai.synonyms
-        return existing
+            return None, bool(synonyms)
+        if existing is None or _ai_context_is_empty(existing):
+            if not synonyms:
+                # Nothing to clear: skip writing an empty aspect.
+                return None, False
+            return (
+                AiContextClass(
+                    synonyms=synonyms,
+                    attribution=self._ai_context_attribution(attribution),
+                ),
+                False,
+            )
+        stated_by = _ai_context_stated_by(existing)
+        if stated_by == attribution or (
+            stated_by is None and not _has_contract_context(existing)
+        ):
+            if stated_by is None and existing.synonyms != synonyms:
+                self.report.info(
+                    title="ODCS replaced a column's unattributed synonyms",
+                    message="Earlier versions of this source wrote a column's "
+                    "synonyms without attribution, so they are taken as the "
+                    "contract's: replaced by its synonyms and attributed to it.",
+                    context=f"{context} replaced={existing.synonyms}",
+                    log=False,
+                )
+            existing.synonyms = synonyms
+            existing.attribution = (
+                None
+                if _ai_context_is_empty(existing)
+                else self._ai_context_attribution(attribution)
+            )
+            return existing, False
+        if synonyms:
+            self.report.warning(
+                title="Column already has AI context from another source",
+                message="The contract's synonyms were written into the column's "
+                "description instead of its AI context, which another source "
+                "stated. Remove that AI context to let the contract's synonyms "
+                "take its place.",
+                context=f"{context} stated_by={stated_by or 'unattributed'}",
+            )
+        elif existing.synonyms:
+            self.report.info(
+                title="ODCS synonyms not cleared from AI context another source wrote",
+                message="The contract has no synonyms for the column now, and its "
+                "AI context was stated by another source, so the synonyms in it "
+                "were left as is.",
+                context=f"{context} stated_by={stated_by or 'unattributed'}",
+                log=False,
+            )
+        return None, bool(synonyms)
 
     def _terms_attribution_urn(
         self, contract: ODCSContract, binding: PhysicalBinding

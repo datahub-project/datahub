@@ -19,6 +19,7 @@ from datahub.ingestion.graph.openapi import RelatedEntity
 from datahub.ingestion.source.common.object_store_files import FileSizeExceededError
 from datahub.ingestion.source.odcs import odcs_source
 from datahub.ingestion.source.odcs.odcs_config import ODCSSourceConfig
+from datahub.ingestion.source.odcs.odcs_constants import ODCS_ACTOR
 from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_data_contract_urn,
     physical_column_paths,
@@ -5058,25 +5059,42 @@ def _ai_context_aspects(workunits: List[Any]) -> List[AiContextClass]:
     ]
 
 
-def test_ai_context_synonyms_merge_into_existing_aspect(
-    tmp_path: pathlib.Path,
-) -> None:
+def _graph_with_field_ai_context(existing: AiContextClass) -> MagicMock:
     graph = MagicMock()
     graph.exists.return_value = True
     graph.get_aspect.side_effect = lambda urn, cls: (
-        AiContextClass(instructions="keep me", synonyms=["stale"])
-        if cls is AiContextClass
+        existing
+        if cls is AiContextClass and guess_entity_type(urn) == "schemaField"
         else None
     )
-    contract_file = tmp_path / "c.odcs.yaml"
-    contract_file.write_text(_SYNONYM_BODY, encoding="utf-8")
-    src = _make_source(tmp_path, graph=graph, path=str(contract_file))
-    (ai,) = _ai_context_aspects(list(src.get_workunits_internal()))
-    assert ai.instructions == "keep me"
-    assert ai.synonyms == ["fresh"]
+    return graph
 
 
-def test_ai_context_skipped_when_existing_aspect_cannot_be_read(
+def _col_a_description(workunits: List[Any]) -> Optional[str]:
+    (schema,) = _aspects_of(workunits, SchemaMetadataClass)
+    (field,) = [f for f in schema.fields if f.fieldPath == "col_a"]
+    return field.description
+
+
+def test_column_synonyms_go_to_its_description_when_another_source_wrote_its_ai_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Unattributed instructions are someone else's, so the aspect is theirs.
+    existing = AiContextClass(instructions="keep me", synonyms=["stale"])
+    src = _synonym_source(
+        tmp_path, _SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    workunits = list(src.get_workunits_internal())
+    assert not _ai_context_aspects(workunits)
+    assert _col_a_description(workunits) == "**Synonyms:** fresh"
+    assert src.report.column_synonyms_in_descriptions == 1
+    assert any(
+        "another source" in str(w.title) and "unattributed" in str(w.context)
+        for w in src.report.warnings
+    )
+
+
+def test_column_synonyms_go_to_its_description_when_its_ai_context_cannot_be_read(
     tmp_path: pathlib.Path,
 ) -> None:
     graph = MagicMock()
@@ -5088,14 +5106,106 @@ def test_ai_context_skipped_when_existing_aspect_cannot_be_read(
         return None
 
     graph.get_aspect.side_effect = get_aspect
-    contract_file = tmp_path / "c.odcs.yaml"
-    contract_file.write_text(_SYNONYM_BODY, encoding="utf-8")
-    src = _make_source(tmp_path, graph=graph, path=str(contract_file))
+    src = _synonym_source(tmp_path, _SYNONYM_BODY, graph)
     workunits = list(src.get_workunits_internal())
     # Never overwrite user-entered AI context blindly.
     assert not _ai_context_aspects(workunits)
+    assert _col_a_description(workunits) == "**Synonyms:** fresh"
     assert src.report.ai_context_merge_skipped == 1
     assert any("AI context" in str(w.title) for w in src.report.warnings)
+
+
+def test_column_synonyms_are_attributed_to_the_contract(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _synonym_source(tmp_path, _SYNONYM_BODY, _graph_without_ai_context())
+    workunits = list(src.get_workunits_internal())
+    (ai,) = _ai_context_aspects(workunits)
+    assert ai.synonyms == ["fresh"]
+    assert ai.attribution is not None
+    assert ai.attribution.source is not None
+    assert ai.attribution.source.startswith("urn:li:dataContract:")
+    assert ai.attribution.actor == ODCS_ACTOR
+    assert _col_a_description(workunits) is None
+
+
+def _written_column_attribution(tmp_path: pathlib.Path) -> MetadataAttributionClass:
+    src = _synonym_source(tmp_path, _SYNONYM_BODY, _graph_without_ai_context())
+    (ai,) = _ai_context_aspects(list(src.get_workunits_internal()))
+    assert ai.attribution is not None
+    return ai.attribution
+
+
+def test_the_contracts_column_synonyms_are_replaced(tmp_path: pathlib.Path) -> None:
+    attribution = _written_column_attribution(tmp_path)
+    existing = AiContextClass(synonyms=["old"], attribution=attribution)
+    src = _synonym_source(
+        tmp_path, _SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    (ai,) = _ai_context_aspects(list(src.get_workunits_internal()))
+    assert ai.synonyms == ["fresh"]
+    assert ai.attribution is not None
+    assert ai.attribution.source == attribution.source
+    assert not src.report.warnings
+
+
+def test_removing_the_contracts_column_synonyms_drops_their_attribution(
+    tmp_path: pathlib.Path,
+) -> None:
+    attribution = _written_column_attribution(tmp_path)
+    existing = AiContextClass(synonyms=["old"], attribution=attribution)
+    body = _SYNONYM_BODY.replace(
+        "        synonyms:\n          - synonym: fresh\n", "        synonyms: []\n"
+    )
+    src = _synonym_source(tmp_path, body, _graph_with_field_ai_context(existing))
+    (ai,) = _ai_context_aspects(list(src.get_workunits_internal()))
+    assert ai.synonyms == []
+    assert ai.attribution is None
+
+
+def test_unattributed_column_synonyms_alone_are_taken_as_the_contracts(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Earlier versions wrote synonyms without attribution and replaced them
+    # every run; the replaced values are reported.
+    existing = AiContextClass(synonyms=["stale"])
+    src = _synonym_source(
+        tmp_path, _SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    workunits = list(src.get_workunits_internal())
+    (ai,) = _ai_context_aspects(workunits)
+    assert ai.synonyms == ["fresh"]
+    assert ai.attribution is not None
+    assert _col_a_description(workunits) is None
+    assert any(
+        "unattributed synonyms" in str(i.title) and "stale" in str(i.context)
+        for i in src.report.infos
+    )
+
+
+def test_column_synonyms_another_source_stated_are_theirs(
+    tmp_path: pathlib.Path,
+) -> None:
+    existing = AiContextClass(
+        synonyms=["theirs"],
+        attribution=MetadataAttributionClass(
+            time=0, actor="urn:li:corpuser:someone", source="urn:li:dataPlatform:dbt"
+        ),
+    )
+    src = _synonym_source(
+        tmp_path, _SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    workunits = list(src.get_workunits_internal())
+    assert not _ai_context_aspects(workunits)
+    assert _col_a_description(workunits) == "**Synonyms:** fresh"
+    assert any("urn:li:dataPlatform:dbt" in str(w.context) for w in src.report.warnings)
+
+
+def test_column_synonyms_without_graph_are_attributed(tmp_path: pathlib.Path) -> None:
+    src = _synonym_source(tmp_path, _SYNONYM_BODY)
+    (ai,) = _ai_context_aspects(list(src.get_workunits_internal()))
+    assert ai.synonyms == ["fresh"]
+    assert ai.attribution is not None
 
 
 def _synonym_source(
