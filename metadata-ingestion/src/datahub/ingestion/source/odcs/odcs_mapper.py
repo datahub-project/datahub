@@ -2854,6 +2854,7 @@ def odcs_to_data_contract_mcps(
     contract_urn: Optional[str] = None,
     raw_contract: Optional[str] = None,
     lifecycle_stage: Optional[str] = None,
+    write_status: bool = True,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit a native DataHub `dataContract` on `entity_urn`.
 
@@ -2866,7 +2867,9 @@ def odcs_to_data_contract_mcps(
     (None, []) when the entry produced no assertions worth pinning a contract to.
     `contract_urn` defaults to the urn keyed on `entity_urn`. `lifecycle_stage`
     is the stage the caller found the server accepts for the contract's status;
-    the `status` aspect is written whole, so None clears an earlier stage.
+    the `status` aspect is written whole, so None clears an earlier stage;
+    `write_status=False` leaves the `status` aspect out, keeping whatever stage
+    it has.
     """
     schema_contracts = (
         [SchemaContractClass(assertion=schema_assertion_urn)]
@@ -2901,7 +2904,11 @@ def odcs_to_data_contract_mcps(
                     freshness=freshness_contracts or None,
                     rawContract=raw_contract,
                 ),
-                StatusClass(removed=False, lifecycleStage=lifecycle_stage),
+                *(
+                    [StatusClass(removed=False, lifecycleStage=lifecycle_stage)]
+                    if write_status
+                    else []
+                ),
                 DataContractStatusClass(state=state),
             ],
         )

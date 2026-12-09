@@ -145,7 +145,11 @@ public class DataContractUtils {
         && (status.isRemoved() || ARCHIVED_STAGE.equals(status.getLifecycleStage()));
   }
 
-  /** Lower is more current: the state first, then the lifecycle stage. */
+  /**
+   * Lower is more current: the state first, then the lifecycle stage. Only the built-in stages are
+   * recognised here and in {@link #isRemovedOrArchived}: an operator-defined stage ranks after
+   * Published and Deprecated, level with Draft and In Review, and is never skipped.
+   */
   private static int preference(final EntityResponse response) {
     final EnvelopedAspect contractStatus =
         response.getAspects().get(Constants.DATA_CONTRACT_STATUS_ASPECT_NAME);
