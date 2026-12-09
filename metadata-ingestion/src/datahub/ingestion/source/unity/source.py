@@ -127,6 +127,9 @@ from datahub.ingestion.source.unity.metric_view_spec import (
     merge_column_metadata,
     parse_metric_view_spec,
 )
+from datahub.ingestion.source.unity.pipeline_expectations import (
+    UnityCatalogPipelineExpectationsExtractor,
+)
 from datahub.ingestion.source.unity.platform_resource_repository import (
     UnityCatalogPlatformResourceRepository,
 )
@@ -725,11 +728,55 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     self.table_refs | self.view_refs
                 )
 
+        # Pipeline expectations are REST-only and independent of the SQL warehouse, so
+        # extract them before the warehouse-gated profiling block (which returns early
+        # if the warehouse can't start).
+        if self.config.pipeline_expectations.enabled:
+            yield from self._gen_pipeline_expectation_workunits()
+
         if self.config.is_profiling_enabled():
             yield from self._gen_profiling_workunits()
 
         if self.config.data_quality.enabled:
             yield from self._gen_data_quality_workunits()
+
+    def _gen_pipeline_expectation_workunits(self) -> Iterable[MetadataWorkUnit]:
+        # Dataset URNs embed the metastore id only when include_metastore is on; pass
+        # it through so expectation assertions resolve to the same dataset.
+        metastore_id: Optional[str] = None
+        if self.config.include_metastore:
+            metastore = self.unity_catalog_api_proxy.assigned_metastore()
+            if metastore is not None:
+                metastore_id = metastore.id
+
+        # Restrict expectations to datasets actually ingested this run. Table
+        # ingestion (process_metastores) has already populated table_refs/view_refs by
+        # this point, applying every filter that gates a dataset — the catalogs
+        # allowlist, catalog/schema/table patterns, include_views/view_pattern, and
+        # include_tables. Key the ingested refs case-insensitively (ignoring
+        # TableReference.last_updated) so a Lakeflow/Unity Catalog casing difference
+        # still matches, and resolve to the canonical ingested ref so the URN uses the
+        # catalog's casing rather than the event log's.
+        ingested_by_key = {
+            str(ref).lower(): ref for ref in (self.table_refs | self.view_refs)
+        }
+
+        def resolve_ingested_ref(ref: TableReference) -> Optional[TableReference]:
+            return ingested_by_key.get(str(ref).lower())
+
+        with self.report.new_stage("Ingest pipeline expectations"):
+            extractor = UnityCatalogPipelineExpectationsExtractor(
+                config=self.config.pipeline_expectations,
+                report=self.report,
+                proxy=self.unity_catalog_api_proxy,
+                dataset_urn_builder=self.gen_dataset_urn,
+                metastore=metastore_id,
+                resolve_ingested_ref=resolve_ingested_ref,
+                start_time=self.config.start_time,
+                end_time=self.config.end_time,
+                platform_instance=self.platform_instance_name,
+            )
+            yield from extractor.get_workunits()
 
     def _gen_profiling_workunits(self) -> Iterable[MetadataWorkUnit]:
         with self.report.new_stage("Start warehouse"):

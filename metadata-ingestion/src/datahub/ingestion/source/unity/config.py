@@ -241,6 +241,23 @@ class UnityCatalogDataQualityConfig(ConfigModel):
     )
 
 
+class UnityCatalogPipelineExpectationsConfig(ConfigModel):
+    enabled: bool = Field(
+        default=False,
+        description="Publish pipeline expectation results from Lakeflow pipelines "
+        "(also called Spark Declarative Pipelines, formerly Delta Live Tables) as "
+        "DataHub dataset assertions. Reads the pipeline event log over the REST API, "
+        "so no SQL warehouse is required. An update is published once it has both "
+        "started and finished between start_time and end_time; continuous pipelines "
+        "are not supported. Disabled by default.",
+    )
+    pipeline_pattern: AllowDenyPattern = Field(
+        default=AllowDenyPattern.allow_all(),
+        description="Which pipelines to publish expectation assertions for, matched "
+        "on the pipeline name (not its id).",
+    )
+
+
 class UnityCatalogSourceConfig(
     UnityCatalogConnectionConfig,
     SQLCommonConfig,
@@ -522,6 +539,15 @@ class UnityCatalogSourceConfig(
             "Disabled by default; requires warehouse_id since the "
             "system.data_quality_monitoring.table_results system table is queried "
             "over SQL."
+        ),
+    )
+
+    pipeline_expectations: UnityCatalogPipelineExpectationsConfig = pydantic.Field(
+        default_factory=UnityCatalogPipelineExpectationsConfig,
+        description=(
+            "Publish expectation results from Lakeflow pipelines (Spark Declarative "
+            "Pipelines, formerly Delta Live Tables) as DataHub assertions. Disabled by "
+            "default; reads the pipeline event log over the REST API."
         ),
     )
 

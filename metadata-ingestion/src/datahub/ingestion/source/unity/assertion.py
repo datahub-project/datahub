@@ -13,6 +13,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.metadata.schema_classes import (
     AssertionInfoClass,
     AssertionResultClass,
+    AssertionResultSeverityClass,
     AssertionResultTypeClass,
     AssertionRunEventClass,
     AssertionRunStatusClass,
@@ -28,6 +29,25 @@ from datahub.metadata.schema_classes import (
 # specific check is carried in `nativeType`. These come from anomaly detection, part of
 # Databricks data quality monitoring; "Lakehouse Monitoring" is now data profiling.
 DATA_QUALITY_MONITORING_ASSERTION_TYPE = "Databricks Data Quality Monitoring"
+
+# Expectations on Lakeflow pipelines (Spark Declarative Pipelines, formerly Delta Live
+# Tables).
+EXPECTATION_ASSERTION_TYPE = "Databricks Pipeline Expectation"
+
+# Assertion name shown in the list. The list renders a custom assertion's name from
+# `description`, not the structured native fields, so the expectation name must live
+# here for each pipeline expectation to be distinguishable.
+EXPECTATION_ASSERTION_DESCRIPTION = "Rows meet expectation {expectation}"
+
+# A DLT expectation's action determines how bad a violation is: `expect_or_fail`
+# aborts the update and `expect_or_drop` discards the offending rows (both hard
+# failures), while a plain `expect` keeps the rows and only warns. Severity is only
+# meaningful on a FAILURE result.
+EXPECTATION_ACTION_SEVERITY = {
+    "FAIL": AssertionResultSeverityClass.HIGH,
+    "DROP": AssertionResultSeverityClass.HIGH,
+    "ALLOW": AssertionResultSeverityClass.LOW,
+}
 
 DATABRICKS_PLATFORM = "databricks"
 
@@ -120,19 +140,21 @@ class CheckRun(BaseModel):
     run_id: str
     actual_agg_value: Optional[float] = None
     native_results: Dict[str, str] = {}
+    # Only meaningful on a FAILURE result.
+    severity: Optional[str] = None
+
+
+def _make_dataset_assertion_urn(dataset_urn: str, **identity: str) -> str:
+    # Key off the dataset URN (not the qualified name), so the assertion inherits the
+    # platform instance, metastore, and env the dataset URN already encodes; otherwise
+    # assertions from different workspaces could collide. The identity excludes the
+    # run time, so re-ingestion is idempotent.
+    key = {"platform": DATABRICKS_PLATFORM, "dataset": dataset_urn, **identity}
+    return make_assertion_urn(datahub_guid(key))
 
 
 def make_dq_assertion_urn(dataset_urn: str, check_key: str) -> str:
-    # Key off the dataset URN (not the qualified name) and the check, so the assertion
-    # inherits the platform instance, metastore, and env the dataset URN already
-    # encodes — otherwise assertions from different workspaces could collide — and so
-    # re-ingestion is idempotent (the window/event_time is intentionally excluded).
-    key = {
-        "platform": DATABRICKS_PLATFORM,
-        "dataset": dataset_urn,
-        "check": check_key,
-    }
-    return make_assertion_urn(datahub_guid(key))
+    return _make_dataset_assertion_urn(dataset_urn, check=check_key)
 
 
 def build_assertion_info_mcp(
@@ -174,11 +196,96 @@ def build_assertion_run_event_mcp(
         status=AssertionRunStatusClass.COMPLETE,
         result=AssertionResultClass(
             type=run.result_type,
+            severity=run.severity,
             actualAggValue=run.actual_agg_value,
             nativeResults=run.native_results or None,
         ),
     )
     return MetadataChangeProposalWrapper(entityUrn=assertion_urn, aspect=run_event)
+
+
+class PipelineExpectationAssertion(BaseModel):
+    # (dataset, pipeline, expectation) drives the assertion URN and excludes the
+    # update, so re-ingesting the same expectation is idempotent: same assertion,
+    # new run event. An expectation passes when no records failed it.
+    name: str
+    pipeline_id: str
+    failed_records: int
+    passed_records: Optional[int]
+    # DLT expectation action (ALLOW / DROP / FAIL); drives failure severity.
+    action: Optional[str] = None
+    timestamp_millis: int
+    run_id: str
+    native_results: Dict[str, str] = {}
+
+    @property
+    def passed(self) -> bool:
+        return self.failed_records == 0
+
+    @property
+    def failure_severity(self) -> Optional[str]:
+        # Only meaningful on a FAILURE result; None when the action is unknown.
+        if self.passed or not self.action:
+            return None
+        return EXPECTATION_ACTION_SEVERITY.get(self.action.upper())
+
+    @property
+    def logic(self) -> str:
+        return f"{self.name}: failed_records == 0"
+
+    def to_check_run(self) -> CheckRun:
+        return CheckRun(
+            result_type=(
+                AssertionResultTypeClass.SUCCESS
+                if self.passed
+                else AssertionResultTypeClass.FAILURE
+            ),
+            timestamp_millis=self.timestamp_millis,
+            run_id=self.run_id,
+            actual_agg_value=float(self.failed_records),
+            native_results=self.native_results,
+            severity=self.failure_severity,
+        )
+
+
+def make_expectation_assertion_urn(
+    dataset_urn: str, pipeline_id: str, expectation: str
+) -> str:
+    return _make_dataset_assertion_urn(
+        dataset_urn, pipeline=pipeline_id, expectation=expectation
+    )
+
+
+def build_expectation_info_mcp(
+    result: PipelineExpectationAssertion,
+    assertion_urn: str,
+    dataset_urn: str,
+) -> MetadataChangeProposalWrapper:
+    # Populate the full structured check so the assertion is semantically complete;
+    # the list's displayed name still comes only from `description`
+    # (see EXPECTATION_ASSERTION_DESCRIPTION).
+    custom_properties = {
+        "expectation": result.name,
+        "pipeline_id": result.pipeline_id,
+    }
+    if result.action:
+        custom_properties["action"] = result.action
+    assertion_info = AssertionInfoClass(
+        type=AssertionTypeClass.CUSTOM,
+        description=EXPECTATION_ASSERTION_DESCRIPTION.format(expectation=result.name),
+        customProperties=custom_properties,
+        source=make_assertion_source(),
+        customAssertion=CustomAssertionInfoClass(
+            type=EXPECTATION_ASSERTION_TYPE,
+            entity=dataset_urn,
+            scope=DatasetAssertionScopeClass.DATASET_ROWS,
+            aggregation=AssertionStdAggregationClass._NATIVE_,
+            operator=AssertionStdOperatorClass._NATIVE_,
+            nativeType=result.name,
+            logic=result.logic,
+        ),
+    )
+    return MetadataChangeProposalWrapper(entityUrn=assertion_urn, aspect=assertion_info)
 
 
 def build_data_platform_instance_mcp(
