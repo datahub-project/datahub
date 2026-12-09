@@ -1,3 +1,4 @@
+import json
 from typing import Any, Callable, Dict, Iterable, List
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
@@ -269,3 +270,31 @@ def test_token_refresh_is_attempted_only_once_per_page() -> None:
 
     refresh.assert_called_once()
     assert session.get.call_count == 2
+
+
+def test_refreshed_token_is_kept_for_later_pages() -> None:
+    source = _make_source()
+    link = "https://graph.microsoft.com/v1.0/users?$skiptoken=2"
+    session = MagicMock()
+    session.get.side_effect = [
+        MagicMock(
+            status_code=200,
+            text=json.dumps({"value": [1], "@odata.nextLink": link}),
+        ),
+        MagicMock(status_code=401, text="Invalid token lifetime"),
+        MagicMock(
+            status_code=200,
+            text=json.dumps({"value": [2], "@odata.nextLink": link + "3"}),
+        ),
+        MagicMock(status_code=200, text='{"value": [3]}'),
+    ]
+    source.session = session
+
+    with patch.object(AzureADSource, "get_token", return_value="fresh") as refresh:
+        assert list(source._get_azure_ad_users()) == [[1], [2], [3]]
+
+    refresh.assert_called_once()
+    auth = [c.kwargs["headers"]["Authorization"] for c in session.get.call_args_list]
+    assert auth == ["Bearer token", "Bearer token", "Bearer fresh", "Bearer fresh"]
+    assert session.get.call_args_list[2].args[0] == link  # same page retried
+    assert source.token == "fresh"
