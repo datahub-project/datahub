@@ -223,8 +223,11 @@ class FileProfiler:
         def _is_data_file(key: str) -> bool:
             if not key.endswith(extension):
                 return False
+            # A zip's format comes from the member read inside it, not its
+            # name, so zip partitions are kept alongside a zip sample.
             if (
                 path_spec is not None
+                and not (is_zip_path(key) and is_zip_path(table_data.full_path))
                 and path_spec.resolve_format_extension(key) != sample_format
             ):
                 return False

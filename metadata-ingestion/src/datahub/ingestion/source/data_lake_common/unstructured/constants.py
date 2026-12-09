@@ -1,6 +1,9 @@
-from typing import Dict, FrozenSet, Tuple
+from typing import Dict, FrozenSet
 
-from datahub.ingestion.source.data_lake_common.unstructured.models import ObjectType
+from datahub.ingestion.source.data_lake_common.unstructured.models import (
+    FileType,
+    ObjectType,
+)
 
 # Introspecting more files than this per folder floods search and governance;
 # files beyond it stay discoverable through the platforms that process them.
@@ -17,67 +20,92 @@ GENERIC_CONTENT_TYPES: FrozenSet[str] = frozenset(
 
 # A fixed table rather than the mimetypes module, whose answers depend on the
 # host's mime.types files and so differ between machines.
-EXTENSION_TYPES: Dict[str, Tuple[ObjectType, str]] = {
-    "csv": (ObjectType.STRUCTURED_TEXT, "text/csv"),
-    "tsv": (ObjectType.STRUCTURED_TEXT, "text/tab-separated-values"),
-    "json": (ObjectType.STRUCTURED_TEXT, "application/json"),
-    "jsonl": (ObjectType.STRUCTURED_TEXT, "application/jsonl"),
-    "xml": (ObjectType.STRUCTURED_TEXT, "application/xml"),
-    "yaml": (ObjectType.STRUCTURED_TEXT, "application/yaml"),
-    "yml": (ObjectType.STRUCTURED_TEXT, "application/yaml"),
-    "parquet": (ObjectType.STRUCTURED_TEXT, "application/vnd.apache.parquet"),
-    "avro": (ObjectType.STRUCTURED_TEXT, "application/avro"),
-    "pdf": (ObjectType.DOCUMENT, "application/pdf"),
-    "doc": (ObjectType.DOCUMENT, "application/msword"),
-    "docx": (
-        ObjectType.DOCUMENT,
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+EXTENSION_TYPES: Dict[str, FileType] = {
+    "csv": FileType(object_type=ObjectType.STRUCTURED_TEXT, mime_type="text/csv"),
+    "tsv": FileType(
+        object_type=ObjectType.STRUCTURED_TEXT, mime_type="text/tab-separated-values"
     ),
-    "txt": (ObjectType.DOCUMENT, "text/plain"),
-    "rtf": (ObjectType.DOCUMENT, "application/rtf"),
-    "md": (ObjectType.DOCUMENT, "text/markdown"),
-    "ppt": (ObjectType.DOCUMENT, "application/vnd.ms-powerpoint"),
-    "pptx": (
-        ObjectType.DOCUMENT,
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "json": FileType(
+        object_type=ObjectType.STRUCTURED_TEXT, mime_type="application/json"
     ),
-    "xls": (ObjectType.DOCUMENT, "application/vnd.ms-excel"),
-    "xlsx": (
-        ObjectType.DOCUMENT,
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "jsonl": FileType(
+        object_type=ObjectType.STRUCTURED_TEXT, mime_type="application/jsonl"
     ),
-    "eml": (ObjectType.EMAIL, "message/rfc822"),
-    "msg": (ObjectType.EMAIL, "application/vnd.ms-outlook"),
-    "jpg": (ObjectType.IMAGE, "image/jpeg"),
-    "jpeg": (ObjectType.IMAGE, "image/jpeg"),
-    "png": (ObjectType.IMAGE, "image/png"),
-    "tif": (ObjectType.IMAGE, "image/tiff"),
-    "tiff": (ObjectType.IMAGE, "image/tiff"),
-    "bmp": (ObjectType.IMAGE, "image/bmp"),
-    "gif": (ObjectType.IMAGE, "image/gif"),
-    "svg": (ObjectType.IMAGE, "image/svg+xml"),
-    "mp3": (ObjectType.AUDIO, "audio/mpeg"),
-    "wav": (ObjectType.AUDIO, "audio/wav"),
-    "m4a": (ObjectType.AUDIO, "audio/mp4"),
-    "aac": (ObjectType.AUDIO, "audio/aac"),
-    "flac": (ObjectType.AUDIO, "audio/flac"),
-    "mp4": (ObjectType.VIDEO, "video/mp4"),
-    "mov": (ObjectType.VIDEO, "video/quicktime"),
-    "avi": (ObjectType.VIDEO, "video/x-msvideo"),
-    "wmv": (ObjectType.VIDEO, "video/x-ms-wmv"),
-    "mkv": (ObjectType.VIDEO, "video/x-matroska"),
-    "html": (ObjectType.WEB, "text/html"),
-    "htm": (ObjectType.WEB, "text/html"),
-    "zip": (ObjectType.ARCHIVE, "application/zip"),
-    "tar": (ObjectType.ARCHIVE, "application/x-tar"),
-    "gz": (ObjectType.ARCHIVE, "application/gzip"),
-    "gzip": (ObjectType.ARCHIVE, "application/gzip"),
-    "tgz": (ObjectType.ARCHIVE, "application/gzip"),
-    "log": (ObjectType.LOG, "text/plain"),
-    "sql": (ObjectType.SOURCE_CODE, "application/sql"),
-    "py": (ObjectType.SOURCE_CODE, "text/x-python"),
-    "java": (ObjectType.SOURCE_CODE, "text/x-java-source"),
-    "js": (ObjectType.SOURCE_CODE, "text/javascript"),
+    "xml": FileType(
+        object_type=ObjectType.STRUCTURED_TEXT, mime_type="application/xml"
+    ),
+    "yaml": FileType(
+        object_type=ObjectType.STRUCTURED_TEXT, mime_type="application/yaml"
+    ),
+    "yml": FileType(
+        object_type=ObjectType.STRUCTURED_TEXT, mime_type="application/yaml"
+    ),
+    "parquet": FileType(
+        object_type=ObjectType.STRUCTURED_TEXT,
+        mime_type="application/vnd.apache.parquet",
+    ),
+    "avro": FileType(
+        object_type=ObjectType.STRUCTURED_TEXT, mime_type="application/avro"
+    ),
+    "pdf": FileType(object_type=ObjectType.DOCUMENT, mime_type="application/pdf"),
+    "doc": FileType(object_type=ObjectType.DOCUMENT, mime_type="application/msword"),
+    "docx": FileType(
+        object_type=ObjectType.DOCUMENT,
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    "txt": FileType(object_type=ObjectType.DOCUMENT, mime_type="text/plain"),
+    "rtf": FileType(object_type=ObjectType.DOCUMENT, mime_type="application/rtf"),
+    "md": FileType(object_type=ObjectType.DOCUMENT, mime_type="text/markdown"),
+    "ppt": FileType(
+        object_type=ObjectType.DOCUMENT, mime_type="application/vnd.ms-powerpoint"
+    ),
+    "pptx": FileType(
+        object_type=ObjectType.DOCUMENT,
+        mime_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ),
+    "xls": FileType(
+        object_type=ObjectType.DOCUMENT, mime_type="application/vnd.ms-excel"
+    ),
+    "xlsx": FileType(
+        object_type=ObjectType.DOCUMENT,
+        mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
+    "eml": FileType(object_type=ObjectType.EMAIL, mime_type="message/rfc822"),
+    "msg": FileType(
+        object_type=ObjectType.EMAIL, mime_type="application/vnd.ms-outlook"
+    ),
+    "jpg": FileType(object_type=ObjectType.IMAGE, mime_type="image/jpeg"),
+    "jpeg": FileType(object_type=ObjectType.IMAGE, mime_type="image/jpeg"),
+    "png": FileType(object_type=ObjectType.IMAGE, mime_type="image/png"),
+    "tif": FileType(object_type=ObjectType.IMAGE, mime_type="image/tiff"),
+    "tiff": FileType(object_type=ObjectType.IMAGE, mime_type="image/tiff"),
+    "bmp": FileType(object_type=ObjectType.IMAGE, mime_type="image/bmp"),
+    "gif": FileType(object_type=ObjectType.IMAGE, mime_type="image/gif"),
+    "svg": FileType(object_type=ObjectType.IMAGE, mime_type="image/svg+xml"),
+    "mp3": FileType(object_type=ObjectType.AUDIO, mime_type="audio/mpeg"),
+    "wav": FileType(object_type=ObjectType.AUDIO, mime_type="audio/wav"),
+    "m4a": FileType(object_type=ObjectType.AUDIO, mime_type="audio/mp4"),
+    "aac": FileType(object_type=ObjectType.AUDIO, mime_type="audio/aac"),
+    "flac": FileType(object_type=ObjectType.AUDIO, mime_type="audio/flac"),
+    "mp4": FileType(object_type=ObjectType.VIDEO, mime_type="video/mp4"),
+    "mov": FileType(object_type=ObjectType.VIDEO, mime_type="video/quicktime"),
+    "avi": FileType(object_type=ObjectType.VIDEO, mime_type="video/x-msvideo"),
+    "wmv": FileType(object_type=ObjectType.VIDEO, mime_type="video/x-ms-wmv"),
+    "mkv": FileType(object_type=ObjectType.VIDEO, mime_type="video/x-matroska"),
+    "html": FileType(object_type=ObjectType.WEB, mime_type="text/html"),
+    "htm": FileType(object_type=ObjectType.WEB, mime_type="text/html"),
+    "zip": FileType(object_type=ObjectType.ARCHIVE, mime_type="application/zip"),
+    "tar": FileType(object_type=ObjectType.ARCHIVE, mime_type="application/x-tar"),
+    "gz": FileType(object_type=ObjectType.ARCHIVE, mime_type="application/gzip"),
+    "gzip": FileType(object_type=ObjectType.ARCHIVE, mime_type="application/gzip"),
+    "tgz": FileType(object_type=ObjectType.ARCHIVE, mime_type="application/gzip"),
+    "log": FileType(object_type=ObjectType.LOG, mime_type="text/plain"),
+    "sql": FileType(object_type=ObjectType.SOURCE_CODE, mime_type="application/sql"),
+    "py": FileType(object_type=ObjectType.SOURCE_CODE, mime_type="text/x-python"),
+    "java": FileType(
+        object_type=ObjectType.SOURCE_CODE, mime_type="text/x-java-source"
+    ),
+    "js": FileType(object_type=ObjectType.SOURCE_CODE, mime_type="text/javascript"),
 }
 
 GLOB_CHARS: FrozenSet[str] = frozenset("*?[")

@@ -10,6 +10,10 @@ from datahub.ingestion.source.data_lake_common.unstructured.constants import (
 from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     ObjectLister,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.models import (
+    CorpusPath,
+    PathKind,
+)
 
 
 def _has_glob(segment: str) -> bool:
@@ -39,11 +43,11 @@ def validate_corpus_include(include: str) -> None:
         )
 
 
-def resolve_corpus_uris(include: str, lister: ObjectLister) -> Iterator[str]:
+def resolve_corpus_paths(include: str, lister: ObjectLister) -> Iterator[CorpusPath]:
     """Paths `include` names: itself when it has no wildcard, otherwise each
-    matching folder (ending in "/") or, when the path ends in a file name, that
-    file under each matching folder. Every segment from the first wildcard on is
-    checked against a listing, so only folders that exist are returned."""
+    matching folder or, when the path ends in a file name, that file under each
+    matching folder. Every segment from the first wildcard on is checked against
+    a listing, so only folders that exist are returned."""
     object_store = get_object_store_for_uri(include)
     if object_store is None:
         raise ValueError(f"Not an object store URI: {include}")
@@ -57,7 +61,8 @@ def resolve_corpus_uris(include: str, lister: ObjectLister) -> Iterator[str]:
         None,
     )
     if first_glob is None:
-        yield include
+        kind = PathKind.FOLDER if include.endswith("/") else PathKind.FILE_OR_FOLDER
+        yield CorpusPath(uri=include, kind=kind)
         return
 
     ends_in_file = not include.endswith("/")
@@ -65,7 +70,8 @@ def resolve_corpus_uris(include: str, lister: ObjectLister) -> Iterator[str]:
     for index in range(first_glob, len(segments)):
         segment = segments[index]
         if ends_in_file and index == len(segments) - 1:
-            yield from sorted(folder + segment for folder in folders)
+            for folder in sorted(folders):
+                yield CorpusPath(uri=folder + segment, kind=PathKind.FILE)
             return
         folders = [
             child
@@ -73,4 +79,5 @@ def resolve_corpus_uris(include: str, lister: ObjectLister) -> Iterator[str]:
             for child in lister.list_child_folders(folder)
             if fnmatch.fnmatchcase(_folder_name(child), segment)
         ]
-    yield from sorted(folders)
+    for folder in sorted(folders):
+        yield CorpusPath(uri=folder, kind=PathKind.FOLDER)

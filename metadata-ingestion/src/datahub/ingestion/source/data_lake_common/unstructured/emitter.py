@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Callable, Dict, Iterable, Optional
 
 from datahub.emitter.mce_builder import (
+    ALL_ENV_TYPES,
     make_data_platform_urn,
     make_dataplatform_instance_urn,
     make_dataset_urn_with_platform_instance,
@@ -100,6 +101,8 @@ class FileObjectEmitter:
                 entityUrn=urn,
                 aspect=ContainerPropertiesClass(
                     name=_container_name(key),
+                    # As gen_containers sets it, so this full aspect keeps it.
+                    env=key.env if key.env in ALL_ENV_TYPES else None,
                     customProperties={
                         **key.property_dict(),
                         **stats.as_custom_properties(),

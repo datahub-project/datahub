@@ -1,4 +1,4 @@
-from typing import Iterator, Optional, Protocol
+from typing import Iterator, Optional, Protocol, runtime_checkable
 
 from datahub.ingestion.source.data_lake_common.unstructured.models import (
     ListedEntry,
@@ -14,6 +14,7 @@ class StoreAccessError(Exception):
         self.uri = uri
 
 
+@runtime_checkable
 class ObjectLister(Protocol):
     """One object store. Implementations must be safe to call from several
     threads, and raise StoreAccessError for a missing or unreadable path rather
