@@ -55,6 +55,9 @@ from datahub.ingestion.source.data_lake_common.unstructured.corpus import scan_c
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
     resolve_corpus_paths,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
+    with_literal_excludes,
+)
 from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     StoreAccessError,
 )
@@ -62,9 +65,6 @@ from datahub.ingestion.source.data_lake_common.unstructured.models import (
     CorpusPath,
     PathKind,
     StoredObject,
-)
-from datahub.ingestion.source.data_lake_common.unstructured.verdict import (
-    with_literal_excludes,
 )
 
 # Listings one include may cost while its wildcards are expanded: every

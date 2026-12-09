@@ -9,6 +9,7 @@ from datahub.configuration.source_common import DatasetSourceConfigMixin
 from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
 from datahub.ingestion.source.abs.datalake_profiler_config import DataLakeProfilerConfig
+from datahub.ingestion.source.azure.abs_blob_location import is_blob_location
 from datahub.ingestion.source.azure.abs_log_analytics_constants import (
     DEFAULT_LOOKBACK_DAYS,
     MAX_LOOKBACK_DAYS,
@@ -277,6 +278,16 @@ class DataLakeSourceConfig(
             if self.use_abs_blob_properties:
                 raise ValueError(
                     "Cannot grab abs blob/container tags when platform is not abs. Remove the flag or use abs."
+                )
+
+        for path_spec in self.path_specs:
+            if path_spec.unstructured.enabled and not is_blob_location(
+                path_spec.include
+            ):
+                raise ValueError(
+                    "An unstructured path_spec reads Azure Blob Storage only: its "
+                    "include must be an https://<account>.blob.core.windows.net/ "
+                    f"or abfss:// path, not {path_spec.include}"
                 )
 
         if self.add_partition_columns_to_schema and not self.enable_schema_inference:

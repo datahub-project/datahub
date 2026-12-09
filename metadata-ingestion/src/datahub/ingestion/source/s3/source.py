@@ -78,9 +78,6 @@ from datahub.ingestion.source.data_lake_common.path_spec import (
     FolderTraversalMethod,
     PathSpec,
 )
-from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
-    literal_except_wildcards,
-)
 from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
     FileObjectEmitter,
 )
@@ -838,34 +835,20 @@ class S3Source(StatefulIngestionSourceBase):
             dataset_name=self._unstructured_dataset_name,
             external_url=self._unstructured_external_url,
         )
-        include = re.sub(URI_SCHEME_REGEX, scheme, path_spec.include)
-        if path_spec.exclude:
-            # Excludes are matched against the file URIs, which keep their scheme,
-            # and only * and ** are wildcards, as in the include.
-            # Revalidated rather than copied: PathSpec caches derived values.
-            path_spec = PathSpec.model_validate(
-                {
-                    **path_spec.model_dump(),
-                    "exclude": [
-                        literal_except_wildcards(
-                            re.sub(URI_SCHEME_REGEX, scheme, exclude)
-                        )
-                        for exclude in path_spec.exclude
-                    ],
-                }
-            )
         keeper = CatalogedFileKeeper(
             self.unstructured_state_provider or self.state_provider,
             self.source_config.platform,
         )
         yield from unstructured_workunits(
             path_spec,
-            include,
             lister,
             emitter,
             self.report,
             keeper,
             self.source_config.max_workers,
+            # The include and excludes are matched against file URIs, which keep
+            # the scheme the lister reports.
+            to_uri=functools.partial(re.sub, URI_SCHEME_REGEX, scheme),
         )
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:

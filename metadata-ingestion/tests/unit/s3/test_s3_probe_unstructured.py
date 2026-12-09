@@ -16,6 +16,9 @@ from datahub.ingestion.source.data_lake_common.unstructured.lister import (
 from datahub.ingestion.source.data_lake_common.unstructured.models import (
     StoreErrorKind,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.verdict import (
+    SAMPLING_WARNING,
+)
 from tests.test_helpers.object_store_probe_helpers import (
     client_error,
     recording_s3_operations,
@@ -201,6 +204,50 @@ def test_a_one_file_include_only_includes_its_parent_folders(
 
     (verdict,) = result.results
     assert verdict.included is (excluded_by is None)
+
+
+@pytest.mark.parametrize(
+    "include, folder",
+    [
+        ("s3://lake/docs/.private/*/", "s3://lake/docs/.private"),
+        ("s3://lake/.private/*/report.pdf", "s3://lake/.private"),
+    ],
+)
+def test_hidden_parent_folders_are_excluded(include: str, folder: str) -> None:
+    result = check_filters(
+        source_type="s3",
+        config_dict=_recipe(include),
+        kind="Folder",
+        parent_path=[],
+        names=[folder],
+    )
+
+    (verdict,) = result.results
+    assert not verdict.included
+    assert "include_hidden_folders" in (verdict.excluded_by or "")
+
+
+@pytest.mark.parametrize(
+    "include, sampled",
+    [
+        ("s3://lake/docs/filings/", True),
+        ("s3://lake/docs/filings/report.pdf", False),
+        ("s3://lake/docs/*/report.pdf", False),
+    ],
+)
+def test_only_files_in_listed_folders_warn_about_sampling(
+    include: str, sampled: bool
+) -> None:
+    result = check_filters(
+        source_type="s3",
+        config_dict=_recipe(include),
+        kind="Table",
+        parent_path=[],
+        names=["s3://lake/docs/filings/report.pdf"],
+    )
+
+    assert result.results[0].included
+    assert any(SAMPLING_WARNING in w for w in result.warnings) is sampled
 
 
 def test_preview_and_filter_read_excludes_like_ingestion(

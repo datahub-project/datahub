@@ -5,8 +5,10 @@ from datahub.ingestion.source.data_lake_common.unstructured.constants import (
     WILDCARD,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
-    literal_except_wildcards,
     segment_matches,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
+    with_literal_excludes,
 )
 
 SAMPLING_WARNING = (
@@ -18,19 +20,6 @@ UNSTRUCTURED_CONTAINER_WARNING = (
     "the bucket and folders above an unstructured path_spec's folder are emitted "
     "only as the containers of files cataloged beneath them"
 )
-
-
-def with_literal_excludes(spec: PathSpec) -> PathSpec:
-    """The spec as the sources apply it: only * and ** are wildcards in its
-    excludes."""
-    if not spec.exclude:
-        return spec
-    return PathSpec.model_validate(
-        {
-            **spec.model_dump(),
-            "exclude": [literal_except_wildcards(e) for e in spec.exclude],
-        }
-    )
 
 
 def _parts(uri: str) -> List[str]:
@@ -46,6 +35,22 @@ def _segment_matches(path_parts: List[str], glob_parts: List[str]) -> bool:
     )
 
 
+def is_named_file(spec: PathSpec, uri: str) -> bool:
+    """Whether the include names this file itself, so ingestion catalogs it
+    without listing or sampling its folder."""
+    return not spec.include.endswith("/") and _segment_matches(
+        _parts(uri), _parts(spec.include)
+    )
+
+
+def _hidden_reason(spec: PathSpec, folder: str) -> Optional[str]:
+    # Every file beneath a hidden folder fails the hidden-path rule, so the
+    # folder is never emitted as a container.
+    if spec.is_path_hidden(folder) and not spec.include_hidden_folders:
+        return "include_hidden_folders"
+    return None
+
+
 def _names_one_file_per_folder(spec: PathSpec) -> bool:
     # e.g. s3://bucket/*/report.pdf: ingestion only looks that file up.
     return not spec.include.endswith("/") and WILDCARD in spec.include
@@ -56,7 +61,7 @@ def unstructured_file_reason(spec: PathSpec, uri: str) -> Optional[str]:
     not reach it. Otherwise the field that drops it."""
     glob_parts = _parts(spec.include)
     path_parts = _parts(uri)
-    if not spec.include.endswith("/") and _segment_matches(path_parts, glob_parts):
+    if is_named_file(spec, uri):
         return with_literal_excludes(spec).folder_rejection_reason(uri)
     if _names_one_file_per_folder(spec):
         return ""
@@ -80,13 +85,13 @@ def unstructured_folder_reason(spec: PathSpec, folder: str) -> Optional[str]:
         parents = glob_parts[:-1]
         if len(path_parts) > len(parents):
             return ""
-        return None if _segment_matches(path_parts, parents[: len(path_parts)]) else ""
+        if not _segment_matches(path_parts, parents[: len(path_parts)]):
+            return ""
+        return _hidden_reason(spec, folder)
     if len(path_parts) < len(glob_parts):
-        return (
-            ""
-            if not _segment_matches(path_parts, glob_parts[: len(path_parts)])
-            else None
-        )
+        if not _segment_matches(path_parts, glob_parts[: len(path_parts)]):
+            return ""
+        return _hidden_reason(spec, folder)
     if not _segment_matches(path_parts[: len(glob_parts)], glob_parts):
         return ""
     if len(path_parts) - len(glob_parts) > spec.unstructured.max_depth:
