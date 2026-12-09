@@ -1,11 +1,15 @@
 from __future__ import annotations
 
-from typing import List, Optional, Sequence, Union
+from typing import Collection, List, Optional, Sequence, Union
 
 from typing_extensions import TypeAlias
 
 from datahub.errors import InvalidUpstreamUrnError
-from datahub.metadata.schema_classes import EdgeClass, UpstreamMetricsClass
+from datahub.metadata.schema_classes import (
+    EdgeClass,
+    FieldUpstreamMetricsClass,
+    UpstreamMetricsClass,
+)
 from datahub.metadata.urns import MetricUrn
 from datahub.sdk._semantic_shared import as_input_list
 from datahub.sdk._utils import replace_edges
@@ -28,6 +32,22 @@ def _metric_urn_from_input(value: MetricInputType) -> MetricUrn:
         raise InvalidUpstreamUrnError(
             f"upstream_metrics entry is not a metric URN: {value!r}."
         ) from e
+
+
+def _prune_field_metrics(
+    field_metrics: Optional[List[FieldUpstreamMetricsClass]], keep: Collection[str]
+) -> Optional[List[FieldUpstreamMetricsClass]]:
+    # GMS rejects a field metric that is not also in ``metrics``, so field
+    # edges to a metric that is no longer read go with it.
+    if field_metrics is None:
+        return None
+    pruned: List[FieldUpstreamMetricsClass] = []
+    for entry in field_metrics:
+        edges = [edge for edge in entry.metrics if edge.destinationUrn in keep]
+        if edges:
+            entry.metrics = edges
+            pruned.append(entry)
+    return pruned
 
 
 class HasUpstreamMetrics(Entity):
@@ -63,7 +83,10 @@ class HasUpstreamMetrics(Entity):
         current = self._get_aspect(UpstreamMetricsClass)
         self._set_aspect(
             UpstreamMetricsClass(
-                metrics=replace_edges(current.metrics if current else None, urns)
+                metrics=replace_edges(current.metrics if current else None, urns),
+                fieldMetrics=_prune_field_metrics(
+                    current.fieldMetrics if current else None, set(urns)
+                ),
             )
         )
 
@@ -82,3 +105,6 @@ class HasUpstreamMetrics(Entity):
         if aspect is None:
             return
         aspect.metrics = [edge for edge in aspect.metrics if edge.destinationUrn != urn]
+        aspect.fieldMetrics = _prune_field_metrics(
+            aspect.fieldMetrics, {edge.destinationUrn for edge in aspect.metrics}
+        )
