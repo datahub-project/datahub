@@ -29,7 +29,7 @@ does not change a Helm install.
 `MCP_SERVER_ENABLED=false` on GMS, so the UI doesn't offer an MCP address that nothing serves. Admins
 can also turn MCP off without a restart in Settings.
 
-### SQL Server: each SQL Agent job step gets its own dataJob
+### SQL Server: each SQL Agent job step gets its own dataJob ([#22097](https://github.com/datahub-project/datahub/pull/22097))
 
 **Affected:** `mssql` and `mssql-odbc` ingestion with `include_jobs` on (the default) in instances
 that have SQL Server Agent jobs.
