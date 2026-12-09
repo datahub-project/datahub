@@ -114,6 +114,21 @@ def test_excludes_match_brackets_and_question_marks_literally() -> None:
     assert run.files == ["file1.pdf", "whyx.pdf"]
 
 
+def test_a_table_include_catalogs_only_the_documents() -> None:
+    run = _run(
+        "s3://bucket/finance/{table}/*.*",
+        [
+            "finance/policy.pdf",
+            "finance/sales/1.parquet",
+            "finance/sales/2.parquet",
+            "finance/sales/memo.docx",
+        ],
+    )
+
+    assert run.files == ["policy.pdf", "memo.docx"]
+    assert run.report.unstructured_files_listed == 2
+
+
 def test_a_detail_failure_keeps_the_file() -> None:
     run = _run(
         "s3://bucket/docs/",

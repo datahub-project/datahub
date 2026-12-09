@@ -104,6 +104,12 @@ DOCS_BLOBS = {
     "readme.txt": ("text/plain", "en"),
 }
 
+# Tables and documents side by side, read by one path spec.
+LAKE_CONTAINER = "lake-container"
+LAKE_BASE = f"https://{ACCOUNT}.blob.core.windows.net/{LAKE_CONTAINER}"
+LAKE_TABLE_BLOBS = ["finance/sales/part1.csv", "finance/sales/part2.csv"]
+LAKE_DOCUMENT_BLOBS = ["finance/policy.pdf", "finance/sales/memo.docx"]
+
 
 def _svc() -> BlobServiceClient:
     return BlobServiceClient.from_connection_string(CONNECTION_STRING)
@@ -135,6 +141,17 @@ def _seed() -> None:
         docs.create_container()
     except ResourceExistsError:
         pass
+    lake = _svc().get_container_client(LAKE_CONTAINER)
+    try:
+        lake.create_container()
+    except ResourceExistsError:
+        pass
+    for name in LAKE_TABLE_BLOBS:
+        with open(s3_data_dir / "folder_a/folder_aa/folder_aaa/small.csv", "rb") as fh:
+            lake.upload_blob(name=name, data=fh, overwrite=True)
+    for name in LAKE_DOCUMENT_BLOBS:
+        lake.upload_blob(name=name, data=b"sample", overwrite=True)
+
     for name, (content_type, language) in DOCS_BLOBS.items():
         docs.upload_blob(
             name=name,
@@ -344,6 +361,38 @@ def test_abs_unstructured(abs_emulator, pytestconfig, tmp_path, mock_time):
         _run(config, tmp_path, "abs_unstructured_mces.json"),
         "abs_unstructured_mces_golden.json",
     )
+
+
+@pytest.mark.integration
+def test_abs_tables_and_documents(abs_emulator, pytestconfig, tmp_path, mock_time):
+    """One path spec: the CSV files form the sales table, and the PDF and Word
+    files beside and above it become File datasets."""
+    config = {
+        "path_specs": [
+            {
+                "include": f"{LAKE_BASE}/finance/{{table}}/*.*",
+                "unstructured": {"enabled": True},
+            }
+        ],
+        "azure_config": _azure_config(container_name=LAKE_CONTAINER),
+    }
+    output = _run(config, tmp_path, "abs_tables_and_documents_mces.json")
+    _check(pytestconfig, output, "abs_tables_and_documents_mces_golden.json")
+
+    with open(output) as f:
+        records = json.load(f)
+    aspects: Dict[str, List[str]] = {}
+    for r in records:
+        if r.get("entityType") == "dataset":
+            name = r["entityUrn"].split(",")[1]
+            aspects.setdefault(name, []).append(r["aspectName"])
+    assert sorted(aspects) == [
+        f"{LAKE_CONTAINER}/finance/policy.pdf",
+        f"{LAKE_CONTAINER}/finance/sales",
+        f"{LAKE_CONTAINER}/finance/sales/memo.docx",
+    ]
+    assert "schemaMetadata" in aspects[f"{LAKE_CONTAINER}/finance/sales"]
+    assert "subTypes" in aspects[f"{LAKE_CONTAINER}/finance/policy.pdf"]
 
 
 STATEFUL_CONTAINER = "stateful-container"

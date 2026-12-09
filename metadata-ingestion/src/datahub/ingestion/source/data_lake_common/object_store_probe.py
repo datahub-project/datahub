@@ -56,6 +56,7 @@ from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver impo
     resolve_corpus_paths,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
+    document_entries,
     with_literal_excludes,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.lister import (
@@ -366,12 +367,20 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         path_spec would drop are reported, not hidden -- judge them with
         `probe filter --kind Table`. Metadata only."""
         spec = self._spec(path_spec)
-        if spec.unstructured.enabled:
-            return self._take(
-                lambda: self._unstructured_files(spec),
-                limit,
-                "listing unstructured files",
-            )
+        if not spec.unstructured.enabled:
+            return self._table_datasets(spec, path_spec, limit)
+        documents = self._take(
+            lambda: self._unstructured_files(spec),
+            limit,
+            "listing unstructured files",
+        )
+        if not spec.ingests_tables or len(documents) >= limit:
+            return documents
+        return self._table_datasets(spec, path_spec, limit - len(documents)) + documents
+
+    def _table_datasets(
+        self, spec: PathSpec, path_spec: int, limit: int
+    ) -> List[Dict[str, str]]:
         if spec.emit_folders_only:
             self.warnings.append(
                 f"path_spec {path_spec} sets emit_folders_only and creates no "
@@ -418,7 +427,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
 
     def _unstructured_paths(self, spec: PathSpec) -> Iterator[CorpusPath]:
         yield from resolve_corpus_paths(
-            spec.include,
+            spec.unstructured_include,
             self._lister(),
             lambda error: self._record_store_error(error, "resolving"),
         )
@@ -445,7 +454,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                 folder_uri = path.uri if path.uri.endswith("/") else path.uri + "/"
                 scan = scan_corpus(
                     _object_key(folder_uri),
-                    lister.list_entries(folder_uri),
+                    document_entries(lister.list_entries(folder_uri), spec),
                     spec.unstructured,
                     allowed=spec.folder_allowed,
                 )

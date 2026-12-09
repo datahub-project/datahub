@@ -38,8 +38,8 @@ def _segment_matches(path_parts: List[str], glob_parts: List[str]) -> bool:
 def is_named_file(spec: PathSpec, uri: str) -> bool:
     """Whether the include names this file itself, so ingestion catalogs it
     without listing or sampling its folder."""
-    return not spec.include.endswith("/") and _segment_matches(
-        _parts(uri), _parts(spec.include)
+    return not spec.unstructured_include.endswith("/") and _segment_matches(
+        _parts(uri), _parts(spec.unstructured_include)
     )
 
 
@@ -53,13 +53,16 @@ def _hidden_reason(spec: PathSpec, folder: str) -> Optional[str]:
 
 def _names_one_file_per_folder(spec: PathSpec) -> bool:
     # e.g. s3://bucket/*/report.pdf: ingestion only looks that file up.
-    return not spec.include.endswith("/") and WILDCARD in spec.include
+    return (
+        not spec.unstructured_include.endswith("/")
+        and WILDCARD in spec.unstructured_include
+    )
 
 
 def unstructured_file_reason(spec: PathSpec, uri: str) -> Optional[str]:
     """None: ingestion catalogs this file, subject to sampling. "": the spec does
     not reach it. Otherwise the field that drops it."""
-    glob_parts = _parts(spec.include)
+    glob_parts = _parts(spec.unstructured_include)
     path_parts = _parts(uri)
     if is_named_file(spec, uri):
         return with_literal_excludes(spec).folder_rejection_reason(uri)
@@ -77,7 +80,7 @@ def unstructured_file_reason(spec: PathSpec, uri: str) -> Optional[str]:
 def unstructured_folder_reason(spec: PathSpec, folder: str) -> Optional[str]:
     """None: the folder is emitted as a container. "": the spec does not reach it.
     Otherwise the field that drops it."""
-    glob_parts = _parts(spec.include)
+    glob_parts = _parts(spec.unstructured_include)
     path_parts = _parts(folder)
     if _names_one_file_per_folder(spec):
         # Only the named file is cataloged, so only its parent folders are
