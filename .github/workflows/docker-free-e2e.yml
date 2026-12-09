@@ -632,7 +632,8 @@ jobs:
             --test-strategy "pytests" \
             --smart-mode "$SMART_MODE" \
             --smart-selection "$SMART_SELECTION" \
-            --smart-confidence "$SMART_CONFIDENCE"
+            --smart-confidence "$SMART_CONFIDENCE" \
+            --lane docker-free
 
           rm -rf "$TEMP_DIR"
 
