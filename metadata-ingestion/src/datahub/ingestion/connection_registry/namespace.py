@@ -10,6 +10,7 @@ so all normalization lives here and is pinned by ``namespace_test_vectors.json``
 
 import hashlib
 import importlib.resources
+import ipaddress
 import json
 import re
 from dataclasses import dataclass
@@ -64,8 +65,10 @@ _GLUE_ARN = re.compile(r"^(?:arn:)?aws:glue:([^:]+):(\d+)", re.IGNORECASE)
 # A Glue catalog is one per account and region, so a key needs both. A bare account id gets
 # no key: as an alias it would map every region of the account to one instance.
 _GLUE_AUTHORITY = re.compile(r"^[a-z0-9-]+:\d{12}$")
+# {cluster}.{account-unique id}.{region}.redshift[-serverless].amazonaws.com. The key keeps
+# the whole endpoint, since the cluster name alone is unique only within an account.
 _REDSHIFT_ENDPOINT = re.compile(
-    r"^([^.]+)\.[^.]+\.([^.]+)\.redshift(?:-serverless)?\.amazonaws\.com$"
+    r"^([^.]+)\.[^.]+\.([^.]+)\.redshift(?:-serverless)?\.amazonaws\.com:(\d+)$"
 )
 _SNOWFLAKE_DOMAIN = re.compile(r"\.snowflakecomputing\.(?:com|cn)$")
 # Oracle's thin driver URL, jdbc:oracle:thin:..., has no :// before the address.
@@ -315,16 +318,41 @@ def _normalize_authority(platform: str, authority: str) -> str:
     if platform == "glue":
         return authority if _GLUE_AUTHORITY.match(authority) else ""
 
-    host, port = _split_host_port(authority)
+    # A multi-host address names one cluster whichever order its hosts are listed in.
+    entries = set()
+    for entry in authority.split(","):
+        host, port = _split_host_port(entry)
+        host = _canonical_host(host)
+        if platform in _PLATFORMS.host_only_platforms:
+            entries.add(host)
+            continue
+        if port is None:
+            port = _PLATFORMS.default_ports.get(platform)
+        entries.add(f"{host}:{port}" if port is not None else host)
+    return ",".join(sorted(entries))
 
-    if platform == "redshift":
-        match = _REDSHIFT_ENDPOINT.match(host)
-        if match:
-            host = f"{match.group(1)}.{match.group(2)}"
 
-    if platform in _PLATFORMS.host_only_platforms:
-        return host
+def _canonical_host(host: str) -> str:
+    """A fully qualified name's trailing dot dropped, and an IPv6 literal in its RFC 5952
+    form, so ``[2001:DB8:0::1]`` and ``[2001:db8::1]`` build one key. An IPv4-mapped
+    address keeps its spelling: platforms disagree on how to print it."""
+    host = host.rstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        try:
+            ip = ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return host
+        if ip.ipv4_mapped is None:
+            return f"[{ip.compressed}]"
+    return host
 
-    if port is None:
-        port = _PLATFORMS.default_ports.get(platform)
-    return f"{host}:{port}" if port is not None else host
+
+def redshift_openlineage_namespace(namespace: str) -> Optional[str]:
+    """The OpenLineage spelling of a Redshift endpoint key, ``redshift://{cluster}.{region}:{port}``,
+    which leaves out the account-unique part of the host. A Redshift producer claims it as an
+    alias, so jobs that report OpenLineage namespaces resolve too."""
+    scheme, _, authority = namespace.partition("://")
+    match = _REDSHIFT_ENDPOINT.match(authority) if scheme == "redshift" else None
+    if not match:
+        return None
+    return f"redshift://{match.group(1)}.{match.group(2)}:{match.group(3)}"

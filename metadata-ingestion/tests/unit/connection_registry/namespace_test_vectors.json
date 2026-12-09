@@ -106,7 +106,7 @@
     {
       "input": "examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com:5439",
       "platform": "redshift",
-      "expected": "redshift://examplecluster.us-west-2:5439"
+      "expected": "redshift://examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com:5439"
     },
     {
       "input": "redshift://examplecluster.us-west-2:5439",
@@ -115,7 +115,7 @@
     {
       "input": "wg.123456789012.eu-west-1.redshift-serverless.amazonaws.com",
       "platform": "redshift",
-      "expected": "redshift://wg.eu-west-1:5439"
+      "expected": "redshift://wg.123456789012.eu-west-1.redshift-serverless.amazonaws.com:5439"
     },
     {
       "input": "arn:aws:glue:us-east-1:123456789012",
@@ -442,7 +442,7 @@
     {
       "input": "main.abc123xyz789.us-east-1.redshift.amazonaws.com",
       "platform": "redshift",
-      "expected": "redshift://main.us-east-1:5439"
+      "expected": "redshift://main.abc123xyz789.us-east-1.redshift.amazonaws.com:5439"
     },
     {
       "input": "databricks://w1.cloud.databricks.com",
@@ -584,6 +584,51 @@
     {
       "input": "jdbc:oracle:thin:@//ora.internal:1521/orclpdb?user=etl_user@corp.example",
       "expected": "oracle://ora.internal:1521"
+    },
+    {
+      "input": "pg.internal.:5432",
+      "platform": "postgres",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "jdbc:postgresql://PG.Internal.:5432/app",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "[2001:DB8:0::1]",
+      "platform": "postgres",
+      "expected": "postgres://[2001:db8::1]:5432"
+    },
+    {
+      "input": "postgresql://[2001:db8:0:0:0:0:0:1]:5432/app",
+      "expected": "postgres://[2001:db8::1]:5432"
+    },
+    {
+      "input": "[::ffff:10.0.0.1]:5432",
+      "platform": "postgres",
+      "expected": "postgres://[::ffff:10.0.0.1]:5432"
+    },
+    {
+      "input": "jdbc:postgresql://h2:5432,h1/app",
+      "expected": "postgres://h1:5432,h2:5432"
+    },
+    {
+      "input": "jdbc:postgresql://h1,h2:5432,h1:5432/app",
+      "expected": "postgres://h1:5432,h2:5432"
+    },
+    {
+      "input": "kafka://broker-b:9092,broker-a",
+      "expected": "kafka://broker-a:9092,broker-b:9092"
+    },
+    {
+      "input": "c1.abc123.us-east-1.redshift.amazonaws.com:5439",
+      "platform": "redshift",
+      "expected": "redshift://c1.abc123.us-east-1.redshift.amazonaws.com:5439"
+    },
+    {
+      "input": "c1.xyz789.us-east-1.redshift.amazonaws.com:5439",
+      "platform": "redshift",
+      "expected": "redshift://c1.xyz789.us-east-1.redshift.amazonaws.com:5439"
     }
   ],
   "keys": [
@@ -629,7 +674,7 @@
     },
     {
       "platform": "postgres",
-      "namespace": "postgres://datenbank-ü.internal:5432",
+      "namespace": "postgres://datenbank-\u00fc.internal:5432",
       "id": "ab68999c5c2fb7d384f9993afecf1574a9bf9c13189b5796b2c582752e811cc5"
     }
   ],
@@ -769,12 +814,15 @@
       "name": "redshift-cluster-endpoint",
       "platform": "redshift",
       "claims": [
+        "redshift://main.abc123xyz789.us-east-1.redshift.amazonaws.com:5439",
         "redshift://main.us-east-1:5439"
       ],
       "seen": [
         "main.abc123xyz789.us-east-1.redshift.amazonaws.com",
         "main.abc123xyz789.us-east-1.redshift.amazonaws.com:5439",
-        "redshift://main.us-east-1:5439"
+        "redshift://main.us-east-1:5439",
+        "jdbc:redshift://main.abc123xyz789.us-east-1.redshift.amazonaws.com:5439/dev",
+        "redshift://MAIN.us-east-1:5439"
       ]
     },
     {

@@ -100,6 +100,12 @@ public class DataPlatformConnectionClaimValidatorTest {
             .setClaimedBy(new StringArray("sf-dev"))
             .setEnv(FabricType.DEV);
     assertEquals(validate(otherEnv, previous).size(), 1);
+    // Recipes that disagree on env clear it; any claimant may.
+    DataPlatformConnectionInfo cleared =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod", "sf-dev"));
+    cleared.removeEnv();
+    assertTrue(validate(cleared, previous).isEmpty());
 
     DataPlatformConnectionInfo onlyClaimant =
         claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
