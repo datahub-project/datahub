@@ -4,7 +4,7 @@ import {
     __federation_method_setRemote as setRemote,
 } from 'virtual:__federation__';
 
-import { parseTrustedEsmOrigins, resolveEsmRemoteEntry } from '../../../src/app/mfeframework/esmRemoteEntry';
+import { parseTrustedEsmOrigins, resolveEsmRemoteEntry } from '@app/mfeframework/esmRemoteEntry';
 
 async function verify() {
     const config = await fetch('/fixture-config.json').then((response) => response.json());

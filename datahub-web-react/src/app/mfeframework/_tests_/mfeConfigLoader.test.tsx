@@ -130,7 +130,7 @@ describe('mfeConfigLoader', () => {
     it('loads an external ESM URL only from the configured HTTPS origin and port', async () => {
         const origin = 'https://ui.example.org:8443';
         const urls = [
-            origin + '/remote.js',
+            `${origin}/remote.js`,
             'https://ui.example.org/remote.js',
             'https://ui.example.org.evil.test:8443/remote.js',
             'http://ui.example.org:8443/remote.js',
@@ -141,7 +141,7 @@ describe('mfeConfigLoader', () => {
             trustedEsmOrigins: [origin],
             microFrontends: urls.map((remoteEntry, i) => ({
                 ...validParsedYaml.microFrontends[0],
-                path: '/app-' + i,
+                path: `/app-${i}`,
                 format: 'esm',
                 remoteEntry,
             })),

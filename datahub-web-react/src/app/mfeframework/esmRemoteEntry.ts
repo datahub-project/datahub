@@ -4,10 +4,10 @@ export function parseTrustedEsmOrigins(value: unknown): Set<string> {
     if (value === undefined) return origins;
     try {
         if (!Array.isArray(value)) throw new Error();
-        for (const origin of value) {
+        value.forEach((origin) => {
             if (typeof origin !== 'string' || !/^https:\/\/[^/\\?#@*\s]+\/?$/i.test(origin)) throw new Error();
             origins.add(new URL(origin).origin);
-        }
+        });
         return origins;
     } catch {
         console.error('[MFE Loader] trustedEsmOrigins must be a list of exact HTTPS origins');

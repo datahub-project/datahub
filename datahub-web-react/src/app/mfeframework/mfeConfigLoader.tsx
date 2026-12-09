@@ -3,10 +3,9 @@ import React, { useEffect, useState } from 'react';
 import { Route, Switch } from 'react-router';
 
 import { DEFAULT_LOAD_TIMEOUT_MS, MFEBaseConfigurablePage } from '@app/mfeframework/MFEConfigurableContainer';
+import { parseTrustedEsmOrigins, resolveEsmRemoteEntry } from '@app/mfeframework/esmRemoteEntry';
 import { NoPageFound } from '@app/sharedV2/NoPageFound';
 import { resolveRuntimePath } from '@utils/runtimeBasePath';
-
-import { parseTrustedEsmOrigins, resolveEsmRemoteEntry } from './esmRemoteEntry';
 
 interface MFEFlags {
     enabled: boolean;

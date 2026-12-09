@@ -17,6 +17,7 @@ if (!name) {
     await build({
         configFile: false,
         root,
+        resolve: { alias: { '@app': path.resolve(fixture, '../../src/app') } },
         base: name === 'host' ? '/' : `/${name}/`,
         build: {
             target: 'esnext',

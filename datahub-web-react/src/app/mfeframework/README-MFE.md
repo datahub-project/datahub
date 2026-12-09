@@ -187,10 +187,16 @@ top-level server-managed MFE YAML and use an absolute HTTPS remoteEntry URL:
 ```yaml
 trustedEsmOrigins:
   - https://ui.example.org:8443
-# On an existing microFrontends entry:
-  # format: esm
-  # from: vite
-  # remoteEntry: https://ui.example.org:8443/assets/remoteEntry.js
+microFrontends:
+  - id: example
+    label: Example
+    path: /example
+    navIcon: Globe
+    flags: { enabled: true, showInNav: true }
+    module: example/mount
+    format: esm
+    from: vite
+    remoteEntry: https://ui.example.org:8443/assets/remoteEntry.js
 ```
 
 The scheme, hostname and port must match. Wildcards, credentials, paths, queries and fragments are invalid

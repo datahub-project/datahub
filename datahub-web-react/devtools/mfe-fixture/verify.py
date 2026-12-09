@@ -1,4 +1,5 @@
 """Load the built remote from its own trusted HTTPS origin in Chromium."""
+
 import base64
 import functools
 import hashlib
@@ -30,30 +31,66 @@ class Remote(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
 
-with tempfile.TemporaryDirectory() as temporary, http.server.ThreadingHTTPServer(
-    ("127.0.0.1", 0), functools.partial(Host, directory=root)
-) as host, http.server.ThreadingHTTPServer(
-    ("127.0.0.1", 0), functools.partial(Remote, directory=root)
-) as remote:
+with (
+    tempfile.TemporaryDirectory() as temporary,
+    http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(Host, directory=root)
+    ) as host,
+    http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(Remote, directory=root)
+    ) as remote,
+):
     # Pin the temporary test certificate in Chromium, scoped to this invocation.
     key, cert = (Path(temporary) / name for name in ("key.pem", "cert.pem"))
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                    "-days", "1", "-subj", "/CN=localhost", "-keyout", key,
-                    "-out", cert], check=True, stderr=subprocess.DEVNULL)
-    public_key = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-keyout",
+            key,
+            "-out",
+            cert,
+        ],
+        check=True,
+        stderr=subprocess.DEVNULL,
+    )
+    public_key = subprocess.check_output(
+        ["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"]
+    )
     pin = base64.b64encode(hashlib.sha256(public_key).digest()).decode()
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
     remote.socket = tls.wrap_socket(remote.socket, server_side=True)
     remote_origin = f"https://127.0.0.1:{remote.server_port}"
     remote.host_origin = f"http://127.0.0.1:{host.server_port}"
-    host.fixture_config = {"trustedEsmOrigins": [remote_origin], "remoteEntry": remote_origin + "/remote/assets/remoteEntry.js"}
+    host.fixture_config = {
+        "trustedEsmOrigins": [remote_origin],
+        "remoteEntry": remote_origin + "/remote/assets/remoteEntry.js",
+    }
     for server in (host, remote):
         threading.Thread(target=server.serve_forever, daemon=True).start()
-    page = subprocess.check_output([
-        os.environ.get("CHROME_BIN", "google-chrome"), "--headless", "--no-sandbox",
-        "--disable-dev-shm-usage", "--dump-dom", "--virtual-time-budget=15000",
-        f"--ignore-certificate-errors-spki-list={pin}", remote.host_origin + "/",
-    ], timeout=60, text=True)
+    chrome = [
+        os.environ.get("CHROME_BIN", "google-chrome"),
+        "--headless",
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--dump-dom",
+        "--virtual-time-budget=15000",
+        f"--ignore-certificate-errors-spki-list={pin}",
+        remote.host_origin + "/",
+    ]
+    page = subprocess.check_output(chrome, timeout=60, text=True)
     if 'data-fixture="passed"' not in page:
+        raise SystemExit(page)
+    host.fixture_config["trustedEsmOrigins"] = []
+    page = subprocess.check_output(chrome, timeout=60, text=True)
+    if "Untrusted ESM entry URL" not in page or 'data-fixture="passed"' in page:
         raise SystemExit(page)
