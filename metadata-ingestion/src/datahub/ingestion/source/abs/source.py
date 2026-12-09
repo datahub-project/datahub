@@ -57,6 +57,9 @@ from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
 from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
     unstructured_workunits,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.state import (
+    CatalogedFileKeeper,
+)
 from datahub.ingestion.source.data_lake_common.zip_utils import (
     ZipEntry,
     is_zip_path,
@@ -548,6 +551,7 @@ class ABSSource(StatefulIngestionSourceBase):
             lister,
             emitter,
             self.report,
+            CatalogedFileKeeper(self.state_provider, self.source_config.platform),
         )
 
     def get_dir_to_process(

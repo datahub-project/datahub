@@ -1,4 +1,5 @@
 from typing import Iterator, Optional
+from urllib.parse import unquote
 
 from azure.core.exceptions import (
     ClientAuthenticationError,
@@ -35,6 +36,12 @@ def _store_error(uri: str, error: Exception) -> StoreAccessError:
     else:
         kind = StoreErrorKind.OTHER
     return StoreAccessError(kind, uri, f"{kind.value} for {uri}: {error}")
+
+
+def _blob_name(uri: str) -> str:
+    # Blob names are stored decoded and the SDK encodes them again, so a
+    # percent-encoded path copied from the portal must be decoded first.
+    return unquote(parse_azure_path(uri).object_path)
 
 
 class AbsObjectLister:
@@ -76,7 +83,7 @@ class AbsObjectLister:
         )
 
     def list_entries(self, folder_uri: str) -> Iterator[ListedEntry]:
-        prefix = parse_azure_path(folder_uri).object_path
+        prefix = _blob_name(folder_uri)
         base_uri = self._base_uri(folder_uri)
         try:
             for blob in self._container(folder_uri).list_blobs(
@@ -92,7 +99,7 @@ class AbsObjectLister:
             raise _store_error(folder_uri, e) from e
 
     def list_child_folders(self, folder_uri: str) -> Iterator[str]:
-        prefix = parse_azure_path(folder_uri).object_path
+        prefix = _blob_name(folder_uri)
         base_uri = self._base_uri(folder_uri)
         try:
             for item in self._container(folder_uri).walk_blobs(
@@ -104,9 +111,8 @@ class AbsObjectLister:
             raise _store_error(folder_uri, e) from e
 
     def get_object(self, uri: str) -> Optional[StoredObject]:
-        path = parse_azure_path(uri)
         try:
-            blob = self._container(uri).get_blob_client(path.object_path)
+            blob = self._container(uri).get_blob_client(_blob_name(uri))
             properties = blob.get_blob_properties()
         except ResourceNotFoundError:
             return None
