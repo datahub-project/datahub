@@ -67,6 +67,7 @@ def _run(
     denied: Optional[Set[str]] = None,
     detail_failures: Optional[Set[str]] = None,
     previous: FrozenSet[str] = frozenset(),
+    max_workers: int = 4,
     **unstructured: Any,
 ) -> RunResult:
     path_spec = PathSpec.model_validate(
@@ -76,7 +77,9 @@ def _run(
     report = UnstructuredSourceReport()
     keeper = FakeKeeper(previous)
     workunits = list(
-        unstructured_workunits(path_spec, include, lister, _emitter(), report, keeper)
+        unstructured_workunits(
+            path_spec, include, lister, _emitter(), report, keeper, max_workers
+        )
     )
     return RunResult(workunits=workunits, report=report, lister=lister, keeper=keeper)
 

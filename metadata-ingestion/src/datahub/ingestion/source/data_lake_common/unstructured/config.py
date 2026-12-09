@@ -85,12 +85,15 @@ class UnstructuredConfig(ConfigModel):
             "count the files matching each one."
         ),
     )
+
+
+class UnstructuredWorkersConfigMixin(ConfigModel):
     max_workers: int = Field(
         default=DEFAULT_MAX_WORKERS,
         ge=1,
         le=MAX_WORKERS_LIMIT,
         description=(
-            "Folders listed at the same time, and per-file detail requests made at "
-            "the same time where the store needs them (S3 and GCS)."
+            "Threads for cataloging unstructured files: folders listed at the same "
+            "time, and per-file detail requests made at the same time on S3 and GCS."
         ),
     )
