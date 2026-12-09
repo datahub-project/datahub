@@ -197,7 +197,9 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
 
   /**
    * The parent URN when {@code item} is a schemaField with no marked key row whose URN could sit
-   * under a snapshot; otherwise null.
+   * under a snapshot; otherwise null. A marker the write carries itself only counts for a
+   * system-update rewrite: the snapshot service is exempt and never gets here, and any other system
+   * writer that sets the marker must not slip a new column under a snapshot.
    */
   @Nullable
   private static Urn candidateSnapshotParent(
@@ -205,8 +207,10 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
     final Urn urn = item.getUrn();
     final boolean isColumn = SCHEMA_FIELD_ENTITY_NAME.equals(urn.getEntityType());
     final boolean isKnownSnapshot = snapshots.contains(urn);
-    final boolean isMarkedInThisWrite = VersionSnapshotMarker.isSnapshotRow(item);
-    if (!isColumn || isKnownSnapshot || isMarkedInThisWrite) {
+    final boolean isMarkedSystemUpdateRewrite =
+        VersionSnapshotMarker.isSnapshotRow(item)
+            && VersionSnapshotWriters.isSystemUpdate(opContext, item);
+    if (!isColumn || isKnownSnapshot || isMarkedSystemUpdateRewrite) {
       return null;
     }
     if (!VersionSnapshotMarkers.mightBeSnapshot(opContext.getEntityRegistry(), urn)) {
