@@ -214,16 +214,18 @@ def unstructured_workunits(
     order from this thread. A missing or unreadable path is a failure for that
     path only.
     """
-    try:
-        paths = list(resolve_corpus_paths(include, lister))
-    except StoreAccessError as e:
+    resolution_errors: List[StoreAccessError] = []
+
+    def resolution_failed(e: StoreAccessError) -> None:
+        resolution_errors.append(e)
         report.failure(
             title="Unstructured path could not be listed",
             message="Check that the path exists and the credentials can list it.",
             context=f"{e.uri}: {e}",
         )
-        return
-    if not paths:
+
+    paths = list(resolve_corpus_paths(include, lister, resolution_failed))
+    if not paths and not resolution_errors:
         report.warning(
             title="Unstructured path matched no folders",
             message="No folder matches the wildcards in the path.",
