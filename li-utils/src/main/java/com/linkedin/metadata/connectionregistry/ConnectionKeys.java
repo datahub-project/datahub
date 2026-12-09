@@ -2,9 +2,12 @@ package com.linkedin.metadata.connectionregistry;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.net.InetAddresses;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -17,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
@@ -60,8 +64,6 @@ public final class ConnectionKeys {
   private static final Pattern GLUE_ARN =
       Pattern.compile("^(?:arn:)?aws:glue:([^:]+):(\\d+)", Pattern.CASE_INSENSITIVE);
   private static final Pattern GLUE_AUTHORITY = Pattern.compile("^[a-z0-9-]+:\\d{12}$");
-  private static final Pattern REDSHIFT_ENDPOINT =
-      Pattern.compile("^([^.]+)\\.[^.]+\\.([^.]+)\\.redshift(?:-serverless)?\\.amazonaws\\.com$");
   private static final Pattern SNOWFLAKE_DOMAIN =
       Pattern.compile("\\.snowflakecomputing\\.(?:com|cn)$");
   private static final Pattern AUTHORITY_END = Pattern.compile("[/?#;]");
@@ -333,24 +335,44 @@ public final class ConnectionKeys {
       return GLUE_AUTHORITY.matcher(authority).matches() ? authority : "";
     }
 
-    String host = hostOf(authority);
-    Integer port = portOf(authority);
+    // A multi-host address names one cluster whichever order its hosts are listed in.
+    Set<String> entries = new TreeSet<>();
+    for (String entry : authority.split(",", -1)) {
+      String host = canonicalHost(hostOf(entry));
+      if (platforms().hostOnlyPlatforms().contains(platform)) {
+        entries.add(host);
+        continue;
+      }
+      Integer port = portOf(entry);
+      if (port == null) {
+        port = platforms().defaultPorts().get(platform);
+      }
+      entries.add(port != null ? host + ":" + port : host);
+    }
+    return String.join(",", entries);
+  }
 
-    if (platform.equals("redshift")) {
-      Matcher match = REDSHIFT_ENDPOINT.matcher(host);
-      if (match.matches()) {
-        host = match.group(1) + "." + match.group(2);
+  /**
+   * A fully qualified name's trailing dot dropped, and an IPv6 literal in its RFC 5952 form, so
+   * {@code [2001:DB8:0::1]} and {@code [2001:db8::1]} build one key. An IPv4-mapped address keeps
+   * its spelling: platforms disagree on how to print it.
+   */
+  private static String canonicalHost(String host) {
+    host = stripTrailing(host, '.');
+    if (host.length() > 2 && host.startsWith("[") && host.endsWith("]")) {
+      InetAddress ip;
+      try {
+        // Parses the literal only; it never resolves a name.
+        ip = InetAddresses.forString(host.substring(1, host.length() - 1));
+      } catch (IllegalArgumentException e) {
+        return host;
+      }
+      // An IPv4-mapped literal parses to an Inet4Address.
+      if (ip instanceof Inet6Address) {
+        return "[" + InetAddresses.toAddrString(ip) + "]";
       }
     }
-
-    if (platforms().hostOnlyPlatforms().contains(platform)) {
-      return host;
-    }
-
-    if (port == null) {
-      port = platforms().defaultPorts().get(platform);
-    }
-    return port != null ? host + ":" + port : host;
+    return host;
   }
 
   /**
