@@ -1,5 +1,6 @@
 """entity_cleaning: what an entity read looks like once it is bounded for an LLM."""
 
+from typing import Optional
 from unittest.mock import patch
 
 from datahub_core_mcp_tools import entity_cleaning
@@ -206,3 +207,49 @@ def test_last_modified_stamps_become_dates() -> None:
     )
 
     assert cleaned["properties"]["lastModified"] == "2026-05-20"
+
+
+def test_a_column_read_by_its_urn_keeps_its_structured_properties() -> None:
+    raw = {
+        "urn": f"urn:li:schemaField:({DATASET},user_id)",
+        "structuredProperties": {
+            "properties": [
+                {
+                    "structuredProperty": {
+                        "urn": "urn:li:structuredProperty:retention",
+                        "definition": {"displayName": "Retention"},
+                    },
+                    "values": [{"stringValue": "30 days"}],
+                }
+            ]
+        },
+    }
+
+    cleaned = clean_get_entities_response(raw, include_schema_field_entity_attrs=False)
+
+    assert cleaned["structuredProperties"] == [
+        {"name": "Retention", "values": ["30 days"]}
+    ]
+
+
+def test_contract_members_are_ranked_by_assertion_status_first() -> None:
+    # A member's latest run can pass while DataHub Cloud reports it failing: the
+    # status decides the verdict, so it must survive the cap.
+    def member(i: int, status: Optional[str] = None) -> dict:
+        assertion: dict = {
+            "urn": f"urn:li:assertion:a{i}",
+            "runEvents": {"runEvents": [{"result": {"type": "SUCCESS"}}]},
+        }
+        if status:
+            assertion["assertionStatus"] = status
+        return {"assertion": assertion}
+
+    members = [member(i) for i in range(30)] + [member(30, "FAILING")]
+    properties: dict = {"dataQuality": members}
+
+    entity_cleaning.cap_data_contract_members(
+        {"urn": "urn:li:dataContract:c", "properties": properties}
+    )
+
+    assert properties["dataQuality"][0]["assertion"]["urn"] == "urn:li:assertion:a30"
+    assert properties["dataQualityTotal"] == 31

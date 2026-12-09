@@ -1513,7 +1513,8 @@ jobs:
             --test-strategy "pytests" \
             --smart-mode "$SMART_MODE" \
             --smart-selection "$SMART_SELECTION" \
-            --smart-confidence "$SMART_CONFIDENCE"
+            --smart-confidence "$SMART_CONFIDENCE" \
+            --lane docker
 
           rm -rf "$TEMP_DIR"
 
@@ -1615,39 +1616,14 @@ jobs:
           # Per-service overrides for the images this PR cannot affect. Empty on a full build.
           printf '%s' "$IMAGE_VERSION_ENV" | tee -a "$GITHUB_ENV"
 
-      # GMS AI env vars are injected into the GMS container via
-      # DATAHUB_LOCAL_COMMON_ENV (read as an env_file by docker-compose.gms.yml).
-      # GMS reaches Ollama over the Docker bridge network; the CI runner reaches
-      # it via the mapped port at localhost:11434.
-      - name: Write GMS AI env file (local)
-        if: matrix.provider == 'local'
-        run: |
-          printf '%s\n' \
-            "EMBEDDING_PROVIDER_TYPE=local" \
-            "ELASTICSEARCH_SEMANTIC_SEARCH_ENABLED=true" \
-            "SEARCH_SERVICE_SEMANTIC_SEARCH_ENABLED=true" \
-            "LOCAL_EMBEDDING_ENDPOINT=http://ollama:11434/v1/embeddings" \
-            "LOCAL_EMBEDDING_MODEL=${LOCAL_EMBEDDING_MODEL}" \
-            > /tmp/ai-gms.env
-
-      # The classical provider is lexical hashing, not semantic search; GMS refuses
-      # it without the explicit opt-in. system-update reads the same env file,
-      # which is what adds the hash_v1_2048 field to the V3 document index before
-      # GMS starts.
-      - name: Write GMS AI env file (classical)
-        if: matrix.provider == 'classical'
-        run: |
-          printf '%s\n' \
-            "EMBEDDING_PROVIDER_TYPE=classical" \
-            "CLASSICAL_EMBEDDING_ACKNOWLEDGE_LEXICAL_ONLY=true" \
-            "ELASTICSEARCH_SEMANTIC_SEARCH_ENABLED=true" \
-            "SEARCH_SERVICE_SEMANTIC_SEARCH_ENABLED=true" \
-            > /tmp/ai-gms.env
-
       # Boots the compose profile the smoke label selected (quickstart-consumers
       # when there is no label). That profile may or may not run separate MAE/MCE
       # containers. The local leg also activates quickstart-ai (Ollama); classical
       # embeds in-process and does not.
+      # Settings come from the leg's job layer (smoke-test/env/gen-ai).
+      # The matrix provider's file goes to every service through
+      # DATAHUB_LOCAL_COMMON_ENV. The CI runner reaches Ollama via the mapped port
+      # at localhost:11434.
       - name: Start DataHub (selected smoke profile, plus quickstart-ai on the local leg)
         run: |
           SIGNING_KEY=$(openssl rand -base64 32)
@@ -1666,6 +1642,8 @@ jobs:
               *) COMPOSE_PROFILES+=(--profile quickstart-ai) ;;
             esac
           fi
+          # Compose skips a missing job folder silently (required: false).
+          [[ -d smoke-test/env/gen-ai ]] || { echo "ERROR: job folder smoke-test/env/gen-ai does not exist" >&2; exit 1; }
 
           DATAHUB_VERSION=${{ needs.setup.outputs.tag }} \
           DATAHUB_TOKEN_SERVICE_SIGNING_KEY=${SIGNING_KEY} \
@@ -1675,13 +1653,12 @@ jobs:
           XPACK_SECURITY_ENABLED=plugins.security.disabled=true \
           ELASTICSEARCH_USE_SSL=false \
           USE_AWS_ELASTICSEARCH=true \
-          ELASTICSEARCH_INDEX_BUILDER_REFRESH_INTERVAL_SECONDS=1 \
-          ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS=1 \
-          POLICY_CACHE_REFRESH_INTERVAL_SECONDS=10 \
+          DATAHUB_ENV_JOB_DIR=$(pwd)/smoke-test/env/gen-ai \
+          DATAHUB_ENV_MODE=ci \
           DATAHUB_TELEMETRY_ENABLED=false \
           DATAHUB_ACTIONS_IMAGE=acryldata/datahub-actions \
           DATAHUB_LOCAL_ACTIONS_ENV=$(pwd)/smoke-test/test_resources/actions/actions.env \
-          DATAHUB_LOCAL_COMMON_ENV=/tmp/ai-gms.env \
+          DATAHUB_LOCAL_COMMON_ENV=$(pwd)/smoke-test/env/gen-ai/providers/${{ matrix.provider }}.env \
           LOCAL_EMBEDDING_MODEL=${LOCAL_EMBEDDING_MODEL} \
           docker compose \
             -p datahub \
@@ -1980,6 +1957,7 @@ jobs:
       send_posthog_metrics: true
       # Keeps this lane's failure events apart from other lanes run under E2E Tests.
       workflow_name: "Docker Build, Scan, Test"
+      lane: docker
       # Opt in to 2 workers on first attempt; fall back to 1 on re-runs for stability.
       workers_per_shard: ${{ github.run_attempt > 1 && '1' || '2' }}
       # P0 or smart tier: each shard packs the plan's tests into a --test-list; empty runs every spec.

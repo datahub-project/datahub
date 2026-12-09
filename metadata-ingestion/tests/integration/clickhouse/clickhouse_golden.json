@@ -2255,7 +2255,7 @@
                     },
                     "dataset": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,clickhousetestserver.db1.test_data_types,PROD)",
                     "type": "VIEW",
-                    "query": "urn:li:query:view_f60cb3140cf0174bbc306ed02fa51747696519208d5e9f2a8824b726ee8bdfb1"
+                    "query": "urn:li:query:view_c4eb30fef3a44c56aa3bacb281e9d28220b8943fab25abb6f69b88001e65b1db"
                 }
             ],
             "fineGrainedLineages": [
@@ -2270,7 +2270,7 @@
                     ],
                     "transformOperation": "COPY: \"test_data_types\".\"col_DateTime\" AS \"col_DateTime\"",
                     "confidenceScore": 0.9,
-                    "query": "urn:li:query:view_f60cb3140cf0174bbc306ed02fa51747696519208d5e9f2a8824b726ee8bdfb1"
+                    "query": "urn:li:query:view_c4eb30fef3a44c56aa3bacb281e9d28220b8943fab25abb6f69b88001e65b1db"
                 },
                 {
                     "upstreamType": "FIELD_SET",
@@ -2283,7 +2283,7 @@
                     ],
                     "transformOperation": "COPY: \"test_data_types\".\"col_Int64\" AS \"col_Int64\"",
                     "confidenceScore": 0.9,
-                    "query": "urn:li:query:view_f60cb3140cf0174bbc306ed02fa51747696519208d5e9f2a8824b726ee8bdfb1"
+                    "query": "urn:li:query:view_c4eb30fef3a44c56aa3bacb281e9d28220b8943fab25abb6f69b88001e65b1db"
                 },
                 {
                     "upstreamType": "FIELD_SET",
@@ -2296,7 +2296,7 @@
                     ],
                     "transformOperation": "COPY: \"test_data_types\".\"col_Float64\" AS \"col_Float64\"",
                     "confidenceScore": 0.9,
-                    "query": "urn:li:query:view_f60cb3140cf0174bbc306ed02fa51747696519208d5e9f2a8824b726ee8bdfb1"
+                    "query": "urn:li:query:view_c4eb30fef3a44c56aa3bacb281e9d28220b8943fab25abb6f69b88001e65b1db"
                 },
                 {
                     "upstreamType": "FIELD_SET",
@@ -2309,7 +2309,7 @@
                     ],
                     "transformOperation": "COPY: \"test_data_types\".\"col_Decimal64\" AS \"col_Decimal64\"",
                     "confidenceScore": 0.9,
-                    "query": "urn:li:query:view_f60cb3140cf0174bbc306ed02fa51747696519208d5e9f2a8824b726ee8bdfb1"
+                    "query": "urn:li:query:view_c4eb30fef3a44c56aa3bacb281e9d28220b8943fab25abb6f69b88001e65b1db"
                 },
                 {
                     "upstreamType": "FIELD_SET",
@@ -2322,7 +2322,7 @@
                     ],
                     "transformOperation": "COPY: \"test_data_types\".\"col_String\" AS \"col_String\"",
                     "confidenceScore": 0.9,
-                    "query": "urn:li:query:view_f60cb3140cf0174bbc306ed02fa51747696519208d5e9f2a8824b726ee8bdfb1"
+                    "query": "urn:li:query:view_c4eb30fef3a44c56aa3bacb281e9d28220b8943fab25abb6f69b88001e65b1db"
                 }
             ]
         }
@@ -2335,7 +2335,7 @@
 },
 {
     "entityType": "query",
-    "entityUrn": "urn:li:query:view_f60cb3140cf0174bbc306ed02fa51747696519208d5e9f2a8824b726ee8bdfb1",
+    "entityUrn": "urn:li:query:view_c4eb30fef3a44c56aa3bacb281e9d28220b8943fab25abb6f69b88001e65b1db",
     "changeType": "UPSERT",
     "aspectName": "queryProperties",
     "aspect": {
@@ -2364,7 +2364,7 @@
 },
 {
     "entityType": "query",
-    "entityUrn": "urn:li:query:view_f60cb3140cf0174bbc306ed02fa51747696519208d5e9f2a8824b726ee8bdfb1",
+    "entityUrn": "urn:li:query:view_c4eb30fef3a44c56aa3bacb281e9d28220b8943fab25abb6f69b88001e65b1db",
     "changeType": "UPSERT",
     "aspectName": "querySubjects",
     "aspect": {
@@ -2417,7 +2417,7 @@
 },
 {
     "entityType": "query",
-    "entityUrn": "urn:li:query:view_f60cb3140cf0174bbc306ed02fa51747696519208d5e9f2a8824b726ee8bdfb1",
+    "entityUrn": "urn:li:query:view_c4eb30fef3a44c56aa3bacb281e9d28220b8943fab25abb6f69b88001e65b1db",
     "changeType": "UPSERT",
     "aspectName": "dataPlatformInstance",
     "aspect": {
@@ -2972,7 +2972,7 @@
 },
 {
     "entityType": "query",
-    "entityUrn": "urn:li:query:view_f60cb3140cf0174bbc306ed02fa51747696519208d5e9f2a8824b726ee8bdfb1",
+    "entityUrn": "urn:li:query:view_c4eb30fef3a44c56aa3bacb281e9d28220b8943fab25abb6f69b88001e65b1db",
     "changeType": "UPSERT",
     "aspectName": "status",
     "aspect": {

@@ -563,6 +563,14 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
               .map(value -> value == null ? FieldValue.NULL : FieldValue.of(value))
               .collect(Collectors.toList()));
     }
+    // Not valid alongside a point-in-time search on ES 8/9, so only forwarded without one.
+    if (pointInTimeReference == null && searchRequest.indicesOptions() != null) {
+      IndicesOptions indicesOptions = searchRequest.indicesOptions();
+      esSearchRequest
+          .allowNoIndices(indicesOptions.allowNoIndices())
+          .ignoreUnavailable(indicesOptions.ignoreUnavailable())
+          .expandWildcards(expandWildcards(indicesOptions));
+    }
     if (sortOptions != null && !sortOptions.isEmpty()) {
       esSearchRequest.sort(sortOptions);
     }
@@ -1124,6 +1132,13 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     if (indicesOptions == null) {
       return;
     }
+    builder
+        .allowNoIndices(indicesOptions.allowNoIndices())
+        .ignoreUnavailable(indicesOptions.ignoreUnavailable())
+        .expandWildcards(expandWildcards(indicesOptions));
+  }
+
+  private static List<ExpandWildcard> expandWildcards(IndicesOptions indicesOptions) {
     List<ExpandWildcard> wildcards = new ArrayList<>();
     if (indicesOptions.expandWildcardsOpen()) {
       wildcards.add(ExpandWildcard.Open);
@@ -1134,10 +1149,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     if (indicesOptions.expandWildcardsHidden()) {
       wildcards.add(ExpandWildcard.Hidden);
     }
-    builder
-        .allowNoIndices(indicesOptions.allowNoIndices())
-        .ignoreUnavailable(indicesOptions.ignoreUnavailable())
-        .expandWildcards(wildcards.isEmpty() ? List.of(ExpandWildcard.None) : wildcards);
+    return wildcards.isEmpty() ? List.of(ExpandWildcard.None) : wildcards;
   }
 
   private List<AliasMetadata> convertMetadata(IndexState state) {

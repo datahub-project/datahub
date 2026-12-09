@@ -10,6 +10,7 @@ interface HasStructuredProperties {
 
 extend type Api implements HasStructuredProperties
 extend type Application implements HasStructuredProperties
+extend type Assertion implements HasStructuredProperties
 extend type Chart implements HasStructuredProperties
 extend type Container implements HasStructuredProperties
 extend type CorpGroup implements HasStructuredProperties
@@ -22,6 +23,7 @@ extend type DataProduct implements HasStructuredProperties
 extend type Dataset implements HasStructuredProperties
 extend type Document implements HasStructuredProperties
 extend type Domain implements HasStructuredProperties
+extend type GenericEntity implements HasStructuredProperties
 extend type GlossaryNode implements HasStructuredProperties
 extend type GlossaryTerm implements HasStructuredProperties
 extend type MLFeature implements HasStructuredProperties
