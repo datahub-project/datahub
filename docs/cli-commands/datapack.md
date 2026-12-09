@@ -310,7 +310,14 @@ When loading a pack, the CLI queries the server's entity registry (`/openapi/v1/
 
 ### Time-Shifting
 
-Each pack has a `reference_timestamp` indicating when it was captured (set to the max timestamp in the data so the newest data appears as "just now" after shifting). During load, all temporal fields (timestamps in system metadata, timeseries aspects, audit stamps) are shifted by `now - reference_timestamp` so the data appears fresh. Use `--as-of` to anchor to a different time, or `--no-time-shift` to keep original timestamps.
+Each pack has a `reference_timestamp` indicating when it was captured (set to the max timestamp in the data so the newest data appears as "just now" after shifting). During load, timestamps are shifted by `now - reference_timestamp` so the data appears fresh. Use `--as-of` to anchor to a different time, or `--no-time-shift` to keep original timestamps.
+
+These epoch-millisecond fields move:
+
+- Any `lastObserved`, `timestampMillis` or `lastUpdatedTimestamp`, and any `time` next to an `actor` (audit stamps).
+- A list of instants named per aspect, so the same field name can mean different things in different aspects. It includes the `assertionRunSummary` last passed, failed, errored and initialized times, which then stay in line with the shifted `assertionRunEvent` values. It also covers incident start and summary times, the incident external link `lastSyncTimeMillis`, `decommissionTime`, chart and dashboard `lastRefreshed`, usage `lastViewedAt` and `lastExecutedAt`, the usage features `lastOperationTimestampMs`, partition summary times, post times, the ML model `date`, the `createdAt` times on ML model groups, deployments, hyperparameters, metrics and training runs, `created.time` and `lastModified.time` without an actor on dataset, container, data flow, data job and ML model properties, and `partitionSpec.timePartition.startTimeMillis` on timeseries aspects and on aspects the CLI does not know. The full list is `ASPECT_TIMESTAMP_PATHS` in `time_shift.py`.
+
+Everything else keeps its value. This covers durations and offsets (`durationMillis`, `windowStartOffsetMs`), counts, values in seconds, date strings, and timestamps written as strings in `customProperties` or structured property values. `datapack publish` uses the same rules to derive a pack's `reference_timestamp`, except that `decommissionTime` does not count: it is a planned date, usually in the future, so it moves with the pack but never sets the reference.
 
 An `index.json` may carry a top-level `reference_timestamp` (epoch milliseconds). It is used when the registry entry has none, so packs loaded with `--url` shift too. Precedence: `--reference-timestamp`, then the registry value, then the index value; the registry wins over the index so official packs shift exactly as before. An index value that is not a positive integer is ignored with a warning. If `--as-of` is given but no reference timestamp is available, a warning is printed. Aspects stored as JSON strings (`aspect.value` with `contentType: application/json`) are shifted as well.
 
