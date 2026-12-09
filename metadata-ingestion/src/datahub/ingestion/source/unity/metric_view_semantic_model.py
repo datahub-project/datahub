@@ -766,6 +766,12 @@ class UnityMetricViewSemanticModelMapper:
                 parsed.unknown_tables.add(qualifier or parent)
                 continue
             parsed.keys.add(key)
+            # `COUNT(source.*)` reads the table, not a column named `*`. A
+            # struct star (`source.address.*`) still reads its `address` column.
+            if qualifier in logical_tables and isinstance(
+                column.this, sqlglot_exp.Star
+            ):
+                continue
             parsed.key_columns.add((key, column_name.lower()))
             ref = logical_tables[key].ref
             # A `source` that is a subquery or an unresolved name has no table

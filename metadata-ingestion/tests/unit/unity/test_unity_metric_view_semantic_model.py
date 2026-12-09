@@ -553,6 +553,27 @@ def test_measures_read_the_logical_fields_their_columns_are_exposed_as(
     assert not _report_titles(source)
 
 
+def test_a_qualified_star_reads_its_table_not_a_column(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(
+        source,
+        STAR_SCHEMA
+        + """
+  - name: customers
+    expr: COUNT(customer.*)
+""",
+    )
+    aspect = _aspects(workunits, MetricUpstreamsClass)[_metric("customers")]
+    assert isinstance(aspect, MetricUpstreamsClass)
+    assert [edge.destinationUrn for edge in aspect.datasetUpstreams or []] == [
+        _dataset("customer")
+    ]
+    assert aspect.fieldUpstreams == []
+    # Only `revenue`'s `amount` is counted; `*` is not a column.
+    assert source.report.num_metric_view_measure_columns_without_field == 1
+
+
 def test_measures_get_no_column_lineage_when_column_lineage_is_off() -> None:
     measures = """
   - name: days
