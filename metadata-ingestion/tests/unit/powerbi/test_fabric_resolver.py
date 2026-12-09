@@ -278,6 +278,23 @@ def test_lakehouse_sql_endpoint(resolver: FabricDefinitionResolver) -> None:
         assert endpoint is not None
         assert endpoint.id == "ep"
         assert endpoint.connection_string == "abc.datawarehouse.fabric.microsoft.com"
+        m.get(
+            url,
+            json={
+                "properties": {
+                    "sqlEndpointProperties": {
+                        "id": "ep",
+                        "connectionString": (
+                            "Server=tcp:abc.datawarehouse.fabric.microsoft.com,1433;"
+                            "Database=lh;Encrypt=yes"
+                        ),
+                    }
+                }
+            },
+        )
+        endpoint = resolver.get_lakehouse_sql_endpoint(WORKSPACE, "lh")
+        assert endpoint is not None
+        assert endpoint.connection_string == "abc.datawarehouse.fabric.microsoft.com"
         m.get(url, json={"properties": {}})
         assert resolver.get_lakehouse_sql_endpoint(WORKSPACE, "lh") is None
 
