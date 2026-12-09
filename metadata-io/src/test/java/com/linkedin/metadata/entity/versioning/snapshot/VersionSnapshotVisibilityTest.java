@@ -90,10 +90,29 @@ public class VersionSnapshotVisibilityTest {
             ctx, new ResolvedVersion(LIVE, "1", SNAPSHOT), "1"),
         new ResolvedVersion(LIVE, "1", null));
     // A hidden latest snapshot looks like a set with no snapshot yet: latest is HEAD.
+    VersionSnapshotMarkers.remember(SNAPSHOT, LIVE);
+    try {
+      assertEquals(
+          VersionSnapshotVisibility.visibleOrAbsent(
+              ctx, new ResolvedVersion(LIVE, "1", SNAPSHOT), "latest"),
+          new ResolvedVersion(LIVE, "HEAD", LIVE));
+    } finally {
+      VersionSnapshotMarkers.forget(SNAPSHOT);
+    }
+  }
+
+  @Test
+  public void testAHiddenLatestOfAnAppendOnlySetIsAbsentNotTheMember() {
+    // In an append-only set latest is another member, not a snapshot of LIVE: answering HEAD
+    // would name LIVE as latest, so the hidden latest resolves to nothing.
+    final Urn newerMember =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:mysql,db.live_v2,PROD)");
+    final OperationContext ctx = contextDenying(Set.of(newerMember), true);
+
     assertEquals(
         VersionSnapshotVisibility.visibleOrAbsent(
-            ctx, new ResolvedVersion(LIVE, "1", SNAPSHOT), "latest"),
-        new ResolvedVersion(LIVE, "HEAD", LIVE));
+            ctx, new ResolvedVersion(LIVE, "v2", newerMember), "latest"),
+        VersionSnapshotVisibility.absent(LIVE));
   }
 
   @Test

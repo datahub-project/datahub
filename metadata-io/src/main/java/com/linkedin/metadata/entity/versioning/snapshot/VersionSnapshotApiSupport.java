@@ -91,8 +91,8 @@ public final class VersionSnapshotApiSupport {
    * Resolves one pair. The live URN is checked first, so a caller who may not view it learns
    * nothing from the service and gets what a missing URN gets (no label, no entity). A target the
    * caller may not view is answered as if it had never been created ({@link
-   * VersionSnapshotVisibility#hiddenVersion}): a label is echoed with no entity, and latest is
-   * HEAD.
+   * VersionSnapshotVisibility#hiddenVersion}): a label is echoed with no entity, and latest is HEAD
+   * in a snapshot set and absent in an append-only one.
    */
   @Nonnull
   public static ResolvedVersion resolve(
@@ -109,7 +109,7 @@ public final class VersionSnapshotApiSupport {
             || target.equals(liveUrn)
             || VersionSnapshotVisibility.canView(opContext, target)
         ? resolved
-        : VersionSnapshotVisibility.hiddenVersion(liveUrn, version);
+        : VersionSnapshotVisibility.hiddenVersion(opContext, liveUrn, version, target);
   }
 
   /**
