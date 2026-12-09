@@ -323,6 +323,33 @@ public class VersionSetPropertiesValidatorTest {
             setProposal(V2)));
   }
 
+  /** An unlink or a patch in the same batch counts, not the link still in storage. */
+  @Test
+  public void testAMemberUnlinkedOrPatchedAwayInTheSameBatchCannotBecomeLatest() {
+    BatchItem unlink = versionProposal(V2, null);
+    when(unlink.getChangeType()).thenReturn(ChangeType.DELETE);
+    Assert.assertTrue(
+        rejected(
+            OperationFingerprint.EMPTY,
+            plainSetWithStoredV2(memberOf(PLAIN_SET)),
+            unlink,
+            setProposal(V2)));
+
+    ChangeItemImpl patched = mock(ChangeItemImpl.class);
+    when(patched.getAspect(VersionProperties.class)).thenReturn(memberOf(OTHER_SET));
+    PatchItemImpl moveAway = mock(PatchItemImpl.class);
+    when(moveAway.getUrn()).thenReturn(V2);
+    when(moveAway.getAspectName()).thenReturn(VERSION_PROPERTIES_ASPECT_NAME);
+    when(moveAway.getChangeType()).thenReturn(ChangeType.PATCH);
+    when(moveAway.applyPatch(any(), any())).thenReturn(patched);
+    Assert.assertTrue(
+        rejected(
+            OperationFingerprint.EMPTY,
+            plainSetWithStoredV2(memberOf(PLAIN_SET)),
+            moveAway,
+            setProposal(V2)));
+  }
+
   @Test
   public void testExemptAndSystemUpdateWritesSkipTheMembershipCheck() {
     OperationFingerprint exempt =
