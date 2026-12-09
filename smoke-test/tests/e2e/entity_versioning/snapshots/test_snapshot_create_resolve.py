@@ -119,7 +119,9 @@ def test_column_copies_carry_snapshot_flags(
         flags = sh.aspect_value(entity, "snapshotProperties")
         assert flags["isSnapshot"] is True and flags["isLatest"] is False
         assert flags["head"] == live_column
-        # A column without a schemaField entity gets no copy.
+        # A column without copyable schemaField aspects gets no copy. Checked only when the
+        # live column has no entity at all (the schemaField side effect is off), since
+        # side-effect aspects count as metadata.
         if (
             sh.get_entity(
                 auth_session, "schemaField", f"urn:li:schemaField:({orders},amount)"
