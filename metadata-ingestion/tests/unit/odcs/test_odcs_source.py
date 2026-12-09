@@ -6772,6 +6772,31 @@ def test_url_credentials_are_registered_for_masking(
     assert (signature in masked) is (setting != "path")
 
 
+def test_a_token_given_as_the_user_name_is_registered_for_masking(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A token in place of the user name (https://<token>@host/...), as git
+    hosts accept, reaches a failed clone's error, so it is masked too."""
+    token = f"ghp_{uuid.uuid4().hex}"
+    repo = f"https://{token}@github.com/acme/contracts"
+    _make_source(
+        tmp_path,
+        path=str(tmp_path),
+        git_info={
+            "repo": repo,
+            "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            "repo_ssh_locator": "git@github.com:acme/contracts.git",
+            "deploy_key": "k",
+        },
+    )
+    clone_error = f"Cmd('git') failed due to: exit code(128) cmdline: git clone {repo}"
+
+    masked = SecretMaskingFilter(SecretRegistry.get_instance()).mask_text(clone_error)
+
+    assert "github.com/acme/contracts" in masked
+    assert token not in masked
+
+
 @pytest.mark.parametrize(
     "graph_kind", ["none", "without-field", "error"], ids=lambda kind: kind
 )
