@@ -8,7 +8,7 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
 
 Semantic models and the `metrics:` block are ingested from dbt Cloud. Measures with `create_metric: true` are also emitted as metrics. They are read from one environment: `environment_id` if set, otherwise the production environment found by auto-discovery, otherwise the environment most of the ingested job runs belong to.
 
-**Auto-discovery keeps the metadata of the last run that built a node.** A node whose only builder runs rarely keeps that run's metadata until it next builds, even when other jobs have since seen newer code for it without building it. A node that no discovered job built keeps the copy from the most recently started run and is listed in the ingestion report under the warning "dbt Cloud node not built by any discovered job". Source freshness results come from one job only, the one with the most recent freshness check; dbt test results are kept from every job.
+**Auto-discovery keeps the metadata of the last run that built a node.** A node whose only builder runs rarely keeps that run's metadata until it next builds, even when other jobs have since seen newer code for it without building it. A node that no discovered job built keeps the copy from the most recently started run and is listed in the ingestion report (`auto_discovery_nodes_not_built_by_any_job_list`); for models, which are normally built by some job, the report also warns "dbt Cloud node not built by any discovered job". Source freshness results come from one job only, the one with the most recent freshness check; dbt test results are kept from every job.
 
 ### Troubleshooting
 

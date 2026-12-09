@@ -322,6 +322,29 @@ class TestGetJobsForProject:
         assert [job.id for job in jobs] == list(range(100))
 
     @mock.patch("datahub.ingestion.source.dbt.dbt_cloud.requests.get")
+    def test_get_jobs_empty_page_before_the_total_is_an_error(
+        self, mock_get: mock.Mock
+    ) -> None:
+        """A partial job list must fail the run rather than feed stale-entity
+        removal with the tests of the jobs that were never listed."""
+
+        def page(count: int) -> mock.Mock:
+            response = mock.Mock()
+            response.status_code = 200
+            response.json.return_value = {
+                "data": [{"id": i, "generate_docs": True} for i in range(count)],
+                "extra": {"pagination": {"count": count, "total_count": 150}},
+            }
+            return response
+
+        mock_get.side_effect = [page(100), page(0)]
+
+        with pytest.raises(ValueError, match="150"):
+            DBTCloudSource._get_jobs_for_project(
+                "https://test.getdbt.com", "token", 123, 456, 789
+            )
+
+    @mock.patch("datahub.ingestion.source.dbt.dbt_cloud.requests.get")
     def test_get_jobs_reads_job_type(self, mock_get: mock.Mock) -> None:
         mock_response = mock.Mock()
         mock_response.status_code = 200

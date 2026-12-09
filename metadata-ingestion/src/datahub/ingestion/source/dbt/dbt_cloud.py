@@ -641,14 +641,19 @@ def _merge_raw_nodes(
         if len(copies) > 1:
             nodes_merged += 1
         if resource_type in _BUILT_RESOURCE_TYPES:
-            built = [c for c in copies if not _is_padding(c)]
+            built = [c for c in copies if c.get("status") is not None]
             if built:
                 winner = _latest(built, "executeCompletedAt", "executeStartedAt")
-                padding_dropped += len(copies) - len(built)
             else:
+                # Padding and ephemeral copies carry no build evidence, so the
+                # newest run describes the node best (a model may have stopped
+                # being ephemeral since an older run).
                 winner = max(copies, key=_run_key)
-                padding_dropped += len(copies) - 1
-                not_built_by_any_job.append(unique_id)
+                if _is_padding(winner):
+                    not_built_by_any_job.append(unique_id)
+            padding_dropped += sum(
+                1 for c in copies if c is not winner and _is_padding(c)
+            )
         elif resource_type == "source":
             winner = _latest(copies, "snapshottedAt", "maxLoadedAt")
         else:
@@ -1430,18 +1435,19 @@ class DBTCloudSource(DBTSourceBase, TestableSource):
             total_count = (
                 (data.get("extra") or {}).get("pagination", {}).get("total_count")
             )
-            if total_count is None:
-                if len(page) < _DBT_CLOUD_JOBS_PAGE_SIZE:
-                    break
-            elif offset >= total_count:
-                break
-            elif not page:
-                logger.warning(
-                    f"dbt Cloud returned no jobs at offset {offset} although it "
-                    f"reports {total_count} jobs; the job list may be incomplete."
-                )
+            if total_count is not None and offset >= total_count:
                 break
             if not page:
+                if total_count is not None:
+                    # A partial job list would drop the tests only the missing
+                    # jobs ran and let stale-entity removal soft-delete them,
+                    # so fail the run like any other listing error.
+                    raise ValueError(
+                        f"dbt Cloud returned no jobs at offset {offset} although "
+                        f"it reports {total_count} jobs for the project."
+                    )
+                break
+            if total_count is None and len(page) < _DBT_CLOUD_JOBS_PAGE_SIZE:
                 break
 
         logger.info(f"Found {len(jobs)} jobs in dbt Cloud account {account_id}")
@@ -1795,6 +1801,10 @@ class DBTCloudSource(DBTSourceBase, TestableSource):
             self.report.auto_discovery_nodes_not_built_by_any_job += 1
             self.report.auto_discovery_nodes_not_built_by_any_job_list.append(unique_id)
             winner = winners_by_id[unique_id]
+            # Seeds and snapshots are routinely built by no job's latest run,
+            # so only a model warrants a warning; the list above has them all.
+            if winner["resourceType"] != "model":
+                continue
             self.report.warning(
                 title="dbt Cloud node not built by any discovered job",
                 message="No discovered job's latest run built this node, so its "

@@ -281,6 +281,21 @@ def test_ephemeral_models_are_never_reported_as_unbuilt() -> None:
     assert merged.padding_dropped == 0
 
 
+def test_newer_padding_copy_beats_an_older_ephemeral_copy() -> None:
+    """A model that stopped being ephemeral: the newer run describes it."""
+    model = "model.my_pkg.stg_orders"
+    rows = [
+        {**_padding(model, job_id=1, run_id=10), "materializedType": "ephemeral"},
+        _padding(model, job_id=2, run_id=20),
+    ]
+
+    merged = _merge(rows)
+
+    assert _winner_job(merged, model) == 2
+    assert merged.not_built_by_any_job == [model]
+    assert merged.padding_dropped == 0
+
+
 def test_skipped_node_is_a_real_result_not_padding() -> None:
     """dbt marks skipped nodes with a status and skip=true; padding has neither."""
     model = "model.my_pkg.orders"

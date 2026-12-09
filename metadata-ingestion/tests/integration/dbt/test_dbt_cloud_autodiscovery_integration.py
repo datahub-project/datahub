@@ -1244,6 +1244,49 @@ class TestAutoDiscoveryNodeMerge:
     @mock.patch.object(DBTCloudSource, "_send_graphql_query")
     @mock.patch.object(DBTCloudSource, "_get_jobs_for_project")
     @mock.patch.object(DBTCloudSource, "_get_environments_for_project")
+    def test_unbuilt_seeds_are_listed_but_not_warned_about(
+        self,
+        mock_get_envs: mock.Mock,
+        mock_get_jobs: mock.Mock,
+        mock_graphql: mock.Mock,
+    ) -> None:
+        """Seeds and snapshots are routinely built by no job; only a model
+        that no job builds is unusual enough for a warning."""
+        mock_get_envs.return_value = [
+            DBTCloudEnvironment(id=1, deployment_type=DBTCloudDeploymentType.PRODUCTION)
+        ]
+        mock_get_jobs.return_value = [
+            DBTCloudJob(id=100, generate_docs=True),
+            DBTCloudJob(id=200, generate_docs=True),
+        ]
+        seed = {
+            **_model_row(job_id=100, run_id=10, owner="x", built=False),
+            "uniqueId": "seed.test_project.countries",
+            "name": "countries",
+            "resourceType": "seed",
+        }
+        mock_graphql.side_effect = _graphql_by_job(
+            {
+                100: {**_EMPTY_JOB, "seeds": [seed]},
+                200: {**_EMPTY_JOB, "seeds": [{**seed, "jobId": 200, "runId": 20}]},
+            }
+        )
+        source = _auto_discovery_source()
+
+        (node,) = next(source.load_projects()).nodes
+
+        assert node.node_type == "seed"
+        assert list(source.report.auto_discovery_nodes_not_built_by_any_job_list) == [
+            "seed.test_project.countries"
+        ]
+        assert not any(
+            w.title == "dbt Cloud node not built by any discovered job"
+            for w in source.report.warnings
+        )
+
+    @mock.patch.object(DBTCloudSource, "_send_graphql_query")
+    @mock.patch.object(DBTCloudSource, "_get_jobs_for_project")
+    @mock.patch.object(DBTCloudSource, "_get_environments_for_project")
     def test_test_results_from_every_job_are_kept(
         self,
         mock_get_envs: mock.Mock,
