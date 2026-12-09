@@ -409,6 +409,7 @@ entities:
       - status
       - globalTags
       - ownership
+      - structuredProperties
   - name: dataHubRetention
     viewUnrestricted: true
     category: internal
