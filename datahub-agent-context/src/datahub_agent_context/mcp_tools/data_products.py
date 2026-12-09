@@ -29,13 +29,8 @@ class _DataProductState:
 def _get_data_product(
     graph: DataHubGraph, data_product_urn: str
 ) -> Optional[_DataProductState]:
-    """Return a data product's name, domain, parent and deleted flag, or None if
-    it does not exist.
-
-    Read from the data product's own aspects rather than GraphQL entity
-    resolution, which returns null for a parent or domain the caller cannot view
-    and would make an existing data product look like it has no parent.
-    """
+    """Read from aspects: GraphQL returns null for a parent or domain the caller
+    cannot view."""
     properties = graph.get_aspect(data_product_urn, DataProductPropertiesClass)
     if properties is None:
         return None
@@ -70,7 +65,6 @@ def _find_data_product_by_name(
     name: str,
     parent_data_product_urn: Optional[str],
 ) -> Optional[str]:
-    """Find a data product with exactly this name, domain and parent."""
     query = """
         query searchDataProductsByName($input: SearchAcrossEntitiesInput!) {
             searchAcrossEntities(input: $input) {
@@ -106,8 +100,7 @@ def _find_data_product_by_name(
         entity = item.get("entity") or {}
         if (entity.get("properties") or {}).get("name") != name:
             continue
-        # Confirm domain and parent from the aspects: the search index can lag,
-        # and GraphQL hides a parent the caller cannot view.
+        # The search index can lag, and GraphQL hides parents the caller cannot view.
         if _matches(
             _get_data_product(graph, entity["urn"]),
             domain_urn,
@@ -120,19 +113,16 @@ def _find_data_product_by_name(
 
 _DATA_PRODUCT_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:li:dataProduct")
 
-# How many derived ids create_data_product tries for one domain, name and parent.
 _DATA_PRODUCT_ID_SLOTS = 10
 
 
 def _data_product_urn_for(
     domain_urn: str, name: str, parent_data_product_urn: Optional[str], slot: int
 ) -> str:
-    """The URN create_data_product tries in ``slot`` for ``name`` in the domain.
+    """Derived, not random, so a retried create finds the data product it made.
 
-    Derived rather than random so a retried create resolves to the same data
-    product, and the same way DataHub's other MCP tools derive it, so a data
-    product made by either is found by the other. If the slot's id is taken by a
-    data product that has since been renamed or moved, the next slot is tried.
+    Matches the scheme DataHub Core's MCP tools use, so either finds data products
+    the other created. Slots exist because a renamed or moved one keeps its id.
     """
     key = f"{domain_urn}/{parent_data_product_urn or ''}/{name}" + (
         f"#{slot}" if slot else ""
@@ -146,13 +136,10 @@ def _find_existing_data_product(
     name: str,
     parent_data_product_urn: Optional[str],
 ) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
-    """Look for a data product that a create with these inputs should resolve to.
+    """Return (existing, None) or (None, first_free_urn).
 
-    Returns (existing, free_urn). The derived ids are read from primary storage,
-    so they find a data product created moments ago by a retried call before
-    search has indexed it. The name search then finds data products created
-    elsewhere under a random id. free_urn is the first derived id that no data
-    product holds.
+    Derived ids are checked before search because search may not have indexed a
+    data product created moments ago by a retried call.
     """
     note = (
         f"Data product '{name}' already exists in domain {domain_urn}"
@@ -170,8 +157,8 @@ def _find_existing_data_product(
         if state is None:
             free_urn = urn
             break
-        # A deleted data product keeps its id and its properties. Creating into
-        # that id would leave the new data product deleted, so the slot is taken.
+        # Creating into a soft-deleted id leaves the data product deleted, so the
+        # slot counts as taken.
         if _matches(state, domain_urn, name, parent_data_product_urn):
             return {"data_product_urn": urn, "note": note}, None
     else:
@@ -197,22 +184,17 @@ def create_data_product(
 ) -> dict:
     """Create a data product in a domain, or return the existing one with the same name.
 
-    A data product is a curated, consumable group of data assets (tables,
-    dashboards, pipelines) owned by a domain. This call is idempotent: if a data
-    product with exactly this name already exists in the same domain with the
-    same parent data product, it is returned with created=false instead of a
-    duplicate being made. The new data product's id is derived from the domain,
-    name and parent (the same way DataHub's other MCP tools derive it), so
-    retrying a create that timed out cannot produce a second data product.
+    A data product is a curated group of data assets owned by a domain. Safe to
+    retry: if a data product with exactly this name (case-sensitive) already
+    exists in the same domain with the same parent, it is returned with
+    created=false instead of a duplicate being made.
 
     Args:
         domain_urn: URN of the domain the data product belongs to
             (e.g. "urn:li:domain:marketing")
-        name: Display name of the data product (exact, case-sensitive match is
-            used to find an existing data product)
+        name: Display name of the data product
         description: Optional description of the data product
-        parent_data_product_urn: Optional URN of a parent data product to nest
-            this one under
+        parent_data_product_urn: Optional URN of a parent data product
 
     Returns:
         Dictionary with:
@@ -220,14 +202,7 @@ def create_data_product(
         - data_product_urn: URN of the created or existing data product
         - created: True if a new data product was created, False if an existing
           one was returned
-        - note: Present when an existing data product was returned, explaining why
-
-    Examples:
-        create_data_product(
-            domain_urn="urn:li:domain:marketing",
-            name="Campaign Performance",
-            description="Curated tables for campaign reporting",
-        )
+        - note: Present when an existing data product was returned
     """
     graph = get_graph()
     if not domain_urn:
@@ -294,8 +269,7 @@ def create_data_product(
             operation_name="createDataProduct",
         )
     except Exception as e:
-        # A concurrent or retried call may have created the data product between
-        # the lookup and the create, in which case GMS rejects the duplicate id.
+        # GMS rejects the id if a concurrent call created it after the lookup.
         try:
             existing, _ = _find_existing_data_product(
                 graph, domain_urn, name, parent_data_product_urn
@@ -315,7 +289,6 @@ def create_data_product(
 
 
 def _validate_entity_urns(entity_urns: List[str]) -> List[str]:
-    """Check each URN parses and return them de-duplicated in input order."""
     if not entity_urns:
         raise ValueError("entity_urns cannot be empty")
     unique: List[str] = []
@@ -330,11 +303,7 @@ def _validate_entity_urns(entity_urns: List[str]) -> List[str]:
 
 
 def _get_data_product_assets(graph: DataHubGraph, data_product_urn: str) -> List[str]:
-    """Return the URNs of the assets in a data product.
-
-    Reads the data product's own asset list rather than search or graph edges,
-    so assets added or removed moments ago are reflected.
-    """
+    """Read from the aspect, not search or graph edges, which can lag."""
     try:
         parsed = Urn.from_string(data_product_urn)
     except Exception as e:
@@ -363,11 +332,7 @@ def _get_data_product_assets(graph: DataHubGraph, data_product_urn: str) -> List
 
 
 def _multiple_data_products_per_asset(graph: DataHubGraph) -> bool:
-    """Whether this DataHub lets one asset belong to several data products.
-
-    Older servers do not report the flag and only support one data product per
-    asset, so a missing value means single mode.
-    """
+    """Older servers do not report the flag and allow one data product per asset."""
     query = """
         query appConfigDataProducts {
             appConfig {
@@ -395,34 +360,22 @@ def add_assets_to_data_product(
 ) -> dict:
     """Add data assets (datasets, dashboards, charts, pipelines, ...) to a data product.
 
-    Assets already in the data product are skipped and listed in already_present.
-    How the rest are added depends on the DataHub server:
-    - If it allows an asset to belong to several data products, the assets are
-      added and keep their other data product memberships.
-    - Otherwise each asset can belong to only one data product, so adding it here
-      moves it out of any other data product it was in (replaced_existing=true).
+    Assets already in the data product are skipped. If this DataHub allows only
+    one data product per asset, adding an asset moves it out of any other data
+    product it was in.
 
     Args:
-        data_product_urn: URN of the data product (e.g. "urn:li:dataProduct:campaign-performance")
+        data_product_urn: URN of the data product
         entity_urns: URNs of the assets to add
 
     Returns:
         Dictionary with:
         - success: True
         - added: URNs that were added
-        - already_present: URNs that were already in the data product and were skipped
-        - replaced_existing: True if the server allows one data product per asset
-          and assets were added, so any other data product membership they had
-          was replaced
+        - already_present: URNs already in the data product, skipped
+        - replaced_existing: True if assets were added on a DataHub that allows
+          one data product per asset, so any other membership was replaced
         - message: Summary of what happened
-
-    Examples:
-        add_assets_to_data_product(
-            data_product_urn="urn:li:dataProduct:campaign-performance",
-            entity_urns=[
-                "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.campaigns,PROD)",
-            ],
-        )
     """
     graph = get_graph()
     if not data_product_urn:
@@ -501,11 +454,7 @@ def add_assets_to_data_product(
 def _refuse_if_in_other_data_products(
     graph: DataHubGraph, data_product_urn: str, asset_urns: List[str]
 ) -> None:
-    """Raise if any asset's graph edges also name another data product.
-
-    Unsetting an asset's data product removes it from every data product its
-    edges name, so going ahead would remove it from those as well.
-    """
+    """Unsetting removes an asset from every data product its graph edges name."""
     conflicts: Dict[str, List[str]] = {}
     for asset_urn in asset_urns:
         try:
@@ -539,30 +488,23 @@ def remove_assets_from_data_product(
     data_product_urn: str,
     entity_urns: List[str],
 ) -> dict:
-    """Remove data assets from a data product.
+    """Remove data assets from a data product, leaving their other data products alone.
 
-    Only membership in this data product is removed; other data products an asset
-    belongs to are not touched. Assets that are not in this data product are
-    skipped and listed in not_in_data_product.
+    Assets not in the data product are skipped. If this DataHub allows only one
+    data product per asset, the call fails without changes when an asset also
+    appears in another data product, and can fail after a recent add while
+    DataHub catches up; retrying is safe.
 
     Args:
-        data_product_urn: URN of the data product (e.g. "urn:li:dataProduct:campaign-performance")
+        data_product_urn: URN of the data product
         entity_urns: URNs of the assets to remove
 
     Returns:
         Dictionary with:
         - success: True
         - removed: URNs that were removed
-        - not_in_data_product: URNs that were not in the data product and were skipped
+        - not_in_data_product: URNs not in the data product, skipped
         - message: Summary of what happened
-
-    Examples:
-        remove_assets_from_data_product(
-            data_product_urn="urn:li:dataProduct:campaign-performance",
-            entity_urns=[
-                "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.old_table,PROD)",
-            ],
-        )
     """
     graph = get_graph()
     if not data_product_urn:
@@ -596,11 +538,9 @@ def remove_assets_from_data_product(
             "input": {"dataProductUrns": [data_product_urn], "resourceUrns": to_remove}
         }
     else:
-        # batchRemoveFromDataProducts is rejected by GMS in this mode, so the
-        # asset's data product is unset instead. GMS finds which data products to
-        # remove it from through the asset's graph edges, which can lag and can
-        # name other data products, so the edges are checked first and this data
-        # product's asset list is checked afterwards.
+        # GMS rejects batchRemoveFromDataProducts in this mode. The unset walks the
+        # asset's graph edges, which can lag or name other data products, and
+        # returns true even when there are none.
         _refuse_if_in_other_data_products(graph, data_product_urn, to_remove)
         mutation = """
             mutation batchSetDataProduct($input: BatchSetDataProductInput!) {

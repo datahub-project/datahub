@@ -27,7 +27,7 @@ OTHER_DP_URN = "urn:li:dataProduct:retention"
 ASSET_A = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.table_a,PROD)"
 ASSET_B = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.table_b,PROD)"
 
-# Pinned so the id scheme cannot drift from the one DataHub's other MCP tools use:
+# Pinned so the id scheme cannot drift from the one DataHub Core's MCP tools use:
 # uuid5(uuid5(NAMESPACE_URL, "urn:li:dataProduct"), f"{domain}/{parent or ''}/{name}[#slot]").
 CAMPAIGNS_DP_URN = "urn:li:dataProduct:643be578-b85c-50a1-a80d-d70fbebce208"
 CAMPAIGNS_UNDER_PARENT_DP_URN = (
@@ -36,7 +36,7 @@ CAMPAIGNS_UNDER_PARENT_DP_URN = (
 
 
 class FakeDataProductServer:
-    """Data products as aspects plus a graph index, served over a mocked graph.
+    """Data products as aspects plus a separate graph index of their edges.
 
     ``edges`` stands in for the graph index of DataProductContains edges, which
     GMS uses to unset an asset's data product in single-membership mode. It is
@@ -51,7 +51,7 @@ class FakeDataProductServer:
         self.listed = []
         self.multiple = True
         self.hidden = set()
-        # Soft-deleted entities: they keep their other aspects.
+        # Soft-deleted entities keep their other aspects.
         self.deleted = set()
         mock_client._graph.get_aspect.side_effect = self.get_aspect
         mock_client._graph.execute_graphql.side_effect = self.execute_graphql
@@ -174,7 +174,6 @@ class FakeDataProductServer:
 
 @pytest.fixture
 def mock_client():
-    """Create a mock DataHubClient."""
     mock = Mock()
     mock._graph = Mock()
     return mock
@@ -191,9 +190,6 @@ def _calls(mock_client, operation_name):
         for call in mock_client._graph.execute_graphql.call_args_list
         if call.kwargs["operation_name"] == operation_name
     ]
-
-
-# create_data_product
 
 
 def test_create_data_product_creates_with_derived_id(mock_client, server):
@@ -249,8 +245,6 @@ def test_create_data_product_repeat_returns_existing(mock_client, server):
 
 
 def test_create_data_product_with_hidden_parent_is_found(mock_client, server):
-    """The parent is read from the aspect, so a parent the caller cannot view
-    in GraphQL still matches and the data product is not duplicated."""
     server.add(PARENT_DP_URN, "Parent")
     server.add(CAMPAIGNS_UNDER_PARENT_DP_URN, "Campaigns", parent=PARENT_DP_URN)
     server.hidden = {PARENT_DP_URN}
@@ -327,8 +321,6 @@ def test_create_data_product_all_slots_taken(mock_client, server):
 def test_create_data_product_skips_slot_held_by_deleted_data_product(
     mock_client, server
 ):
-    """A deleted data product at the derived id is not returned or re-created
-    into; the next slot is used."""
     server.add(CAMPAIGNS_DP_URN, "Campaigns")
     server.deleted = {CAMPAIGNS_DP_URN}
 
@@ -391,9 +383,6 @@ def test_create_data_product_missing_parent(mock_client, server):
                 name="Campaigns",
                 parent_data_product_urn=PARENT_DP_URN,
             )
-
-
-# add_assets_to_data_product
 
 
 def test_add_assets_multi_mode_adds_only_missing(mock_client, server):
@@ -482,9 +471,6 @@ def test_add_assets_mutation_returns_false(mock_client, server):
             add_assets_to_data_product(data_product_urn=DP_URN, entity_urns=[ASSET_A])
 
 
-# remove_assets_from_data_product
-
-
 def test_remove_assets_multi_mode_removes_only_members(mock_client, server):
     server.add(DP_URN, "Campaigns", assets=[ASSET_A])
     server.add(OTHER_DP_URN, "Retention", assets=[ASSET_A])
@@ -526,8 +512,6 @@ def test_remove_assets_single_mode_unsets_members_only(mock_client, server):
 def test_remove_assets_single_mode_refuses_when_asset_in_other_product(
     mock_client, server
 ):
-    """Unsetting would also remove the asset from the other data product its
-    edges name, so nothing is written."""
     server.multiple = False
     server.add(DP_URN, "Campaigns", assets=[ASSET_A])
     server.add(OTHER_DP_URN, "Retention", assets=[ASSET_A])
@@ -546,8 +530,6 @@ def test_remove_assets_single_mode_refuses_when_asset_in_other_product(
 def test_remove_assets_single_mode_errors_when_unset_did_not_remove(
     mock_client, server
 ):
-    """With no graph edge yet (index lag) GMS reports success but removes
-    nothing; the asset must not be reported as removed."""
     server.multiple = False
     server.add(DP_URN, "Campaigns", assets=[ASSET_A])
     server.edges = {}

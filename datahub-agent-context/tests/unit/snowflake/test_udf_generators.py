@@ -381,8 +381,6 @@ class TestRemoveDomainsUdf:
 
 
 class TestCreateDomainUdf:
-    """Tests for CREATE_DOMAIN UDF generator."""
-
     def test_function_signature(self) -> None:
         result = generate_create_domain_udf()
 
@@ -405,8 +403,6 @@ class TestCreateDomainUdf:
 
 
 class TestMoveDomainUdf:
-    """Tests for MOVE_DOMAIN UDF generator."""
-
     def test_function_signature(self) -> None:
         result = generate_move_domain_udf()
 
@@ -426,8 +422,6 @@ class TestMoveDomainUdf:
 
 
 class TestCreateDataProductUdf:
-    """Tests for CREATE_DATA_PRODUCT UDF generator."""
-
     def test_function_signature(self) -> None:
         result = generate_create_data_product_udf()
 
@@ -446,8 +440,6 @@ class TestCreateDataProductUdf:
 
 
 class TestDataProductAssetUdfs:
-    """Tests for ADD_ASSETS_TO_DATA_PRODUCT and REMOVE_ASSETS_FROM_DATA_PRODUCT."""
-
     @pytest.mark.parametrize(
         "generator_func,udf_name,tool_name",
         [

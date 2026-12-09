@@ -295,7 +295,7 @@ def test_set_domains_validation_exception(mock_client):
 
 PARENT_URN = "urn:li:domain:marketing"
 
-# Pinned so the id scheme cannot drift from the one DataHub's other MCP tools use:
+# Pinned so the id scheme cannot drift from the one DataHub Core's MCP tools use:
 # uuid5(uuid5(NAMESPACE_URL, "urn:li:domain"), f"{parent or ''}/{name}[#slot]").
 MARKETING_URN = "urn:li:domain:6951cef0-4b26-59f4-9f86-9422039c1b87"
 MARKETING_SLOT_1_URN = "urn:li:domain:bf3bb55b-a05f-5031-a1b3-b4f46ebd5286"
@@ -303,21 +303,15 @@ CAMPAIGNS_UNDER_PARENT_URN = "urn:li:domain:305c73e9-f194-531c-9fef-92562c4358c2
 
 
 class FakeDomainServer:
-    """Domains stored as domainProperties aspects, served over a mocked graph.
-
-    GraphQL is only used for existence checks, the name search and the writes;
-    names and parents are read from the aspects.
-    """
-
     def __init__(self, mock_client):
         self.domains = {}
         self.listed = []
         self.create_error = None
         self.move_error = None
         self.created_ids = []
-        # Domains the caller cannot view: GraphQL parentDomains leaves them out.
+        # GraphQL parentDomains leaves out domains the caller cannot view.
         self.hidden = set()
-        # Soft-deleted domains: they keep their domainProperties aspect.
+        # Soft-deleted domains keep their domainProperties aspect.
         self.deleted = set()
         mock_client._graph.get_aspect.side_effect = self.get_aspect
         mock_client._graph.execute_graphql.side_effect = self.execute_graphql
@@ -467,8 +461,6 @@ def test_create_domain_returns_domain_found_in_later_slot(mock_client, server):
 
 
 def test_create_domain_nested_under_hidden_parent_is_found(mock_client, server):
-    """The direct parent comes from the aspect, so a parent the caller cannot
-    view in GraphQL still matches and the existing domain is not duplicated."""
     server.add(PARENT_URN, "Marketing")
     server.add(CAMPAIGNS_UNDER_PARENT_URN, "Campaigns", parent=PARENT_URN)
     server.hidden = {PARENT_URN}
@@ -501,8 +493,6 @@ def test_create_domain_all_slots_taken(mock_client):
 
 
 def test_create_domain_skips_slot_held_by_deleted_domain(mock_client, server):
-    """A deleted domain keeps its id; creating into it would leave the new domain
-    deleted, so the next slot is used instead of returning the deleted one."""
     server.add(MARKETING_URN, "Marketing")
     server.deleted = {MARKETING_URN}
 
@@ -552,7 +542,6 @@ def test_create_domain_id_is_stable_and_scoped_by_parent(mock_client, server):
 
 
 def test_create_domain_returns_existing_domain_found_by_exact_name(mock_client, server):
-    """A domain made elsewhere with the same name and parent is reused."""
     server.add("urn:li:domain:other", "marketing")
     server.add("urn:li:domain:ui-made", "Marketing")
     server.listed = [
@@ -569,7 +558,6 @@ def test_create_domain_returns_existing_domain_found_by_exact_name(mock_client, 
 
 
 def test_create_domain_name_match_under_other_parent_is_not_reused(mock_client, server):
-    """A search hit whose aspect shows a different parent (stale index) is ignored."""
     server.add(PARENT_URN, "Parent")
     server.add("urn:li:domain:moved", "Marketing", parent=PARENT_URN)
     server.listed = [("urn:li:domain:moved", "Marketing")]
@@ -593,7 +581,6 @@ def test_create_domain_ignores_partial_name_matches(mock_client, server):
 
 
 def test_create_domain_resolves_race_with_concurrent_create(mock_client, server):
-    """If GMS rejects the create because the id now exists, return that domain."""
 
     def create_then_fail(**kwargs):
         if kwargs["operation_name"] == "createDomain":
@@ -641,7 +628,6 @@ OTHER_PARENT_URN = "urn:li:domain:sales"
 
 @pytest.fixture
 def tree(server):
-    """marketing > campaigns > campaigns-emea, plus a top-level sales domain."""
     server.add(PARENT_URN, "Marketing")
     server.add(CHILD_URN, "Campaigns", parent=PARENT_URN)
     server.add(GRANDCHILD_URN, "EMEA", parent=CHILD_URN)
@@ -684,8 +670,6 @@ def test_move_domain_already_top_level_is_noop(mock_client, tree):
 
 
 def test_move_domain_with_hidden_parent_to_top_level_still_moves(mock_client, tree):
-    """A nested domain whose parent the caller cannot view is not treated as
-    already top-level: its direct parent is read from the aspect."""
     tree.hidden = {PARENT_URN, CHILD_URN}
     with DataHubContext(mock_client):
         move_domain(domain_urn=GRANDCHILD_URN, parent_domain_urn=None)
@@ -694,8 +678,6 @@ def test_move_domain_with_hidden_parent_to_top_level_still_moves(mock_client, tr
 
 
 def test_move_domain_to_grandparent_is_not_a_noop(mock_client, tree):
-    """With the intermediate parent hidden, the grandparent is not mistaken for
-    the direct parent."""
     tree.hidden = {CHILD_URN}
     with DataHubContext(mock_client):
         move_domain(domain_urn=GRANDCHILD_URN, parent_domain_urn=PARENT_URN)
@@ -740,7 +722,6 @@ def test_move_domain_under_deleted_parent_is_refused(mock_client, tree):
 
 
 def test_move_domain_descendant_walk_stops_at_deleted_ancestor(mock_client, tree):
-    """A deleted domain in the target's chain ends the walk without an error."""
     tree.add(OTHER_PARENT_URN, "Sales", parent="urn:li:domain:gone")
     tree.add("urn:li:domain:gone", "Gone", parent=CHILD_URN)
     tree.deleted = {"urn:li:domain:gone"}

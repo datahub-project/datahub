@@ -249,35 +249,25 @@ def remove_domains(
         raise RuntimeError(f"Error removing domain: {str(e)}") from e
 
 
-# Upper bound on the parent chain walked when checking a move, as a guard
-# against malformed or cyclic data.
+# Bounds the ancestor walk in case stored parents are malformed.
 _MAX_DOMAIN_DEPTH = 100
 
 
 def _get_domain(
     graph: DataHubGraph, domain_urn: str
 ) -> Optional[DomainPropertiesClass]:
-    """Return a domain's properties, or None if no domain exists at this URN.
-
-    The direct parent is read from the domain's own aspect rather than GraphQL
-    parentDomains, which leaves out parents the caller cannot view and would
-    make a nested domain look top-level or parented at a grandparent.
-    """
+    """Read from the aspect: GraphQL parentDomains drops parents the caller
+    cannot view, so its first entry is not always the direct parent."""
     return graph.get_aspect(domain_urn, DomainPropertiesClass)
 
 
 def _is_soft_deleted(graph: DataHubGraph, urn: str) -> bool:
-    """Whether the entity has been soft-deleted.
-
-    A soft-deleted entity keeps its other aspects, so reading its properties
-    alone would treat it as live.
-    """
+    """A soft-deleted entity keeps its other aspects, so they alone look live."""
     status = graph.get_aspect(urn, StatusClass)
     return bool(status is not None and status.removed)
 
 
 def _require_live_domain(graph: DataHubGraph, domain_urn: str) -> None:
-    """Raise ValueError unless the domain exists and has not been deleted."""
     _validate_domain_urn(domain_urn)
     try:
         deleted = _is_soft_deleted(graph, domain_urn)
@@ -293,7 +283,6 @@ def _require_live_domain(graph: DataHubGraph, domain_urn: str) -> None:
 def _is_same_or_descendant(
     graph: DataHubGraph, candidate_urn: str, domain_urn: str
 ) -> bool:
-    """Whether candidate_urn is domain_urn or nested anywhere beneath it."""
     seen = set()
     current: Optional[str] = candidate_urn
     for _ in range(_MAX_DOMAIN_DEPTH):
@@ -304,7 +293,6 @@ def _is_same_or_descendant(
         seen.add(current)
         properties = _get_domain(graph, current)
         if properties is None or _is_soft_deleted(graph, current):
-            # A missing or deleted ancestor ends the chain.
             return False
         current = properties.parentDomain
     return False
@@ -317,7 +305,6 @@ def _describe_parent(parent_domain_urn: Optional[str]) -> str:
 def _find_domain_by_name(
     graph: DataHubGraph, name: str, parent_domain_urn: Optional[str]
 ) -> Optional[str]:
-    """Find a domain with exactly this name directly under the given parent."""
     query = """
         query listDomainsByName($input: ListDomainsInput!) {
             listDomains(input: $input) {
@@ -346,7 +333,7 @@ def _find_domain_by_name(
     for domain in (result.get("listDomains") or {}).get("domains") or []:
         if (domain.get("properties") or {}).get("name") != name:
             continue
-        # Confirm the parent from the aspect: the search index can lag behind a move.
+        # The search index can lag behind a move or delete.
         properties = _get_domain(graph, domain["urn"])
         if (
             properties is not None
@@ -360,18 +347,14 @@ def _find_domain_by_name(
 
 _DOMAIN_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:li:domain")
 
-# How many derived ids create_domain tries for one name and parent.
 _DOMAIN_ID_SLOTS = 10
 
 
 def _domain_urn_for(name: str, parent_domain_urn: Optional[str], slot: int) -> str:
-    """The URN create_domain tries in ``slot`` for ``name`` under the given parent.
+    """Derived, not random, so a retried create finds the domain it already made.
 
-    The id is derived rather than random so a retried create resolves to the
-    same domain instead of making a second one. DataHub's other MCP tools derive
-    ids the same way, so a domain made by either is found by the other. A domain
-    keeps its id when it is renamed or moved, so if the slot's id is taken by a
-    domain that no longer has this name and parent, the next slot is tried.
+    Matches the scheme DataHub Core's MCP tools use, so either finds domains the
+    other created. Slots exist because a renamed or moved domain keeps its id.
     """
     key = f"{parent_domain_urn or ''}/{name}" + (f"#{slot}" if slot else "")
     return f"urn:li:domain:{uuid.uuid5(_DOMAIN_ID_NAMESPACE, key)}"
@@ -387,19 +370,14 @@ def _existing_domain_note(name: str, parent_domain_urn: Optional[str]) -> str:
 def _walk_domain_slots(
     graph: DataHubGraph, name: str, parent_domain_urn: Optional[str]
 ) -> Tuple[Optional[str], Optional[str]]:
-    """Return (existing_urn, free_urn) for this name and parent.
-
-    existing_urn is set when a derived id holds a domain with this exact name
-    and parent. Otherwise free_urn is the first derived id no domain holds.
-    """
+    """Return (existing_urn, None) or (None, first_free_urn)."""
     for slot in range(_DOMAIN_ID_SLOTS):
         urn = _domain_urn_for(name, parent_domain_urn, slot)
         properties = _get_domain(graph, urn)
         if properties is None:
             return None, urn
-        # A deleted domain keeps its id and its properties. Creating into that id
-        # would rewrite the properties but leave the domain deleted, so the slot
-        # counts as taken.
+        # Creating into a soft-deleted id rewrites its properties but leaves it
+        # deleted, so the slot counts as taken.
         if _is_soft_deleted(graph, urn):
             continue
         if properties.name == name and properties.parentDomain == parent_domain_urn:
@@ -419,40 +397,26 @@ def create_domain(
 ) -> dict:
     """Create a domain, or return the existing domain with the same name and parent.
 
-    Domains group data assets by business area (for example Marketing or Finance)
-    and can be nested. This call is idempotent: if a domain with exactly this name
-    already exists directly under the same parent (or at the top level when no
-    parent is given), that domain is returned with created=false instead of a
-    duplicate being made. The new domain's id is derived from the name and parent
-    (the same way DataHub's other MCP tools derive it), so retrying a create that
-    timed out cannot produce a second domain.
+    Domains group data assets by business area and can be nested. Safe to retry:
+    if a domain with exactly this name (case-sensitive) already exists under the
+    same parent, or at the top level when no parent is given, it is returned with
+    created=false instead of a duplicate being made.
 
     Args:
-        name: Display name of the domain (exact, case-sensitive match is used to
-            find an existing domain)
+        name: Display name of the domain
         description: Optional description of the domain
-        parent_domain_urn: Optional parent domain URN to nest the new domain under
-            (e.g. "urn:li:domain:marketing"). Omit for a top-level domain.
+        parent_domain_urn: Optional parent domain URN (e.g. "urn:li:domain:marketing").
+            Omit for a top-level domain.
 
     Returns:
         Dictionary with:
         - success: True
         - domain_urn: URN of the created or existing domain
         - created: True if a new domain was created, False if an existing one was returned
-        - note: Present when an existing domain was returned, explaining why
-
-    Examples:
-        # Create a top-level domain
-        create_domain(name="Marketing", description="Marketing analytics assets")
-
-        # Create a sub-domain
-        create_domain(name="Campaigns", parent_domain_urn="urn:li:domain:marketing")
+        - note: Present when an existing domain was returned
 
     Example:
-        from datahub_agent_context.context import DataHubContext
-
-        with DataHubContext(client.graph):
-            result = create_domain(name="Marketing")
+        create_domain(name="Campaigns", parent_domain_urn="urn:li:domain:marketing")
     """
     graph = get_graph()
     name = (name or "").strip()
@@ -466,7 +430,7 @@ def create_domain(
     try:
         existing_urn, free_urn = _walk_domain_slots(graph, name, parent_domain_urn)
         if existing_urn is None:
-            # A domain with this name made elsewhere (e.g. the UI) has a random id.
+            # Domains made elsewhere, e.g. in the UI, have random ids.
             existing_urn = _find_domain_by_name(graph, name, parent_domain_urn)
     except ValueError:
         raise
@@ -503,8 +467,7 @@ def create_domain(
             operation_name="createDomain",
         )
     except Exception as e:
-        # A concurrent or retried call may have created the domain between the
-        # lookup and the create, in which case GMS rejects the duplicate.
+        # GMS rejects the id if a concurrent call created the domain after the lookup.
         try:
             existing_urn, _ = _walk_domain_slots(graph, name, parent_domain_urn)
             if existing_urn is None:
@@ -533,31 +496,19 @@ def move_domain(
 ) -> dict:
     """Move a domain under another domain, or to the top level.
 
-    If the domain is already directly under the requested parent (or already at
-    the top level when no parent is given) nothing is changed and the call still
-    succeeds. DataHub rejects moving a domain under itself or one of its own
-    descendants, and moving it next to a sibling with the same name; those
-    errors are returned as failures with the server's reason.
+    Succeeds without changes if the domain is already there. Fails if the new
+    parent is the domain itself or one of its descendants, or already has a
+    child with the same name.
 
     Args:
         domain_urn: URN of the domain to move (e.g. "urn:li:domain:campaigns")
         parent_domain_urn: URN of the new parent domain. Omit or pass null to
-            make the domain a top-level domain.
+            move the domain to the top level.
 
     Returns:
         Dictionary with:
         - success: True
         - message: What was changed, or that the domain was already in place
-
-    Examples:
-        # Nest a domain under another
-        move_domain(
-            domain_urn="urn:li:domain:campaigns",
-            parent_domain_urn="urn:li:domain:marketing",
-        )
-
-        # Move a domain to the top level
-        move_domain(domain_urn="urn:li:domain:campaigns")
     """
     graph = get_graph()
     if not domain_urn:

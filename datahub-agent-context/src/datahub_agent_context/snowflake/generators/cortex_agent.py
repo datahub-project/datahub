@@ -226,7 +226,7 @@ def generate_cortex_agent_sql(
     - tool_spec:
         type: "generic"
         name: "create_domain"
-        description: "Create a domain, or return the existing domain with the same name under the same parent (created=false). Safe to retry. Confirm with user first."
+        description: "Create a domain, or return the existing one with this name and parent. Confirm with user first."
         input_schema:
           type: "object"
           properties:
@@ -260,7 +260,7 @@ def generate_cortex_agent_sql(
     - tool_spec:
         type: "generic"
         name: "create_data_product"
-        description: "Create a data product in a domain, or return the existing one with the same name and parent (created=false). Safe to retry. Confirm with user first."
+        description: "Create a data product, or return the existing one with this name, domain and parent. Confirm with user first."
         input_schema:
           type: "object"
           properties:
@@ -281,7 +281,7 @@ def generate_cortex_agent_sql(
     - tool_spec:
         type: "generic"
         name: "add_assets_to_data_product"
-        description: "Add assets to a data product. Skips assets already in it. If the server allows only one data product per asset, added assets leave their previous data product. Confirm with user first."
+        description: "Add assets to a data product. May move them out of their previous data product. Confirm with user first."
         input_schema:
           type: "object"
           properties:
@@ -296,7 +296,7 @@ def generate_cortex_agent_sql(
     - tool_spec:
         type: "generic"
         name: "remove_assets_from_data_product"
-        description: "Remove assets from a data product only. Skips assets not in it. Confirm with user first."
+        description: "Remove assets from a data product. Confirm with user first."
         input_schema:
           type: "object"
           properties:
