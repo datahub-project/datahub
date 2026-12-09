@@ -1,460 +1,237 @@
 ---
 title: Apache Ossie Compatibility
-description: How DataHub's Metric, Semantic Model, and Schema Field models line up with Apache Ossie, which fields do not carry over, and how to load an Ossie model into DataHub today.
+description: Map an Ossie semantic model to DataHub entities, understand the gaps, and load it with the Python SDK.
 ---
 
-# DataHub Entity Model Compatibility with Apache Ossie (OSI)
+# Apache Ossie compatibility
 
-> **TL;DR:** If you already have an Apache Ossie (OSI) semantic model, almost all of it has a
-> place in DataHub: names, descriptions, expressions, joins, keys, time dimensions, and AI
-> context. DataHub does not read or write Ossie YAML yet. Today you load an Ossie model with the
-> [Python SDK](#loading-an-ossie-model-into-datahub-today), and a handful of fields need a
-> workaround or are dropped. Those are listed in
-> [Limitations](#limitations).
+To catalog an Ossie YAML model, use the Python loader below. DataHub has no Ossie YAML importer or exporter.
+DataHub catalogs definitions; it does not execute their SQL or create warehouse tables.
+You need `acryl-datahub` 1.7.0.5+, Python 3.10+, a DataHub server (Core 1.7.0+ or Cloud 2.1.0+), its URL, and a token.
+For format versions and validation, see [What is Apache Ossie?](../../standards/apache-ossie.md).
 
-**Who this is for:** data engineers who author or maintain Ossie semantic models and want to
-catalog them in DataHub, or who are deciding whether DataHub metadata can be exported to an
-Ossie-compatible tool.
+## Map your model to DataHub
 
-**Spec version:** Ossie `0.2.0.dev0`. For how Metrics and Semantic Models work in DataHub
-generally, see [Metrics & Semantic Models](./metrics-and-semantic-models.md).
+| Ossie concept                                | DataHub SDK mapping                                                                                                                     |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Model `name`, `description`                  | `SemanticModel` ID, name, and description.                                                                                              |
+| `datasets[]`                                 | `SemanticModelDataset`, a Dataset with subtype `Semantic Model Dataset`; set `semantic_model` and use the dataset name as `alias`.      |
+| Dataset `source`                             | Physical table URNs in `upstreams`, matching your warehouse ingestion, including platform instance and environment.                     |
+| `datasets[].fields[]`                        | `SemanticFieldInput` entries in the dataset's `schema`; copy `name` to `field_path`, plus description, expression, and AI context.      |
+| `metrics[]`, `datasets[].metrics[]`          | `Metric` entities with `semantic_model`; include the dataset name in dataset-scoped metric IDs.                                         |
+| Metric `name`, `display_name`, `description` | Use Ossie `name` in the ID; SDK `name` is `display_name` when present, otherwise Ossie `name`. Copy the description.                    |
+| `relationships[]`                            | `SemanticModelRelationshipInput`: dataset names become `from_alias` / `to_alias`, and field lists become `from_columns` / `to_columns`. |
 
----
+Validate field and key references with Ossie's semantic validator before loading.
+Don't swap relationship `from` and `to`: map `ManyToOne` (default) to `N_ONE`,
+`OneToMany` to `ONE_N`, and `OneToOne` to `ONE_ONE`.
 
-## Background
+## Limitations and workarounds
 
-[Apache Ossie (incubating)](https://github.com/apache/ossie), also written OSI (Open Semantic
-Interchange), is an open standard for exchanging semantic-layer metadata (semantic models,
-datasets, fields, relationships, and metrics) between tools. DataHub is a launch partner and
-designed its Metric and Semantic Model entities to line up with the Ossie shape.
+The loader keeps your YAML in `native_definition`. DataHub stores it without parsing it and cannot provide a lossless round trip.
+Use [structured properties](../../api/tutorials/structured-properties.md) to store additional metadata such as labels, key order, and metric datatypes. Presentation hints do not control DataHub's UI.
 
-### Current support at a glance
+| Ossie information                                       | Gap and what to do                                                                                                                         |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Document `version`                                      | No dedicated field.                                                                                                                        |
+| A query in Dataset `source`                             | A query is not a table URN: use `view_definition` and supply input tables as `upstreams`; adapt the loader before using query sources.     |
+| `primary_key` order, `unique_keys`                      | Per-field key flags lose composite-key order and alternate keys.                                                                           |
+| Field `display_name`, `label`                           | `SemanticFieldInput` has no display-name argument. Keep `field_path` as the identifier.                                                    |
+| Field `datatype`                                        | Map to warehouse type strings. The example omits precision and timezone detail. Resolve missing or `Opaque` types from the source schema.  |
+| Metric `datatype`                                       | No metric type field.                                                                                                                      |
+| Field and metric `extended_metadata`                    | No full presentation-hint mapping. A field's `default_aggregation` can inform `aggregation_function` when you explicitly assign `MEASURE`. |
+| Dataset-scoped metric identity                          | No dataset-scope field; encode scope in the ID and supply lineage explicitly.                                                              |
+| Unknown dialect names                                   | `OTHER` loses the dialect name. The loader keeps every `nonportable_dialects` entry and portable `sql` as `OTHER` when both are present.   |
+| Dataset `ai_context`                                    | Logical datasets have no AI context aspect; move applicable guidance to the model or its fields.                                           |
+| `nonportable_extensions[]`, separate ontology documents | No automatic mapping. Define extension and glossary mappings yourself.                                                                     |
 
-| Capability                                         | Status                                                                                   |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Represent Ossie concepts as DataHub entities       | ✅ Most fields map directly (see the [reference](#field-by-field-reference))             |
-| Load an Ossie model with the Python SDK            | ✅ You write the mapping (see the [example](#loading-an-ossie-model-into-datahub-today)) |
-| Import an Ossie YAML file directly (recipe or CLI) | ❌ Not implemented                                                                       |
-| Export DataHub metrics and models as Ossie YAML    | ❌ Not implemented                                                                       |
-| Lossless round trip (Ossie → DataHub → Ossie)      | ❌ Some fields are dropped (see [gaps](#limitations))                                    |
+## Load your YAML with the SDK
 
----
-
-## Concept Mapping
-
-The biggest difference is structural, not field by field:
-
-- **Ossie** is one **nested document**. A semantic model contains its datasets, each dataset
-  contains its fields, and relationships and metrics sit alongside them.
-- **DataHub** splits that document into **separate entities linked by references**. Each
-  dataset, field, and metric gets its own URN, page, owners, tags, glossary terms, search
-  results, and lineage.
-
-| Ossie Concept             | DataHub Concept                                                                   | Notes                                                                                                             |
-| ------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Semantic model (document) | [Semantic Model](/docs/generated/metamodel/entities/semanticModel.md)             |                                                                                                                   |
-| `datasets[]`              | [Dataset](/docs/generated/metamodel/entities/dataset.md)                          | Subtype `Semantic Model Dataset` (a logical dataset). `semanticModelProperties.semanticModel` points at the model |
-| `datasets[].fields[]`     | [Schema Field](/docs/generated/metamodel/entities/schemaField.md)                 | A column in the logical dataset's `schemaMetadata`. Its role and expression live on the schema field entity       |
-| `relationships[]`         | Part of the [Semantic Model](/docs/generated/metamodel/entities/semanticModel.md) | Stored as records in `semanticModelInfo.relationships`, not as separate entities                                  |
-| `metrics[]`               | [Metric](/docs/generated/metamodel/entities/metric.md)                            | `metricInfo.semanticModel` points at the model                                                                    |
-| `datasets[].source`       | [Dataset](/docs/generated/metamodel/entities/dataset.md)                          | The physical table your warehouse connector already ingested, linked by upstream lineage from the logical dataset |
-
-Example URNs for the model used later in this guide:
-
-```text
-urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)
-urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.orders_ds,PROD)
-urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.orders_ds,PROD),amount)
-urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,total_revenue)
+```bash
+pip install "acryl-datahub>=1.7.0.5" PyYAML
 ```
 
-Two consequences matter in practice:
+Builders first appeared in SDK **1.6.0.17**. Metric lineage requires **1.7.0.5**. See the [server requirements](./metrics-and-semantic-models.md#prerequisites).
+Get the GMS URL from your administrator (`http://localhost:8080` locally) and a token from
+**Settings → Access Tokens** ([token setup](../../authentication/personal-access-tokens.md)).
 
-1. **Lineage runs through the logical datasets.** The chain is
-   `Metric → Logical dataset → Physical table`. The semantic model groups its members but is
-   not a step in that chain.
-2. **The URNs you choose matter.** An Ossie dataset is identified by its `name` within one
-   document. In DataHub it needs a globally unique URN, so pick a stable naming scheme such as
-   `<schema>.<model>.<dataset>`. Metric URNs carry no environment (`PROD`, `DEV`), so the same
-   metric in two environments is one entity.
-
----
-
-## Loading an Ossie model into DataHub today
-
-There is no Ossie importer yet, but the Python SDK builders (`SemanticModel`,
-`SemanticModelDataset`, `Metric`) follow the same structure, so a loader is a direct
-translation. Here is a small Ossie model:
+Save this input as `orders_model.ossie.yaml`:
 
 ```yaml
-version: "0.2.0.dev0"
+version: "0.3.0.dev0"
 name: orders_model
-description: A semantic model over the raw orders and customers tables.
-ai_context:
-  instructions: Use for revenue and customer analytics.
-  synonyms: [orders model]
+ai_context: { instructions: Use for revenue analytics. }
 datasets:
   - name: ORDERS
     source: analytics.raw.orders
     primary_key: [order_id]
     fields:
-      - name: order_id
-        expression: { dialects: [{ dialect: ANSI_SQL, expression: order_id }] }
-      - name: customer_id
-        expression:
-          { dialects: [{ dialect: ANSI_SQL, expression: customer_id }] }
+      - { name: order_id, datatype: Integer, expression: { sql: order_id } }
+      - {
+          name: customer_id,
+          datatype: Integer,
+          expression: { sql: customer_id },
+        }
       - name: order_ts
-        expression: { dialects: [{ dialect: ANSI_SQL, expression: order_ts }] }
+        datatype: DateTime
+        expression: { sql: order_ts }
         dimension: { is_time: true }
-      - name: amount
-        expression: { dialects: [{ dialect: SNOWFLAKE, expression: amount }] }
-        ai_context: { synonyms: [revenue] }
+      - { name: amount, datatype: Float, expression: { sql: amount } }
   - name: CUSTOMERS
     source: analytics.raw.customers
     primary_key: [customer_id]
     fields:
-      - name: customer_id
-        expression:
-          { dialects: [{ dialect: ANSI_SQL, expression: customer_id }] }
-      - name: customer_name
-        expression:
-          { dialects: [{ dialect: ANSI_SQL, expression: customer_name }] }
+      - {
+          name: customer_id,
+          datatype: Integer,
+          expression: { sql: customer_id },
+        }
 relationships:
   - name: orders_to_customers
-    from: ORDERS # the "many" side
-    to: CUSTOMERS # the "one" side
+    from: ORDERS
+    to: CUSTOMERS
     from_columns: [customer_id]
     to_columns: [customer_id]
+    cardinality: ManyToOne
 metrics:
   - name: total_revenue
-    description: Sum of all order amounts.
-    expression:
-      { dialects: [{ dialect: SNOWFLAKE, expression: SUM(ORDERS.amount) }] }
+    display_name: Total revenue
+    expression: { sql: SUM(ORDERS.amount) }
     ai_context: { synonyms: [revenue] }
 ```
 
-The same model built with the SDK. Comments mark the Ossie field each argument comes from:
+Save this as `load_ossie.py`. Set `DATAHUB_GMS_URL` and `DATAHUB_GMS_TOKEN` in your shell and run `python load_ossie.py orders_model.ossie.yaml`.
+`platform` and `env` must match your warehouse ingestion. `path` is your namespace for model and metric URNs, not the warehouse database.
+Match `platform_instance` and `convert_urns_to_lowercase` to your ingestion recipe too.
+Snowflake defaults to lowercasing table URNs, so the script lowercases YAML `source` names.
 
 ```python
+import argparse
+import json
+import os
 from pathlib import Path
 
-from datahub.emitter.mce_builder import make_dataset_urn
-from datahub.metadata.schema_classes import (
-    DialectClass,
-    ERModelRelationshipCardinalityClass,
-    SemanticFieldTypeClass,
-)
-from datahub.metadata.urns import SemanticModelUrn
+import yaml
+from datahub.metadata.schema_classes import DialectClass, SemanticFieldTypeClass
+from datahub.metadata.urns import DatasetUrn
 from datahub.sdk import (
-    AiContextInput,
-    DataHubClient,
-    DialectExpressionInput,
-    Metric,
-    SemanticFieldInput,
-    SemanticModel,
-    SemanticModelDataset,
-    SemanticModelRelationshipInput,
+    AiContextInput, DataHubClient, DialectExpressionInput, Metric, SemanticFieldInput,
+    SemanticModel, SemanticModelDataset, SemanticModelRelationshipInput,
 )
 
 platform = "snowflake"
-model_urn = SemanticModelUrn(platform=platform, path="analytics", id="orders_model")
+env = "PROD"
+path = "analytics.PROD"
+platform_instance: str | None = None
+convert_urns_to_lowercase = True
+# Check each type string with resolve_sql_type(type_string, platform) for your platform.
+types = {"String": "varchar", "Integer": "int", "Decimal": "decimal", "Float": "float",
+         "Boolean": "boolean", "Date": "date", "Time": "time",
+         "DateTime": "timestamp_ntz", "DateTimeTz": "timestamp_tz"}
+cardinalities = {"ManyToOne": "N_ONE", "OneToMany": "ONE_N", "OneToOne": "ONE_ONE"}
 
-orders = SemanticModelDataset(
-    platform=platform,
-    name="analytics.orders_model.orders_ds",  # your URN naming scheme
-    semantic_model=model_urn,
-    alias="ORDERS",  # datasets[].name, used by relationships
-    upstreams=[make_dataset_urn(platform, "analytics.raw.orders")],  # datasets[].source
-    schema=[
-        SemanticFieldInput(
-            field_path="order_id",  # fields[].name
-            type="int",  # DataHub needs a type; Ossie datatype is optional
-            semantic_type=SemanticFieldTypeClass.DIMENSION,  # not in Ossie, see below
-            is_part_of_key=True,  # datasets[].primary_key
-        ),
-        SemanticFieldInput(
-            field_path="customer_id",
-            type="int",
-            semantic_type=SemanticFieldTypeClass.DIMENSION,
-        ),
-        SemanticFieldInput(
-            field_path="order_ts",
-            type="timestamp",
-            semantic_type=SemanticFieldTypeClass.DIMENSION,
-            is_time_dimension=True,  # fields[].dimension.is_time
-        ),
-        SemanticFieldInput(
-            field_path="amount",
-            type="float",
-            semantic_type=SemanticFieldTypeClass.MEASURE,
-            expression=DialectExpressionInput(  # fields[].expression
-                expression="amount", dialect=DialectClass.SNOWFLAKE
-            ),
-            aggregation_function="SUM",  # not in Ossie
-            ai_context=AiContextInput(synonyms=["revenue"]),  # fields[].ai_context
-        ),
-    ],
-)
 
-customers = SemanticModelDataset(
-    platform=platform,
-    name="analytics.orders_model.customers_ds",
-    semantic_model=model_urn,
-    alias="CUSTOMERS",
-    upstreams=[make_dataset_urn(platform, "analytics.raw.customers")],
-    schema=[
-        SemanticFieldInput(
-            field_path="customer_id",
-            type="int",
-            semantic_type=SemanticFieldTypeClass.DIMENSION,
-            is_part_of_key=True,
-        ),
-        SemanticFieldInput(
-            field_path="customer_name",
-            type="varchar",
-            semantic_type=SemanticFieldTypeClass.DIMENSION,
-        ),
-    ],
-)
+def expression(
+    sql: str | None = None, nonportable_dialects: list[dict[str, str]] | None = None,
+) -> list[DialectExpressionInput]:
+    expressions: list[DialectExpressionInput] = []
+    if sql is not None:
+        expressions.append(DialectExpressionInput(expression=sql, dialect=DialectClass.OTHER))
+    for entry in nonportable_dialects or []:
+        dialect = entry["dialect"]
+        if dialect not in {"ANSI_SQL", "SNOWFLAKE", "MDX", "TABLEAU", "DATABRICKS", "MAQL"}:
+            dialect = DialectClass.OTHER
+        expressions.append(DialectExpressionInput(expression=entry["expression"], dialect=dialect))
+    return expressions
 
-total_revenue = Metric(
-    platform=platform,
-    path="analytics",
-    id="total_revenue",  # metrics[].name
-    name="Total Revenue",
-    description="Sum of all order amounts.",  # metrics[].description
-    semantic_model=str(model_urn),
-    expression=DialectExpressionInput(  # metrics[].expression
-        expression="SUM(ORDERS.amount)", dialect=DialectClass.SNOWFLAKE
-    ),
-    upstream_datasets=[orders.urn],  # lineage, not in Ossie
-    ai_context=AiContextInput(synonyms=["revenue"]),  # metrics[].ai_context
-)
 
-model = SemanticModel(
-    platform=platform,
-    path="analytics",
-    id="orders_model",
-    name="orders_model",  # name
-    description="A semantic model over the raw orders and customers tables.",
-    native_definition=Path("orders_model.ossie.yaml").read_text(),  # keep the original
-    datasets=[orders, customers],
-    relationships=[
-        SemanticModelRelationshipInput(
-            name="orders_to_customers",  # relationships[].name
-            from_alias="ORDERS",  # relationships[].from
-            from_columns=["customer_id"],  # relationships[].from_columns
-            to_alias="CUSTOMERS",  # relationships[].to
-            to_columns=["customer_id"],  # relationships[].to_columns
-            cardinality=ERModelRelationshipCardinalityClass.N_ONE,  # Ossie's from=many, to=one
-        )
-    ],
-    ai_context=AiContextInput(  # ai_context
-        synonyms=["orders model"],
-        instructions="Use for revenue and customer analytics.",
-    ),
-)
+def ai(value: object) -> AiContextInput | None:
+    if isinstance(value, str):
+        return AiContextInput(instructions=value)
+    if not isinstance(value, dict):
+        return None
+    known = {k: v for k, v in value.items() if k in {"instructions", "synonyms", "examples"}}
+    extra = {k: v for k, v in value.items() if k not in known}
+    return AiContextInput(**known, custom_instructions=json.dumps(extra) if extra else None)
 
-client = DataHubClient(server="<your-gms-url>", token="<your-token>")
-for entity in [model, orders, customers, total_revenue]:
+
+parser = argparse.ArgumentParser()
+parser.add_argument("yaml_path", type=Path)
+args = parser.parse_args()
+for key in ("DATAHUB_GMS_URL", "DATAHUB_GMS_TOKEN"):
+    if not os.environ.get(key):
+        parser.error(f"Set {key} before running this script")
+text = args.yaml_path.read_text()
+data = yaml.safe_load(text)
+model = SemanticModel(platform=platform, path=path, id=data["name"], name=data["name"],
+                      description=data.get("description"), native_definition=text,
+                      ai_context=ai(data.get("ai_context")))
+datasets: list[SemanticModelDataset] = []
+for dataset in data.get("datasets", []):
+    fields: list[SemanticFieldInput] = []
+    for field in dataset.get("fields", []):
+        datatype = field.get("datatype")
+        if datatype not in types:
+            raise ValueError(f"{dataset['name']}.{field['name']}: datatype {datatype!r} is missing or "
+                             "unsupported. Supply a concrete source-schema datatype and type mapping.")
+        dimension = field.get("dimension", {})
+        # A field used in a metric is not automatically a measure.
+        fields.append(SemanticFieldInput(
+            field_path=field["name"], type=types[datatype],
+            semantic_type=(SemanticFieldTypeClass.DIMENSION if "dimension" in field
+                           else SemanticFieldTypeClass.OTHER),
+            is_part_of_key=field["name"] in dataset.get("primary_key", []),
+            is_time_dimension=dimension.get("is_time", datatype in
+                                           {"Date", "Time", "DateTime", "DateTimeTz"}),
+            description=field.get("description"), expression=expression(**field["expression"]),
+            ai_context=ai(field.get("ai_context"))))
+    source = dataset["source"].lower() if convert_urns_to_lowercase else dataset["source"]
+    datasets.append(SemanticModelDataset(
+        platform=platform, name=f"{path}.{data['name']}.{dataset['name']}", env=env,
+        semantic_model=model.urn, alias=dataset["name"], schema=fields,
+        description=dataset.get("description"),
+        upstreams=[DatasetUrn.create_from_ids(
+            platform_id=platform, table_name=source, platform_instance=platform_instance, env=env)]))
+model.set_datasets(datasets)
+model.set_relationships([SemanticModelRelationshipInput(
+    name=r.get("name"), from_alias=r["from"], from_columns=r["from_columns"],
+    to_alias=r["to"], to_columns=r["to_columns"], ai_context=ai(r.get("ai_context")),
+    cardinality=cardinalities[r.get("cardinality", "ManyToOne")],
+) for r in data.get("relationships", [])])
+metrics: list[Metric] = []
+for scope, definitions in [(None, data.get("metrics", []))] + [
+    (d["name"], d.get("metrics", [])) for d in data.get("datasets", [])
+]:
+    for metric in definitions:
+        metrics.append(Metric(
+            platform=platform, path=f"{path}.{data['name']}",
+            id=f"{scope}.{metric['name']}" if scope else metric["name"],
+            name=metric.get("display_name", metric["name"]), semantic_model=model.urn,
+            description=metric.get("description"), expression=expression(**metric["expression"]),
+            ai_context=ai(metric.get("ai_context")),
+            upstream_datasets=[d.urn for d in datasets if d.alias == scope] if scope else None))
+
+client = DataHubClient(server=os.environ["DATAHUB_GMS_URL"], token=os.environ["DATAHUB_GMS_TOKEN"])
+for entity in [model, *datasets, *metrics]:
     client.entities.upsert(entity)
 ```
 
-Things to decide when you write the loader:
+Re-running is safe: `upsert` overwrites the aspects it writes, including edits made in DataHub.
+Metrics or datasets removed from the YAML remain in DataHub. Soft-delete one with `client.entities.delete("<entity-urn>")`.
 
-- **Field type and role.** DataHub requires a column type and a semantic role (`DIMENSION`,
-  `MEASURE`, `FILTER`, or `OTHER`) for every field. Ossie has neither as a required field.
-  Map Ossie `datatype` to a native type string when it is present. For the role, a common rule
-  is `dimension` present → `DIMENSION`, otherwise `MEASURE`, adjusted by naming conventions.
-- **Cardinality.** Ossie defines `from` as the many side and `to` as the one side, so every
-  Ossie relationship maps to `N_ONE`.
-- **Keep the original YAML.** Store the source file in `native_definition`. It is shown on the
-  semantic model page and keeps everything DataHub has no field for, such as the spec
-  `version`, `unique_keys`, and `custom_extensions`.
-- **Physical sources.** `upstreams` expects the URN of a physical table that your warehouse
-  connector has already ingested. Build it from Ossie `source` with the same platform, platform
-  instance, and environment, or lineage will point at a table that does not exist.
+Model-level metrics such as `total_revenue` appear without upstream lineage in DataHub; add it by passing the referenced logical dataset URNs in `Metric(upstream_datasets=[...])` ([SDK guide](../../api/tutorials/semantic-models.md)).
 
-The SDK also writes things Ossie has no field for, including the dataset subtype, membership
-pointers, and metric lineage. For the full aspect list, see the
-[Semantic Models & Metrics SDK guide](../../api/tutorials/semantic-models.md).
+## Check that it worked
 
----
+After the upserts, fetch the model back in the same script:
 
-## Limitations
+```python
+loaded = client.entities.get(model.urn)
+print(loaded.urn, loaded.name)
+assert loaded.native_definition == text
+```
 
-These Ossie fields have no exact DataHub field. Use the workaround column if the information
-matters to you.
+Search for `orders_model` or `Total revenue`. The **Metrics** sidebar (`/metrics`) groups metrics by model.
+See [Exploring Metrics](./metrics-and-semantic-models.md#exploring-metrics) to enable it.
 
-| Ossie field                                          | What happens in DataHub                                                      | Workaround                                                                                          |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Document `version`                                   | Not stored                                                                   | Kept in `native_definition` if you store the source YAML                                            |
-| `Dataset.source` when it is a **query**, not a table | Lineage needs a table URN, so a query has nowhere to go                      | Point `upstreams` at the tables the query reads. Keep the query in `native_definition`              |
-| `Dataset.unique_keys`                                | Not stored                                                                   | Use a structured property, or rely on `native_definition`                                           |
-| `Dataset.ai_context`                                 | Logical datasets do not have an AI context aspect                            | Put the synonyms and instructions on the model's or the fields' AI context                          |
-| `Dataset.primary_key`                                | Stored per column (`is_part_of_key`), not as an ordered list                 | Column order of a composite key is not preserved. Keep it in `native_definition` if order matters   |
-| `Field.label`                                        | Stored on a deprecated field that the UI does not show                       | Put the display label in the field description                                                      |
-| `Field.datatype`                                     | Stored as DataHub's own type plus the native type string, not the Ossie enum | Map in both directions in your loader                                                               |
-| `Metric.datatype`                                    | Not stored                                                                   | Use a structured property on the metric                                                             |
-| `ai_context` as a plain string                       | DataHub only stores the object form                                          | Put the string in `instructions`                                                                    |
-| Extra keys in an `ai_context` object                 | Only one free-form string, `customInstructions`                              | Serialize the extra keys into `customInstructions` (for example as JSON)                            |
-| A dialect DataHub has no named value for             | Stored as `OTHER`, so the dialect name is lost                               | Keep the original in `native_definition`. See [Expressions and dialects](#expressions-and-dialects) |
-| `custom_extensions[]` (everywhere)                   | Not stored                                                                   | Use structured properties, which are typed, searchable, and shown in the UI                         |
-
-### Going the other way: DataHub → Ossie
-
-DataHub allows a few things that Ossie rejects. If you plan to export later, enforce these in
-your loader:
-
-- **Every metric needs an `expression`.** It is optional in DataHub and required in Ossie.
-- **Every relationship needs a `name`.** It is optional in DataHub and required in Ossie.
-- **Ossie has no many-to-many join.** `N_ONE` maps directly, `ONE_N` maps by swapping `from`
-  and `to`, and `ONE_ONE` fits either way. `N_N` has no Ossie representation.
-
-DataHub also stores information that Ossie has no field for:
-
-| DataHub field                                                | What it holds                                                                  |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| `semanticFieldAnnotation.type`                               | Field role: `DIMENSION`, `MEASURE`, `FILTER`, or `OTHER`                       |
-| `semanticFieldAnnotation.aggregationFunction`                | Aggregation for `MEASURE` fields, such as `SUM`, `COUNT_DISTINCT`, or `AVG`    |
-| `semanticModelRelationship.cardinality`                      | Join cardinality: `ONE_ONE`, `ONE_N`, `N_ONE`, or `N_N`                        |
-| `semanticModelInfo.nativeDefinition`                         | The original source definition, verbatim (Snowflake DDL, dbt YAML, Ossie YAML) |
-| `metricRelationships.parentMetric`                           | Parent in a metric hierarchy                                                   |
-| `metricRelationships.derivedFrom`                            | Metrics this metric is computed from                                           |
-| `metricRelationships.relatedMetrics`                         | Related metrics, not lineage                                                   |
-| `metricUpstreams.datasetUpstreams` / `fieldUpstreams`        | Dataset- and column-level lineage for the metric                               |
-| Owners, domains, tags, glossary terms, structured properties | Governance metadata on every entity                                            |
-
-An exporter could carry these in Ossie `custom_extensions` (a `vendor_name` plus a JSON
-`data` string). No DataHub code does this today.
-
----
-
-## Field-by-field reference
-
-Status key: ✅ maps directly · ⚠️ maps with differences · ❌ not stored. "Required" is whether
-**Ossie** requires the field.
-
-### Semantic model (document root)
-
-| Ossie field           | Required | Status | Where it lives in DataHub                             | Notes                                                                           |
-| --------------------- | -------- | ------ | ----------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `version`             | Yes      | ❌     | —                                                     | Set on the document, not on `$defs/SemanticModel`                               |
-| `name`                | Yes      | ✅     | `semanticModelInfo.name`                              |                                                                                 |
-| `description`         |          | ✅     | `semanticModelInfo.description`                       |                                                                                 |
-| `ai_context`          |          | ⚠️     | `aiContext` aspect on the semantic model              | Object form only. See [AI context](#ai-context)                                 |
-| `datasets[]`          | Yes      | ✅     | Logical `dataset` entities pointing back at the model | `semanticModelInfo.datasets` is deprecated. New writes leave it empty           |
-| `relationships[]`     |          | ✅     | `semanticModelInfo.relationships[]`                   | See [Relationship](#relationship)                                               |
-| `metrics[]`           |          | ✅     | `metric` entities with `metricInfo.semanticModel` set | The model pointer is optional in DataHub, so a metric can exist without a model |
-| `custom_extensions[]` |          | ❌     | —                                                     | Use structured properties                                                       |
-
-### Dataset
-
-| Ossie field           | Required | Status | Where it lives in DataHub                                                     | Notes                                                                                                      |
-| --------------------- | -------- | ------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `name`                | Yes      | ✅     | `semanticModelProperties.alias`                                               | The name relationships use. `datasetProperties.name` is a separate, optional display name                  |
-| `source`              | Yes      | ⚠️     | `upstreamLineage` to the physical table                                       | Stored as a lineage edge to a table URN, not as the source string. A query source has no direct home       |
-| `description`         |          | ✅     | `datasetProperties.description`                                               |                                                                                                            |
-| `primary_key`         |          | ⚠️     | `isPartOfKey` on each key column in `schemaMetadata.fields`                   | Per-column flag. Key column order is not kept, and `schemaMetadata.primaryKeys` is not set                 |
-| `unique_keys`         |          | ❌     | —                                                                             | Snowflake semantic-view ingestion reads them to infer cardinality but does not store them                  |
-| `ai_context`          |          | ❌     | —                                                                             | Datasets have no `aiContext` aspect. Snowflake ingestion puts logical-table synonyms in `customProperties` |
-| `fields[]`            |          | ✅     | `schemaMetadata.fields`, plus `semanticFieldAnnotation` on each `schemaField` | Structure lives on the schema. Role and expression live on the `schemaField` entity                        |
-| `custom_extensions[]` |          | ❌     | —                                                                             | Use structured properties                                                                                  |
-
-### Field
-
-| Ossie field           | Required | Status | Where it lives in DataHub                           | Notes                                                                                                                                                                                                  |
-| --------------------- | -------- | ------ | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `name`                | Yes      | ✅     | `SchemaField.fieldPath`                             | Connectors may normalize it. Snowflake uppercases it unless `preserve_column_case` is set                                                                                                              |
-| `expression`          | Yes      | ✅     | `semanticFieldAnnotation.expression`                | Same `dialects[]` shape as Ossie. See [Expressions and dialects](#expressions-and-dialects)                                                                                                            |
-| `dimension`           |          | ✅     | `semanticFieldAnnotation.dimension.isTime`          | Ossie `dimension` only has `is_time`                                                                                                                                                                   |
-| `label`               |          | ⚠️     | `SchemaField.label`                                 | Deprecated in DataHub and not shown in the UI                                                                                                                                                          |
-| `description`         |          | ✅     | `SchemaField.description`                           |                                                                                                                                                                                                        |
-| `datatype`            |          | ⚠️     | `SchemaField.type` and `SchemaField.nativeDataType` | DataHub uses its own type union (`StringType`, `NumberType`, `DateType`, …), not Ossie's enum (`String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `Time`, `DateTime`, `DateTimeTz`, `Opaque`) |
-| `ai_context`          |          | ⚠️     | `aiContext` aspect on the `schemaField`             | Object form only. See [AI context](#ai-context)                                                                                                                                                        |
-| `custom_extensions[]` |          | ❌     | —                                                   | Use structured properties                                                                                                                                                                              |
-
-### Relationship
-
-| Ossie field           | Required | Status | Where it lives in DataHub               | Notes                                                              |
-| --------------------- | -------- | ------ | --------------------------------------- | ------------------------------------------------------------------ |
-| `name`                | Yes      | ⚠️     | `SemanticModelRelationship.name`        | Optional in DataHub                                                |
-| `from`                | Yes      | ✅     | `SemanticModelRelationship.from`        | A dataset alias. In Ossie this is the many side of the join        |
-| `to`                  | Yes      | ✅     | `SemanticModelRelationship.to`          | A dataset alias. In Ossie this is the one side                     |
-| `from_columns`        | Yes      | ✅     | `SemanticModelRelationship.fromColumns` | Column names on the `from` dataset                                 |
-| `to_columns`          | Yes      | ✅     | `SemanticModelRelationship.toColumns`   | Column names on the `to` dataset                                   |
-| `ai_context`          |          | ⚠️     | `SemanticModelRelationship.aiContext`   | Stored inside the relationship, not as an aspect. Object form only |
-| `custom_extensions[]` |          | ❌     | —                                       |                                                                    |
-
-DataHub adds an optional `cardinality` (`ONE_ONE`, `ONE_N`, `N_ONE`, `N_N`). Ossie implies
-`N_ONE` through its from/to convention.
-
-### Metric
-
-| Ossie field           | Required | Status | Where it lives in DataHub        | Notes                                                                            |
-| --------------------- | -------- | ------ | -------------------------------- | -------------------------------------------------------------------------------- |
-| `name`                | Yes      | ✅     | `metricInfo.name`                |                                                                                  |
-| `expression`          | Yes      | ⚠️     | `metricInfo.expression`          | Optional in DataHub. A metric without one is not valid Ossie                     |
-| `description`         |          | ✅     | `metricInfo.description`         |                                                                                  |
-| `datatype`            |          | ❌     | —                                | Use a structured property                                                        |
-| `ai_context`          |          | ⚠️     | `aiContext` aspect on the metric | Object form only. See [AI context](#ai-context)                                  |
-| `custom_extensions[]` |          | ❌     | —                                | Metric hierarchy and lineage live on `metricRelationships` and `metricUpstreams` |
-
-### Expressions and dialects
-
-An Ossie expression is `{ dialects: [{ dialect, expression }] }`. DataHub's
-`MetricExpression` and `DialectExpression` use the same shape, and both `dialect` and
-`expression` are required. One expression can carry several dialects, and the SDK accepts a
-list of `DialectExpressionInput`.
-
-DataHub supports a subset of the Ossie dialects as named values. The current list is the
-`Dialect` enum in
-[`Dialect.pdl`](https://github.com/datahub-project/datahub/blob/master/metadata-models/src/main/pegasus/com/linkedin/metric/Dialect.pdl).
-Any Ossie dialect without a named value there is stored as **`OTHER`**, the fallback, and the
-original dialect name is lost. Keep the source YAML in `native_definition` if you need it.
-
-### AI context
-
-DataHub's `AiContext` record follows the object form of Ossie `ai_context`. It is an aspect on
-**metrics**, **semantic models**, and **schema fields**, and is stored inside each
-**relationship**. Logical datasets do not have it.
-
-| Ossie `ai_context`      | DataHub                           | Notes                                     |
-| ----------------------- | --------------------------------- | ----------------------------------------- |
-| `instructions`          | ✅ `AiContext.instructions`       |                                           |
-| `synonyms`              | ✅ `AiContext.synonyms`           |                                           |
-| `examples`              | ✅ `AiContext.examples`           |                                           |
-| Plain-string form       | ❌ —                              | Put the string in `instructions`          |
-| Extra object properties | ⚠️ `AiContext.customInstructions` | One free-form string, not a key-value map |
-
----
-
-## Schema source files
-
-For exact field definitions, the PDL schemas are under
-`metadata-models/src/main/pegasus/com/linkedin/`:
-
-| Record                                         | Path                                                                                |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------- |
-| SemanticModelInfo                              | `semanticmodel/SemanticModelInfo.pdl`                                               |
-| SemanticModelRelationship                      | `semanticmodel/SemanticModelRelationship.pdl`                                       |
-| SemanticFieldAnnotation                        | `semanticmodel/SemanticFieldAnnotation.pdl`                                         |
-| SemanticFieldType                              | `semanticmodel/SemanticFieldType.pdl`                                               |
-| Dimension                                      | `semanticmodel/Dimension.pdl`                                                       |
-| SemanticModelProperties                        | `dataset/SemanticModelProperties.pdl`                                               |
-| ERModelRelationshipCardinality                 | `ermodelrelation/ERModelRelationshipCardinality.pdl`                                |
-| SchemaField / SchemaMetadata                   | `schema/SchemaField.pdl`, `schema/SchemaMetadata.pdl`                               |
-| MetricInfo                                     | `metric/MetricInfo.pdl`                                                             |
-| MetricExpression / DialectExpression / Dialect | `metric/MetricExpression.pdl`, `metric/DialectExpression.pdl`, `metric/Dialect.pdl` |
-| MetricRelationships / DerivedMetricInput       | `metric/MetricRelationships.pdl`, `metric/DerivedMetricInput.pdl`                   |
-| MetricUpstreams                                | `metric/MetricUpstreams.pdl`                                                        |
-| AiContext                                      | `common/AiContext.pdl`                                                              |
-
----
-
-## References
-
-- [Apache Ossie (incubating)](https://github.com/apache/ossie): the upstream specification
-- [Ossie JSON Schema](https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json): machine-readable spec (`0.2.0.dev0`)
-- [Metrics & Semantic Models](./metrics-and-semantic-models.md): feature overview
-- [Semantic Models & Metrics SDK guide](../../api/tutorials/semantic-models.md): full SDK walkthrough
+Checked against Ossie `0.3.0.dev0`.

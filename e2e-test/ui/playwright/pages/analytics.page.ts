@@ -2,7 +2,13 @@ import type { Page, Locator } from '@playwright/test';
 import { expect } from '@playwright/test';
 import { BasePage } from './base.page';
 import type { DataHubLogger } from '../utils/logger';
-import { TIMEOUTS, LOAD_STATES } from '../utils/constants';
+import { TIMEOUTS, LOAD_STATES, DEFAULT_TIMEOUT } from '../utils/constants';
+
+const TRACKING_ENDPOINT = '/openapi/v1/tracking/track';
+const SECTION_VIEW_EVENT_TYPE = 'EntitySectionViewEvent';
+// Usage events reach the analytics index asynchronously (Kafka, then a batched ES write),
+// so the analytics page can load before the event is searchable.
+const ANALYTICS_INDEX_POLL_INTERVALS = [1000, 2000, 3000, 5000];
 
 /**
  * Analytics page object — semantic methods for core workflows.
@@ -69,32 +75,36 @@ export class AnalyticsPage extends BasePage {
   }
 
   /**
-   * Click on entity tab (e.g., Dashboards, Summary) and wait for content to load.
+   * Click on entity tab (e.g., Dashboards, Summary) and wait until GMS has accepted its tracking event.
    */
   async clickTab(tabName: string): Promise<void> {
     this.logger?.step('click tab', { tabName });
     const tab = this.getTabSelector(tabName);
-    await expect(tab).toBeVisible();
+    // Entity tabs are disabled when they have no content (e.g. Dashboards with no containing dashboard).
+    await expect(tab).toBeEnabled();
+    const trackResponse = this.page.waitForResponse(
+      (response) => {
+        if (!response.url().includes(TRACKING_ENDPOINT)) return false;
+        const body = response.request().postDataJSON();
+        return body?.type === SECTION_VIEW_EVENT_TYPE && body?.section === tabName.toLowerCase();
+      },
+      { timeout: TIMEOUTS.MEDIUM },
+    );
     await tab.click();
-    // Wait for tab content to load after click
-    await this.page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+    expect((await trackResponse).ok()).toBe(true);
   }
 
   /**
-   * Verify Tab Views chart is visible and scroll into viewport if needed.
-   */
-  async verifyTabViewsChartVisible(): Promise<void> {
-    this.logger?.step('verify Tab Views chart visible', {});
-    await expect(this.tabViewsChart).toBeVisible({ timeout: TIMEOUTS.LONG });
-    await this.tabViewsChart.scrollIntoViewIfNeeded();
-  }
-
-  /**
-   * Verify tab interaction appears in chart legend (indicates tab click was tracked).
+   * Verify tab interaction appears in the Tab Views chart legend (indicates tab click was tracked).
+   * The charts query runs once per page load, so reload until the event has been indexed.
    */
   async verifyTabInteractionTracked(tabName: string): Promise<void> {
     this.logger?.step('verify tab interaction tracked', { tabName });
     const legendItem = this.getLegendItemSelector(tabName);
-    await expect(legendItem).toBeVisible({ timeout: TIMEOUTS.SHORT });
+    await expect(async () => {
+      await this.goToAnalytics();
+      await expect(this.tabViewsChart).toBeVisible({ timeout: TIMEOUTS.SHORT });
+      await expect(legendItem).toBeVisible({ timeout: TIMEOUTS.SHORT });
+    }).toPass({ timeout: DEFAULT_TIMEOUT, intervals: ANALYTICS_INDEX_POLL_INTERVALS });
   }
 }

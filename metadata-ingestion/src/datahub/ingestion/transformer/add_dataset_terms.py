@@ -11,7 +11,10 @@ from datahub.configuration.import_resolver import pydantic_resolve_key
 from datahub.emitter.mce_builder import Aspect
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.ingestion.transformer.dataset_transformer import DatasetTermsTransformer
+from datahub.ingestion.transformer.dataset_transformer import (
+    AddsTermsByPatch,
+    DatasetTermsTransformer,
+)
 from datahub.metadata.schema_classes import (
     AuditStampClass,
     GlossaryTermAssociationClass,
@@ -26,8 +29,10 @@ class AddDatasetTermsConfig(TransformerSemanticsConfigModel):
     _resolve_term_fn = pydantic_resolve_key("get_terms_to_add")
 
 
-class AddDatasetTerms(DatasetTermsTransformer):
+class AddDatasetTerms(DatasetTermsTransformer, AddsTermsByPatch):
     """Transformer that adds glossary terms to datasets according to a callback function."""
+
+    uses_replace_existing = True
 
     ctx: PipelineContext
     config: AddDatasetTermsConfig
@@ -66,6 +71,9 @@ class AddDatasetTerms(DatasetTermsTransformer):
 
         return glossary_terms_aspect
 
+    def terms_to_add(self, entity_urn: str) -> List[GlossaryTermAssociationClass]:
+        return self.config.get_terms_to_add(entity_urn) or []
+
     def transform_aspect(
         self, entity_urn: str, aspect_name: str, aspect: Optional[Aspect]
     ) -> Optional[Aspect]:
@@ -87,9 +95,7 @@ class AddDatasetTerms(DatasetTermsTransformer):
             out_glossary_terms.terms.extend(in_glossary_terms.terms)
             out_glossary_terms.auditStamp = in_glossary_terms.auditStamp
 
-        terms_to_add = self.config.get_terms_to_add(entity_urn)
-        if terms_to_add is not None:
-            out_glossary_terms.terms.extend(terms_to_add)
+        out_glossary_terms.terms.extend(self.terms_to_add(entity_urn))
 
         out_glossary_terms.terms = deduplicate_list(
             out_glossary_terms.terms, key=lambda term: term.urn, keep="last"
@@ -118,8 +124,11 @@ class SimpleAddDatasetTerms(AddDatasetTerms):
 
         generic_config = AddDatasetTermsConfig(
             get_terms_to_add=lambda _: terms,
-            replace_existing=config.replace_existing,
-            semantics=config.semantics,
+            # Forward only what the recipe set, so explicit settings stay
+            # distinguishable from defaults.
+            **config.model_dump(
+                include={"replace_existing", "semantics"}, exclude_unset=True
+            ),
         )
         super().__init__(generic_config, ctx)
 
@@ -143,8 +152,11 @@ class PatternAddDatasetTerms(AddDatasetTerms):
                 GlossaryTermAssociationClass(urn=term_urn)
                 for term_urn in term_pattern.value(entity_urn)
             ],
-            replace_existing=config.replace_existing,
-            semantics=config.semantics,
+            # Forward only what the recipe set, so explicit settings stay
+            # distinguishable from defaults.
+            **config.model_dump(
+                include={"replace_existing", "semantics"}, exclude_unset=True
+            ),
         )
         super().__init__(generic_config, ctx)
 

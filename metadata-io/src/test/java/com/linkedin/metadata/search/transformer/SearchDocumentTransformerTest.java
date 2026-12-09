@@ -65,6 +65,9 @@ import org.mockito.Mockito;
 import org.testng.annotations.Test;
 
 public class SearchDocumentTransformerTest {
+  private static final String DATASET_URN =
+      "urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)";
+  private static final String ASSERTION_URN = "urn:li:assertion:test-assertion";
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
   private static final EntityRegistry ENTITY_REGISTRY =
       TestOperationContexts.defaultEntityRegistry();
@@ -870,7 +873,7 @@ public class SearchDocumentTransformerTest {
       throws RemoteInvocationException, URISyntaxException {
     Optional<ObjectNode> transformed =
         transformStructuredPropertyValues(
-            true, 16, List.of("a".repeat(17), "short", "b".repeat(20)));
+            DATASET_URN, true, 16, List.of("a".repeat(17), "short", "b".repeat(20)));
 
     assertTrue(transformed.isPresent());
     JsonNode field = transformed.get().get("structuredProperties.test_property");
@@ -883,7 +886,7 @@ public class SearchDocumentTransformerTest {
   public void testStructuredPropertiesNullsFieldWhenAllValuesOversized()
       throws RemoteInvocationException, URISyntaxException {
     Optional<ObjectNode> transformed =
-        transformStructuredPropertyValues(true, 16, List.of("a".repeat(17)));
+        transformStructuredPropertyValues(DATASET_URN, true, 16, List.of("a".repeat(17)));
 
     assertTrue(transformed.isPresent());
     JsonNode field = transformed.get().get("structuredProperties.test_property");
@@ -895,7 +898,7 @@ public class SearchDocumentTransformerTest {
       throws RemoteInvocationException, URISyntaxException {
     String oversized = "a".repeat(17);
     Optional<ObjectNode> transformed =
-        transformStructuredPropertyValues(false, 16, List.of(oversized));
+        transformStructuredPropertyValues(DATASET_URN, false, 16, List.of(oversized));
 
     assertTrue(transformed.isPresent());
     JsonNode field = transformed.get().get("structuredProperties.test_property");
@@ -904,9 +907,8 @@ public class SearchDocumentTransformerTest {
   }
 
   private Optional<ObjectNode> transformStructuredPropertyValues(
-      boolean dropOversizedFromIndex, int keywordMaxLength, List<String> values)
+      String entityUrn, boolean dropOversizedFromIndex, int keywordMaxLength, List<String> values)
       throws RemoteInvocationException, URISyntaxException {
-    String entityUrn = "urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)";
     String structuredPropertyUrn = "urn:li:structuredProperty:test_property";
     SearchDocumentTransformer test =
         new SearchDocumentTransformer(1000, 1000, 1000, dropOversizedFromIndex, keywordMaxLength);
@@ -953,10 +955,56 @@ public class SearchDocumentTransformerTest {
         UrnUtils.getUrn(entityUrn),
         structuredProperties,
         ENTITY_REGISTRY
-            .getEntitySpec(DATASET_ENTITY_NAME)
+            .getEntitySpec(UrnUtils.getUrn(entityUrn).getEntityType())
             .getAspectSpec(STRUCTURED_PROPERTIES_ASPECT_NAME),
         false,
         AuditStampUtils.createDefaultAuditStamp());
+  }
+
+  @Test
+  public void testAssertionStructuredPropertiesTransform()
+      throws RemoteInvocationException, URISyntaxException {
+    Optional<ObjectNode> transformed =
+        transformStructuredPropertyValues(ASSERTION_URN, false, 16, List.of("gold"));
+
+    assertTrue(transformed.isPresent());
+    assertEquals(
+        transformed.get().get("structuredProperties.test_property").get(0).asText(), "gold");
+  }
+
+  @Test
+  public void testAssertionRunEventDocumentLeavesStructuredPropertiesUntouched()
+      throws RemoteInvocationException, URISyntaxException {
+    // Run events are timeseries, but their searchable fields are also upserted into the
+    // assertion's entity document. That partial update must not carry structured property fields,
+    // or every run would overwrite the values assigned to the assertion.
+    AssertionRunEvent runEvent =
+        new AssertionRunEvent()
+            .setTimestampMillis(1L)
+            .setRunId("run-1")
+            .setAsserteeUrn(UrnUtils.getUrn(DATASET_URN))
+            .setAssertionUrn(UrnUtils.getUrn(ASSERTION_URN))
+            .setStatus(AssertionRunStatus.COMPLETE)
+            .setBatchSpec(new BatchSpec().setCustomProperties(new StringMap(Map.of("k", "v"))));
+
+    Optional<ObjectNode> transformed =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH)
+            .transformAspect(
+                TestOperationContexts.systemContextNoSearchAuthorization(),
+                UrnUtils.getUrn(ASSERTION_URN),
+                runEvent,
+                ENTITY_REGISTRY
+                    .getEntitySpec(ASSERTION_ENTITY_NAME)
+                    .getAspectSpec(ASSERTION_RUN_EVENT_ASPECT_NAME),
+                false,
+                AuditStampUtils.createDefaultAuditStamp());
+
+    assertTrue(transformed.isPresent());
+    transformed
+        .get()
+        .fieldNames()
+        .forEachRemaining(
+            field -> assertFalse(field.startsWith(STRUCTURED_PROPERTY_MAPPING_FIELD), field));
   }
 
   @Test
@@ -1638,7 +1686,8 @@ public class SearchDocumentTransformerTest {
             .setSourceTextSha256("abc")
             .setVectorState(com.linkedin.common.SemanticVectorState.READY)
             .setCurrent(true)
-            .setContentHash("hash"));
+            .setContentHash("hash")
+            .setTextVersion("1.0"));
     com.linkedin.common.SemanticContent aspect =
         new com.linkedin.common.SemanticContent()
             .setEmbeddings(embeddings)
@@ -1653,6 +1702,7 @@ public class SearchDocumentTransformerTest {
     assertFalse(profile.has("vectorState"));
     assertFalse(profile.has("current"));
     assertFalse(profile.has("contentHash"));
+    assertFalse(profile.has("textVersion"));
     assertFalse(doc.has("refreshMarker"));
   }
 
@@ -1672,7 +1722,8 @@ public class SearchDocumentTransformerTest {
             .setSourceTextSha256("abc")
             .setVectorState(com.linkedin.common.SemanticVectorState.READY)
             .setCurrent(true)
-            .setContentHash("hash"));
+            .setContentHash("hash")
+            .setTextVersion("1.0"));
     com.linkedin.common.SemanticSourceTokenMap sources =
         new com.linkedin.common.SemanticSourceTokenMap();
     sources.put(
@@ -1692,6 +1743,7 @@ public class SearchDocumentTransformerTest {
       assertEquals(profile.get("vectorState").asText(), "READY");
       assertTrue(profile.get("current").asBoolean());
       assertEquals(profile.get("contentHash").asText(), "hash");
+      assertEquals(profile.get("textVersion").asText(), "1.0");
       JsonNode token = doc.get("refreshMarker").get("sources").get("documentInfo");
       assertEquals(token.get("createdTime").asLong(), 80L);
       assertEquals(token.get("version").asLong(), 3L);
@@ -1731,6 +1783,43 @@ public class SearchDocumentTransformerTest {
     assertEquals(doc.get("isRelatedTerms").get(0).asText(), "urn:li:glossaryTerm:color");
     assertTrue(doc.get("hasRelatedTerms").isEmpty());
     assertTrue(doc.get("hasGlossaryTerms").asBoolean());
+  }
+
+  @Test
+  public void testV2BaseIndexDocumentDropsSemanticOnlyFieldsAndKeepsTheRest() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+    doc.put("name", "one");
+    doc.putObject("embeddings").putObject("model_a");
+    doc.putNull("skipReason");
+    doc.putNull("skippedAt");
+
+    ObjectNode base = SearchDocumentTransformer.toV2BaseIndexDocument(doc).orElseThrow();
+
+    assertEquals(base.get("name").asText(), "one");
+    assertFalse(base.has("embeddings"));
+    assertFalse(base.has("skipReason"));
+    assertFalse(base.has("skippedAt"));
+    // The input is the sidecar's document and must stay whole.
+    assertTrue(doc.has("embeddings"));
+  }
+
+  @Test
+  public void testV2BaseIndexDocumentIsEmptyWhenOnlyTheUrnWouldRemain() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+    doc.putObject("embeddings").putObject("model_a");
+    doc.putNull("skipReason");
+
+    assertTrue(SearchDocumentTransformer.toV2BaseIndexDocument(doc).isEmpty());
+  }
+
+  @Test
+  public void testV2BaseIndexDocumentKeepsAUrnOnlyDocumentThatHadNoSemanticFields() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+
+    assertEquals(SearchDocumentTransformer.toV2BaseIndexDocument(doc).orElseThrow(), doc);
   }
 
   private static SearchableFieldSpec searchableField(AspectSpec aspect, String fieldName) {

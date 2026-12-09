@@ -1,0 +1,323 @@
+standard: ossie
+last_checked: "2026-12-07"
+upstream_commit: 0d83b6dcdb5e958756524e91cdc99176821d365f
+repository: https://github.com/apache/ossie
+other_repositories:
+  - https://github.com/apache/ossie-converters
+page: docs/standards/apache-ossie.md
+catalog:
+  name: Apache Ossie
+  current_version: 0.3.0.dev0
+  context: Semantic models, fields, joins, and metric definitions
+  group: format
+  steward: Apache Software Foundation; incubating
+  status: Development format, no release.
+versions:
+  - label: Before 0.1.1
+    use: Read historical files only.
+    period: 2025-12-12–2026-03-09
+    status: Historical drafts
+    reason: Unversioned drafts, then the withdrawn 1.0 number.
+    commits:
+      - 30bce3d6ddd40fb7fcc52cf7ca29f390bd7c0be8
+      - 74a7f0aaa773a99f19fc4b138b75c667e8845a1e
+      - 22daadce9f0c6445895f444034345f6991a44ddb
+      - 2af09b20b8ff5641c3780a9940dc0c94249ae1b3
+    schemas:
+      - unversioned@74a7f0a
+      - 1.0@22daadc
+    changes:
+      - commit: 30bce3d6ddd40fb7fcc52cf7ca29f390bd7c0be8
+        summary: First specification text.
+      - commit: 74a7f0aaa773a99f19fc4b138b75c667e8845a1e
+        summary: First JSON Schema and Python validator.
+      - commit: 22daadce9f0c6445895f444034345f6991a44ddb
+        summary: 'Breaking: required version constant 1.0.'
+      - commit: 2af09b20b8ff5641c3780a9940dc0c94249ae1b3
+        summary: 'Breaking: version constant changed to 0.1.1.'
+    sources:
+      - https://github.com/apache/ossie/blob/30bce3d6ddd40fb7fcc52cf7ca29f390bd7c0be8/core-spec/spec.md
+      - https://github.com/apache/ossie/commit/2af09b20b8ff5641c3780a9940dc0c94249ae1b3
+  - label: 0.1.1 / osi-0.1.1-rc1
+    use: "When your tool requires it."
+    period: 2026-03-09–2026-05-19; RC tag 2026-05-19
+    status: Release candidate only
+    reason: The tag is a candidate, not an ASF release.
+    commits:
+      - 2af09b20b8ff5641c3780a9940dc0c94249ae1b3
+      - faf581054dcf7964d5fe0ceae7d6f415c8ce32a5
+    tag: osi-0.1.1-rc1
+    schemas:
+      - 0.1.1@faf5810
+    changes:
+      - commit: 2af09b20b8ff5641c3780a9940dc0c94249ae1b3
+        summary: "Breaking: replace version 1.0 with 0.1.1."
+      - commit: 057d2db662ebc04a413ab72b4be19ebc515d23f9
+        summary: Add GOODDATA vendor and MAQL dialect.
+      - commit: faf581054dcf7964d5fe0ceae7d6f415c8ce32a5
+        summary: Tag the release candidate with the wrapped semantic_model shape.
+    sources:
+      - https://github.com/apache/ossie/blob/osi-0.1.1-rc1/core-spec/osi-schema.json
+      - https://ossie.apache.org/downloads/
+  - label: 0.2.0.dev0
+    use: "Only for an existing integration. No 0.2.0 release is planned."
+    period: 2026-05-19–2026-11-09
+    status: Abandoned development label
+    reason: Upstream says there will be no 0.2.0 release.
+    commits:
+      - 3f220303fd842157e4d2fed31b9380341f001fa5
+      - 21e849da3bc207c03e79efa2a0f21b325fe3bf86
+    schemas:
+      - 0.2.0.dev0@3f22030
+      - 0.2.0.dev0@21e849d
+    changes:
+      - commit: 3f220303fd842157e4d2fed31b9380341f001fa5
+        summary: "Breaking: version changes to 0.2.0.dev0; initially the same wrapped shape."
+      - commit: 2284fcb0ec5652eecc4e1987bd11c4c1741a3c8e
+        summary: "Breaking: remove root dialects and vendors (after earlier removal and reintroduction)."
+      - commit: cc919e9e3818f5e0b798aa081345630d5af57b64
+        summary: "Breaking: move model properties to the root; one model per document."
+      - commit: 938a439f0170abfe702952f6871f2221690becb5
+        summary: "Breaking: reject empty identifiers."
+      - commit: 32c293c79a80b0c11e01bd76357950284aeaf3f8
+        summary: "Breaking: reject empty primary and unique keys."
+      - commit: 7205e15253ae3f340f8f191e978685006f5fa72d
+        summary: "Breaking interpretation: keys, relationships and model metrics read declared fields."
+      - commit: a498fce5455dcc209605cdbb30b21e47068ff15e
+        summary: Add expression.sql and open dialect strings; require nonempty dialect expressions.
+      - commit: 7e984cb15815e4c9efc5885aa753163afb83106d
+        summary: Open vendor_name strings.
+      - commit: 6c3173054f2b0556bd7bedbb3f204ee5712f1600
+        summary: "Add Field.datatype and Metric.datatype; reframe dimension.is_time as a temporal-role marker independent of datatype, defaulting to true for temporal types and false otherwise, with explicit values taking precedence."
+      - commit: c02409cf746e0150ed4134185e3d9ac93fdca143
+        summary: Rename osi-schema.json to ossie-schema.json.
+      - commit: be2c73ff79dfeb39791807947bbf5989e9e00b83
+        summary: Define OSSIE_SQL_2026.
+      - commit: fae8f416babfe9c996591bccf9515ecac482cc7e
+        summary: Add dataset-scoped metrics.
+      - commit: 21e849da3bc207c03e79efa2a0f21b325fe3bf86
+        summary: Allow source.column in dataset metrics.
+    sources:
+      - https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/docs/spec_changes.md
+  - label: 0.3.0.dev0
+    use: "For the current spec, with a schema revision pinned."
+    period: Since 2026-11-09
+    status: Current development; mutable
+    reason: Unreleased; incompatible changes retained the same label.
+    commits:
+      - c1a33181c815852f059ce7986729612332240ff8
+      - 1b1ebb620c6a47a85ae126ad21001b7013708ebf
+      - 43b84be42c242426cc7fb319607299b476ec0707
+      - 0d83b6dcdb5e958756524e91cdc99176821d365f
+    schemas:
+      - 0.3.0.dev0@c1a3318
+      - 0.3.0.dev0@1b1ebb6
+      - 0.3.0.dev0@43b84be
+    changes:
+      - commit: c1a33181c815852f059ce7986729612332240ff8
+        summary: "Breaking: change the version constant to 0.3.0.dev0."
+      - commit: 08d2ad3ad338cf1c3ab4abf5384df2312ef72764
+        summary: "Breaking: custom_extensions becomes nonportable_extensions; data becomes an object."
+      - commit: 6deb2fbadd569d2352433d961eb22fa26667d24c
+        summary: "Breaking validation: reject duplicate fields in a key."
+      - commit: 35a2ea37e0d852a4da142344f743e5e6981d0598
+        summary: "Breaking: expression.dialects becomes nonportable_dialects, with no alias."
+      - commit: 5eb052343d076de998131a14b3a7a5f759e21a7f
+        summary: Add AGG(dataset.metric) in model metrics.
+      - commit: 1b1ebb620c6a47a85ae126ad21001b7013708ebf
+        summary: Add AGG(source.measure) in dataset metrics.
+      - commit: 31400fe842ef71dda161ffb39600fdbb7ca0218c
+        summary: Add relationship cardinality, default ManyToOne.
+      - commit: 43b84be42c242426cc7fb319607299b476ec0707
+        summary: Add display_name and extended_metadata on fields and metrics.
+    sources:
+      - https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/docs/spec_changes.md
+  - label: 0.3.0-incubating
+    use: "Wait for the release."
+    period: Planned; no date announced
+    status: Planned release
+    reason: Named as the next planned release, not yet published.
+    commits:
+      - c1a33181c815852f059ce7986729612332240ff8
+    schemas: []
+    changes:
+      - commit: c1a33181c815852f059ce7986729612332240ff8
+        summary: Name the next planned release 0.3.0-incubating.
+    sources:
+      - https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/docs/spec_changes.md
+snapshots:
+  - id: unversioned@74a7f0a
+    label: unversioned
+    commit: 74a7f0aaa773a99f19fc4b138b75c667e8845a1e
+    upstream_path: core-spec/osi-schema.json
+    file: schemas/ossie/unversioned@74a7f0a.json
+    sha256: 3b321d72fd3305b8b0fb108dd3220013ef9efebd0aa51ce8fa026386e6fca6e6
+  - id: 1.0@22daadc
+    label: "1.0"
+    commit: 22daadce9f0c6445895f444034345f6991a44ddb
+    upstream_path: core-spec/osi-schema.json
+    file: schemas/ossie/1.0@22daadc.json
+    sha256: c6a345553ab7c4522601b550123149f3edf3c06eca7cbc3715db3615e233083e
+  - id: 0.1.1@faf5810
+    label: 0.1.1
+    commit: faf581054dcf7964d5fe0ceae7d6f415c8ce32a5
+    upstream_path: core-spec/osi-schema.json
+    file: schemas/ossie/0.1.1@faf5810.json
+    sha256: c1e9adec39562786aa78809665fba568797b15f4c53a0847d9cbcf2dead1bc94
+  - id: 0.2.0.dev0@3f22030
+    label: 0.2.0.dev0
+    commit: 3f220303fd842157e4d2fed31b9380341f001fa5
+    upstream_path: core-spec/osi-schema.json
+    file: schemas/ossie/0.2.0.dev0@3f22030.json
+    sha256: b09c81c0dea3b0333790b7aa19c604d51faaf0537cc4419217739fc4d39cd2a0
+  - id: 0.2.0.dev0@21e849d
+    label: 0.2.0.dev0
+    commit: 21e849da3bc207c03e79efa2a0f21b325fe3bf86
+    upstream_path: core-spec/ossie-schema.json
+    file: schemas/ossie/0.2.0.dev0@21e849d.json
+    sha256: ea513794167c8d67e29fb7a7c537c9e2c33e718fb1e50becbe1ac389884ae662
+  - id: 0.3.0.dev0@c1a3318
+    label: 0.3.0.dev0
+    commit: c1a33181c815852f059ce7986729612332240ff8
+    upstream_path: core-spec/ossie-schema.json
+    file: schemas/ossie/0.3.0.dev0@c1a3318.json
+    sha256: 729ef2ce7e8bc4c3c50fef8e1aa106ee9356add13e67cf38f97772314afea950
+  - id: 0.3.0.dev0@1b1ebb6
+    label: 0.3.0.dev0
+    commit: 1b1ebb620c6a47a85ae126ad21001b7013708ebf
+    upstream_path: core-spec/ossie-schema.json
+    file: schemas/ossie/0.3.0.dev0@1b1ebb6.json
+    sha256: b833534b1da935e373cb75517f8b983dff9d57b399283bac5f78870c928ca1bb
+  - id: 0.3.0.dev0@43b84be
+    label: 0.3.0.dev0
+    commit: 43b84be42c242426cc7fb319607299b476ec0707
+    upstream_path: core-spec/ossie-schema.json
+    file: schemas/ossie/0.3.0.dev0@43b84be.json
+    sha256: 32f10006a1ecfe6024ac152c3eeac31828f5d289d41153a4e1348db5bbd1b4f4
+examples:
+  - file: examples/ossie/minimal.yaml
+    schema: 0.3.0.dev0@43b84be
+    marker: minimal
+  - file: examples/ossie/wrapped-0.1.1.yaml
+    schema: 0.1.1@faf5810
+  - file: examples/ossie/dialects-0.2.0.dev0.yaml
+    schema: 0.2.0.dev0@21e849d
+  - file: examples/ossie/string-extension-0.3.0.dev0.yaml
+    schema: 0.3.0.dev0@c1a3318
+  - file: examples/ossie/current-target.yaml
+    schema: 0.3.0.dev0@43b84be
+    marker: current-target
+  - file: examples/ossie/dbt-1.12.json
+    schema: 0.1.1@faf5810
+    documentation: https://docs.getdbt.com/docs/build/ossie-semantic-models
+    language: json
+    marker: dbt-target
+  - file: examples/ossie/snowflake-import.yaml
+    documentation: https://docs.snowflake.com/en/sql-reference/stored-procedures/system_create_semantic_view_from_ossie_yaml
+    marker: snowflake-target
+    display_language: sql
+    template: |
+      CALL SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML(
+        'analytics.public',
+        $$
+      {example}
+        $$
+      );
+commit_metadata:
+  057d2db662ebc04a413ab72b4be19ebc515d23f9:
+    date: "2026-04-20"
+    subject: Add GoodData vendor and MAQL dialect to OSI spec
+  08d2ad3ad338cf1c3ab4abf5384df2312ef72764:
+    date: "2026-11-10"
+    subject:
+      "feat(core-spec): nonportable_extensions object data with portability and quoting rules (breaking)
+      (#522)"
+  0d83b6dcdb5e958756524e91cdc99176821d365f:
+    date: "2026-12-07"
+    subject: "fix(validation): warn, not fail, on a dataset qualifier in a vendor field expression (#882)"
+  1b1ebb620c6a47a85ae126ad21001b7013708ebf:
+    date: "2026-11-20"
+    subject: "feat(core-spec): Let dataset-scoped metrics evaluate source measures with AGG() (#726)"
+  21e849da3bc207c03e79efa2a0f21b325fe3bf86:
+    date: "2026-11-03"
+    subject: "docs(core-spec): Let dataset-scoped metrics reference source columns as source.column (#633)"
+  2284fcb0ec5652eecc4e1987bd11c4c1741a3c8e:
+    date: "2026-09-14"
+    subject: "fix(core-spec): drop root-level dialects and vendors from the schema (#397)"
+  22daadce9f0c6445895f444034345f6991a44ddb:
+    date: "2026-02-13"
+    subject: Add required version property (1.0) to JSON Schema
+  2af09b20b8ff5641c3780a9940dc0c94249ae1b3:
+    date: "2026-03-09"
+    subject: Version change from 1.0 to 0.1.1
+  30bce3d6ddd40fb7fcc52cf7ca29f390bd7c0be8:
+    date: "2025-12-12"
+    subject: First version of the spec
+  31400fe842ef71dda161ffb39600fdbb7ca0218c:
+    date: "2026-11-30"
+    subject: "feat(core-spec): make relationship cardinality explicit (#794)"
+  32c293c79a80b0c11e01bd76357950284aeaf3f8:
+    date: "2026-10-13"
+    subject: "fix(core-spec): require a column in primary_key and in each unique key (#574)"
+  35a2ea37e0d852a4da142344f743e5e6981d0598:
+    date: "2026-11-30"
+    subject: "feat(core-spec): rename expression.dialects to nonportable_dialects (breaking) (#817)"
+  3f220303fd842157e4d2fed31b9380341f001fa5:
+    date: "2026-05-19"
+    subject: Bump version to 0.2.0.dev0 on main
+  43b84be42c242426cc7fb319607299b476ec0707:
+    date: "2026-12-02"
+    subject:
+      "feat(core-spec): add presentation metadata to fields and metrics (extended metadata, part
+      1) (#287)"
+  5eb052343d076de998131a14b3a7a5f759e21a7f:
+    date: "2026-11-13"
+    subject: "docs(core-spec): Let model-scoped metrics evaluate dataset-scoped metrics with AGG() (#703)"
+  6c3173054f2b0556bd7bedbb3f204ee5712f1600:
+    date: "2026-07-23"
+    subject: Add datatype field to Field and Metric; reframe is_time as role marker (#113)
+  6deb2fbadd569d2352433d961eb22fa26667d24c:
+    date: "2026-11-19"
+    subject: "fix(core-spec, ontology): reject a list that names the same thing twice (#705)"
+  7205e15253ae3f340f8f191e978685006f5fa72d:
+    date: "2026-10-22"
+    subject: "docs(core-spec): Clarify name resolution for fields, keys, relationships, and metrics (#486)"
+  74a7f0aaa773a99f19fc4b138b75c667e8845a1e:
+    date: "2026-01-30"
+    subject: Add JSON Schema and Python validator
+  7e984cb15815e4c9efc5885aa753163afb83106d:
+    date: "2026-05-21"
+    subject: Change vendor_name from enum to free-form string
+  938a439f0170abfe702952f6871f2221690becb5:
+    date: "2026-09-23"
+    subject: "fix(validation): reject empty identifiers and survive nested input (#414)"
+  9cfc1e8d1c7f907e734561a27de9cb3264034531:
+    date: "2026-06-16"
+    subject: Relicense docs and specification under Apache License 2.0
+  a498fce5455dcc209605cdbb30b21e47068ff15e:
+    date: "2026-10-25"
+    subject: "feat(core-spec): decouple core spec from specific vendors (#617)"
+  be2c73ff79dfeb39791807947bbf5989e9e00b83:
+    date: "2026-09-21"
+    subject: "core-spec: define OSSIE_SQL_2026 as a dialect (#439)"
+  c02409cf746e0150ed4134185e3d9ac93fdca143:
+    date: "2026-08-26"
+    subject: Rename remaining OSI references to Ossie (#288)
+  c109cf5b0a06970a97599e8f7c2a72859822a3a4:
+    date: "2026-09-08"
+    subject: "[OSSIE][SIGMA] Add bidirectional Sigma Computing data model converter (#297)"
+  c1a33181c815852f059ce7986729612332240ff8:
+    date: "2026-11-09"
+    subject: "chore: move the in-development version to 0.3.0.dev0 (#691)"
+  c2233f0255ba5ba2dbda1afb50e54f8302930a63:
+    date: "2026-05-28"
+    subject: "chore: remove unused top-level dialects and vendors from osi-schema"
+  cc919e9e3818f5e0b798aa081345630d5af57b64:
+    date: "2026-09-16"
+    subject: Define one semantic model per document without a wrapper (#383)
+  fae8f416babfe9c996591bccf9515ecac482cc7e:
+    date: "2026-10-21"
+    subject: "feat(core-spec): support dataset-scoped metrics (#591)"
+  faf581054dcf7964d5fe0ceae7d6f415c8ce32a5:
+    date: "2026-05-19"
+    subject: Bump version to 0.1.1

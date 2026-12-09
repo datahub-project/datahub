@@ -107,8 +107,7 @@ describe('McpModule', () => {
         fireEvent.click(screen.getByTestId('mcp-client-chatgpt'));
 
         expect(screen.getByText('Connect ChatGPT to DataHub')).toBeInTheDocument();
-        // Tests run at a localhost origin, which ChatGPT can't reach from OpenAI's servers.
-        expect(screen.getByTestId('mcp-connect-chatgpt-private')).toBeInTheDocument();
+        expect(screen.getByTestId('mcp-connect-chatgpt-url')).toHaveTextContent(`${window.location.origin}/mcp`);
     });
 
     it("opens the client's setup, the same the settings page shows, from its button", () => {
@@ -120,13 +119,13 @@ describe('McpModule', () => {
         expect(screen.getByText('Add to ~/.cursor/mcp.json')).toBeInTheDocument();
     });
 
-    it('opens the local Claude Desktop setup for Claude when Anthropic cannot reach DataHub', () => {
+    it('opens the Claude Code setup for Claude when Anthropic cannot reach DataHub', () => {
         // Tests run at a localhost origin, which Claude's cloud connectors can't reach.
         renderModule();
         fireEvent.click(screen.getByTestId('mcp-client-claude'));
 
         expect(screen.getByText('Connect Claude to DataHub')).toBeInTheDocument();
-        expect(screen.getByTestId('mcp-connect-snippet')).toHaveTextContent('mcp-remote');
+        expect(screen.getByTestId('mcp-connect-snippet')).toHaveTextContent('claude mcp add --transport http datahub');
     });
 
     it('links admins who manage the MCP server to its settings', () => {

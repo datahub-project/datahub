@@ -44,6 +44,23 @@ public class SemanticContentProfileWriteValidatorTest {
   }
 
   @Test
+  public void testTextVersionMajorChangeIsRejectedForAServiceProfile() {
+    EmbeddingModelData before = profile(false).setTextVersion("1.0");
+    EmbeddingModelData after = profile(false).setTextVersion("2.0");
+
+    assertFalse(messages(content("svc", before), content("svc", after), true, false).isEmpty());
+    assertTrue(messages(content("svc", before), content("svc", after), true, true).isEmpty());
+  }
+
+  @Test
+  public void testTextVersionMinorChangeIsAllowedForAServiceProfile() {
+    EmbeddingModelData before = profile(false).setTextVersion("1.0");
+    EmbeddingModelData after = profile(false).setTextVersion("1.1");
+
+    assertTrue(messages(content("svc", before), content("svc", after), true, false).isEmpty());
+  }
+
+  @Test
   public void testVectorChangeIsRejectedForAServiceProfile() {
     EmbeddingModelData before = profile(false);
     EmbeddingModelData after = profile(true);

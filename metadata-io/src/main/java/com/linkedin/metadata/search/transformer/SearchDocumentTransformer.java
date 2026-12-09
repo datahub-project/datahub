@@ -35,6 +35,7 @@ import com.linkedin.metadata.models.annotation.SearchableAnnotation.FieldType;
 import com.linkedin.metadata.models.annotation.SearchableRefAnnotation;
 import com.linkedin.metadata.models.extractor.FieldExtractor;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.search.elasticsearch.index.entity.SemanticEmbeddingMappings;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.search.utils.SearchDocumentSanitizer;
 import com.linkedin.metadata.utils.AuditStampUtils;
@@ -195,6 +196,26 @@ public class SearchDocumentTransformer {
       searchDocument.put(SYSTEM_CREATED_FIELD, auditStamp.getTime());
     }
     return searchDocument;
+  }
+
+  /**
+   * The document to write to a V2 base entity index: a copy without the semantic-only root fields
+   * ({@link SemanticEmbeddingMappings#V2_BASE_EXCLUDED_ROOT_FIELDS}), which belong to the semantic
+   * sidecar. Empty when stripping removed those fields and left nothing but {@code urn}, so a
+   * semanticContent-only event has nothing to write to the base index. A document that carried none
+   * of those fields is returned unchanged, including a urn-only one from an aspect with no
+   * searchable fields.
+   */
+  public static Optional<ObjectNode> toV2BaseIndexDocument(@Nonnull ObjectNode searchDocument) {
+    final ObjectNode copy = searchDocument.deepCopy();
+    boolean removedAny = false;
+    for (String field : SemanticEmbeddingMappings.V2_BASE_EXCLUDED_ROOT_FIELDS) {
+      removedAny |= copy.remove(field) != null;
+    }
+    if (removedAny && copy.size() == 1 && copy.has("urn")) {
+      return Optional.empty();
+    }
+    return Optional.of(copy);
   }
 
   /**
@@ -854,7 +875,8 @@ public class SearchDocumentTransformer {
           "dirty",
           "partial",
           "contentHash",
-          "vectorDimension");
+          "vectorDimension",
+          "textVersion");
 
   private static void stripProfileControlFields(JsonNode embeddingsNode) {
     if (!(embeddingsNode instanceof ObjectNode embeddings)) {

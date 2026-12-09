@@ -1488,6 +1488,9 @@ elasticsearch:
       # Copy a business attribute's name and other searchable fields onto the referring V3 document.
       # Off keeps the attribute URN and does not read the attribute while indexing.
       businessAttributeExpansionEnabled: ${SEARCH_V3_BUSINESS_ATTRIBUTE_EXPANSION_ENABLED:false}
+      # When a template search ranks a window wider than the page, read the matched-field source
+      # fields for the returned page only, in one extra request, instead of for the whole window.
+      deferMatchedFieldSource: ${SEARCH_V3_DEFER_MATCHED_FIELD_SOURCE:false}
       templates:
         enabled: ${SEARCH_V3_TEMPLATES_ENABLED:true}
         # Per-surface rollout. The flag above is the rollback to the Java V2.5 builder: false
@@ -1886,6 +1889,10 @@ assertions:
   hook:
     enabled: ${ENABLE_ASSERTIONS_HOOK:true}
     consumerGroupSuffix: ${ASSERTIONS_HOOK_CONSUMER_GROUP_SUFFIX:}
+ingestionSourceRunEvents:
+  hook:
+    enabled: ${ENABLE_INGESTION_SOURCE_RUN_EVENTS_HOOK:true} # Records ingestion source run events and run summaries so sources can be sorted and filtered by their latest run
+    consumerGroupSuffix: ${INGESTION_SOURCE_RUN_EVENTS_HOOK_CONSUMER_GROUP_SUFFIX:}
 
 bootstrap:
   async:
@@ -1984,6 +1991,16 @@ systemUpdate:
     batchSize: ${BOOTSTRAP_SYSTEM_UPDATE_INGESTION_INDICES_BATCH_SIZE:5000}
     delayMs: ${BOOTSTRAP_SYSTEM_UPDATE_INGESTION_INDICES_DELAY_MS:1000}
     limit: ${BOOTSTRAP_SYSTEM_UPDATE_INGESTION_INDICES_CLL_LIMIT:0}
+  ingestionSourceRunEvents:
+    # Writes the dataHubIngestionSourceRunSummary of each ingestion source without one, and a
+    # dataHubIngestionSourceRunEvent for its latest, latest successful and latest failed runs. New
+    # runs are recorded by IngestionSourceRunEventHook. Each batch makes one execution request
+    # aggregation. Reprocess rewrites every source; the summary is merged on write, so it never
+    # moves backwards, and a summary for the same run repairs its status.
+    enabled: ${BOOTSTRAP_SYSTEM_UPDATE_INGESTION_SOURCE_RUN_EVENTS_ENABLED:true}
+    batchSize: ${BOOTSTRAP_SYSTEM_UPDATE_INGESTION_SOURCE_RUN_EVENTS_BATCH_SIZE:500}
+    reprocess:
+      enabled: ${REPROCESS_INGESTION_SOURCE_RUN_EVENTS:false}
   policyFields:
     enabled: ${BOOTSTRAP_SYSTEM_UPDATE_POLICY_FIELDS_ENABLED:true}
     batchSize: ${BOOTSTRAP_SYSTEM_UPDATE_POLICY_FIELDS_BATCH_SIZE:5000}
@@ -2274,6 +2291,8 @@ featureFlags:
   showAutoCompleteResults: ${SHOW_AUTO_COMPLETE_RESULTS:true} # If turned on, show the auto complete results in the search bar
   entityVersioning: ${ENTITY_VERSIONING_ENABLED:false} # Enables entity versioning APIs, validators, and side effects
   showHasSiblingsFilter: ${SHOW_HAS_SIBLINGS_FILTER:false} # If turned on, the "has siblings" filter will be visible in search results page
+  # Sort and filter ingestion sources by their latest run. The fields come from the run event hook, so this follows it unless set.
+  showIngestionSourceLastRunControls: ${SHOW_INGESTION_SOURCE_LAST_RUN_CONTROLS:${ENABLE_INGESTION_SOURCE_RUN_EVENTS_HOOK:true}}
   showSearchBarAutocompleteRedesign: ${SHOW_SEARCH_BAR_AUTOCOMPLETE_REDESIGN:true} # If turned on, show the redesigned search bar's autocomplete
   showManageTags: ${SHOW_MANAGE_TAGS:true} # If turned on, allow users to manage tags in the UI
   showIntroducePage: ${SHOW_INTRODUCE_PAGE:true} # If turned on, we will show the introduce page in the V2 UI experience to add a title and select platforms
@@ -2303,7 +2322,7 @@ featureFlags:
   glossaryBasedPoliciesEnabled: ${GLOSSARY_BASED_POLICIES_ENABLED:true} # Enables glossary-based policies to be created
   structuredPropertiesInPoliciesEnabled: ${STRUCTURED_PROPERTIES_IN_POLICIES_ENABLED:true} # Enables structured properties as criteria in policies
   showTestsInHealthIcon: ${SHOW_TESTS_IN_HEALTH_ICON:false} # If enabled, shows tests status in the health icon on entity pages
-  mcpServerEnabled: ${MCP_SERVER_ENABLED:false} # If enabled, DataHub's built-in MCP server is on: datahub-ai-service serves /mcp, and the UI shows the MCP settings page and the Connect AI Tools home page module. Off: /mcp answers 404 and the UI hides both. GMS reports it in /config so the service can follow it.
+  mcpServerEnabled: ${MCP_SERVER_ENABLED:true} # If enabled, DataHub's built-in MCP server is on: datahub-ai-service serves /mcp, and the UI shows the MCP settings page and the Connect AI Tools home page module. Off: /mcp answers 404 and the UI hides both. GMS reports it in /config so the service can follow it.
   i18nEnabled: ${I18N_ENABLED:true} # If enabled, internationalization (i18n) features are active
   timeseriesAspectBatchLoadEnabled: ${TIMESERIES_ASPECT_BATCH_LOAD_ENABLED:true} # If enabled, TimeSeriesAspectResolver uses the DataLoader batch path; disable to revert to single-URN queries
   timeseriesAspectAggBatchLoadEnabled: ${TIMESERIES_ASPECT_AGG_BATCH_LOAD_ENABLED:true} # If enabled, Dashboard.statsSummary uses the batch aggregation DataLoader; disable to revert to per-URN queries
@@ -2440,6 +2459,13 @@ cache:
           dataPlatformInfo: 86400 # 1 day
         dataPlatformInstance:
           dataPlatformInstanceKey: 300 # 5 min
+        # Read by IngestionSourceRunEventHook for the source's type and to check it exists; the
+        # run validator reads it again on write.
+        dataHubIngestionSource:
+          dataHubIngestionSourceInfo: 10
+        # Written when the request is created and not changed after.
+        dataHubExecutionRequest:
+          dataHubExecutionRequestInput: 300 # 5 min
 
 graphQL:
   graphiql:
@@ -2705,6 +2731,12 @@ trace:
   searchCommitGraceMillis: ${TRACE_SEARCH_COMMIT_GRACE_MILLIS:#{null}}
   futures:
     cancel-on-timeout: ${TRACE_FUTURES_CANCEL_ON_TIMEOUT:true}
+  ingress:
+    # What an inbound W3C traceparent does to a request's trace. link: a trace ID that carries a
+    # DataHub timestamp within +/-1 hour of server time continues; any other starts a new DataHub
+    # trace that links to the caller's span (while preserving the caller's sampling decision).
+    # honor: every inbound trace ID continues, and such writes cannot be located by time.
+    parentMode: ${TRACE_INGRESS_PARENT_MODE:link}
   executor:
     thread-pool-size: ${TRACE_EXECUTOR_THREAD_POOL_SIZE:10}
     queue-size: ${TRACE_EXECUTOR_QUEUE_SIZE:${TRACE_EXECUTOR_THREAD_POOL_SIZE:10}}

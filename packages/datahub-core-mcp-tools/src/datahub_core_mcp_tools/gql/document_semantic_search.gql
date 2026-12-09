@@ -8,6 +8,28 @@
 fragment DocumentSearchInfo on Document {
   urn
   subType
+  # Shown to the agent as a card (document_card.py).
+  okfProperties { #[since oss=1.10.0]
+    type
+    description
+    status
+    staleAfter
+    conceptId
+    declaredId
+    bundle {
+      location
+      rootPath
+    }
+    frontmatter
+    verified {
+      by
+      at
+    }
+    generated {
+      by
+      at
+    }
+  }
   platform {
     urn
     name
@@ -70,6 +92,7 @@ query documentSemanticSearch(
   $query: String!
   $orFilters: [AndFilterInput!]
   $count: Int!
+  $start: Int!
   $viewUrn: String
   $searchFlags: SearchFlags
 ) {
@@ -77,12 +100,14 @@ query documentSemanticSearch(
     input: {
       query: $query
       count: $count
+      start: $start
       types: [DOCUMENT]
       orFilters: $orFilters
       viewUrn: $viewUrn
       searchFlags: $searchFlags
     }
   ) {
+    start
     count
     total
     searchResults {

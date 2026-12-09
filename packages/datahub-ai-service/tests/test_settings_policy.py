@@ -14,7 +14,7 @@ from helpers import FIELD_UNDEFINED, FakeClientFactory, FakeGms, serve
 from datahub_ai_service.app import create_app
 from datahub_ai_service.config import AiServiceConfig
 from datahub_ai_service.mcp.settings import McpPolicyCache
-from datahub_core_mcp_tools.mcp_instructions import INTRO
+from datahub_core_mcp_tools.mcp_instructions import INTRO, MEMORY_INSTRUCTION
 
 INITIALIZE = {
     "jsonrpc": "2.0",
@@ -191,8 +191,12 @@ async def test_mutation_switch_beats_the_settings(
     [
         ("NONE", "Ask the data team first.", "Ask the data team first."),
         ("NONE", None, None),
-        ("SMALL", None, INTRO),
-        ("SMALL", "Ask first.", INTRO + "\n\nAsk first."),
+        ("SMALL", None, f"{INTRO}\n\n{MEMORY_INSTRUCTION}"),
+        (
+            "SMALL",
+            "Ask first.",
+            f"{INTRO}\n\nAsk first.\n\n{MEMORY_INSTRUCTION}",
+        ),
     ],
 )
 # Legacy clients get instructions from initialize, modern ones from server/discover.

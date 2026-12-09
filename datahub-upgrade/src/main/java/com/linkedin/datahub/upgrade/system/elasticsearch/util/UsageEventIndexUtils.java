@@ -1708,7 +1708,7 @@ public class UsageEventIndexUtils {
     Iterator<Map.Entry<String, JsonNode>> it =
         readJson(
                 opContext,
-                IndexUtils.performGetRequest(opContext, esComponents, "/_alias/" + indexName))
+                IndexUtils.performGetRequest(opContext, esComponents, aliasEndpoint(indexName)))
             .fields();
     while (it.hasNext()) {
       Map.Entry<String, JsonNode> index = it.next();
@@ -1796,6 +1796,14 @@ public class UsageEventIndexUtils {
     }
   }
 
+  /**
+   * Alias lookup by name in the index-first form. A user whose permissions are scoped to an index
+   * pattern is authorized for {@code /<name>/_alias/<name>} but not for {@code /_alias/<name>}.
+   */
+  private static String aliasEndpoint(String name) {
+    return "/" + name + "/_alias/" + name;
+  }
+
   /** The index new usage events currently go to, behind the data stream or rollover alias. */
   private static String writeIndex(
       OperationContext opContext,
@@ -1817,7 +1825,7 @@ public class UsageEventIndexUtils {
     JsonNode indices =
         readJson(
             opContext,
-            IndexUtils.performGetRequest(opContext, esComponents, "/_alias/" + indexName));
+            IndexUtils.performGetRequest(opContext, esComponents, aliasEndpoint(indexName)));
     Iterator<Map.Entry<String, JsonNode>> it = indices.fields();
     while (it.hasNext()) {
       Map.Entry<String, JsonNode> index = it.next();

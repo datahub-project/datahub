@@ -12,6 +12,7 @@ from typing import Callable, Iterator, List, Optional, Sequence
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from loguru import logger
 
+from .document_card import with_document_cards
 from .freshness import with_last_modified_dates
 from .graphql_helpers import (
     CUSTOM_PROPERTY_VALUE_HARD_LIMIT,
@@ -28,7 +29,7 @@ from .graphql_helpers import (
     clean_gql_response,
     truncate_with_ellipsis,
 )
-from .schema_matching import FieldText, SchemaFieldMatcher, SubstringMatcher
+from .schema_matching import FieldText, LexicalFieldMatcher, SchemaFieldMatcher
 from .token_estimator import estimate_dict_tokens
 
 # A stable prefix, so a caller can recognize a truncated value.
@@ -250,8 +251,14 @@ def cap_assertion_key_values(assertion: dict) -> None:
 
 
 def _contract_member_rank(member: object) -> int:
-    """Members that decide a contract's verdict first: failing, erroring, passing."""
+    """Members that decide a contract's verdict first: failing, erroring, passing.
+
+    Classified as the verdict is: by ``assertionStatus`` when DataHub Cloud reports
+    it, else by the latest completed run."""
     assertion = member.get("assertion") if isinstance(member, dict) else None
+    status = (assertion or {}).get("assertionStatus")
+    if status:
+        return {"FAILING": 0, "ERROR": 1, "PASSING": 2}.get(status, 3)
     runs = ((assertion or {}).get("runEvents") or {}).get("runEvents") or []
     result_type = ((runs[0] or {}).get("result") or {}).get("type") if runs else None
     return {"FAILURE": 0, "ERROR": 1, "SUCCESS": 2}.get(result_type or "", 3)
@@ -630,7 +637,7 @@ def _clean_schema_metadata(
     if names:
         schema_metadata["totalColumns"] = len(fields)
         fields, best_match_first = _select_named_columns(
-            fields, names, column_matcher or SubstringMatcher()
+            fields, names, column_matcher or LexicalFieldMatcher()
         )
         schema_metadata["matchedColumns"] = len(fields)
         full_text_columns = [f["fieldPath"] for f in fields]
@@ -642,8 +649,9 @@ def _clean_schema_metadata(
         if field_path := editable_field.get("fieldPath"):
             editable_map[field_path] = editable_field
 
+    sorted_fields = list((sort_fn or _sort_fields_by_priority)(fields))
     cleaned_fields = _clean_schema_fields(
-        (sort_fn or _sort_fields_by_priority)(fields),
+        iter(sorted_fields),
         editable_map,
         include_schema_field_entity_attrs=include_schema_field_entity_attrs,
         full_text_columns=full_text_columns,
@@ -653,16 +661,40 @@ def _clean_schema_metadata(
         if schema_token_budget is None
         else schema_token_budget
     )
+    full_text_paths = set(full_text_columns or ())
     selected: list[dict] = []
     used = 0
-    for index, field in enumerate(cleaned_fields):
+    for index, (raw_field, field) in enumerate(
+        zip(sorted_fields, cleaned_fields, strict=True)
+    ):
         if index < offset:
             continue
         if limit is not None and len(selected) >= limit:
             break
         tokens = estimate_dict_tokens(field)
+        over_budget = used + tokens > budget
+        # Several URNs split one entity's budget. A named column whose full text
+        # does not fit its share comes back as its whole-schema preview, whose
+        # `[+N chars]` markers show what was cut. With the whole budget (one URN) it
+        # stays in full: asking for that table alone is how a caller gets the text.
+        if (
+            over_budget
+            and budget < ENTITY_SCHEMA_TOKEN_BUDGET
+            and raw_field["fieldPath"] in full_text_paths
+        ):
+            preview = next(
+                _clean_schema_fields(
+                    iter([raw_field]),
+                    editable_map,
+                    include_schema_field_entity_attrs=include_schema_field_entity_attrs,
+                )
+            )
+            preview_tokens = estimate_dict_tokens(preview)
+            if not selected or used + preview_tokens <= budget:
+                field, tokens = preview, preview_tokens
+                over_budget = False
         # At least one field after the offset, however large.
-        if used + tokens > budget and selected:
+        if over_budget and selected:
             break
         selected.append(field)
         used += tokens
@@ -712,24 +744,27 @@ def clean_get_entities_response(
     ``edited*`` keys; selects fields by ``sort_fn`` order, ``offset``, ``limit``
     and the schema token budget (``schemaFieldsTruncated`` says when that cut);
     caps view SQL, semantic-model and metric expressions, document contents,
-    assertion key/value lists and data contract members; and turns lastModified
-    stamps into dates.
+    assertion key/value lists and data contract members; turns lastModified
+    stamps into dates; and turns ``okfProperties`` into a card
+    (``with_document_cards``).
 
     ``selected_columns`` (``get_entities(schema_columns=...)``) keeps only the
     columns those names match, chosen from the whole schema before the budget,
     each with full text; ``schemaMetadata.totalColumns`` and ``matchedColumns``
     record the table's width and the matches. ``column_matcher`` scores them
-    (substring matching by default).
+    (lexical matching by default).
     """
-    response = clean_gql_response(raw_response)
+    response = with_document_cards(clean_gql_response(raw_response))
     if not response:
         return response
 
     if str(response.get("urn", "")).startswith("urn:li:schemaField:"):
-        # A schemaField read by its own URN is a targeted lookup: full-length text.
+        # A schemaField read by its own URN is a targeted lookup: full-length text,
+        # and its structured properties, which the opt-in withholds only to save
+        # tokens on every column of a whole schema.
         compacted = _compact_schema_field_entity_attrs(
             response,
-            include_structured_properties=include_schema_field_entity_attrs,
+            include_structured_properties=True,
             text_max_length=DESCRIPTION_LENGTH_HARD_LIMIT,
             dropped_count=True,
         )

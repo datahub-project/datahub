@@ -9,7 +9,7 @@ from typing import (
     Any,
     Callable,
     Dict,
-    FrozenSet,
+    Generator,
     Iterable,
     List,
     Optional,
@@ -28,6 +28,7 @@ from databricks.sdk import WorkspaceClient
 from databricks.sdk.core import DatabricksError
 from databricks.sdk.errors import OperationFailed
 from databricks.sdk.service.catalog import TableType
+from typing_extensions import LiteralString
 
 from datahub.api.entities.external.unity_catalog_external_entites import UnityCatalogTag
 from datahub.emitter.mce_builder import (
@@ -77,7 +78,7 @@ from datahub.ingestion.source.aws.s3_util import (
     strip_s3_prefix,
 )
 from datahub.ingestion.source.common.semantic_model_gate import (
-    resolve_emit_semantic_model_entities,
+    resolve_and_report_emission,
 )
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
@@ -116,6 +117,12 @@ from datahub.ingestion.source.unity.metric_view_semantic_model import (
     MEASURE_REF_RE as _MEASURE_REF_RE,
     MetricViewEntityContext,
     UnityMetricViewSemanticModelMapper,
+)
+from datahub.ingestion.source.unity.metric_view_spec import (
+    SOURCE_KEY,
+    MetricViewSpec,
+    merge_column_metadata,
+    parse_metric_view_spec,
 )
 from datahub.ingestion.source.unity.platform_resource_repository import (
     UnityCatalogPlatformResourceRepository,
@@ -206,10 +213,15 @@ from datahub.utilities.urns.urn import guess_entity_type
 
 logger: logging.Logger = logging.getLogger(__name__)
 
+_METRIC_VIEW_SKIPPED: LiteralString = (
+    "The metric view was skipped: it is emitted neither as a semantic model nor "
+    "as a `Metric View` dataset, so its type does not change between runs. With "
+    "stateful ingestion, the semantic model, metrics and logical datasets a "
+    "previous run ingested for it are kept rather than removed as stale; a "
+    "`Metric View` dataset from a run that emitted metric views as datasets is "
+    "removed."
+)
 
-_DISPLAY_NAME_MAX_LEN = 255
-_SYNONYMS_MAX_COUNT = 10
-_SYNONYM_MAX_LEN = 255
 
 # Databricks external lineage can return object-storage paths with a trailing
 # partition-set component in brace-list syntax, e.g.
@@ -241,23 +253,6 @@ def _strip_s3_partition_from_path(path: str) -> str:
     return f"{scheme}://{'/'.join(cleaned)}"
 
 
-# Known format subkeys per type, from the agent-metadata spec
-_FORMAT_NUMERIC_SUBKEYS = frozenset(
-    {"decimal_places", "hide_group_separator", "abbreviation", "currency_code"}
-)
-_FORMAT_DATE_SUBKEYS = frozenset({"date_format", "leading_zeros"})
-_FORMAT_DATETIME_SUBKEYS = frozenset({"date_format", "time_format", "leading_zeros"})
-_FORMAT_DECIMAL_PLACES_SUBKEYS = frozenset({"type", "places"})
-_FORMAT_KNOWN_SUBKEYS: Dict[str, FrozenSet[str]] = {
-    "number": _FORMAT_NUMERIC_SUBKEYS,
-    "currency": _FORMAT_NUMERIC_SUBKEYS,
-    "percentage": frozenset({"decimal_places", "hide_group_separator"}),
-    "byte": frozenset({"decimal_places", "hide_group_separator"}),
-    "date": _FORMAT_DATE_SUBKEYS,
-    "date_time": _FORMAT_DATETIME_SUBKEYS,
-}
-
-
 # PyYAML's safe_load follows YAML 1.1, which coerces bareword keys/values
 # `on`/`off`/`yes`/`no` to booleans. Databricks metric-view join entries use
 # `on:` as a key (the SQL join predicate), which would silently become `True`.
@@ -285,24 +280,6 @@ def _safe_load_metric_view_yaml(stream: str) -> Any:
         return loader.get_single_data()
     finally:
         loader.dispose()
-
-
-def _collect_join_name_source_pairs(
-    joins: object,
-) -> List[Tuple[str, str]]:
-    """Return (alias_name, source_str) pairs for every level of a nested joins hierarchy."""
-    pairs: List[Tuple[str, str]] = []
-    if not isinstance(joins, list):
-        return pairs
-    for join in joins:
-        if not isinstance(join, dict):
-            continue
-        name = join.get("name")
-        src = join.get("source")
-        if isinstance(name, str) and isinstance(src, str):
-            pairs.append((name, src))
-        pairs.extend(_collect_join_name_source_pairs(join.get("joins")))
-    return pairs
 
 
 def _parse_metric_view_source(
@@ -533,7 +510,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "to >= 0.58.0 (the release that added this enum) to enable "
                 "metric-view ingestion.",
                 context=f"include_metric_views has no effect with databricks-sdk {_sdk_version}",
-                log=False,
             )
 
         # Set by _resolve_semantic_model_emission when metric views are emitted as
@@ -855,7 +831,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             logical_urns = self._metric_view_semantic_model_mapper.logical_dataset_urns(
                 upstream_ref
             )
-            if logical_urns:
+            # Empty for a metric view that was not mapped and has no logical
+            # dataset left: its own dataset URN is not emitted either.
+            if logical_urns is not None:
                 return logical_urns
         return [self.gen_dataset_urn(upstream_ref)]
 
@@ -882,24 +860,32 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             lambda previous: guess_entity_type(previous) == AiAgentUrn.ENTITY_TYPE
         )
 
-    def _carry_forward_checkpoint_urns(self, keep: Callable[[str], bool]) -> None:
+    def _carry_forward_checkpoint_urns(
+        self, keep: Callable[[str], bool]
+    ) -> Optional[List[str]]:
+        """Copy the previous run's URNs that ``keep`` selects into this run's state.
+
+        Returns the URNs carried forward, or None when stale removal is off and
+        there is no state to read.
+        """
         job_id = StaleEntityRemovalHandler.compute_job_id(self.platform)
         # The current checkpoint is None without reading state when stale
         # removal is off, so check it before loading the last checkpoint.
         current_checkpoint = self.state_provider.get_current_checkpoint(job_id)
         if current_checkpoint is None:
-            return
+            return None
         current_state = current_checkpoint.state
         if not isinstance(current_state, GenericCheckpointState):
-            return
+            return None
         last_checkpoint = self.state_provider.get_last_checkpoint(
             job_id, GenericCheckpointState
         )
         if last_checkpoint is None:
-            return
-        for urn in last_checkpoint.state.urns:
-            if keep(urn):
-                current_state.add_checkpoint_urn(type=AiAgentUrn.ENTITY_TYPE, urn=urn)
+            return []
+        kept = [urn for urn in last_checkpoint.state.urns if keep(urn)]
+        for urn in kept:
+            current_state.add_checkpoint_urn(type=guess_entity_type(urn), urn=urn)
+        return kept
 
     def process_metastores(self) -> Iterable[MetadataWorkUnit]:
         metastore: Optional[Metastore] = None
@@ -1004,34 +990,37 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     self.report.metric_views.dropped(table.id)
                 continue
 
-            metric_view_spec: Optional[Dict[str, Any]] = None
+            metric_view_spec: Optional[MetricViewSpec] = None
             if table.is_metric_view and self.config.include_metric_views:
                 metric_view_spec = self._load_metric_view_spec(table)
-                if (
-                    metric_view_spec is not None
-                    and self._metric_view_semantic_model_mapper is not None
-                ):
+                if self._metric_view_semantic_model_mapper is not None:
                     # Not added to table_refs or the profiler's tables: usage and
                     # profiling would write aspects to the metric view's dataset
-                    # URN, which this mode does not emit.
-                    yield from self._process_metric_view_as_semantic_model(
-                        table, schema, metric_view_spec
-                    )
+                    # URN, which this mode does not emit. A view whose YAML cannot
+                    # be read is skipped like one that fails to map: emitting it
+                    # as a dataset would flip its type between runs.
+                    mapped = False
+                    if metric_view_spec is None:
+                        # Table lineage also finds the notebooks reading the view,
+                        # which keep pointing at what is carried forward for it.
+                        self._fetch_table_lineage(table)
+                        self._skip_unmapped_metric_view(table, error=None)
+                    else:
+                        mapped = yield from self._process_metric_view_as_semantic_model(
+                            table, schema, metric_view_spec
+                        )
+                    # Kept for a view that failed to map too: its logical
+                    # datasets are registered before mapping and kept from the
+                    # previous run, so the notebook edge does not change.
                     self._add_notebook_upstreams(table)
-                    self.report.tables.processed(
-                        table.id, f"table ({table.table_type})"
-                    )
-                    self.report.metric_views.processed(table.id)
+                    # A view that failed to map is neither processed nor
+                    # filtered; its warning and failure counter account for it.
+                    if mapped:
+                        self.report.tables.processed(
+                            table.id, f"table ({table.table_type})"
+                        )
+                        self.report.metric_views.processed(table.id)
                     continue
-                if self._metric_view_semantic_model_mapper is not None:
-                    self.report.num_metric_views_semantic_model_fallback += 1
-                    self.report.warning(
-                        title="Metric view emitted as a dataset",
-                        message="The metric view's YAML could not be read, so it was "
-                        "emitted as a `Metric View` dataset instead of a semantic model.",
-                        context=table.ref.qualified_table_name,
-                        log=False,
-                    )
 
             # After the semantic-model branch: the profiler writes to the dataset
             # URN, which that mode does not emit for a metric view.
@@ -1065,7 +1054,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         table: Table,
         schema: Schema,
         *,
-        metric_view_spec: Optional[Dict[str, Any]] = None,
+        metric_view_spec: Optional[MetricViewSpec] = None,
         metric_view_spec_loaded: bool = False,
     ) -> Iterable[MetadataWorkUnit]:
         dataset_urn = self.gen_dataset_urn(table.ref)
@@ -1112,7 +1101,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                         message="Metric view has no upstream lineage: neither YAML parsing "
                         "nor the table-lineage REST API produced any upstreams",
                         context=table.ref.qualified_table_name,
-                        log=False,
                     )
         else:
             lineage = self.ingest_lineage(table)
@@ -2199,7 +2187,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def _create_table_property_aspect(
         self,
         table: Table,
-        metric_view_spec: Optional[Dict[str, Any]] = None,
+        metric_view_spec: Optional[MetricViewSpec] = None,
     ) -> DatasetPropertiesClass:
         custom_properties: dict = {}
         if table.storage_location is not None:
@@ -2235,9 +2223,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             and self.config.include_metric_views
             and metric_view_spec is not None
         ):
-            custom_properties.update(
-                self._build_metric_view_spec_custom_props(metric_view_spec)
-            )
+            custom_properties.update(metric_view_spec.custom_properties.flattened())
 
         created: Optional[TimeStampClass] = None
         if table.created_at:
@@ -2265,8 +2251,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             and self.config.include_metric_views
             and metric_view_spec is not None
         ):
-            yaml_comment = metric_view_spec.get("comment")
-            if isinstance(yaml_comment, str) and yaml_comment.strip():
+            yaml_comment = metric_view_spec.comment
+            if yaml_comment is not None and yaml_comment.strip():
                 description = yaml_comment
 
         return DatasetPropertiesClass(
@@ -2324,7 +2310,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         return SubTypesClass(typeNames=[type_name])
 
     def _create_view_property_aspect(
-        self, table: Table, metric_view_spec: Optional[Dict[str, Any]] = None
+        self, table: Table, metric_view_spec: Optional[MetricViewSpec] = None
     ) -> ViewProperties:
         assert table.view_definition
         # Unity gives these a view definition too, but they store data.
@@ -2335,7 +2321,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         if table.is_metric_view and self.config.include_metric_views:
             view_language = "YAML"
             if metric_view_spec is not None:
-                mat = metric_view_spec.get("materialization")
+                mat = metric_view_spec.raw.get("materialization")
                 # v0.1 used the string "materialized"; v1.1 uses an object.
                 materialized = isinstance(mat, dict) or (
                     isinstance(mat, str) and mat.lower() == "materialized"
@@ -2387,6 +2373,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             and unity_proxy_types.metric_view_supported()
         ):
             if recipe_value is True:
+                # Set here rather than through resolve_and_report_emission:
+                # with no metric views there is nothing to resolve, and the
+                # helper would probe the server for nothing.
                 self.report.semantic_model_emission_effective = False
                 self.report.semantic_model_emission_reason = (
                     "metric views are not ingested"
@@ -2396,48 +2385,17 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     message="emit_semantic_model_entities only applies to metric "
                     "views, which are not ingested: include_metric_views is false "
                     "or the installed databricks-sdk does not support metric views.",
-                    log=False,
                 )
             return
 
-        decision = resolve_emit_semantic_model_entities(self.ctx.graph, recipe_value)
-        self.report.semantic_model_emission_effective = decision.enabled
-        self.report.semantic_model_emission_reason = decision.reason
-        logger.info(
-            "Resolved emit_semantic_model_entities: effective=%s (recipe=%s, "
-            "managed_server=%s, version=%s, metricsEnabled=%s, reason=%s)",
-            decision.enabled,
+        decision = resolve_and_report_emission(
+            self.ctx.graph,
             recipe_value,
-            decision.is_saas,
-            decision.version,
-            decision.metrics_enabled,
-            decision.reason,
+            self.report,
+            setting_name="emit_semantic_model_entities",
+            fallback_description="semantic model emission resolved to off and "
+            "metric views are ingested as `Metric View` datasets",
         )
-
-        if decision.version_unparseable:
-            self.report.warning(
-                title="Could not parse DataHub server version",
-                message="The DataHub server version string could not be parsed, so "
-                "metric views were emitted as datasets rather than semantic models.",
-                context=decision.reason,
-                log=False,
-            )
-        if decision.metrics_probe_failed:
-            self.report.warning(
-                title="Could not verify Metrics kill-switch",
-                message="The metricsEnabled feature-flag probe failed, so metric "
-                "views were emitted as datasets rather than semantic models.",
-                context=decision.reason,
-                log=False,
-            )
-        if recipe_value is True and not decision.enabled:
-            self.report.warning(
-                title="emit_semantic_model_entities forced off",
-                message="emit_semantic_model_entities was requested but could not be "
-                "enabled; metric views were emitted as datasets.",
-                context=decision.reason,
-                log=False,
-            )
 
         if decision.enabled:
             self._metric_view_semantic_model_mapper = (
@@ -2451,15 +2409,13 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                         default_catalog=table.ref.catalog,
                         default_metastore=table.ref.metastore,
                     ),
-                    parse_expression_columns=lambda expr, alias_map, context: (
-                        self._parse_metric_view_expr(expr, alias_map, context=context)
-                    ),
                 )
             )
 
     def _process_metric_view_as_semantic_model(
-        self, table: Table, schema: Schema, spec: Dict[str, Any]
-    ) -> Iterable[MetadataWorkUnit]:
+        self, table: Table, schema: Schema, spec: MetricViewSpec
+    ) -> Generator[MetadataWorkUnit, None, bool]:
+        """Emit the view's semantic model; return whether it could be mapped."""
         assert self._metric_view_semantic_model_mapper is not None
         tags, table_tags = self._create_table_tags_aspect(table)
         yield from self.gen_platform_resources(table_tags)
@@ -2473,12 +2429,49 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         )
         # Table lineage covers YAML sources that cannot be read as a table name
         # and finds the notebooks that query the view.
-        yield from self._metric_view_semantic_model_mapper.gen_workunits(
-            table,
-            spec,
-            context,
-            table_lineage_upstreams=self._fetch_table_lineage(table),
-        )
+        table_lineage_upstreams = self._fetch_table_lineage(table)
+        mapper = self._metric_view_semantic_model_mapper
+        # Registered before mapping, so lineage that reads this view (notebooks,
+        # Genie, other tables) points at its logical datasets even when mapping
+        # fails and the previous run's datasets are kept.
+        mapper.register_logical_datasets(table.ref, spec)
+        try:
+            # Built in full before yielding, so a failure part-way through a view
+            # emits none of its entities.
+            workunits = list(
+                mapper.gen_workunits(
+                    table,
+                    spec,
+                    context,
+                    table_lineage_upstreams=table_lineage_upstreams,
+                )
+            )
+        except Exception as e:
+            self._skip_unmapped_metric_view(table, error=e)
+            return False
+        yield from workunits
+        return True
+
+    def _skip_unmapped_metric_view(
+        self, table: Table, error: Optional[Exception]
+    ) -> None:
+        """Skip a metric view that cannot be emitted as a semantic model.
+
+        ``error`` is the mapping failure, or None when the view's YAML could not
+        be read: the load warning already says the view was skipped.
+        """
+        mapper = self._metric_view_semantic_model_mapper
+        assert mapper is not None
+        self.report.num_metric_views_semantic_model_failed += 1
+        if error is not None:
+            self.report.warning(
+                title="Metric view could not be mapped to a semantic model",
+                message=_METRIC_VIEW_SKIPPED,
+                context=table.ref.qualified_table_name,
+                exc=error,
+            )
+        kept = self._carry_forward_checkpoint_urns(mapper.view_urn_matcher(table.ref))
+        mapper.settle_unmapped_view(table.ref, kept)
 
     def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:
         entries: List[BrowsePathEntryClass] = []
@@ -2497,15 +2490,22 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         entries.extend(BrowsePathEntryClass(id=urn, urn=urn) for urn in container_urns)
         return entries
 
-    def _load_metric_view_spec(self, table: Table) -> Optional[Dict[str, Any]]:
+    def _unreadable_metric_view_consequence(self) -> LiteralString:
+        if self._metric_view_semantic_model_mapper is not None:
+            return _METRIC_VIEW_SKIPPED
+        return (
+            "The metric view is emitted as a `Metric View` dataset without what "
+            "its YAML declares: no metric view properties and no lineage to its "
+            "source tables."
+        )
+
+    def _load_metric_view_spec(self, table: Table) -> Optional[MetricViewSpec]:
         if not table.view_definition:
             self.report.num_metric_views_yaml_shape_invalid += 1
             self.report.warning(
                 message="Metric view has no YAML body: view_definition is empty. "
-                "Falling back to the REST table-lineage API; column-level lineage "
-                "and Dimension/Measure tags will be absent for this view.",
+                + self._unreadable_metric_view_consequence(),
                 context=table.ref.qualified_table_name,
-                log=False,
             )
             return None
         try:
@@ -2514,65 +2514,94 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             self.report.num_metric_views_yaml_parse_failures += 1
             self.report.warning(
                 message="Metric view YAML failed to parse. "
-                "Falling back to the REST table-lineage API; column-level lineage "
-                "and Dimension/Measure tags will be absent for this view.",
+                + self._unreadable_metric_view_consequence(),
                 context=table.ref.qualified_table_name,
                 exc=e,
-                log=False,
             )
             return None
         if not isinstance(spec, dict):
             self.report.num_metric_views_yaml_shape_invalid += 1
             self.report.warning(
                 message="Metric view YAML is not a mapping. "
-                "Falling back to the REST table-lineage API; column-level lineage "
-                "and Dimension/Measure tags will be absent for this view.",
+                + self._unreadable_metric_view_consequence(),
                 context=f"{table.ref.qualified_table_name}: top-level type is "
                 f"{type(spec).__name__!r}, expected dict",
-                log=False,
             )
             return None
-        return spec
+        merge = merge_column_metadata(spec, table)
+        if merge.invalid_columns:
+            self.report.num_metric_view_columns_metadata_invalid += len(
+                merge.invalid_columns
+            )
+            self.report.warning(
+                title="Metric view column metadata could not be read",
+                message="Unity Catalog keeps a metric view field's comment, display "
+                "name, synonyms and format on its column. For these columns that "
+                "metadata is not valid JSON, so the fields only carry what the YAML "
+                "declares.",
+                context=f"{table.ref.qualified_table_name}: {merge.invalid_columns}",
+            )
+        parsed = parse_metric_view_spec(merge.spec, self.report)
+        self._report_skipped_metric_view_entries(table, parsed)
+        return parsed
+
+    def _report_skipped_metric_view_entries(
+        self, table: Table, spec: MetricViewSpec
+    ) -> None:
+        if not (
+            spec.unnamed_entries
+            or spec.duplicate_field_names
+            or spec.duplicate_measure_names
+        ):
+            return
+        self.report.num_metric_view_entries_without_name += spec.unnamed_entries
+        self.report.num_metric_view_duplicate_field_names += len(
+            spec.duplicate_field_names
+        )
+        self.report.num_metric_view_duplicate_measure_names += len(
+            spec.duplicate_measure_names
+        )
+        issues: List[str] = []
+        if spec.unnamed_entries:
+            issues.append(f"{spec.unnamed_entries} entries without a name")
+        if spec.duplicate_field_names:
+            issues.append(f"repeated field names {spec.duplicate_field_names!r}")
+        if spec.duplicate_measure_names:
+            issues.append(f"repeated measure names {spec.duplicate_measure_names!r}")
+        self.report.warning(
+            title="Metric view entries skipped",
+            message="Some field or measure entries in the metric view's YAML have no "
+            "name, or repeat the name of an earlier field or measure, so they were "
+            "left out. Where a name repeats, the first definition is kept.",
+            context=f"{table.ref.qualified_table_name}: {'; '.join(issues)}",
+        )
 
     def _extract_metric_view_lineage(
         self,
         table: Table,
-        metric_view_spec: Optional[Dict[str, Any]] = None,
+        metric_view_spec: Optional[MetricViewSpec] = None,
     ) -> Optional[UpstreamLineageClass]:
         if metric_view_spec is None:
             metric_view_spec = self._load_metric_view_spec(table)
         if metric_view_spec is None:
             return None
 
-        shape_issues: List[str] = []
         source_names: List[str] = []
-        top_source = metric_view_spec.get("source")
-        if isinstance(top_source, str):
-            source_names.append(top_source)
-        elif top_source is not None:
-            shape_issues.append(
-                f"`source` is {type(top_source).__name__}, expected str"
-            )
+        if metric_view_spec.source is not None:
+            source_names.append(metric_view_spec.source)
+        source_names.extend(
+            join.raw_source
+            for join in metric_view_spec.joins
+            if join.raw_source is not None
+        )
 
-        joins = metric_view_spec.get("joins")
-        if isinstance(joins, list):
-            invalid_join_entries = [j for j in joins if not isinstance(j, dict)]
-            if invalid_join_entries:
-                shape_issues.append(
-                    f"`joins` has {len(invalid_join_entries)} non-mapping entry/entries"
-                )
-            for _name, src in _collect_join_name_source_pairs(joins):
-                source_names.append(src)
-        elif joins is not None:
-            shape_issues.append(f"`joins` is {type(joins).__name__}, expected list")
-
-        if shape_issues:
+        if metric_view_spec.shape_issues:
             self.report.num_metric_views_yaml_shape_invalid += 1
             self.report.warning(
                 message="Metric view YAML has unexpected shape. "
                 "Affected entries are skipped; remaining YAML continues to be processed.",
-                context=f"{table.ref.qualified_table_name}: {'; '.join(shape_issues)}",
-                log=False,
+                context=f"{table.ref.qualified_table_name}: "
+                f"{'; '.join(metric_view_spec.shape_issues)}",
             )
 
         default_catalog = table.ref.catalog
@@ -2605,7 +2634,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "subqueries are not supported by the YAML lineage path",
                 context=f"{table.ref.qualified_table_name}: unparseable sources="
                 f"{unparseable!r}",
-                log=False,
             )
 
         if not upstreams:
@@ -2617,7 +2645,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     "(catalog.schema.table) identifiers; 1-part names and SQL "
                     "subqueries fall back to the REST table-lineage API.",
                     context=f"{table.ref.qualified_table_name}: sources={source_names!r}",
-                    log=False,
                 )
             return None
 
@@ -2633,35 +2660,33 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _extract_metric_view_column_lineage(
-        self, table: Table, spec: Dict[str, Any]
+        self, table: Table, spec: MetricViewSpec
     ) -> List[FineGrainedLineage]:
         default_catalog = table.ref.catalog
         default_metastore = table.ref.metastore
         alias_map: Dict[str, TableReference] = {}
-        source_raw = spec.get("source")
-        if isinstance(source_raw, str):
+        if spec.source is not None:
             source_ref = _parse_metric_view_source(
-                source_raw,
+                spec.source,
                 default_catalog=default_catalog,
                 default_metastore=default_metastore,
             )
             if source_ref is not None:
-                alias_map[""] = source_ref
+                alias_map[SOURCE_KEY] = source_ref
 
-        joins_skipped = 0
-        joins = spec.get("joins")
-        if isinstance(joins, list):
-            joins_skipped += sum(1 for j in joins if not isinstance(j, dict))
-            for join_name, join_source in _collect_join_name_source_pairs(joins):
-                ref = _parse_metric_view_source(
-                    join_source,
-                    default_catalog=default_catalog,
-                    default_metastore=default_metastore,
-                )
-                if ref is None:
-                    joins_skipped += 1
-                    continue
-                alias_map[join_name.lower()] = ref
+        joins_skipped = spec.skipped_joins
+        for join in spec.joins:
+            if join.raw_source is None:
+                continue
+            ref = _parse_metric_view_source(
+                join.raw_source,
+                default_catalog=default_catalog,
+                default_metastore=default_metastore,
+            )
+            if ref is None:
+                joins_skipped += 1
+                continue
+            alias_map[join.key] = ref
 
         if joins_skipped:
             self.report.num_metric_view_joins_skipped += joins_skipped
@@ -2670,24 +2695,18 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "source. Column lineage for join-qualified columns will be absent.",
                 context=f"{table.ref.qualified_table_name}: {joins_skipped} join "
                 "entry/entries skipped",
-                log=False,
             )
 
         downstream_urn = self.gen_dataset_urn(table.ref)
         fine: List[FineGrainedLineage] = []
         unresolved_qualifiers: Set[str] = set()
+        # Unnamed entries are already counted when the spec is loaded.
         skipped_entries = 0
-        for key in ("dimensions", "measures"):
-            entries = spec.get(key)
-            if not isinstance(entries, list):
-                continue
+        for entries in (spec.dimensions, spec.measures):
             for entry in entries:
-                if not isinstance(entry, dict):
-                    skipped_entries += 1
-                    continue
-                col_name = entry.get("name")
+                col_name: str = entry["name"]
                 expr = entry.get("expr")
-                if not isinstance(col_name, str) or not isinstance(expr, str):
+                if not isinstance(expr, str):
                     skipped_entries += 1
                     continue
                 upstream_cols, unresolved = self._parse_metric_view_expr(
@@ -2719,7 +2738,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "lineage for affected columns will be absent.",
                 context=f"{table.ref.qualified_table_name}: {skipped_entries} "
                 "dimension/measure entry/entries skipped",
-                log=False,
             )
 
         if unresolved_qualifiers:
@@ -2731,7 +2749,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "source/joins. Lineage rows for affected columns were skipped.",
                 context=f"{table.ref.qualified_table_name}: qualifiers="
                 f"{sorted(unresolved_qualifiers)!r}",
-                log=False,
             )
 
         fine.extend(self._extract_intra_mv_measure_lineage(spec, downstream_urn, table))
@@ -2739,30 +2756,22 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
     def _extract_intra_mv_measure_lineage(
         self,
-        spec: Dict[str, Any],
+        spec: MetricViewSpec,
         downstream_urn: str,
         table: Table,
     ) -> List[FineGrainedLineage]:
         """Emit intra-dataset lineage for MEASURE(name) composable measure references."""
-        measures = spec.get("measures")
-        if not isinstance(measures, list):
-            return []
         # Maps lowercase name → original-case name so emitted URNs match the field path.
-        known_measures: Dict[str, str] = {}
-        for entry in measures:
-            if isinstance(entry, dict):
-                n = entry.get("name")
-                if isinstance(n, str) and n:
-                    known_measures[n.lower()] = n
+        known_measures: Dict[str, str] = {
+            entry["name"].lower(): entry["name"] for entry in spec.measures
+        }
 
         fine: List[FineGrainedLineage] = []
         unresolved_refs: Set[str] = set()
-        for entry in measures:
-            if not isinstance(entry, dict):
-                continue
-            col_name = entry.get("name")
+        for entry in spec.measures:
+            col_name: str = entry["name"]
             expr = entry.get("expr")
-            if not isinstance(col_name, str) or not isinstance(expr, str):
+            if not isinstance(expr, str):
                 continue
             downstream_field = make_schema_field_urn(downstream_urn, col_name)
             for match in _MEASURE_REF_RE.finditer(expr):
@@ -2821,7 +2830,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 message="Metric view expression failed to parse",
                 context=f"{context}: expr={expr!r}",
                 exc=e,
-                log=False,
             )
             return [], set()
         if tree is None:
@@ -2920,7 +2928,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def _create_schema_metadata_aspect(
         self,
         table: Table,
-        metric_view_spec: Optional[Dict[str, Any]] = None,
+        metric_view_spec: Optional[MetricViewSpec] = None,
     ) -> Tuple[SchemaMetadataClass, Iterable[MetadataWorkUnit]]:
         # Collect primary-key column names and FK constraints from the API when
         # enabled. `tables.get()` is required because `tables.list()` does not
@@ -3057,7 +3065,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _build_metric_view_column_overrides(
-        self, table: Table, metric_view_spec: Optional[Dict[str, Any]]
+        self, table: Table, metric_view_spec: Optional[MetricViewSpec]
     ) -> Tuple[Dict[str, List[TagUrn]], Dict[str, str]]:
         """Return (tag_map, desc_map) keyed by lowercase field name."""
         if not (
@@ -3068,20 +3076,15 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             return {}, {}
         tag_map: Dict[str, List[TagUrn]] = {}
         desc_map: Dict[str, str] = {}
-        for key, base_tag in (("dimensions", "Dimension"), ("measures", "Measure")):
-            entries = metric_view_spec.get(key)
-            if not isinstance(entries, list):
-                continue
+        for entries, base_tag, is_measure in (
+            (metric_view_spec.dimensions, "Dimension", False),
+            (metric_view_spec.measures, "Measure", True),
+        ):
             for entry in entries:
-                if not isinstance(entry, dict):
-                    continue
-                name = entry.get("name")
-                if not isinstance(name, str) or not name:
-                    continue
-                key_lower = name.lower()
+                key_lower = entry["name"].lower()
                 tags: List[TagUrn] = [TagUrn(base_tag)]
                 window = entry.get("window")
-                if key == "measures" and isinstance(window, list) and window:
+                if is_measure and isinstance(window, list) and window:
                     tags.append(TagUrn("Window Measure"))
                 tag_map[key_lower] = tags
 
@@ -3090,138 +3093,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 if isinstance(raw_desc, str) and raw_desc.strip():
                     desc_map[key_lower] = raw_desc
         return tag_map, desc_map
-
-    def _build_metric_view_spec_custom_props(
-        self, spec: Dict[str, Any]
-    ) -> Dict[str, str]:
-        """Return dataset-level custom properties derived from the metric view YAML spec."""
-        props: Dict[str, str] = {}
-        filter_expr = spec.get("filter")
-        if isinstance(filter_expr, str) and filter_expr.strip():
-            props["metric_view.filter"] = filter_expr
-
-        version = spec.get("version")
-        if version is not None:
-            props["metric_view.spec_version"] = str(version)
-
-        joins = spec.get("joins")
-        if isinstance(joins, list) and joins:
-            props["metric_view.joins"] = json.dumps(
-                joins, separators=(",", ":"), default=str
-            )
-
-        mat = spec.get("materialization")
-        if isinstance(mat, dict):
-            if isinstance(mat.get("schedule"), str):
-                props["metric_view.materialization.schedule"] = mat["schedule"]
-            if isinstance(mat.get("mode"), str):
-                props["metric_view.materialization.mode"] = mat["mode"]
-            mvs = mat.get("materialized_views")
-            if isinstance(mvs, list):
-                props["metric_view.materialization.materialized_views"] = json.dumps(
-                    mvs, separators=(",", ":"), default=str
-                )
-
-        props.update(self._build_metric_view_field_custom_props(spec))
-        return props
-
-    def _build_metric_view_field_custom_props(
-        self, spec: Dict[str, Any]
-    ) -> Dict[str, str]:
-        """Flatten per-field agent metadata (display_name, synonyms, format, window) into custom properties keyed by metric_view.field.<name>.*."""
-        props: Dict[str, str] = {}
-        for section in ("dimensions", "measures"):
-            entries = spec.get(section)
-            if not isinstance(entries, list):
-                continue
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    continue
-                name = entry.get("name")
-                if not isinstance(name, str) or not name:
-                    continue
-                # Lowercase keeps prop keys consistent with tag/description keys (case-insensitive lookup).
-                prefix = f"metric_view.field.{name.lower()}"
-                self._add_display_name_prop(entry, prefix, props)
-                self._add_synonyms_props(entry, prefix, props)
-                self._add_format_props(entry, prefix, props)
-                if section == "measures":
-                    self._add_window_props(entry, prefix, props)
-        return props
-
-    def _add_display_name_prop(
-        self, entry: Dict[str, Any], prefix: str, props: Dict[str, str]
-    ) -> None:
-        raw = entry.get("display_name")
-        if not isinstance(raw, str) or not raw.strip():
-            return
-        truncated = raw[:_DISPLAY_NAME_MAX_LEN]
-        if len(raw) > _DISPLAY_NAME_MAX_LEN:
-            self.report.num_metric_view_display_name_truncated += 1
-        props[f"{prefix}.display_name"] = truncated
-
-    def _add_synonyms_props(
-        self, entry: Dict[str, Any], prefix: str, props: Dict[str, str]
-    ) -> None:
-        synonyms = entry.get("synonyms")
-        if not isinstance(synonyms, list) or not synonyms:
-            return
-        cleaned: List[str] = []
-        for s in synonyms:
-            if not isinstance(s, str) or not s.strip():
-                self.report.num_metric_view_synonyms_dropped_invalid += 1
-                continue
-            if len(s) > _SYNONYM_MAX_LEN:
-                self.report.num_metric_view_synonyms_truncated += 1
-            cleaned.append(s[:_SYNONYM_MAX_LEN])
-        if len(cleaned) > _SYNONYMS_MAX_COUNT:
-            self.report.num_metric_view_synonyms_overflow += 1
-            cleaned = cleaned[:_SYNONYMS_MAX_COUNT]
-        if cleaned:
-            props[f"{prefix}.synonyms"] = ",".join(cleaned)
-
-    def _add_format_props(
-        self, entry: Dict[str, Any], prefix: str, props: Dict[str, str]
-    ) -> None:
-        fmt = entry.get("format")
-        if not isinstance(fmt, dict):
-            return
-        fmt_type = fmt.get("type")
-        if not isinstance(fmt_type, str):
-            return
-        props[f"{prefix}.format.type"] = fmt_type
-        known = _FORMAT_KNOWN_SUBKEYS.get(fmt_type.lower(), frozenset())
-        for subkey, val in fmt.items():
-            if subkey == "type":
-                continue
-            if subkey not in known:
-                self.report.num_metric_view_format_unknown_subkeys += 1
-                continue
-            if subkey == "decimal_places" and isinstance(val, dict):
-                for dp_key, dp_val in val.items():
-                    if dp_key in _FORMAT_DECIMAL_PLACES_SUBKEYS:
-                        props[f"{prefix}.format.decimal_places.{dp_key}"] = str(dp_val)
-                    else:
-                        self.report.num_metric_view_format_unknown_subkeys += 1
-            else:
-                props[f"{prefix}.format.{subkey}"] = str(val)
-
-    def _add_window_props(
-        self, entry: Dict[str, Any], prefix: str, props: Dict[str, str]
-    ) -> None:
-        window = entry.get("window")
-        if not isinstance(window, list) or not window:
-            return
-        if len(window) == 1 and isinstance(window[0], dict):
-            w = window[0]
-            for wk in ("order", "range", "semiadditive"):
-                wv = w.get(wk)
-                if wv is not None:
-                    props[f"{prefix}.window.{wk}"] = str(wv)
-        else:
-            props[f"{prefix}.window"] = json.dumps(
-                window, separators=(",", ":"), default=str
-            )
 
     @staticmethod
     def _create_schema_field(

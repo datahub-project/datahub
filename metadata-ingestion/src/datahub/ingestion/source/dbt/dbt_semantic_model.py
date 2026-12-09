@@ -1038,6 +1038,8 @@ class DbtSemanticModelMapper:
             description=measure.description or None,
             expression=expression,
             upstream_datasets=[dataset_urn],
+            # A simple metric derives from no metric: [] clears stale edges.
+            derived_from=[],
             extra_aspects=[
                 SubTypesClass(typeNames=[_metric_subtype(METRIC_TYPE_SIMPLE)]),
                 *self._common_aspects(),

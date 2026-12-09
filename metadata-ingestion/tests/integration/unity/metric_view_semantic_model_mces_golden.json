@@ -619,6 +619,40 @@
     "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,metric_catalog.analytics.revenue_metrics.source,PROD)",
     "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "metric_view.filter": "o_orderstatus = 'F'",
+                "metric_view.spec_version": "1.1",
+                "metric_view.joins": "[{\"name\":\"customer\",\"source\":\"metric_catalog.analytics.customer\",\"on\":\"o_custkey = c_custkey\"}]",
+                "metric_view.materialization.schedule": "every 6 hours",
+                "metric_view.materialization.mode": "relaxed",
+                "metric_view.field.total_revenue.synonyms": "revenue,sales",
+                "metric_view.field.total_revenue.format.type": "currency",
+                "metric_view.field.total_revenue.format.currency_code": "USD",
+                "metric_view.field.aov.format.type": "currency",
+                "metric_view.field.aov.format.currency_code": "USD",
+                "metric_view.field.rolling_7d.window.order": "order_date",
+                "metric_view.field.rolling_7d.window.range": "trailing 7 day",
+                "metric_view.field.rolling_7d.window.semiadditive": "last",
+                "metric_view.field.order_date.display_name": "Order Date",
+                "metric_view.field.order_date.synonyms": "date,day"
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1638860400000,
+        "runId": "unity-catalog-metric-view-sm-test",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "unity-catalog-metric-view-sm-test-pipeline"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,metric_catalog.analytics.revenue_metrics.source,PROD)",
+    "changeType": "UPSERT",
     "aspectName": "browsePathsV2",
     "aspect": {
         "json": {
