@@ -102,13 +102,36 @@ def test_snapshot_copies_aspects_and_stays_inert(
 def test_column_copies_carry_snapshot_flags(
     auth_session: TestSessionWrapper, orders: str
 ) -> None:
-    snapshot = sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
-    column_copy = f"urn:li:schemaField:({snapshot['urn']},id)"
-    entity = sh.get_entity(auth_session, "schemaField", column_copy)
-    assert entity is not None, column_copy
-    flags = sh.aspect_value(entity, "snapshotProperties")
-    assert flags["isSnapshot"] is True and flags["isLatest"] is False
-    assert flags["head"] == f"urn:li:schemaField:({orders},id)"
+    # Only a column with schemaField metadata gets a copy, so document one first.
+    live_column = f"urn:li:schemaField:({orders},id)"
+    response = sh.upsert(
+        auth_session,
+        "schemaField",
+        live_column,
+        {"documentation": {"documentations": [{"documentation": "order id"}]}},
+    )
+    assert response.status_code == 200, response.text
+    try:
+        snapshot = sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
+        column_copy = f"urn:li:schemaField:({snapshot['urn']},id)"
+        entity = sh.get_entity(auth_session, "schemaField", column_copy)
+        assert entity is not None, column_copy
+        flags = sh.aspect_value(entity, "snapshotProperties")
+        assert flags["isSnapshot"] is True and flags["isLatest"] is False
+        assert flags["head"] == live_column
+        # A column without a schemaField entity gets no copy.
+        if (
+            sh.get_entity(
+                auth_session, "schemaField", f"urn:li:schemaField:({orders},amount)"
+            )
+            is None
+        ):
+            uncopied = f"urn:li:schemaField:({snapshot['urn']},amount)"
+            assert sh.get_entity(auth_session, "schemaField", uncopied) is None, (
+                uncopied
+            )
+    finally:
+        sh.hard_delete(auth_session, "schemaField", live_column)
 
 
 def test_resolve_labels(auth_session: TestSessionWrapper, orders: str) -> None:
