@@ -46,6 +46,15 @@ Create documents from the **Documents** section in the left navigation.
 3. Enter a title and write your content using the rich text editor.
 4. Add metadata (Type, Owner, Tags, Domain) as needed.
 
+To add a diagram, write a [Mermaid](https://mermaid.js.org/) code block: a fenced code block whose language is `mermaid`. DataHub draws the diagram when you view the document. If the diagram has a syntax error, the code shows instead.
+
+````markdown
+```mermaid
+graph LR
+    orders --> daily_revenue --> revenue_dashboard
+```
+````
+
 <p align="center">
   <img width="70%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/context/context-document-new.png"/>
 </p>
