@@ -2666,7 +2666,9 @@ class GlueSource(StatefulIngestionSourceBase):
                     viewLogic=view_definition.sql if view_definition else "",
                 ),
             ).as_workunit()
-            if view_definition and self.aggregator:
+            # Skip resource links: their lineage is the COPY edge to the owner, which a
+            # parsed UpstreamLineage would overwrite. The owner's ingestion parses the SQL.
+            if view_definition and self.aggregator and "TargetTable" not in table:
                 # Glue is a two-level namespace (database.table); the view's Glue
                 # database is the default schema for resolving unqualified tables.
                 # Parse with the view's own dialect (Trino for Athena/Presto views,

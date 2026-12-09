@@ -1433,6 +1433,73 @@ def test_glue_moto_cross_account_and_resource_link_lineage() -> None:
     assert source.report.num_resource_link_schema_from_glue == 1
 
 
+@mock_aws
+def test_resource_link_to_view_keeps_owner_lineage() -> None:
+    # Glue returns a resource link to a view with the owner's VIRTUAL_VIEW definition. Its
+    # SQL must not be parsed for the link: the parsed UpstreamLineage would be a second
+    # whole-aspect write that overwrites the COPY edge to the owner, and its upstream would
+    # resolve under the consumer's instance (a table that does not exist).
+    region = "us-east-1"
+    consumer_account = "123456789012"
+    owner_account = "222222222222"
+    view_sql = "SELECT event_id, amount FROM owner_db.events"
+
+    glue = boto3.client("glue", region_name=region)
+    glue.create_database(DatabaseInput={"Name": "consumer_db"})
+    glue.create_table(
+        DatabaseName="consumer_db",
+        TableInput={
+            "Name": "events_v",
+            "TableType": "VIRTUAL_VIEW",
+            "ViewOriginalText": view_sql,
+            "StorageDescriptor": {
+                "Columns": [
+                    {"Name": "event_id", "Type": "bigint"},
+                    {"Name": "amount", "Type": "double"},
+                ]
+            },
+            "TargetTable": {
+                "CatalogId": owner_account,
+                "DatabaseName": "owner_db",
+                "Name": "events_v",
+            },
+        },
+    )
+
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-moto-link-view-test"),
+        config=GlueSourceConfig(
+            aws_access_key_id="test",
+            aws_secret_access_key="test",
+            aws_region=region,
+            extract_transforms=False,
+            use_s3_bucket_tags=False,
+            use_s3_object_tags=False,
+            catalog_to_platform_instance={
+                f"arn:aws:glue:{region}:{consumer_account}": {
+                    "platform_instance": "consumer_inst"
+                },
+                f"arn:aws:glue:{region}:{owner_account}": {
+                    "platform_instance": "owner_inst"
+                },
+            },
+        ),
+    )
+
+    wus = list(source.get_workunits())
+
+    link_urn = "urn:li:dataset:(urn:li:dataPlatform:glue,consumer_inst.consumer_db.events_v,PROD)"
+    owner_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,owner_inst.owner_db.events_v,PROD)"
+    )
+
+    upstreams = _upstream_lineage(wus, link_urn)
+    assert len(upstreams) == 1
+    assert [(u.dataset, u.type) for u in upstreams[0].upstreams] == [
+        (owner_urn, models.DatasetLineageTypeClass.COPY)
+    ]
+
+
 def _expected_database_link_tables() -> List[Dict[str, Any]]:
     expected = copy.deepcopy(target_database_tables)
     for table in expected:
