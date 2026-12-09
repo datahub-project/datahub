@@ -1,4 +1,4 @@
-from typing import List, Optional, Set
+from typing import List, Literal, Optional, Set
 
 from pydantic import BaseModel, Field
 
@@ -13,10 +13,13 @@ from datahub.ingestion.source.state.use_case_handler import (
 
 
 class TermTarget(BaseModel, frozen=True):
-    """An entity ODCS patched glossary terms onto, under one attribution source."""
+    """An entity ODCS patched an attributed aspect onto (glossary terms, or the
+    contract description), under one attribution source."""
 
     entity_urn: str
     attribution: str
+    # Checkpoints written before descriptions were tracked hold only terms.
+    aspect: Literal["glossaryTerms", "documentation"] = "glossaryTerms"
 
 
 class ODCSTermCheckpointState(CheckpointStateBase):
@@ -96,6 +99,12 @@ class ODCSTermStateHandler(
                 attribution_prefix
             ) and target.entity_urn.startswith(entity_urn_prefix):
                 self.record(target)
+
+    def forget(self, target: TermTarget) -> None:
+        """Drops a target this run recorded, so its state doesn't keep it."""
+        current = self._current()
+        if current is not None and target in current.state.targets:
+            current.state.targets.remove(target)
 
     def discard_current(self) -> None:
         """Commits no state this run: with the previous targets unknown, this

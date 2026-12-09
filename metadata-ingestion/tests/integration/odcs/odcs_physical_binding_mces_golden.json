@@ -270,6 +270,33 @@
     }
 },
 {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.public.orders,PROD)",
+    "changeType": "PATCH",
+    "aspectName": "documentation",
+    "aspect": {
+        "json": {
+            "arrayPrimaryKeys": {
+                "documentations": [
+                    "attribution\u241fsource"
+                ]
+            },
+            "patch": [
+                {
+                    "op": "remove",
+                    "path": "/documentations/urn:li:dataContract:acme~1contracts~1orders-contract~1orders",
+                    "value": {}
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "dataContract",
     "entityUrn": "urn:li:dataContract:acme/contracts/orders-contract/orders",
     "changeType": "UPSERT",

@@ -18,6 +18,7 @@ from pydantic import BaseModel, ValidationError
 from datahub.configuration.git import GitInfo
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp_patch_builder import MetadataPatchProposal
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SupportStatus,
@@ -54,6 +55,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     RefusalKind,
     contract_urn_part,
     dataset_deprecation,
+    dataset_description,
     duplicate_latency_slas,
     has_object_placeholder,
     has_object_reference,
@@ -152,10 +154,13 @@ from datahub.metadata.schema_classes import (
     DatasetKeyClass,
     DatasetPropertiesClass,
     DeprecationClass,
+    DocumentationAssociationClass,
+    DocumentationClass,
     DomainPropertiesClass,
     DomainsClass,
     GlossaryTermKeyClass,
     LogicalParentClass,
+    MetadataAttributionClass,
     OwnershipClass,
     SchemaMetadataClass,
     StatusClass,
@@ -168,6 +173,7 @@ from datahub.metadata.urns import (
     DomainUrn,
     SchemaFieldUrn,
 )
+from datahub.specific.aspect_helpers.documentation import HasDocumentationPatch
 from datahub.specific.aspect_helpers.terms import HasTermsPatch
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.urns.error import InvalidUrnError
@@ -513,6 +519,8 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     physical_first_bindings: int = 0
     governance_terms_entities_patched: int = 0
     governance_terms_removed: int = 0
+    physical_descriptions_written: int = 0
+    physical_descriptions_removed: int = 0
     contracts_without_schema: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
@@ -641,6 +649,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._source_link: Optional[str] = None
         self._git_link_ref = self._git_link_reference()
         self._contract_url_supported: Optional[bool] = None
+        self._descriptions_cleared: Set[TermTarget] = set()
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
         self._existing_contracts_unchecked_reported = False
@@ -1718,6 +1727,10 @@ class ODCSSource(StatefulIngestionSourceBase):
                 yield from self._emit_governance_terms(
                     contract, binding, target_urn, bound_urn is not None, source_uri
                 )
+                if bound_urn is not None:
+                    yield from self._emit_physical_description(
+                        contract, binding, bound_urn
+                    )
                 if (
                     self.config.bind_to_physical_dataset
                     and binding.physical_urn in self._urn_verify_failed
@@ -2170,6 +2183,65 @@ class ODCSSource(StatefulIngestionSourceBase):
                 contract, binding, target_urn, attribution, source_uri
             )
 
+    def _emit_physical_description(
+        self, contract: ODCSContract, binding: PhysicalBinding, physical_urn: str
+    ) -> Iterable[MetadataWorkUnit]:
+        """The contract's description on the table it binds, as an entry
+        attributed to the contract in `documentation`: descriptions from people
+        or other sources, and the table's own, stay as they are."""
+        attribution = self._terms_attribution_urn(contract, binding)
+        description = dataset_description(contract, binding.schema_entry)
+        patch = HasDocumentationPatch(physical_urn)
+        if description:
+            patch.add_documentation(
+                DocumentationAssociationClass(
+                    documentation=description,
+                    attribution=MetadataAttributionClass(
+                        time=0,
+                        actor=ODCS_ACTOR,
+                        source=attribution,
+                        sourceDetail=dict(self._source_detail),
+                    ),
+                )
+            )
+            self._term_state.record(
+                TermTarget(
+                    entity_urn=physical_urn,
+                    attribution=attribution,
+                    aspect=DocumentationClass.ASPECT_NAME,
+                )
+            )
+            self.report.physical_descriptions_written += 1
+        else:
+            # Removing an entry that is not there is a no-op on the server.
+            patch.remove_documentation(attribution)
+            written = TermTarget(
+                entity_urn=physical_urn,
+                attribution=attribution,
+                aspect=DocumentationClass.ASPECT_NAME,
+            )
+            if written in self._term_state.previous_targets():
+                # Removed here, so the end of the run doesn't remove it again.
+                self._descriptions_cleared.add(written)
+                self.report.info(
+                    title="ODCS description removed",
+                    message="The contract has no description now, so the one an "
+                    "earlier run wrote to the table was removed.",
+                    context=f"entity={physical_urn} attribution={attribution}",
+                    log=False,
+                )
+        yield from self._patch_workunits(patch)
+
+    @staticmethod
+    def _patch_workunits(patch: MetadataPatchProposal) -> Iterable[MetadataWorkUnit]:
+        # Non-primary: these are patches onto entities other sources own.
+        for mcp in patch.build():
+            yield MetadataWorkUnit(
+                id=MetadataWorkUnit.generate_workunit_id(mcp),
+                mcp_raw=mcp,
+                is_primary_source=False,
+            )
+
     def _term_workunits(
         self,
         entity_urn: str,
@@ -2352,44 +2424,63 @@ class ODCSSource(StatefulIngestionSourceBase):
         return columns
 
     def _remove_dropped_terms(self) -> Iterable[MetadataWorkUnit]:
-        """Removes the terms an earlier run wrote to targets this run did not
-        write to: a dropped column or contract, a retired contract, or a table
-        no longer bound."""
+        """Removes the terms and descriptions an earlier run wrote to targets
+        this run did not write to: a dropped column or contract, a retired
+        contract, or a table no longer bound."""
+        # A description this run cleared is gone already, so no keep of the
+        # table it was on (a check that failed, a skipped file) records it again.
+        for target in self._descriptions_cleared:
+            self._term_state.forget(target)
         if not self._term_state.is_checkpointing_enabled():
-            if self.report.governance_terms_entities_patched:
+            if (
+                self.report.governance_terms_entities_patched
+                or self.report.physical_descriptions_written
+            ):
                 self.report.info(
-                    title="ODCS glossary terms are only removed with stateful ingestion",
-                    message="Terms a contract stops giving are replaced on each "
-                    "run, but terms on a column, table or contract the run no "
-                    "longer reads stay until stateful ingestion is enabled.",
+                    title="ODCS glossary terms and descriptions are only removed with "
+                    "stateful ingestion",
+                    message="Terms and descriptions a contract stops giving are "
+                    "replaced on each run, but those on a column, table or contract "
+                    "the run no longer reads stay until stateful ingestion is enabled.",
                 )
             return
         previous = self._term_state.previous_targets()
         if self._term_state.read_error is not None:
-            # Which terms an earlier run wrote is unknown, so none is removed.
+            # What an earlier run wrote is unknown, so none of it is removed.
             self.report.failure(
                 title="Could not read the previous ODCS run's glossary terms",
-                message="No glossary term an earlier run wrote was removed in this "
-                "run.",
+                message="No glossary term or description an earlier run wrote was "
+                "cleaned up at the end of this run. A description the contract "
+                "cleared in this run was still removed.",
                 context=str(self._term_state.job_id),
                 exc=self._term_state.read_error,
             )
             self._term_state.discard_current()
             return
-        if not previous and not self.report.governance_terms_entities_patched:
+        if not previous and not (
+            self.report.governance_terms_entities_patched
+            or self.report.physical_descriptions_written
+        ):
             # Nothing to track, so no checkpoint is written for this job.
             return
         current = self._term_state.recorded_targets()
-        dropped = [target for target in previous if target not in current]
+        # A description cleared this run is removed already, so it is neither
+        # removed again nor carried over.
+        dropped = [
+            target
+            for target in previous
+            if target not in current and target not in self._descriptions_cleared
+        ]
         if not dropped:
             return
         if not self._term_state.saves_state():
             # With ignore_new_state this run's targets are not kept, so
             # removing the earlier ones would repeat on every run.
             self.report.info(
-                title="ODCS glossary terms not removed with ignore_new_state",
-                message="This run keeps no state, so no glossary term an earlier "
-                "run wrote was removed.",
+                title="ODCS glossary terms and descriptions not removed with "
+                "ignore_new_state",
+                message="This run keeps no state, so no glossary term or "
+                "description an earlier run wrote was removed.",
                 context=f"targets={len(dropped)}",
                 log=False,
             )
@@ -2400,9 +2491,10 @@ class ODCSSource(StatefulIngestionSourceBase):
             for target in dropped:
                 self._term_state.record(target)
             self.report.info(
-                title="ODCS glossary terms not removed: remove_stale_metadata is off",
-                message="Glossary terms on a column, table or contract this run "
-                "no longer writes stay; they are removed once "
+                title="ODCS glossary terms and descriptions not removed: "
+                "remove_stale_metadata is off",
+                message="Glossary terms and descriptions on a column, table or "
+                "contract this run no longer writes stay; they are removed once "
                 "stateful_ingestion.remove_stale_metadata is on.",
                 context=f"targets={len(dropped)}",
                 log=False,
@@ -2415,14 +2507,16 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not (self.report.contracts_parsed or self.report.contracts_without_schema):
             unread.append("no contract read")
         if unread:
-            # What this run couldn't read may still give these terms, and a run
-            # that read none is more likely misconfigured.
+            # What this run couldn't read may still give these terms and
+            # descriptions, and a run that read none is more likely misconfigured.
             for target in dropped:
                 self._term_state.record(target)
             self.report.info(
-                title="ODCS glossary terms not removed: part of the run unread",
+                title="ODCS glossary terms and descriptions not removed: part of "
+                "the run unread",
                 message="Part of this run couldn't be read, or it read no contract, "
-                "so no glossary term an earlier run wrote was removed.",
+                "so no glossary term or description an earlier run wrote was "
+                "removed.",
                 context=f"targets={len(dropped)} unread={', '.join(unread[:5])}",
                 log=False,
             )
@@ -2435,6 +2529,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         for target in dropped:
             dataset_urn = _term_target_dataset(target.entity_urn)
             context = f"entity={target.entity_urn} attribution={target.attribution}"
+            is_description = target.aspect == DocumentationClass.ASPECT_NAME
             if dataset_urn is not None and dataset_urn.startswith(
                 _LOGICAL_DATASET_URN_PREFIX
             ):
@@ -2457,6 +2552,25 @@ class ODCSSource(StatefulIngestionSourceBase):
                 continue
             else:
                 primary = False
+            if is_description:
+                # Descriptions are only written to bound tables, never to a
+                # logical dataset, so the patch is never primary.
+                self.report.physical_descriptions_removed += 1
+                self.report.info(
+                    title="ODCS description removed",
+                    message="This run no longer writes the contract's description "
+                    "to this entity under this attribution (a dropped contract, a "
+                    "retired contract, a table no longer bound, or a changed "
+                    "contract urn), so the one an earlier run wrote was removed.",
+                    context=context,
+                    log=False,
+                )
+                yield from self._patch_workunits(
+                    HasDocumentationPatch(target.entity_urn).remove_documentation(
+                        target.attribution
+                    )
+                )
+                continue
             self.report.governance_terms_removed += 1
             self.report.info(
                 title="ODCS glossary terms removed",
@@ -2487,8 +2601,9 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
             except Exception as e:
                 self.report.warning(
-                    title="Could not check the tables of glossary terms to remove",
-                    message="Their terms stay until a run can check the tables.",
+                    title="Could not check the tables of glossary terms or "
+                    "descriptions to remove",
+                    message="They stay until a run can check the tables.",
                     context=f"tables={len(batch)}",
                     exc=e,
                 )
@@ -2506,12 +2621,17 @@ class ODCSSource(StatefulIngestionSourceBase):
         """Whether a removal patch may be written to a target on this table: a
         patch would bring a missing table back as a bare entity. Read from the
         per-run cache; without a connection the patch is written."""
+        what = (
+            "description"
+            if target.aspect == DocumentationClass.ASPECT_NAME
+            else "glossary terms"
+        )
         exists = self._urn_exists_in_graph(dataset_urn)
         if dataset_urn in self._urn_verify_failed:
             # Unchecked, so kept for a run that can check it.
             self._term_state.record(target)
             self.report.info(
-                title="ODCS glossary terms not removed: the table could not be checked",
+                title=f"ODCS {what} not removed: the table could not be checked",
                 message="Whether the table exists is unknown, and a patch would "
                 "bring a missing one back as a bare entity. A run that can check "
                 "it removes them.",
@@ -2521,7 +2641,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             return False
         if exists is False:
             self.report.info(
-                title="ODCS glossary terms not removed: the table is not in DataHub",
+                title=f"ODCS {what} not removed: the table is not in DataHub",
                 message="The table is missing, so no patch was written and the "
                 "target is no longer tracked.",
                 context=context,
