@@ -7,7 +7,7 @@ from datahub.ingestion.source.azure.abs_blob_location import (
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
-    with_literal_excludes,
+    with_exclude_uris,
 )
 
 BASE = "https://acct.blob.core.windows.net/raw/"
@@ -64,15 +64,14 @@ def test_excludes_as_unstructured_ingestion_applies_them(
             "include": "abfss://raw@acct.dfs.core.windows.net/",
             "exclude": [
                 "**/*.tmp",
-                "abfss://raw@acct.dfs.core.windows.net/a/file[1].pdf",
+                "abfss://raw@acct.dfs.core.windows.net/a/file[[]1].pdf",
             ],
             "unstructured": {"enabled": True},
         }
     )
 
     assert (
-        with_literal_excludes(spec, decoded_blob_https_uri).folder_allowed(uri)
-        is allowed
+        with_exclude_uris(spec, decoded_blob_https_uri).folder_allowed(uri) is allowed
     )
 
 

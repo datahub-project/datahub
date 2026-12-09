@@ -335,9 +335,9 @@ def test_abs_unstructured(abs_emulator, pytestconfig, tmp_path, mock_time):
                 "exclude": [
                     f"{DOCS_BASE}/research/note_07.pdf",
                     f"{DOCS_BASE}/filings/report%20%281%29.pdf",
-                    # [1] is part of the name, not a character class: only
-                    # file[1].pdf is excluded, file1.pdf is kept.
-                    f"{DOCS_BASE}/filings/file%5B1%5D.pdf",
+                    # Excludes are globs: [[] matches the literal bracket, so
+                    # only file[1].pdf is excluded and file1.pdf is kept.
+                    f"{DOCS_BASE}/filings/file[[]1].pdf",
                 ],
                 "unstructured": {
                     "enabled": True,
