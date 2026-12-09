@@ -72,6 +72,48 @@ public class DataPlatformConnectionClaimValidatorTest {
   }
 
   @Test
+  public void testConfirmingAManualClaimCannotLowerItsPrecedence() {
+    DataPlatformConnectionInfo previous =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL)
+            .setClaimedBy(new StringArray("sf-prod"));
+    DataPlatformConnectionInfo proposed =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod"));
+
+    assertEquals(validate(proposed, previous).size(), 1);
+    // Dropping a pipeline from a manual claim keeps the origin, so it is allowed.
+    assertTrue(
+        validate(
+                claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL)
+                    .setClaimedBy(new StringArray()),
+                previous)
+            .isEmpty());
+  }
+
+  @Test
+  public void testEnvChangeFollowsTheReplaceRule() {
+    DataPlatformConnectionInfo previous =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod", "sf-dev"));
+    DataPlatformConnectionInfo otherEnv =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-dev"))
+            .setEnv(FabricType.DEV);
+    assertEquals(validate(otherEnv, previous).size(), 1);
+
+    DataPlatformConnectionInfo onlyClaimant =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod"));
+    assertTrue(
+        validate(
+                claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+                    .setClaimedBy(new StringArray("sf-prod"))
+                    .setEnv(FabricType.DEV),
+                onlyClaimant)
+            .isEmpty());
+  }
+
+  @Test
   public void testEqualPrecedenceForOtherInstanceRejected() {
     assertEquals(
         validate(

@@ -34,7 +34,9 @@ import lombok.extern.slf4j.Slf4j;
  *       being taken over by an active claim, or when it comes from the only pipelines that present
  *       the stored claim (a recipe whose platform instance changed). Two connectors of equal
  *       precedence that disagree are rejected, so the first claim keeps resolving and the losing
- *       run reports it.
+ *       run reports it. A different env is a change of what the claim says, under the same rule.
+ *   <li>A write that keeps the instance and env never lowers the claim's precedence, so a connector
+ *       confirming a manual claim cannot turn it into one connectors may move.
  * </ul>
  */
 @Setter
@@ -84,7 +86,17 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
       return null;
     }
     DataPlatformConnectionInfo previous = item.getPreviousAspect(DataPlatformConnectionInfo.class);
-    if (previous == null || sameInstance(previous, proposed)) {
+    if (previous == null) {
+      return null;
+    }
+    if (sameInstance(previous, proposed) && Objects.equals(previous.getEnv(), proposed.getEnv())) {
+      if (precedence(proposed.getOrigin()) < precedence(previous.getOrigin())) {
+        return AspectValidationException.forItem(
+            item,
+            String.format(
+                "Connection %s is claimed by %s; a %s write cannot lower its precedence",
+                proposed.getConnectionNamespace(), previous.getOrigin(), proposed.getOrigin()));
+      }
       return null;
     }
 
@@ -105,12 +117,15 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
     return AspectValidationException.forItem(
         item,
         String.format(
-            "Connection %s is already claimed for %s by %s; a %s claim for %s cannot replace it",
+            "Connection %s is already claimed for %s (env %s) by %s; a %s claim for %s (env %s)"
+                + " cannot replace it",
             proposed.getConnectionNamespace(),
             describeInstance(previous),
+            previous.getEnv(),
             previous.getOrigin(),
             proposed.getOrigin(),
-            describeInstance(proposed)));
+            describeInstance(proposed),
+            proposed.getEnv()));
   }
 
   /**
