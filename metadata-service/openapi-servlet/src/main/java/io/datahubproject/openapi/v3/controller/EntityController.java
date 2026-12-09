@@ -634,13 +634,14 @@ public class EntityController
     ResolvedVersion found =
         VersionSnapshotApiSupport.resolve(opContext, entityVersioningService, entityUrn, version);
     // A version the caller may not read is answered as if it had never been created, so its
-    // existence does not leak: an unknown label (404), or HEAD for latest.
+    // existence does not leak: an unknown label (404), or for latest HEAD (snapshot set) or 404.
     ResolvedVersion resolved =
         found.entityUrn() != null
                 && !found.entityUrn().equals(entityUrn)
                 && !EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
                     opContext, READ, ImmutableSet.of(found.entityUrn()))
-            ? VersionSnapshotVisibility.hiddenVersion(entityUrn, version)
+            ? VersionSnapshotVisibility.hiddenVersion(
+                opContext, entityUrn, version, found.entityUrn())
             : found;
     Urn target = resolved.entityUrn();
     if (target == null) {
@@ -671,7 +672,8 @@ public class EntityController
               + " request order; a bad item fails only itself. An item the caller may not view or"
               + " read looks the same as one that does not exist: a hidden live entity resolves"
               + " with no version and no entity; a hidden label resolves with that label and no"
-              + " entity, like an unknown label; a hidden latest resolves to HEAD.")
+              + " entity, like an unknown label; a hidden latest resolves to HEAD in a snapshot set"
+              + " and to nothing in an append-only set.")
   @ApiResponse(responseCode = "200", description = "One result per requested item")
   @ApiResponse(responseCode = "400", description = "A null item or more items than the maximum")
   @ApiResponse(responseCode = "403", description = "Missing read rights on a live entity")
@@ -717,7 +719,10 @@ public class EntityController
                                   opContext, READ, ImmutableSet.of(target)))) {
                     resolved =
                         VersionSnapshotVisibility.hiddenVersion(
-                            resolved.liveUrn(), r.requestedVersion());
+                            opContext,
+                            resolved.liveUrn(),
+                            r.requestedVersion(),
+                            resolved.entityUrn());
                   }
                   return new BatchResolveItemResponse(
                       r.urn(),

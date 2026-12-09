@@ -45,16 +45,30 @@ public final class VersionSnapshotVisibility {
 
   /**
    * The answer for a version the caller may not see, chosen to match what a caller would get if
-   * that version had never been created: a label is echoed with no entity (a label that does not
-   * exist), and {@code latest} is HEAD itself (a set with no snapshot yet).
+   * that version had never been created. A label is echoed with no entity (a label that does not
+   * exist). For {@code latest}: when the hidden version is a snapshot of {@code liveUrn}, HEAD
+   * itself (a snapshot set with no snapshot yet); otherwise, in an append-only set, no latest at
+   * all, since answering with {@code liveUrn} would name the wrong entity.
+   *
+   * @param opContext reads the hidden version's snapshot marker
+   * @param liveUrn the URN the caller asked about
+   * @param requestedVersion the version the caller asked for
+   * @param hiddenVersion the entity the version resolved to, which the caller may not see
    */
   @Nonnull
   public static ResolvedVersion hiddenVersion(
-      @Nonnull Urn liveUrn, @Nonnull String requestedVersion) {
-    if (VersionSnapshotMarker.isReservedLabel(requestedVersion)) {
-      return new ResolvedVersion(liveUrn, VersionSnapshotMarker.HEAD_LABEL, liveUrn);
+      @Nonnull OperationContext opContext,
+      @Nonnull Urn liveUrn,
+      @Nonnull String requestedVersion,
+      @Nonnull Urn hiddenVersion) {
+    if (!VersionSnapshotMarker.isReservedLabel(requestedVersion)) {
+      return new ResolvedVersion(liveUrn, requestedVersion, null);
     }
-    return new ResolvedVersion(liveUrn, requestedVersion, null);
+    final boolean isSnapshotOfLiveUrn =
+        VersionSnapshotMarkers.headOf(opContext, hiddenVersion).map(liveUrn::equals).orElse(false);
+    return isSnapshotOfLiveUrn
+        ? new ResolvedVersion(liveUrn, VersionSnapshotMarker.HEAD_LABEL, liveUrn)
+        : absent(liveUrn);
   }
 
   /**
@@ -71,6 +85,6 @@ public final class VersionSnapshotVisibility {
     }
     return canSee(opContext, resolved.liveUrn(), resolved.entityUrn())
         ? resolved
-        : hiddenVersion(resolved.liveUrn(), requestedVersion);
+        : hiddenVersion(opContext, resolved.liveUrn(), requestedVersion, resolved.entityUrn());
   }
 }
