@@ -24,6 +24,8 @@ import org.testng.annotations.Test;
  *
  * <p>PDL enums can deserialize newer values as {@code $UNKNOWN}, but GraphQL-generated Java enums
  * do not include that sentinel. New mapper code should use {@link PdlEnumMapper#map} instead.
+ *
+ * <p>The same call written as {@code Enum.valueOf(Foo.class, ...)} is detected too.
  */
 public class UnsafeEnumValueOfLintTest {
 
@@ -36,6 +38,16 @@ public class UnsafeEnumValueOfLintTest {
       Pattern.compile(
           "com\\.linkedin\\.datahub\\.graphql\\.generated\\.(\\w+)"
               + "\\.valueOf\\([^;]*?\\.(?:toString|name)\\(\\)\\)",
+          Pattern.DOTALL);
+
+  /**
+   * Matches {@code Enum.valueOf(Foo.class, <expr>.toString())} or {@code .name())}, where the enum
+   * is the class argument. Group 1 captures the qualifier before the enum name, if any, and group 2
+   * the simple enum name.
+   */
+  private static final Pattern ENUM_CLASS_VALUEOF_PATTERN =
+      Pattern.compile(
+          "\\bEnum\\.valueOf\\(\\s*((?:\\w+\\.)*)(\\w+)\\.class\\s*,[^;]*?\\.(?:toString|name)\\(\\)\\)",
           Pattern.DOTALL);
 
   private static final Pattern WHITESPACE_PATTERN = Pattern.compile("\\s+");
@@ -175,6 +187,12 @@ public class UnsafeEnumValueOfLintTest {
               1),
           Map.entry(
               violation(
+                  "java/com/linkedin/datahub/graphql/types/structuredproperty/StructuredPropertyMapper.java",
+                  "PropertyCardinality",
+                  "PropertyCardinality.valueOf(gmsDefinition.getCardinality().toString())"),
+              1),
+          Map.entry(
+              violation(
                   "java/com/linkedin/datahub/graphql/types/timeline/mappers/ChangeEventMapper.java",
                   "ChangeCategoryType",
                   "ChangeCategoryType.valueOf(incomingChangeEvent.getCategory().toString())"),
@@ -253,6 +271,28 @@ public class UnsafeEnumValueOfLintTest {
                     relativePath,
                     qualifiedMatcher.group(1),
                     qualifiedMatcher.group(0));
+              }
+            }
+
+            // Foo in Enum.valueOf(Foo.class, ...) is a GraphQL enum if it is imported from the
+            // generated package or qualified with it.
+            Matcher enumClassMatcher = ENUM_CLASS_VALUEOF_PATTERN.matcher(content);
+            while (enumClassMatcher.find()) {
+              String qualifier = enumClassMatcher.group(1);
+              String enumName = enumClassMatcher.group(2);
+              boolean generated =
+                  qualifier.isEmpty()
+                      ? generatedEnumImports.contains(enumName)
+                      : qualifier.equals(GENERATED_PKG);
+              if (generated) {
+                addViolation(
+                    violations,
+                    observedCounts,
+                    content,
+                    enumClassMatcher.start(),
+                    relativePath,
+                    enumName,
+                    enumClassMatcher.group(0));
               }
             }
 
