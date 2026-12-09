@@ -711,7 +711,8 @@ class ABSSource(StatefulIngestionSourceBase):
             for path_spec in self.source_config.path_specs:
                 if path_spec.unstructured.enabled:
                     yield from self._process_unstructured(path_spec)
-                    continue
+                    if not path_spec.ingests_tables:
+                        continue
                 if path_spec.emit_folders_only:
                     yield from self._process_folders(path_spec)
                     continue

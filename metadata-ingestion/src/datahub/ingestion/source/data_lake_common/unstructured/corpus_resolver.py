@@ -32,6 +32,33 @@ def _folder_name(folder_uri: str) -> str:
     return folder_uri.rstrip("/").rsplit("/", 1)[-1]
 
 
+def _is_table_segment(segment: str) -> bool:
+    return "{" in segment or segment == "**"
+
+
+def names_tables(include: str) -> bool:
+    """Whether an include also names table files: a `{table}`-style variable,
+    `**`, or a file pattern such as `*.*` as its last segment."""
+    if include.endswith("/"):
+        return False
+    segments = include.split("/")
+    return any(_is_table_segment(s) for s in segments) or _has_glob(segments[-1])
+
+
+def documents_include(include: str) -> str:
+    """The folder path an unstructured path_spec lists documents under. A table
+    include is cut at its first `{table}`-style or `**` segment, or else at its
+    file pattern: `s3://lake/finance/{table}/*.*` gives `s3://lake/finance/`."""
+    if not names_tables(include):
+        return include
+    segments = include.split("/")
+    cut = next(
+        (i for i, s in enumerate(segments) if _is_table_segment(s)),
+        len(segments) - 1,
+    )
+    return "/".join(segments[:cut]) + "/"
+
+
 def validate_corpus_include(include: str) -> None:
     """Unstructured paths name folders or one file; `*` may stand for a folder
     name, and each folder it matches is its own corpus."""
