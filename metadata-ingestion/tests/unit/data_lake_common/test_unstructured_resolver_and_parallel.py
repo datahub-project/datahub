@@ -4,7 +4,9 @@ from typing import List
 
 import pytest
 
+from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
+    literal_except_wildcards,
     resolve_corpus_paths,
     segment_matches,
     validate_corpus_include,
@@ -173,3 +175,28 @@ def test_an_unreadable_folder_does_not_stop_its_siblings() -> None:
 
     assert [path.uri for path in paths] == ["s3://bucket/research/2025/"]
     assert [error.uri for error in errors] == ["s3://bucket/filings/"]
+
+
+@pytest.mark.parametrize(
+    "exclude, path, excluded",
+    [
+        ("s3://bucket/docs/file[1].pdf", "s3://bucket/docs/file[1].pdf", True),
+        ("s3://bucket/docs/file[1].pdf", "s3://bucket/docs/file1.pdf", False),
+        ("s3://bucket/docs/why?.pdf", "s3://bucket/docs/why?.pdf", True),
+        ("s3://bucket/docs/why?.pdf", "s3://bucket/docs/whyx.pdf", False),
+        ("s3://bucket/docs/*/x.pdf", "s3://bucket/docs/a/x.pdf", True),
+        ("s3://bucket/docs/**", "s3://bucket/docs/a/b/c.pdf", True),
+    ],
+)
+def test_excludes_treat_only_stars_as_wildcards(
+    exclude: str, path: str, excluded: bool
+) -> None:
+    spec = PathSpec.model_validate(
+        {
+            "include": "s3://bucket/docs/",
+            "exclude": [literal_except_wildcards(exclude)],
+            "unstructured": {"enabled": True},
+        }
+    )
+
+    assert spec.folder_allowed(path) is not excluded

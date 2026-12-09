@@ -56,6 +56,12 @@ def validate_corpus_include(include: str) -> None:
         )
 
 
+def literal_except_wildcards(pattern: str) -> str:
+    """An exclude glob in which only `*` and `**` are wildcards, matching how
+    unstructured includes read: `[`, `]` and `?` in names match literally."""
+    return "".join(f"\\{char}" if char in "[]?" else char for char in pattern)
+
+
 def _child_folders(
     folder: str, lister: ObjectLister, on_error: Callable[[StoreAccessError], None]
 ) -> List[str]:
