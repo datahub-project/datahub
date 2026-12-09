@@ -34,9 +34,9 @@ def is_http_uri(uri: str) -> bool:
     return bool(_HTTP_URI_PATTERN.match(uri))
 
 
-# A user name with no password counts as a token from this length on, as access
-# tokens are; a shorter one is a name like "git", and registering it would mask
-# that word everywhere in the logs.
+# A user name counts as a token from this length on, as access tokens are; a
+# shorter one is a name like "git", and registering it would mask that word
+# everywhere in the logs.
 _MIN_USERINFO_TOKEN_LENGTH = 16
 
 
@@ -66,14 +66,15 @@ def http_url_secrets(field_name: str, url: str) -> Dict[str, str]:
     secrets: Dict[str, str] = {}
     userinfo = _http_url_userinfo(url)
     if userinfo:
-        _, colon, password = userinfo.partition(":")
+        user, colon, password = userinfo.partition(":")
         if colon and password:
             secrets[f"{field_name}.userinfo_password.verbatim"] = password
             secrets[f"{field_name}.userinfo_password"] = unquote(password)
-        elif not colon and len(userinfo) >= _MIN_USERINFO_TOKEN_LENGTH:
-            # A token given as the user name (https://<token>@host/...).
-            secrets[f"{field_name}.userinfo_token.verbatim"] = userinfo
-            secrets[f"{field_name}.userinfo_token"] = unquote(userinfo)
+        if len(user) >= _MIN_USERINFO_TOKEN_LENGTH:
+            # A token given as the user name, with no password, an empty one or
+            # a placeholder: https://<token>@, <token>:@ or <token>:x-oauth-basic@.
+            secrets[f"{field_name}.userinfo_token.verbatim"] = user
+            secrets[f"{field_name}.userinfo_token"] = unquote(user)
     _, question, query = url[authority.end() :].partition("#")[0].partition("?")
     if question and query:
         secrets[f"{field_name}.query.verbatim"] = query
