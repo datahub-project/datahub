@@ -295,13 +295,15 @@ _DOCUMENTATION_ORIGINS = (
     ("inferred", "ai_generated"),
 )
 # An entry with no flag but a source entity was stated by that source, e.g. a data
-# contract, so the agent can name who said it.
+# contract, so the agent can name who said it. A writer that sets a source for
+# anything but a declaration must also set one of the flags above, or its entries
+# read as declared.
 _DECLARED_DOCUMENTATION_ORIGIN = "declared"
 # Ingested docs and anything written before attribution existed carry no flag.
 _UNKNOWN_DOCUMENTATION_ORIGIN = "unknown"
 
 
-def _documentation_origin(attribution: object) -> str:
+def _documentation_origin(attribution: object, source: Optional[str]) -> str:
     source_detail = (
         (attribution.get("sourceDetail") or []) if isinstance(attribution, dict) else []
     )
@@ -312,9 +314,7 @@ def _documentation_origin(attribution: object) -> str:
     }
     return next(
         (origin for flag, origin in _DOCUMENTATION_ORIGINS if flag in flagged),
-        _DECLARED_DOCUMENTATION_ORIGIN
-        if _documentation_source(attribution)
-        else _UNKNOWN_DOCUMENTATION_ORIGIN,
+        _DECLARED_DOCUMENTATION_ORIGIN if source else _UNKNOWN_DOCUMENTATION_ORIGIN,
     )
 
 
@@ -326,14 +326,14 @@ def _documentation_source(attribution: object) -> Optional[str]:
 
 def _documentation_entry(entry: dict, max_length: int, dropped_count: bool) -> dict:
     attribution = entry.get("attribution")
-    origin = _documentation_origin(attribution)
+    source = _documentation_source(attribution)
+    origin = _documentation_origin(attribution, source)
     projected = {
         "text": sanitize_and_truncate_description(
             entry["documentation"], max_length, dropped_count=dropped_count
         ),
         "origin": origin,
     }
-    source = _documentation_source(attribution)
     if origin == _DECLARED_DOCUMENTATION_ORIGIN and source:
         projected["source"] = source
     return projected
