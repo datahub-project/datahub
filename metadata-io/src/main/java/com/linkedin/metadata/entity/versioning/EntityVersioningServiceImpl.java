@@ -70,8 +70,10 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
    * @param systemOperationContext may be a lazy proxy: the context is built after this service
    * @param snapshotRules the per-type snapshot rules
    * @param limits size and load limits of snapshot creation
-   * @param snapshottingEnabled the {@code entitySnapshotting} flag; when off, every snapshot method
-   *     fails with FEATURE_DISABLED
+   * @param snapshottingEnabled the {@code entitySnapshotting} flag; when off, create, resolve,
+   *     batch resolve and list fail with FEATURE_DISABLED. {@code isSnapshot} and {@code
+   *     snapshotAsOfTimestamp} answer whatever the flag, since snapshots written while it was on
+   *     still exist
    */
   public EntityVersioningServiceImpl(
       EntityService<?> entityService,

@@ -115,10 +115,7 @@ final class VersionSnapshotReader {
             primary, latestOf.values(), VERSION_PROPERTIES_ASPECT_NAME, VersionProperties::new);
 
     final List<ResolvedVersion> rows = new ArrayList<>();
-    for (Urn hit : hits) {
-      if (!heads.containsKey(hit)) {
-        continue;
-      }
+    for (Urn hit : hits.stream().filter(heads::containsKey).toList()) {
       final Urn latest = latestOf.get(hit);
       final VersionProperties candidate = latest == null ? null : latestProperties.get(latest);
       // Same rule as resolving "latest": only a snapshot counts, otherwise HEAD is current.

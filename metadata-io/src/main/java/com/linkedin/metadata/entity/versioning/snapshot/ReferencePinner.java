@@ -197,14 +197,13 @@ final class ReferencePinner {
               sets.getOrDefault(set, Map.of()).get(VERSION_SET_PROPERTIES_ASPECT_NAME);
           final VersionSetProperties setProperties =
               aspect == null ? null : new VersionSetProperties(aspect.data());
-          // A HEAD label in a set without snapshots is an ordinary member: neither pinned nor live.
-          final boolean ordinaryMember =
-              setProperties != null && !VersionSnapshotMarker.isHead(head, setProperties);
-          if (ordinaryMember) {
+          // A HEAD label is only a hint: in a set without snapshots, or with its set row gone, the
+          // entity is not HEAD, so it is neither pinned nor reported live (as resolve and list do).
+          if (!VersionSnapshotMarker.isHead(head, setProperties)) {
             return;
           }
-          final Urn latest = setProperties == null ? null : setProperties.getLatest();
-          if (latest != null && !latest.equals(head)) {
+          final Urn latest = setProperties.getLatest();
+          if (!latest.equals(head)) {
             latestOfHead.put(head, latest);
           } else {
             live.add(head);

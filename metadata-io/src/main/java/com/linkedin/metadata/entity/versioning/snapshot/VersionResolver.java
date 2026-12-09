@@ -73,8 +73,8 @@ final class VersionResolver {
   }
 
   /**
-   * One item on its way through the reads. Each round fills in what it read; an item is settled
-   * once it has a result or a versioning-rule failure, and later rounds skip it.
+   * One item on its way through the reads. Each read fills in what it read; an item is settled once
+   * it has a result or a versioning-rule failure, and later reads skip it.
    */
   private static final class Resolve {
     private final BatchResolveItem item;
@@ -192,7 +192,7 @@ final class VersionResolver {
   }
 
   /**
-   * Round 1: the key of every live entity, with its versionProperties when the type is versioned. A
+   * Read 1: the key of every live entity, with its versionProperties when the type is versioned. A
    * missing key means the entity doesn't exist; a key with the snapshot marker is NOT_LIVE. Every
    * type's key is read: a snapshot's column copies are schemaField entities, which carry the marker
    * but have no versionProperties.
@@ -235,8 +235,8 @@ final class VersionResolver {
   }
 
   /**
-   * Entities with no versions (an unversioned type, or no versionProperties): HEAD and latest are
-   * the entity itself, when it exists.
+   * Read 2: entities with no versions (an unversioned type, or no versionProperties). HEAD and
+   * latest are the entity itself, when it exists and is not soft-deleted.
    */
   private static void resolveUnversioned(
       @Nonnull OperationContext primary, @Nonnull List<Resolve> open) {
@@ -256,7 +256,7 @@ final class VersionResolver {
   }
 
   /**
-   * Round 2: the version sets, then what each item still has to compare against. A HEAD-labelled
+   * Read 3: the version sets, then what each item still has to compare against. A HEAD-labelled
    * entity always needs its set to tell HEAD of a snapshot set from an ordinary version; a member
    * of an append-only set needs it only for latest.
    */
@@ -396,7 +396,7 @@ final class VersionResolver {
   }
 
   /**
-   * Round 3: versionProperties of the latest members and labelled candidates, then each item's
+   * Read 4: versionProperties of the latest members and labelled candidates, then each item's
    * answer from them.
    */
   private static void compareVersions(
