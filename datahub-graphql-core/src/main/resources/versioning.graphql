@@ -56,8 +56,8 @@ type VersionProperties {
   isLatest: Boolean!
 
   """
-  Whether this entity is the live entity (HEAD) of its version set: the version labelled HEAD.
-  Clients can't write the label HEAD, so only snapshotting sets have one
+  Whether this version is labelled HEAD. In a set with snapshots that is its live entity (HEAD).
+  In a set without snapshots HEAD is an ordinary free-text label.
   """
   isHead: Boolean!
 
@@ -205,9 +205,11 @@ input CreateVersionSnapshotInput {
   snapshotVersion: SnapshotVersionInput
 
   """
-  The latest label the caller based its decision on (HEAD before the first snapshot); the call
-  fails with STALE_LATEST if latest has moved since. Required for server-assigned labels, which
-  are not idempotent. Caller-supplied labels are idempotent: a retry returns the existing snapshot.
+  Optional. The latest label the caller based its decision on (HEAD before the first snapshot);
+  the call fails with STALE_LATEST if latest has moved since. Server-assigned labels are not
+  idempotent: pass it when a create may be retried, or a retry after an unseen success makes a
+  second snapshot. Caller-supplied labels are idempotent: a retry returns the existing snapshot.
+  ifUnmodifiedSince does not prevent a duplicate on retry, since HEAD is unchanged.
   """
   expectedLatest: String
 
