@@ -17,6 +17,7 @@ from typing import (
 from unittest.mock import MagicMock, patch
 
 import boto3
+import botocore.exceptions
 import pydantic
 import pytest
 import time_machine
@@ -29,6 +30,7 @@ from datahub.api.entities.external.lake_formation_external_entites import (
 )
 from datahub.emitter.mce_builder import make_schema_field_urn, make_tag_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp_builder import DatabaseKey
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.extractor.schema_util import avro_schema_to_mce_fields
@@ -393,8 +395,12 @@ def test_catalog_to_platform_instance_resolves_owning_account():
     fallback = source._resolve_platform_instance("999988887777")
     assert fallback.platform_instance == "ingestion_acct"
 
-    # No catalog id -> fall back as well.
-    assert source._resolve_platform_instance(None).platform_instance == "ingestion_acct"
+    # No catalog id -> the ingesting (caller's) catalog, which is not mapped here.
+    with patch.object(source, "_get_aws_account_id", return_value="999988887777"):
+        assert (
+            source._resolve_platform_instance(None).platform_instance
+            == "ingestion_acct"
+        )
 
 
 def test_catalog_to_platform_instance_partial_override_keeps_source_instance():
@@ -1070,9 +1076,10 @@ def test_dataflow_node_without_catalog_id_uses_source_instance():
         ],
     }
 
-    result = source.process_dataflow_node(
-        node, "urn:li:dataFlow:(urn:li:dataPlatform:glue,flow,PROD)"
-    )
+    with patch.object(source, "_get_aws_account_id", return_value="999988887777"):
+        result = source.process_dataflow_node(
+            node, "urn:li:dataFlow:(urn:li:dataPlatform:glue,flow,PROD)"
+        )
 
     assert result is not None
     assert result["urn"] == (
@@ -1189,6 +1196,302 @@ def test_dataflow_node_uses_source_catalog_id_fallback():
     assert result is not None
     assert result["urn"] == (
         "urn:li:dataset:(urn:li:dataPlatform:glue,owner_inst.test-database.transactions,PROD)"
+    )
+
+
+def _glue_job(name: str) -> Dict[str, Any]:
+    return {"Name": name, "Role": "arn:aws:iam::123412341234:role/glue-job-role"}
+
+
+def _emitted_job_urns(platform_instance: Optional[str]) -> Set[str]:
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-source-test"),
+        config=GlueSourceConfig(
+            aws_region="us-east-1", platform_instance=platform_instance
+        ),
+    )
+    with patch.object(source, "get_all_jobs", return_value=[_glue_job("nightly_load")]):
+        return {wu.get_urn() for wu in source._transform_extraction()}
+
+
+def test_job_urns_carry_platform_instance():
+    # Two recipes for two accounts, each with its own platform_instance, can both have a job
+    # named nightly_load; their flows and jobs must stay separate entities.
+    assert _emitted_job_urns("acct_a") == {
+        "urn:li:dataFlow:(glue,acct_a.nightly_load,PROD)",
+        "urn:li:dataJob:(urn:li:dataFlow:(glue,acct_a.nightly_load,PROD),nightly_load)",
+    }
+    assert _emitted_job_urns("acct_a").isdisjoint(_emitted_job_urns("acct_b"))
+    assert _emitted_job_urns(None) == {
+        "urn:li:dataFlow:(glue,nightly_load,PROD)",
+        "urn:li:dataJob:(urn:li:dataFlow:(glue,nightly_load,PROD),nightly_load)",
+    }
+
+
+def _catalog_node(database: str, table_name: str) -> Dict[str, Any]:
+    return {
+        "NodeType": "DataSource",
+        "Id": "DataSource0",
+        "Args": [
+            {"Name": "database", "Value": f'"{database}"', "Param": False},
+            {"Name": "table_name", "Value": f'"{table_name}"', "Param": False},
+        ],
+    }
+
+
+def test_job_lineage_points_at_the_emitted_table_when_own_catalog_is_mapped():
+    # The ingesting account's own catalog is mapped in catalog_to_platform_instance and the
+    # recipe sets no catalog_id. A job that reads one of its tables names no catalog_id either,
+    # so its input must resolve to the same instance as the table entity; otherwise the lineage
+    # edge points at a dataset that is never emitted.
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-source-test"),
+        config=GlueSourceConfig(
+            aws_region="us-east-1",
+            platform_instance="ingestion",
+            catalog_to_platform_instance={
+                "arn:aws:glue:us-east-1:123412341234": {
+                    "platform_instance": "local_inst"
+                },
+            },
+        ),
+    )
+    table = {
+        "Name": "events",
+        "DatabaseName": "local-database",
+        "CatalogId": "123412341234",
+        "StorageDescriptor": {
+            "Columns": [{"Name": "col_a", "Type": "string", "Comment": ""}],
+            "Location": "s3://my-bucket/events",
+        },
+    }
+    expected = "urn:li:dataset:(urn:li:dataPlatform:glue,local_inst.local-database.events,PROD)"
+
+    with patch.object(source, "_get_aws_account_id", return_value="123412341234"):
+        emitted = {wu.get_urn() for wu in source._gen_table_wu(table)}
+        result = source.process_dataflow_node(
+            _catalog_node("local-database", "events"),
+            "urn:li:dataFlow:(glue,ingestion.nightly_load,PROD)",
+        )
+
+    assert expected in emitted
+    assert result is not None
+    assert result["urn"] == expected
+
+
+OWN_CATALOG_MAPPING = {
+    "arn:aws:glue:us-east-1:123412341234": {"platform_instance": "local_inst"}
+}
+LOCAL_EVENTS_URN = (
+    "urn:li:dataset:(urn:li:dataPlatform:glue,local_inst.local-database.events,PROD)"
+)
+
+
+def _own_catalog_source(
+    catalog_to_platform_instance: Dict[str, Dict[str, str]],
+) -> GlueSource:
+    return GlueSource(
+        ctx=PipelineContext(run_id="glue-source-test"),
+        config=GlueSourceConfig(
+            aws_region="us-east-1",
+            platform_instance="ingestion",
+            catalog_to_platform_instance=catalog_to_platform_instance,
+        ),
+    )
+
+
+def _list_databases(source: GlueSource, databases: List[Dict[str, Any]]) -> None:
+    with Stubber(source.glue_client) as glue_stubber:
+        glue_stubber.add_response("get_databases", {"DatabaseList": databases}, {})
+        list(source.get_all_databases())
+
+
+def test_job_lineage_uses_the_listed_catalog_when_sts_is_unreachable():
+    # STS is down, but the databases this run lists name the ingesting catalog. Job nodes
+    # without a catalog_id must still resolve to the instance the tables get.
+    source = _own_catalog_source(OWN_CATALOG_MAPPING)
+    _list_databases(source, [{"Name": "local-database", "CatalogId": "123412341234"}])
+
+    with patch.object(GlueSourceConfig, "get_sts_client") as get_sts_client:
+        get_sts_client.return_value.get_caller_identity.side_effect = (
+            botocore.exceptions.EndpointConnectionError(endpoint_url="sts")
+        )
+        result = source.process_dataflow_node(
+            _catalog_node("local-database", "events"),
+            "urn:li:dataFlow:(glue,ingestion.nightly_load,PROD)",
+        )
+
+    get_sts_client.return_value.get_caller_identity.assert_not_called()
+    assert result is not None
+    assert result["urn"] == LOCAL_EVENTS_URN
+
+
+def test_job_lineage_warns_when_the_ingesting_catalog_cannot_be_resolved():
+    # No databases listed and STS unreachable: the node falls back to the recipe's instance,
+    # and the report says so instead of silently emitting a mismatched edge.
+    source = _own_catalog_source(OWN_CATALOG_MAPPING)
+
+    with patch.object(GlueSourceConfig, "get_sts_client") as get_sts_client:
+        get_sts_client.return_value.get_caller_identity.side_effect = (
+            botocore.exceptions.EndpointConnectionError(endpoint_url="sts")
+        )
+        result = source.process_dataflow_node(
+            _catalog_node("local-database", "events"),
+            "urn:li:dataFlow:(glue,ingestion.nightly_load,PROD)",
+        )
+
+    assert result is not None
+    assert result["urn"] == (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,ingestion.local-database.events,PROD)"
+    )
+    assert "Could not resolve AWS account id via STS" in [
+        w.title for w in source.report.warnings
+    ]
+
+
+def test_no_sts_call_without_a_catalog_mapping():
+    source = _own_catalog_source({})
+    table = {
+        "Name": "events",
+        "DatabaseName": "local-database",
+        "CatalogId": "123412341234",
+        "StorageDescriptor": {
+            "Columns": [{"Name": "col_a", "Type": "string", "Comment": ""}],
+        },
+    }
+
+    with patch.object(GlueSourceConfig, "get_sts_client") as get_sts_client:
+        list(source._gen_table_wu(table))
+        result = source.process_dataflow_node(
+            _catalog_node("local-database", "events"),
+            "urn:li:dataFlow:(glue,ingestion.nightly_load,PROD)",
+        )
+
+    get_sts_client.assert_not_called()
+    assert result is not None
+    assert result["urn"] == (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,ingestion.local-database.events,PROD)"
+    )
+
+
+def test_database_container_uses_the_instance_of_its_tables():
+    # A mapped catalog stamps its tables with the mapped instance; the database container they
+    # are placed in must be the one emitted for that catalog, under the same instance.
+    source = _own_catalog_source(OWN_CATALOG_MAPPING)
+    database = {"Name": "local-database", "CatalogId": "123412341234"}
+    table = {
+        "Name": "events",
+        "DatabaseName": "local-database",
+        "CatalogId": "123412341234",
+        "StorageDescriptor": {
+            "Columns": [{"Name": "col_a", "Type": "string", "Comment": ""}],
+        },
+    }
+    expected_container = DatabaseKey(
+        database="local-database",
+        platform="glue",
+        instance="local_inst",
+        env="PROD",
+        backcompat_env_as_instance=True,
+    ).as_urn()
+
+    emitted_containers = {
+        wu.get_urn()
+        for wu in source.gen_database_containers(database)
+        if wu.get_aspect_of_type(models.ContainerPropertiesClass) is not None
+    }
+    table_containers = [
+        aspect.container
+        for wu in source._gen_table_wu(table)
+        if wu.get_urn() == LOCAL_EVENTS_URN
+        for aspect in [wu.get_aspect_of_type(models.ContainerClass)]
+        if aspect is not None
+    ]
+
+    assert emitted_containers == {expected_container}
+    assert table_containers == [expected_container]
+
+
+def test_table_platform_instance_aspect_matches_its_urn():
+    # A table owned by a mapped catalog is stamped with the owner's instance in its URN; its
+    # dataPlatformInstance aspect must name the same instance, not the recipe's.
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-source-test"),
+        config=GlueSourceConfig(
+            aws_region="us-east-1",
+            platform_instance="ingestion",
+            catalog_id="432143214321",
+            catalog_to_platform_instance=OWNER_CATALOG_MAPPING,
+        ),
+    )
+    table = {
+        "Name": "transactions",
+        "DatabaseName": "test-database",
+        "CatalogId": "432143214321",
+        "StorageDescriptor": {
+            "Columns": [{"Name": "txn_id", "Type": "bigint", "Comment": ""}],
+        },
+    }
+
+    instances = [
+        aspect.instance
+        for wu in source._gen_table_wu(table)
+        if wu.get_urn() == OWNER_TABLE_URN
+        for aspect in [wu.get_aspect_of_type(models.DataPlatformInstanceClass)]
+        if aspect is not None
+    ]
+
+    assert instances == [
+        "urn:li:dataPlatformInstance:(urn:li:dataPlatform:glue,owner_inst)"
+    ]
+
+
+def test_job_s3_node_and_storage_lineage_share_one_urn():
+    # Spark writes df.write.parquet(".../events.parquet") as a directory, and a Glue table can
+    # sit on it. The job that writes the directory and the table's storage lineage must point
+    # at one S3 dataset.
+    location = "s3://my-bucket/exports/events.parquet/"
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-source-test"),
+        config=GlueSourceConfig(aws_region="us-east-1", emit_storage_lineage=True),
+    )
+    table = {
+        "Name": "events",
+        "DatabaseName": "my_db",
+        "CatalogId": "123412341234",
+        "StorageDescriptor": {
+            "Columns": [{"Name": "col_a", "Type": "string", "Comment": ""}],
+            "Location": location,
+        },
+    }
+    node = {
+        "NodeType": "DataSink",
+        "Id": "DataSink0",
+        "Args": [
+            {"Name": "connection_type", "Value": '"s3"', "Param": False},
+            {
+                "Name": "connection_options",
+                "Value": json.dumps({"path": location}),
+                "Param": False,
+            },
+        ],
+    }
+
+    storage_upstreams = [
+        upstream.dataset
+        for wu in source._gen_table_wu(table)
+        for aspect in [wu.get_aspect_of_type(models.UpstreamLineageClass)]
+        if aspect is not None
+        for upstream in aspect.upstreams
+    ]
+    result = source.process_dataflow_node(
+        node, "urn:li:dataFlow:(glue,nightly_load,PROD)"
+    )
+
+    assert result is not None
+    assert storage_upstreams == [result["urn"]]
+    assert result["urn"] == (
+        "urn:li:dataset:(urn:li:dataPlatform:s3,my-bucket/exports/events.parquet,PROD)"
     )
 
 
@@ -2804,6 +3107,7 @@ def test_no_lakeformation_extraction_when_disabled() -> None:
             "urn:li:dataset:(urn:li:dataPlatform:glue,datahub_test.sales,PROD)",
             table,
             "datahub_test.sales",
+            None,
         )
     )
 
