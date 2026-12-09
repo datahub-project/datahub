@@ -48,6 +48,7 @@ from datahub.metadata.schema_classes import (
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from tests.unit.conftest import (
     as_mock,
+    aspects_by_urn,
     aspects_of_type,
     log_contexts,
     log_messages,
@@ -128,7 +129,7 @@ def test_loop_jobs_emits_a_flow_per_job_and_a_task_per_step() -> None:
     # Commas would break the URN, so the name is sanitised.
     assert flow.name == "Nightly- Load"
     job = single_aspect(workunits, DataJobInfoClass)
-    assert job.name == "Nightly- Load"
+    assert job.name == "Load Orders"
     assert job.type == "MSSQL_JOB_STEP"
     assert job.customProperties["command"] == "EXEC dbo.LoadOrders"
     assert job.customProperties["step_name"] == "Load Orders"
@@ -140,8 +141,57 @@ def test_loop_jobs_emits_a_flow_per_job_and_a_task_per_step() -> None:
     # Flow and step both carry the platform instance and database container.
     assert len(aspects_of_type(workunits, DataPlatformInstanceClass)) == 2
     assert len(aspects_of_type(workunits, ContainerClass)) == 2
-    # Job steps carry no parsed lineage, but the aspect is still emitted.
-    assert len(aspects_of_type(workunits, DataJobInputOutputClass)) == 1
+
+
+def _job_step_infos(workunits: List[MetadataWorkUnit]) -> Dict[str, DataJobInfoClass]:
+    """The last dataJobInfo written per job-step urn, which is what DataHub keeps."""
+    infos: Dict[str, DataJobInfoClass] = {}
+    for urn, aspects in aspects_by_urn(workunits).items():
+        for aspect in aspects:
+            if isinstance(aspect, DataJobInfoClass):
+                infos[urn] = aspect
+    return infos
+
+
+def test_each_step_of_a_multi_step_job_is_its_own_task() -> None:
+    source = _source()
+    jobs = {
+        "Nightly Load": {
+            1: _step(job_name="Nightly Load", step_id=1, step_name="Step One"),
+            2: _step(
+                job_name="Nightly Load",
+                step_id=2,
+                step_name="Step, Two",
+                command="EXEC dbo.Other",
+            ),
+        }
+    }
+
+    with patch.object(source, "_get_jobs", return_value=jobs):
+        workunits = list(source.loop_jobs(_inspector(), source.config))
+
+    infos = _job_step_infos(workunits)
+    flow_urn = "urn:li:dataFlow:(mssql,Nightly Load,PROD)"
+    assert set(infos) == {
+        f"urn:li:dataJob:({flow_urn},Step One)",
+        f"urn:li:dataJob:({flow_urn},Step- Two)",
+    }
+    assert {
+        (info.name, info.customProperties["command"]) for info in infos.values()
+    } == {("Step One", "EXEC dbo.LoadOrders"), ("Step- Two", "EXEC dbo.Other")}
+
+
+def test_job_steps_do_not_overwrite_lineage_with_an_empty_aspect() -> None:
+    """Job steps carry no parsed lineage. An empty dataJobInputOutput upsert would
+    replace the stored aspect and drop lineage a user added by hand."""
+    source = _source()
+    jobs = {"J": {i: _step(step_id=i, step_name=f"Step {i}") for i in (1, 2, 3)}}
+
+    with patch.object(source, "_get_jobs", return_value=jobs):
+        workunits = list(source.loop_jobs(_inspector(), source.config))
+
+    assert len(_job_step_infos(workunits)) == 3
+    assert not aspects_of_type(workunits, DataJobInputOutputClass)
 
 
 @pytest.mark.xfail(
