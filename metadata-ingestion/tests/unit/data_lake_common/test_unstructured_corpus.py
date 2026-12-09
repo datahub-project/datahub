@@ -51,7 +51,7 @@ def test_depth_limits_files_and_folders(
 ) -> None:
     scan = scan_corpus("corpus", _chain(11), _config(max_depth=max_depth))
 
-    assert len(scan.selected) == cataloged
+    assert len(scan.selection.selected) == cataloged
     assert scan.stats.files_beyond_max_depth == beyond
     assert scan.stats.number_of_subfolders == subfolders
 
@@ -60,7 +60,7 @@ def test_depth_limits_files_and_folders(
 def test_root_key_forms_are_equivalent(root_key: str) -> None:
     scan = scan_corpus(root_key, [_file("corpus/a.pdf")], _config())
 
-    assert [obj.name for obj in scan.selected] == ["a.pdf"]
+    assert [obj.name for obj in scan.selection.selected] == ["a.pdf"]
 
 
 def test_a_bucket_level_corpus_has_an_empty_root_key() -> None:
@@ -125,8 +125,8 @@ def _notes(count: int) -> List[ListedEntry]:
 def test_sampling_over_the_cap(sampling: Dict[str, Any], expected: List[str]) -> None:
     scan = scan_corpus("corpus", _notes(10), _config(max_objects=3, sampling=sampling))
 
-    assert [obj.name for obj in scan.selected] == expected
-    assert scan.sampled is True
+    assert [obj.name for obj in scan.selection.selected] == expected
+    assert scan.selection.sampled is True
     assert scan.stats.number_of_files == 10
 
 
@@ -138,8 +138,8 @@ def test_cap_boundary(count: int, sampled: bool) -> None:
         _config(max_objects=3, sampling={"strategy": "pattern", "patterns": ["x"]}),
     )
 
-    assert scan.sampled is sampled
-    assert len(scan.selected) == (0 if sampled else count)
+    assert scan.selection.sampled is sampled
+    assert len(scan.selection.selected) == (0 if sampled else count)
 
 
 def test_most_recent_ties_and_missing_times_are_stable() -> None:
@@ -154,7 +154,7 @@ def test_most_recent_ties_and_missing_times_are_stable() -> None:
         "corpus", entries, _config(max_objects=2, sampling={"strategy": "most_recent"})
     )
 
-    assert [obj.name for obj in scan.selected] == ["a.pdf", "b.pdf"]
+    assert [obj.name for obj in scan.selection.selected] == ["a.pdf", "b.pdf"]
 
 
 def test_naive_times_are_read_as_utc() -> None:
@@ -173,7 +173,7 @@ def test_selection_memory_is_bounded_on_a_large_folder() -> None:
     )
 
     assert scan.stats.number_of_files == 20_000
-    assert [obj.name for obj in scan.selected] == [
+    assert [obj.name for obj in scan.selection.selected] == [
         f"f_{i:07d}.pdf" for i in range(19_995, 20_000)
     ]
 
@@ -181,7 +181,7 @@ def test_selection_memory_is_bounded_on_a_large_folder() -> None:
 def test_empty_folder() -> None:
     scan = scan_corpus("corpus", [], _config(stats_patterns=["*.pdf"]))
 
-    assert scan.selected == []
+    assert scan.selection.selected == []
     assert scan.stats.files_matching == {"*.pdf": 0}
 
 
@@ -202,3 +202,28 @@ def test_empty_folder() -> None:
 def test_invalid_config_is_rejected(config: Dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         _config(**config)
+
+
+def test_sampled_out_files_an_earlier_run_cataloged_are_kept() -> None:
+    earlier = {"s3://bucket/corpus/note_0001.pdf", "s3://bucket/corpus/note_0009.pdf"}
+
+    scan = scan_corpus(
+        "corpus",
+        _notes(10),
+        _config(max_objects=3),
+        cataloged_urn=lambda obj: obj.uri if obj.uri in earlier else None,
+    )
+
+    # note_0001 is still selected by first_n; note_0009 was left out but kept.
+    assert scan.kept_urns == ["s3://bucket/corpus/note_0009.pdf"]
+
+
+def test_nothing_is_kept_when_the_folder_is_within_the_cap() -> None:
+    scan = scan_corpus(
+        "corpus",
+        _notes(3),
+        _config(max_objects=3, sampling={"strategy": "pattern", "patterns": ["x"]}),
+        cataloged_urn=lambda obj: obj.uri,
+    )
+
+    assert scan.kept_urns == []

@@ -1,7 +1,9 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Iterable, List, Tuple, Union
+from typing import Callable, Iterable, List, Optional, Union
+
+from pydantic import BaseModel, ConfigDict
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.data_lake_common.object_store import (
@@ -10,7 +12,7 @@ from datahub.ingestion.source.data_lake_common.object_store import (
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.data_lake_common.unstructured.corpus import scan_corpus
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
-    resolve_corpus_uris,
+    resolve_corpus_paths,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
     FileObjectEmitter,
@@ -20,8 +22,11 @@ from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     StoreAccessError,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.models import (
+    CorpusPath,
     CorpusResult,
+    DetailedObjects,
     DetailFailure,
+    PathKind,
     StoredObject,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.parallel import (
@@ -30,8 +35,20 @@ from datahub.ingestion.source.data_lake_common.unstructured.parallel import (
 from datahub.ingestion.source.data_lake_common.unstructured.report import (
     UnstructuredSourceReport,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.state import (
+    CatalogedFileKeeper,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class _ScanContext(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    path_spec: PathSpec
+    lister: ObjectLister
+    detail_pool: ThreadPoolExecutor
+    cataloged_urn: Callable[[StoredObject], Optional[str]]
 
 
 def _detail_one(
@@ -43,62 +60,72 @@ def _detail_one(
         return DetailFailure(uri=obj.uri, message=str(e))
 
 
-def _with_details(
-    objs: List[StoredObject], lister: ObjectLister, detail_pool: ThreadPoolExecutor
-) -> Tuple[List[StoredObject], List[DetailFailure]]:
+def _with_details(objs: List[StoredObject], ctx: _ScanContext) -> DetailedObjects:
     """Fills in each file's details; a file whose details cannot be read is still
     cataloged with what its listing returned."""
-    detailed: List[StoredObject] = []
-    failures: List[DetailFailure] = []
-    outcomes = detail_pool.map(partial(_detail_one, lister), objs)
+    detailed = DetailedObjects(objects=[], failures=[])
+    outcomes = ctx.detail_pool.map(partial(_detail_one, ctx.lister), objs)
     for obj, outcome in zip(objs, outcomes, strict=True):
         if isinstance(outcome, DetailFailure):
-            failures.append(outcome)
-            detailed.append(obj)
+            detailed.failures.append(outcome)
+            detailed.objects.append(obj)
         else:
-            detailed.append(outcome)
-    return detailed, failures
+            detailed.objects.append(outcome)
+    return detailed
 
 
-def _scan_path(
-    uri: str,
-    path_spec: PathSpec,
-    lister: ObjectLister,
-    detail_pool: ThreadPoolExecutor,
-) -> CorpusResult:
+def _scan_file(path: CorpusPath, obj: StoredObject, ctx: _ScanContext) -> CorpusResult:
+    if not ctx.path_spec.folder_allowed(obj.uri):
+        return CorpusResult(uri=path.uri)
+    detailed = _with_details([obj], ctx)
+    return CorpusResult(
+        uri=path.uri,
+        single_file=detailed.objects[0],
+        detail_failures=detailed.failures,
+    )
+
+
+def _scan_folder(uri: str, ctx: _ScanContext) -> CorpusResult:
+    object_store = get_object_store_for_uri(uri)
+    assert object_store is not None
+    scan = scan_corpus(
+        object_store.get_object_key(uri),
+        ctx.lister.list_entries(uri),
+        ctx.path_spec.unstructured,
+        allowed=ctx.path_spec.folder_allowed,
+        cataloged_urn=ctx.cataloged_urn,
+    )
+    detailed = _with_details(scan.selection.selected, ctx)
+    selection = scan.selection.model_copy(update={"selected": detailed.objects})
+    return CorpusResult(
+        uri=uri,
+        scan=scan.model_copy(update={"selection": selection}),
+        detail_failures=detailed.failures,
+    )
+
+
+def _scan_path(path: CorpusPath, ctx: _ScanContext) -> CorpusResult:
     try:
-        if not uri.endswith("/"):
-            obj = lister.get_object(uri)
+        if path.kind != PathKind.FOLDER:
+            obj = ctx.lister.get_object(path.uri)
             if obj is not None:
-                if not path_spec.folder_allowed(obj.uri):
-                    return CorpusResult(uri=uri)
-                (detailed,), failures = _with_details([obj], lister, detail_pool)
-                return CorpusResult(
-                    uri=uri, single_file=detailed, detail_failures=failures
-                )
-            uri += "/"
-        object_store = get_object_store_for_uri(uri)
-        assert object_store is not None
-        scan = scan_corpus(
-            object_store.get_object_key(uri),
-            lister.list_entries(uri),
-            path_spec.unstructured,
-            allowed=path_spec.folder_allowed,
-        )
-        selected, failures = _with_details(scan.selected, lister, detail_pool)
-        return CorpusResult(
-            uri=uri,
-            scan=scan.model_copy(update={"selected": selected}),
-            detail_failures=failures,
-        )
+                return _scan_file(path, obj, ctx)
+            if path.kind == PathKind.FILE:
+                return CorpusResult(uri=path.uri, missing_file=True)
+        folder_uri = path.uri if path.uri.endswith("/") else path.uri + "/"
+        return _scan_folder(folder_uri, ctx)
     except StoreAccessError as e:
-        return CorpusResult(uri=uri, error_kind=e.kind, error_message=str(e))
+        return CorpusResult(uri=path.uri, error_kind=e.kind, error_message=str(e))
 
 
-def _is_empty(result: CorpusResult) -> bool:
-    return result.scan is not None and (
-        result.scan.stats.number_of_files == 0
-        and result.scan.stats.number_of_subfolders == 0
+def _holds_nothing(result: CorpusResult) -> bool:
+    if result.scan is None:
+        return False
+    stats = result.scan.stats
+    return (
+        stats.number_of_files == 0
+        and stats.number_of_subfolders == 0
+        and stats.files_beyond_max_depth == 0
     )
 
 
@@ -109,6 +136,13 @@ def _report_result(result: CorpusResult, report: UnstructuredSourceReport) -> No
             title="Unstructured path could not be listed",
             message="Check that the path exists and the credentials can list it.",
             context=f"{result.uri}: {result.error_message}",
+        )
+        return
+    if result.missing_file:
+        report.warning(
+            title="Unstructured file not found",
+            message="The include names a file that does not exist under this folder.",
+            context=result.uri,
         )
         return
     if result.detail_failures:
@@ -131,10 +165,11 @@ def _report_result(result: CorpusResult, report: UnstructuredSourceReport) -> No
     )
     report.unstructured_files_beyond_max_depth += stats.files_beyond_max_depth
     report.unstructured_paths_excluded += stats.paths_excluded
-    report.unstructured_files_cataloged += len(result.scan.selected)
-    if result.scan.sampled:
+    report.unstructured_files_cataloged += len(result.scan.selection.selected)
+    report.unstructured_files_kept_from_earlier_runs += len(result.scan.kept_urns)
+    if result.scan.selection.sampled:
         report.unstructured_corpora_sampled.append(result.uri)
-    if _is_empty(result):
+    if _holds_nothing(result):
         report.warning(
             title="Unstructured path holds no files",
             message="The folder is empty, does not exist, or every file in it is "
@@ -144,19 +179,22 @@ def _report_result(result: CorpusResult, report: UnstructuredSourceReport) -> No
 
 
 def _result_workunits(
-    result: CorpusResult, emitter: FileObjectEmitter
+    result: CorpusResult, emitter: FileObjectEmitter, keeper: CatalogedFileKeeper
 ) -> Iterable[MetadataWorkUnit]:
     if result.single_file is not None:
         yield from emitter.file_workunits(result.single_file, corpus_uri=None)
         return
-    if result.scan is None or _is_empty(result):
+    if result.scan is None or _holds_nothing(result):
         return
+    for urn in result.scan.kept_urns:
+        keeper.keep(urn)
+    selected = result.scan.selection.selected
     logger.info(
-        f"Cataloging {len(result.scan.selected)} of "
-        f"{result.scan.stats.number_of_files} files under {result.uri}"
+        f"Cataloging {len(selected)} of {result.scan.stats.number_of_files} files "
+        f"under {result.uri}"
     )
     yield from emitter.corpus_workunits(result.uri, result.scan.stats)
-    for obj in result.scan.selected:
+    for obj in selected:
         yield from emitter.file_workunits(obj, result.uri)
 
 
@@ -166,6 +204,7 @@ def unstructured_workunits(
     lister: ObjectLister,
     emitter: FileObjectEmitter,
     report: UnstructuredSourceReport,
+    keeper: CatalogedFileKeeper,
 ) -> Iterable[MetadataWorkUnit]:
     """Catalog the files under each folder (or the one file) `include` names.
 
@@ -176,7 +215,7 @@ def unstructured_workunits(
     """
     config = path_spec.unstructured
     try:
-        uris = list(resolve_corpus_uris(include, lister))
+        paths = list(resolve_corpus_paths(include, lister))
     except StoreAccessError as e:
         report.failure(
             title="Unstructured path could not be listed",
@@ -184,7 +223,7 @@ def unstructured_workunits(
             context=f"{e.uri}: {e}",
         )
         return
-    if not uris:
+    if not paths:
         report.warning(
             title="Unstructured path matched no folders",
             message="No folder matches the wildcards in the path.",
@@ -192,12 +231,25 @@ def unstructured_workunits(
         )
         return
 
+    previous = keeper.previously_cataloged()
+
+    def cataloged_urn(obj: StoredObject) -> Optional[str]:
+        if not previous:
+            return None
+        urn = emitter.dataset_urn(obj.uri)
+        return urn if urn in previous else None
+
     # A separate pool for per-file details: corpus workers wait on it, and
     # sharing their pool could leave every thread waiting.
     with ThreadPoolExecutor(max_workers=config.max_workers) as detail_pool:
-        scan = partial(
-            _scan_path, path_spec=path_spec, lister=lister, detail_pool=detail_pool
+        ctx = _ScanContext(
+            path_spec=path_spec,
+            lister=lister,
+            detail_pool=detail_pool,
+            cataloged_urn=cataloged_urn,
         )
-        for result in ordered_parallel_map(scan, uris, config.max_workers):
+        for result in ordered_parallel_map(
+            partial(_scan_path, ctx=ctx), paths, config.max_workers
+        ):
             _report_result(result, report)
-            yield from _result_workunits(result, emitter)
+            yield from _result_workunits(result, emitter, keeper)
