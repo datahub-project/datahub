@@ -234,6 +234,12 @@ class DataLakeSourceConfig(
                     "include must be an https://<account>.blob.core.windows.net/ "
                     f"or abfss:// path, not {path_spec.include}"
                 )
+            if path_spec.unstructured.enabled and path_spec.ingests_tables:
+                if not is_abs_uri(path_spec.include):
+                    raise ValueError(
+                        "Tables are read from blob https:// URIs; write this "
+                        f"include in that form: {path_spec.include}"
+                    )
 
         if self.add_partition_columns_to_schema and not self.enable_schema_inference:
             raise ValueError(

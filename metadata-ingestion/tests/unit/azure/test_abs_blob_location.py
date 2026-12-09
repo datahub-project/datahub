@@ -78,7 +78,12 @@ def test_excludes_as_unstructured_ingestion_applies_them(
 
 @pytest.mark.parametrize(
     "include",
-    ["/data/docs/", "s3://bucket/docs/", "https://acct.dfs.core.windows.net/raw/"],
+    [
+        "/data/docs/",
+        "s3://bucket/docs/",
+        "https://acct.dfs.core.windows.net/raw/",
+        "abfss://raw@acct.dfs.core.windows.net/finance/{table}/*.*",
+    ],
 )
 def test_unstructured_path_specs_need_a_blob_path(include: str) -> None:
     with pytest.raises(ValueError):
