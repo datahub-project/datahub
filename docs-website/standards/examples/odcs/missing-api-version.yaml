@@ -1,0 +1,3 @@
+kind: DataContract
+id: orders-contract
+version: 1.0.0

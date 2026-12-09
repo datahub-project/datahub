@@ -8,8 +8,8 @@ import {
     ENTITY_HEADER_ACTION_ICON_SIZE,
     ENTITY_HEADER_ACTION_ICON_WEIGHT,
 } from '@app/entityV2/shared/EntityDropdown/styledComponents';
-import { copyTextToClipboard } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/hooks';
 import { ActionItem } from '@app/sharedV2/actions/ActionItem';
+import { copyTextToClipboard } from '@app/utils/copyTextToClipboard';
 
 import { Assertion } from '@types';
 

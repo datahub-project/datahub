@@ -174,7 +174,7 @@ class TestRegexRouterPlugin:
         assert result == ["customer_events"]
 
     @patch(
-        "datahub.ingestion.source.kafka_connect.transform_plugins._java_pattern_class",
+        "datahub.ingestion.source.kafka_connect.transform_plugins.load_java_pattern_class",
         lambda: None,
     )
     def test_apply_forward_jpype_not_available(self) -> None:
@@ -735,16 +735,17 @@ def test_import_leaves_protobuf_packages_importable() -> None:
 
 def test_protobuf_packages_stay_importable_once_the_jvm_runs() -> None:
     # The counterpart of the test above, and the state a running source leaves the
-    # process in: the JVM is up and jpype.imports is registered, so Java regexes
-    # resolve through it while protobuf modules under `com/` still import normally.
+    # process in: the JVM is up and Java regexes work, while protobuf modules under
+    # `com/` still import normally.
     probe = (
         "from datahub.ingestion.source.kafka_connect.kafka_connect import (\n"
         "    start_jvm_for_java_regex)\n"
+        "from datahub.ingestion.source.kafka_connect.pattern_matchers import (\n"
+        "    JavaRegexMatcher)\n"
         "from datahub.ingestion.extractor.protobuf_util import (\n"
         "    ProtobufSchema, protobuf_schema_to_mce_fields)\n"
         "start_jvm_for_java_regex()\n"
-        "from java.util.regex import Pattern\n"
-        "print(Pattern.compile('user-(.*)').matcher('user-1').matches())\n"
+        "print(JavaRegexMatcher().matches('user-(.*)', 'user-1'))\n"
         "main = ProtobufSchema('main.proto', 'syntax = \"proto3\";\\n'\n"
         "    'import \"com/acme/dep.proto\";\\n'\n"
         "    'message Main { com.acme.Dep dep = 1; }\\n')\n"
@@ -757,6 +758,39 @@ def test_protobuf_packages_stay_importable_once_the_jvm_runs() -> None:
         [sys.executable, "-c", probe], capture_output=True, text=True, check=True
     )
     assert result.stdout.strip().splitlines()[-2:] == ["True", "2"]
+
+
+def test_java_regex_paths_install_no_global_import_hook() -> None:
+    # jpype.imports claims top-level packages such as `com` and `org` for the whole
+    # process, which once broke protobuf schemas. The source only needs
+    # java.util.regex.Pattern, so none of its Java-regex paths may install it.
+    probe = (
+        "import sys\n"
+        "from datahub.ingestion.source.kafka_connect.kafka_connect import (\n"
+        "    start_jvm_for_java_regex)\n"
+        "from datahub.ingestion.source.kafka_connect.pattern_matchers import (\n"
+        "    JavaRegexMatcher)\n"
+        "from datahub.ingestion.source.kafka_connect.transform_plugins import (\n"
+        "    RegexRouterPlugin, TransformConfig)\n"
+        "start_jvm_for_java_regex()\n"
+        "matcher = JavaRegexMatcher()\n"
+        "print(matcher.matches('db\\\\.orders_.*', 'db.orders_2024'))\n"
+        "print(matcher.filter_matches(['a.*'], ['abc', 'xyz']))\n"
+        "config = TransformConfig(name='Router',\n"
+        "    type='org.apache.kafka.connect.transforms.RegexRouter',\n"
+        "    config={'regex': 'user-(.*)', 'replacement': 'customer_$1'})\n"
+        "print(RegexRouterPlugin().apply_forward(['user-events'], config))\n"
+        "print('jpype.imports' in sys.modules)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip().splitlines()[-4:] == [
+        "True",
+        "['abc']",
+        "['customer_events']",
+        "False",
+    ]
 
 
 def test_first_regex_transform_starts_the_jvm() -> None:

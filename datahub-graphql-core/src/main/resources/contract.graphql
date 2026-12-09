@@ -79,6 +79,11 @@ type DataContractProperties {
   A set of data quality related contracts, e.g. table and column-level contract constraints.
   """
   dataQuality: [DataQualityContract!]
+
+  """
+  A link to where the contract is defined, such as its file in a git repository.
+  """
+  externalUrl: String
 }
 
 """
