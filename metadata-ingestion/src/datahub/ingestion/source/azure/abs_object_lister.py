@@ -109,3 +109,7 @@ class AbsObjectLister:
         if (properties.metadata or {}).get("hdi_isfolder") == "true":
             return None
         return self._to_object(self._base_uri(uri), properties)
+
+    def with_details(self, obj: StoredObject) -> StoredObject:
+        # The Blob listing already carries every field.
+        return obj

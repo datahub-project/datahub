@@ -255,18 +255,6 @@ class DataLakeSourceConfig(
 
         return path_specs
 
-    @field_validator("path_specs", mode="after")
-    @classmethod
-    def reject_unstructured_path_specs(
-        cls, path_specs: List[PathSpec]
-    ) -> List[PathSpec]:
-        if any(path_spec.unstructured.enabled for path_spec in path_specs):
-            raise ValueError(
-                "path_spec.unstructured is not supported by this source yet; "
-                "use the abs source for Azure Blob Storage"
-            )
-        return path_specs
-
     @model_validator(mode="after")
     def ensure_profiling_pattern_is_passed_to_profiling(self) -> "DataLakeSourceConfig":
         profiling = self.profiling

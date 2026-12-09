@@ -1,0 +1,24 @@
+{
+  "type": "s3",
+  "config": {
+    "env": "UAT",
+    "path_specs": [{
+      "include": "s3://my-test-bucket/folder_a/*/",
+      "unstructured": {
+        "enabled": true,
+        "max_depth": 2,
+        "max_objects": 5,
+        "sampling": {"strategy": "pattern", "patterns": ["*.json"]},
+        "stats_patterns": ["*.csv", "*.parquet"]
+      }
+    }],
+    "aws_config": {
+      "aws_region": "us-east-1",
+      "aws_access_key_id": "testing",
+      "aws_secret_access_key": "testing"
+    },
+    "profiling": {
+      "enabled": false
+    }
+  }
+}

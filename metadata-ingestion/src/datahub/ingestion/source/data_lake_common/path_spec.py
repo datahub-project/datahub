@@ -218,8 +218,7 @@ class PathSpec(ConfigModel):
         "format, inside a folder container that carries folder statistics. `include` names "
         "a folder (ending in `/`) or one file; `*` may stand for folder names, and each "
         "matching folder is cataloged separately. Table fields (`file_types`, "
-        "`default_extension`, `table_name`, `tables_filter_pattern`) are rejected. "
-        "Supported by the Azure Blob Storage source.",
+        "`default_extension`, `table_name`, `tables_filter_pattern`) are rejected.",
     )
     emit_folders_only: bool = Field(
         False,

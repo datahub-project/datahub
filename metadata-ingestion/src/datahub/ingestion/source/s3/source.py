@@ -18,6 +18,7 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    NamedTuple,
     Optional,
     Tuple,
 )
@@ -50,6 +51,7 @@ from datahub.ingestion.source.aws.s3_boto_utils import (
     list_folders_path,
     list_objects_recursive_path,
 )
+from datahub.ingestion.source.aws.s3_object_lister import S3ObjectLister
 from datahub.ingestion.source.aws.s3_util import (
     get_bucket_name,
     get_key_prefix,
@@ -60,6 +62,7 @@ from datahub.ingestion.source.common.subtypes import (
     SourceCapabilityModifier,
 )
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
+    PLATFORM_GCS,
     ContainerWUCreator,
     add_partition_columns_to_schema,
 )
@@ -75,6 +78,12 @@ from datahub.ingestion.source.data_lake_common.path_listing import (
 from datahub.ingestion.source.data_lake_common.path_spec import (
     FolderTraversalMethod,
     PathSpec,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
+    FileObjectEmitter,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
+    unstructured_workunits,
 )
 from datahub.ingestion.source.data_lake_common.zip_utils import (
     ZipEntry,
@@ -196,6 +205,12 @@ class BrowsePath:
     size: int
     partitions: List[Folder]
     content_type: Optional[str] = None
+
+
+class _FilePaths(NamedTuple):
+    # The table_path / full_path shape the object store adapter builds URLs from.
+    table_path: str
+    full_path: str
 
 
 @dataclasses.dataclass
@@ -787,6 +802,56 @@ class S3Source(StatefulIngestionSourceBase):
     def resolve_templated_folders(self, prefix: str) -> Iterable[str]:
         return resolve_templated_folders(prefix, self.source_config.aws_config)
 
+    def _unstructured_dataset_urn(self, uri: str) -> str:
+        name = re.sub(URI_SCHEME_REGEX, "", uri).strip("/")
+        if self.source_config.convert_urns_to_lowercase:
+            name = name.lower()
+        return make_dataset_urn_with_platform_instance(
+            self.source_config.platform,
+            name,
+            self.source_config.platform_instance,
+            self.source_config.env,
+        )
+
+    def _unstructured_external_url(self, uri: str) -> Optional[str]:
+        if self.endpoint_kind == S3EndpointKind.OTHER:
+            return None
+        return self.object_store_adapter.get_external_url(
+            _FilePaths(table_path=uri, full_path=uri)
+        )
+
+    def _process_unstructured(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
+        if self.source_config.aws_config is None:
+            raise ValueError("AWS config is required for unstructured path specs")
+        # A GCS source runs this class with its gs:// includes rewritten to s3://;
+        # its files keep gs:// URIs.
+        scheme = "gs://" if self.source_config.platform == PLATFORM_GCS else "s3://"
+        lister = S3ObjectLister(
+            self.source_config.aws_config.get_s3_client(self.source_config.verify_ssl),
+            scheme=scheme,
+        )
+        emitter = FileObjectEmitter(
+            self.container_WU_creator,
+            make_dataset_urn=self._unstructured_dataset_urn,
+            make_external_url=self._unstructured_external_url,
+        )
+        include = re.sub(URI_SCHEME_REGEX, scheme, path_spec.include)
+        if path_spec.exclude:
+            # Excludes are matched against the file URIs, which keep their scheme.
+            # Revalidated rather than copied: PathSpec caches derived values.
+            path_spec = PathSpec.model_validate(
+                {
+                    **path_spec.model_dump(),
+                    "exclude": [
+                        re.sub(URI_SCHEME_REGEX, scheme, exclude)
+                        for exclude in path_spec.exclude
+                    ],
+                }
+            )
+        yield from unstructured_workunits(
+            path_spec, include, lister, emitter, self.report
+        )
+
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
         """Emit folder Containers for a folders-only path spec, to the depth defined by
         the wildcards in `include`. Lists only folders (CommonPrefixes) — never objects."""
@@ -1345,6 +1410,9 @@ class S3Source(StatefulIngestionSourceBase):
             yield from self._ingest_path_spec(path_spec)
 
     def _ingest_path_spec(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
+        if path_spec.unstructured.enabled:
+            yield from self._process_unstructured(path_spec)
+            return
         if path_spec.emit_folders_only:
             yield from self._process_folders(path_spec)
             return

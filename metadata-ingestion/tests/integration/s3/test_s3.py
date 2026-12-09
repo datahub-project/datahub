@@ -124,6 +124,8 @@ IGNORE_PATHS = [
     r"root\[\d+\]\['aspect'\]\['json'\]\['timestampMillis'\]",
     r"root\[\d+\]\['aspect'\]\['json'\]\[\d+\]\['value'\]\['time'\]",
     r"root\[\d+\]\['aspect'\]\['json'\]\['(min|max)Partition'\]\['(created|lastModified)Time'\]",
+    # Unstructured file datasets carry the emulator's upload time.
+    r"root\[\d+\]\['aspect'\]\['json'\]\['lastModified'\]\['time'\]",
 ]
 
 
@@ -450,10 +452,15 @@ def _no_allowed_file_under(config: Dict[str, Any], folder_uri: str) -> bool:
 
 
 def _dataset_source_files() -> List[Tuple[str, str]]:
+    # The probe previews table datasets; folders-only and unstructured specs
+    # produce neither.
     return [
         t
         for t in _source_files()
-        if not any(s.get("emit_folders_only") for s in _probe_source(t)["path_specs"])
+        if not any(
+            s.get("emit_folders_only") or s.get("unstructured", {}).get("enabled")
+            for s in _probe_source(t)["path_specs"]
+        )
     ]
 
 

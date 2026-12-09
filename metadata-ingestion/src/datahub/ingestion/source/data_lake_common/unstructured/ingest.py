@@ -78,7 +78,9 @@ def unstructured_workunits(
                     report.unstructured_files_listed += 1
                     if path_spec.folder_allowed(obj.uri):
                         report.unstructured_files_cataloged += 1
-                        yield from emitter.file_workunits(obj, corpus_uri=None)
+                        yield from emitter.file_workunits(
+                            lister.with_details(obj), corpus_uri=None
+                        )
                     continue
                 corpus_uri += "/"
 
@@ -118,4 +120,16 @@ def unstructured_workunits(
             f"Cataloging {len(scan.selected)} of {scan.stats.number_of_files} files "
             f"under {corpus_uri}"
         )
-        yield from emitter.corpus_workunits(corpus_uri, scan)
+        try:
+            selected = [lister.with_details(obj) for obj in scan.selected]
+        except StoreAccessError as e:
+            report.failure(
+                title="Unstructured file details could not be read",
+                message="Listing worked but reading file details failed.",
+                context=e.uri,
+                exc=e,
+            )
+            continue
+        yield from emitter.corpus_workunits(
+            corpus_uri, scan.model_copy(update={"selected": selected})
+        )

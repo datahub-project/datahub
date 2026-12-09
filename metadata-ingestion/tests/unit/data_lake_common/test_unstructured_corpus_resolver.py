@@ -25,6 +25,9 @@ class _FakeLister:
     def get_object(self, uri: str) -> Optional[StoredObject]:
         return None
 
+    def with_details(self, obj: StoredObject) -> StoredObject:
+        return obj
+
 
 def test_wildcards_expand_one_folder_level_at_a_time() -> None:
     lister = _FakeLister(

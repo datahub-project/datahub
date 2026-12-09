@@ -64,3 +64,8 @@ class ObjectLister(Protocol):
     def get_object(self, uri: str) -> Optional[StoredObject]:
         """The object at exactly this URI, or None when there is none."""
         ...
+
+    def with_details(self, obj: StoredObject) -> StoredObject:
+        """`obj` with the fields its listing lacked, such as content type on S3,
+        which costs one request per file. Called only for files being cataloged."""
+        ...
