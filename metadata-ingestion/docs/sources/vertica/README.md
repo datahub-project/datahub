@@ -11,9 +11,9 @@ The DataHub integration for Vertica covers core metadata entities such as datase
 | `Vertica`                        | [Data Platform](../../metamodel/entities/dataPlatform.md) |                                                                                                      |
 | Database                         | [Container](../../metamodel/entities/container.md)        | Subtype `Database`.                                                                                  |
 | Schema                           | [Container](../../metamodel/entities/container.md)        | Subtype `Schema`; nested under its Database container.                                               |
-| Table                            | [Dataset](../../metamodel/entities/dataset.md)            |                                                                                                      |
-| View                             | [Dataset](../../metamodel/entities/dataset.md)            |                                                                                                      |
-| Projections                      | [Dataset](../../metamodel/entities/dataset.md)            |                                                                                                      |
-| ML Model                         | [Dataset](../../metamodel/entities/dataset.md)            | Subtype `ML Models`. Controlled by `include_models`.                                                 |
+| Table                            | [Dataset](../../metamodel/entities/dataset.md)            | Subtype `Table`.                                                                                     |
+| View                             | [Dataset](../../metamodel/entities/dataset.md)            | Subtype `View`.                                                                                      |
+| Projections                      | [Dataset](../../metamodel/entities/dataset.md)            | Subtype `Projections`. Controlled by `include_projections` (default `true`).                         |
+| ML Model                         | [Dataset](../../metamodel/entities/dataset.md)            | Subtype `ML Models`. Controlled by `include_models` (default `true`).                                |
 | Table / view / projection owner  | [CorpUser](../../metamodel/entities/corpuser.md)          | Emitted as a dataset owner.                                                                          |
 | View and projection dependencies | Lineage edges                                             | Table-level upstream lineage. Controlled by `include_view_lineage` and `include_projection_lineage`. |
