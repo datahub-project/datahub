@@ -22,6 +22,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO_ROOT / ".github/workflows/react-cloudflare-pages.yml"
+# No longer read by the workflow: kept in the contexts so an old-style guard is evaluated.
 FORK = "github.event.pull_request.head.repo.fork"
 HEAD_REPO = "github.event.pull_request.head.repo.full_name"
 REPOSITORY = "owner/datahub"
@@ -188,6 +189,20 @@ def _evaluate(expression: str, context: Mapping[str, Value]) -> bool:
     return _truthy(_Parser(expression, context).parse())
 
 
+def _env_string(expression: str, context: Mapping[str, Value]) -> str:
+    """An env value as a step sees it: the expression's result, converted to a string."""
+    if not expression.strip().startswith("${{"):
+        return expression
+    value = _Parser(expression, context).parse()
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return f"{value:g}"
+    return value
+
+
 def _deploy_job() -> dict[str, Any]:
     return yaml.safe_load(WORKFLOW.read_text())["jobs"]["deploy"]
 
@@ -218,8 +233,7 @@ def _steps_that_run(context: Mapping[str, Value], *, without_guard: bool = False
     assert _evaluate(job["if"], context), "the deploy job itself must run"
     full = dict(context)
     for name, expression in job.get("env", {}).items():
-        # A job env value is the expression's result as a string.
-        full[f"env.{name}"] = "true" if _evaluate(expression, context) else "false"
+        full[f"env.{name}"] = _env_string(expression, context)
     names = set()
     for step in job["steps"]:
         condition = step.get("if")

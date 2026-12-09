@@ -74,9 +74,9 @@ jobs:
     # Pull requests from other repositories (forks) run this job too: the build and sourcemap check
     # still apply. They get no secrets (Publish skips itself) and a read-only token, so the steps
     # that comment on the pull request, and the boot A/B that feeds one, check HEAD_IN_THIS_REPO.
-    # Compare the head repository's name rather than head.repo.fork: that field describes the
-    # repository (a same-repo pull request inside a fork has it too), and head.repo is null once
-    # the fork is deleted.
+    # Compare the head repository's name rather than head.repo.fork: that field is true whenever
+    # the head repository is itself a fork, including pull requests within a forked repository,
+    # and head.repo is null once the fork is deleted.
     if: ${{ needs.setup.outputs.frontend_change == 'true' }}
     env:
       # 'true' for pushes, releases and manual runs, and for pull requests from this repository.
