@@ -213,6 +213,9 @@ class SqlmeshSourceReport(StaleEntityRemovalSourceReport):
     # Names that failed to parse while matching them to a model whose own name
     # uses SQLMesh variables.
     num_rendered_name_lookup_failures: int = 0
+    # Distinct gateways whose variables couldn't be read while rendering the
+    # names of emitted models.
+    num_gateway_variable_read_failures: int = 0
     num_assertions_failed: int = 0
     num_profiles_failed: int = 0
     num_operations_skipped: int = 0
