@@ -330,6 +330,9 @@ def test_a_datasets_ai_context_is_returned_whatever_fields_are_named():
             "instructions": "Use for revenue analysis.",
             "customInstructions": "- Do not join without tenant_id.",
             "examples": ["Q: How is revenue defined? A: SUM(amount)."],
+            "attribution": {
+                "source": {"urn": "urn:li:dataContract:orders", "type": "DATA_CONTRACT"}
+            },
         },
         "ownership": {"owners": []},
     }

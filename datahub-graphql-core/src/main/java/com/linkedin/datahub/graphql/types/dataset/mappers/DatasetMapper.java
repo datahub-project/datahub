@@ -135,7 +135,8 @@ public class DatasetMapper implements ModelMapper<EntityResponse, Dataset> {
                 SemanticModelPropertiesMapper.map(new SemanticModelProperties(dataMap))));
     mappingHelper.mapToResult(
         AI_CONTEXT_ASPECT_NAME,
-        (dataset, dataMap) -> dataset.setAiContext(AiContextMapper.map(new AiContext(dataMap))));
+        (dataset, dataMap) ->
+            dataset.setAiContext(AiContextMapper.map(context, new AiContext(dataMap))));
     mappingHelper.mapToResult(
         INSTITUTIONAL_MEMORY_ASPECT_NAME,
         (dataset, dataMap) ->

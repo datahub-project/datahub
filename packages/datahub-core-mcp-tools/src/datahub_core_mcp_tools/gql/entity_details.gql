@@ -577,6 +577,12 @@ fragment entityPreview on Entity {
             customInstructions
             examples
             synonyms
+            attribution {
+                source {
+                    urn
+                    type
+                }
+            }
         }
         ownership {
             ...ownershipFields

@@ -807,7 +807,8 @@ class SchemaFieldsTool:
 
         A dataset's `aiContext`, always returned when set, holds guidance its owners
         wrote for agents (instructions, constraints as `customInstructions`, worked
-        `examples`), e.g. from a data contract. Follow it when querying the dataset.
+        `examples`), e.g. from a data contract; `attribution.source` names who stated
+        it. Follow it when querying the dataset.
 
         A dataset's descriptions, tags and glossary terms include those of its siblings
         (e.g. the dbt model behind a warehouse table), merged as the DataHub UI shows them;

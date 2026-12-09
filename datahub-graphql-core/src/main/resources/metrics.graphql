@@ -541,6 +541,11 @@ type AiContext {
   instructions: String
   examples: [String!]
   customInstructions: String
+  """
+  Who stated this context and when, for example a data contract. Null for context
+  written without attribution.
+  """
+  attribution: MetadataAttribution
 }
 
 extend type Dataset {

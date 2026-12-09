@@ -314,6 +314,15 @@ def _has_contract_context(ai: AiContextClass) -> bool:
     return bool(instructions or custom or examples)
 
 
+def _ai_context_stated_by(ai: AiContextClass) -> Optional[str]:
+    return ai.attribution.source if ai.attribution is not None else None
+
+
+def _ai_context_is_empty(ai: AiContextClass) -> bool:
+    # Synonyms count: the aspect has one author, so another's synonyms make it theirs.
+    return not (_has_contract_context(ai) or ai.synonyms)
+
+
 def _target_what(target: TermTarget) -> str:
     if target.aspect == DocumentationClass.ASPECT_NAME:
         return "description"
@@ -2498,6 +2507,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         )
         if ai_context is not None:
             if supported:
+                ai_context.attribution = self._ai_context_attribution(
+                    target.attribution
+                )
                 self._term_state.record(target)
                 self.report.ai_context_written += 1
                 yield MetadataChangeProposalWrapper(
@@ -2565,13 +2577,25 @@ class ODCSSource(StatefulIngestionSourceBase):
                 # The earlier context stays on the table until a run can read it.
                 self._term_state.record(target)
             return True
+        stated_by = _ai_context_stated_by(existing) if existing is not None else None
+        own = (
+            stated_by == attribution
+            # Written before attribution, or by this contract unchanged.
+            or (
+                stated_by is None
+                and existing is not None
+                and (
+                    written_before
+                    or _contract_context_fields(existing)
+                    == _contract_context_fields(ai_context)
+                )
+            )
+        )
         if (
             writer is None
             and existing is not None
-            and _has_contract_context(existing)
-            and not written_before
-            and _contract_context_fields(existing)
-            != _contract_context_fields(ai_context)
+            and not _ai_context_is_empty(existing)
+            and not own
         ):
             self._report_ai_context_conflict(physical_urn, context)
             return True
@@ -2579,6 +2603,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         merged.instructions = ai_context.instructions
         merged.customInstructions = ai_context.customInstructions
         merged.examples = ai_context.examples
+        merged.attribution = self._ai_context_attribution(attribution)
         self._term_state.record(target)
         self._ai_context_writers[physical_urn] = attribution
         self.report.ai_context_written += 1
@@ -2587,6 +2612,14 @@ class ODCSSource(StatefulIngestionSourceBase):
         ).as_workunit(is_primary_source=False)
         return False
 
+    def _ai_context_attribution(self, attribution: str) -> MetadataAttributionClass:
+        return MetadataAttributionClass(
+            time=0,
+            actor=ODCS_ACTOR,
+            source=attribution,
+            sourceDetail=dict(self._source_detail),
+        )
+
     def _report_ai_context_conflict(self, physical_urn: str, context: str) -> None:
         self.report.ai_context_conflicts += 1
         self.report.ai_context_in_descriptions += 1
@@ -2594,9 +2627,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             title="Table already has AI context from another source",
             message="The contract's context was written into its description entry "
             "instead of the table's AI context, which another source (or another "
-            "contract) set. Remove that AI context to let the contract's take its "
-            "place; if an earlier run of this contract wrote it, stateful "
-            "ingestion lets the source tell.",
+            "contract) stated. Remove that AI context to let the contract's take its "
+            "place.",
             context=context,
         )
 
@@ -2634,9 +2666,22 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._cleared_targets.add(target)
         if existing is None or not _has_contract_context(existing):
             return
+        stated_by = _ai_context_stated_by(existing)
+        if stated_by is not None and stated_by != target.attribution:
+            self.report.info(
+                title="ODCS AI context not cleared: another source states it now",
+                message="The entity's AI context was restated by another source "
+                "after this contract wrote it, so it was left as is and the target "
+                "is no longer tracked.",
+                context=f"{context} stated_by={stated_by}",
+                log=False,
+            )
+            return
         existing.instructions = None
         existing.customInstructions = None
         existing.examples = None
+        # Whatever is left (synonyms) was not stated by this contract.
+        existing.attribution = None
         self.report.ai_context_cleared += 1
         self.report.info(
             title="ODCS AI context cleared",

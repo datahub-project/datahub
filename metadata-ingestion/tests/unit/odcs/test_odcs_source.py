@@ -54,6 +54,7 @@ from datahub.metadata.schema_classes import (
     GlossaryTermKeyClass,
     InstitutionalMemoryClass,
     LogicalParentClass,
+    MetadataAttributionClass,
     MetadataChangeProposalClass,
     NumberTypeClass,
     OtherSchemaClass,
@@ -6645,6 +6646,25 @@ def _ai_context_of(wu: MetadataWorkUnit) -> AiContextClass:
     return wu.metadata.aspect
 
 
+def _unattributed(ai: AiContextClass) -> AiContextClass:
+    copy = AiContextClass.from_obj(ai.to_obj())
+    copy.attribution = None
+    return copy
+
+
+def _stated_by(ai: AiContextClass) -> Optional[str]:
+    return ai.attribution.source if ai.attribution else None
+
+
+def _ai_context_stated_by(source: str, **fields: Any) -> AiContextClass:
+    return AiContextClass(
+        **fields,
+        attribution=MetadataAttributionClass(
+            time=0, actor="urn:li:corpuser:datahub", source=source
+        ),
+    )
+
+
 def _added_documentation(workunits: List) -> str:
     [op] = [op for op in _documentation_ops(workunits) if op["op"] == "add"]
     return op["value"]["documentation"]
@@ -6654,7 +6674,8 @@ def test_context_is_the_logical_datasets_ai_context(tmp_path: pathlib.Path) -> N
     src, workunits = _context_run(tmp_path, _ai_context_graph(), bound=False)
 
     [wu] = _dataset_ai_contexts(workunits)[_CONTEXT_LOGICAL_URN]
-    assert _ai_context_of(wu) == _CONTRACT_AI_CONTEXT
+    assert _unattributed(_ai_context_of(wu)) == _CONTRACT_AI_CONTEXT
+    assert _stated_by(_ai_context_of(wu)) == _CONTEXT_ATTRIBUTION
     assert wu.is_primary_source
     [props] = _aspects_of(workunits, DatasetPropertiesClass)
     assert props.description == "One row per order."
@@ -6704,7 +6725,13 @@ def test_a_tables_free_ai_context_takes_the_contract_context(
     src, workunits = _context_run(tmp_path, _ai_context_graph(), previous=[])
 
     [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
-    assert _ai_context_of(wu) == _CONTRACT_AI_CONTEXT
+    ai = _ai_context_of(wu)
+    assert _unattributed(ai) == _CONTRACT_AI_CONTEXT
+    # Stated by the contract, like its description entry.
+    assert ai.attribution is not None
+    assert ai.attribution.source == _CONTEXT_ATTRIBUTION
+    assert ai.attribution.actor == "urn:li:corpuser:datahub"
+    assert ai.attribution.sourceDetail
     # The table belongs to its own source, so stale removal must never touch it.
     assert not wu.is_primary_source
     assert _added_documentation(workunits) == "One row per order."
@@ -6712,16 +6739,17 @@ def test_a_tables_free_ai_context_takes_the_contract_context(
     assert src.report.ai_context_written == 1
 
 
-def test_a_tables_synonyms_are_kept_under_the_contract_context(
+def test_another_sources_synonyms_make_the_tables_ai_context_theirs(
     tmp_path: pathlib.Path,
 ) -> None:
+    # One author per AI context: attributing it to the contract would claim
+    # synonyms the contract never stated.
     graph = _ai_context_graph(AiContextClass(synonyms=["revenue"]))
-    _, workunits = _context_run(tmp_path, graph)
+    src, workunits = _context_run(tmp_path, graph)
 
-    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
-    ai = _ai_context_of(wu)
-    assert ai.synonyms == ["revenue"]
-    assert ai.instructions == _CONTRACT_AI_CONTEXT.instructions
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert _GUIDANCE in _added_documentation(workunits)
+    assert src.report.ai_context_conflicts == 1
 
 
 def test_another_sources_ai_context_is_kept_and_the_context_goes_in_the_description(
@@ -6757,6 +6785,33 @@ def test_the_contracts_earlier_ai_context_is_replaced(tmp_path: pathlib.Path) ->
     assert ai.instructions == _CONTRACT_AI_CONTEXT.instructions
     assert ai.synonyms == ["revenue"]
     assert not src.report.ai_context_conflicts
+
+
+def test_the_contracts_attributed_ai_context_is_replaced_without_state(
+    tmp_path: pathlib.Path,
+) -> None:
+    # The attribution, not the run state, says the contract wrote it.
+    graph = _ai_context_graph(
+        _ai_context_stated_by(_CONTEXT_ATTRIBUTION, instructions="Old guidance.")
+    )
+    src, workunits = _context_run(tmp_path, graph)
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    assert _unattributed(_ai_context_of(wu)) == _CONTRACT_AI_CONTEXT
+    assert not src.report.ai_context_conflicts
+
+
+def test_ai_context_restated_by_another_source_is_theirs_despite_the_state(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(
+        _ai_context_stated_by("urn:li:dataContract:other/t", instructions="Theirs.")
+    )
+    src, workunits = _context_run(tmp_path, graph, previous=[_PHYSICAL_AI_TARGET])
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert _GUIDANCE in _added_documentation(workunits)
+    assert src.report.ai_context_conflicts == 1
 
 
 def test_ai_context_matching_the_contract_is_its_own_without_state(
@@ -6828,6 +6883,25 @@ def test_unbinding_a_table_clears_the_contracts_ai_context(
     assert not wu.is_primary_source
     assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
     assert src.report.ai_context_cleared == 1
+
+
+def test_unbinding_leaves_ai_context_another_source_restated(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(
+        _ai_context_stated_by("urn:li:dataContract:other/t", instructions="Theirs.")
+    )
+    src, workunits = _context_run(
+        tmp_path, graph, bound=False, previous=[_PHYSICAL_AI_TARGET]
+    )
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert src.report.ai_context_cleared == 0
+    assert any(
+        i.title == "ODCS AI context not cleared: another source states it now"
+        for i in src.report.infos
+    )
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
 
 
 def test_ai_context_that_cannot_be_read_to_clear_is_retried(
@@ -6910,7 +6984,7 @@ def test_a_contract_that_lost_the_table_does_not_clear_the_new_writers_context(
         workunits = list(src.get_workunits_internal())
 
     [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
-    assert _ai_context_of(wu) == _CONTRACT_AI_CONTEXT
+    assert _stated_by(_ai_context_of(wu)) == _CONTEXT_ATTRIBUTION
     assert src.report.ai_context_cleared == 0
     assert any(
         i.title == "ODCS AI context left to the contract that wrote it this run"

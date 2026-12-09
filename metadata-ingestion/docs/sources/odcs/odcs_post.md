@@ -53,14 +53,14 @@ replaces only what the contract gave and other sources' entries stay:
 - glossary terms (see [Glossary terms](#glossary-terms)).
 
 The contract's v3.2 `context` becomes the table's AI context (instructions, custom instructions,
-examples; synonyms other sources set are kept) when the table has none, or has only what this
-contract wrote. If another source or another contract set it, it stays, the context goes into the
-contract's description entry instead, and a warning names the table. That also happens when the
-table's AI context can't be read, and on servers without AI context on datasets or runs without a
-connection. Telling this contract's earlier context apart from another source's needs stateful
-ingestion, unless it is unchanged. The context is cleared from the AI context when the contract
-drops it, and, with stateful ingestion, when the table is unbound or the contract is retired or
-deleted; one that can't be read is retried on the next run.
+examples), attributed to the contract like its description entry, when the table has none or has
+only what this contract stated. An AI context has one author: if another source or another
+contract stated any of it, synonyms included, it stays, the context goes into the contract's
+description entry instead, and a warning names the table. That also happens when the table's AI
+context can't be read, and on servers without AI context on datasets or runs without a
+connection. The context is cleared from the AI context when the contract drops it, and, with
+stateful ingestion, when the table is unbound or the contract is retired or deleted, unless
+another source has restated it since; one that can't be read is retried on the next run.
 
 The rest of this mapping:
 
