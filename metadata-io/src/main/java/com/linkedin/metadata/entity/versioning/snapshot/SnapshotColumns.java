@@ -9,7 +9,6 @@ import com.linkedin.data.DataList;
 import com.linkedin.data.DataMap;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
-import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
@@ -67,15 +66,16 @@ final class SnapshotColumns {
   }
 
   /**
-   * Reads the copyable aspects of each column. A column without a schemaField entity (the
-   * schemaField side effect is off by default) is still returned, with no aspects, so every
-   * snapshot gets all of its columns.
+   * Reads the copyable aspects of each column and keeps the columns that have at least one. A
+   * column with no schemaField entity, or only aspects a snapshot never copies (the key, {@code
+   * status}), has no metadata to keep, so the snapshot gets no copy of it; its {@code
+   * schemaMetadata} still lists the field.
    *
    * @param entityService reads the columns
    * @param primary context reading primary storage
-   * @param columns the live columns to copy
+   * @param columns the live columns {@code schemaMetadata} names
    * @param aspectNames the schemaField aspects to copy
-   * @return every column, with the aspects it has
+   * @return the columns to copy, with their copyable aspects
    */
   @Nonnull
   static Map<Urn, EntityResponse> read(
@@ -95,18 +95,18 @@ final class SnapshotColumns {
       throw new IllegalStateException(e);
     }
     final Map<Urn, EntityResponse> result = new HashMap<>();
-    for (Urn column : columns) {
-      final EntityResponse response = found.get(column);
-      result.put(
-          column,
-          response != null
-              ? response
-              : new EntityResponse()
-                  .setUrn(column)
-                  .setEntityName(SCHEMA_FIELD_ENTITY_NAME)
-                  .setAspects(new EnvelopedAspectMap()));
-    }
+    found.forEach(
+        (column, response) -> {
+          if (columns.contains(column) && hasCopyableAspect(response, aspectNames)) {
+            result.put(column, response);
+          }
+        });
     return result;
+  }
+
+  private static boolean hasCopyableAspect(
+      @Nonnull EntityResponse response, @Nonnull Set<String> aspectNames) {
+    return response.getAspects().keySet().stream().anyMatch(aspectNames::contains);
   }
 
   /**

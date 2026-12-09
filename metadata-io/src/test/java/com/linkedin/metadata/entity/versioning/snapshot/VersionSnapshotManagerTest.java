@@ -618,8 +618,14 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
-  public void testEverySchemaMetadataColumnIsCopiedWithOrWithoutAnEntity() {
+  public void testOnlyColumnsWithCopyableAspectsAreCopied() {
     final Urn withEntity = UrnUtils.getUrn("urn:li:schemaField:(" + HEAD + ",id)");
+    // A schemaField row with only status (written by older versions) has nothing to copy.
+    final Urn statusOnly = UrnUtils.getUrn("urn:li:schemaField:(" + HEAD + ",note)");
+    final DataMap status = new DataMap();
+    status.put("removed", false);
+    entityResponses.put(statusOnly, response(statusOnly, "schemaField", Map.of("status", status)));
+    existing.add(statusOnly);
     entityResponses.put(
         HEAD,
         response(
@@ -639,18 +645,15 @@ public class VersionSnapshotManagerTest {
                 Collectors.groupingBy(
                     MCPItem::getUrn,
                     Collectors.mapping(MCPItem::getAspectName, Collectors.toSet())));
-    assertEquals(columnAspects.size(), 3);
+    final Urn copyOfId = UrnUtils.getUrn("urn:li:schemaField:(" + result.snapshotUrn() + ",id)");
+    assertEquals(columnAspects.keySet(), Set.of(copyOfId));
     columnAspects.forEach(
         (urn, aspects) -> {
           assertEquals(urn.getEntityKey().get(0), result.snapshotUrn().toString());
           assertTrue(aspects.contains("snapshotProperties"), urn.toString());
           assertFalse(aspects.contains("status") || aspects.contains("forms"), urn.toString());
         });
-    final Urn copyOfId = UrnUtils.getUrn("urn:li:schemaField:(" + result.snapshotUrn() + ",id)");
-    final Urn copyOfAmount =
-        UrnUtils.getUrn("urn:li:schemaField:(" + result.snapshotUrn() + ",amount)");
     assertTrue(columnAspects.get(copyOfId).contains("documentation"));
-    assertFalse(columnAspects.get(copyOfAmount).contains("documentation"));
   }
 
   @Test
@@ -675,7 +678,7 @@ public class VersionSnapshotManagerTest {
                     MCPItem::getUrn,
                     Collectors.mapping(MCPItem::getAspectName, Collectors.toSet())));
     final Urn copy = SchemaFieldUtils.generateSchemaFieldUrn(result.snapshotUrn(), fieldPath);
-    assertEquals(columnAspects.size(), 2);
+    assertEquals(columnAspects.keySet(), Set.of(copy));
     assertTrue(columnAspects.get(copy).contains("documentation"));
   }
 
@@ -695,11 +698,11 @@ public class VersionSnapshotManagerTest {
 
   @Test
   public void testSnapshotAboveTheRowCapIsRefused() {
-    // One aspect on HEAD, but HEAD's versionProperties, the key, the snapshot's versionProperties
-    // and a key and flags per column make ten rows.
+    // One aspect on HEAD, but HEAD's versionProperties, the key and the snapshot's
+    // versionProperties make four rows. The columns have no entities, so they add none.
     final VersionSnapshotManager small =
         new VersionSnapshotManager(
-            entityService, systemContext, snapshotRules, limits(5000, 5, 200000, 5000));
+            entityService, systemContext, snapshotRules, limits(5000, 3, 200000, 5000));
     entityResponses.put(
         HEAD, response(HEAD, "dataset", Map.of("schemaMetadata", schemaMetadata("a", "b", "c"))));
 
