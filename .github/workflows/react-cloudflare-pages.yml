@@ -71,9 +71,11 @@ jobs:
       pull-requests: write
     timeout-minutes: 45
     needs: setup
-    # head.repo.fork is a boolean, and null outside pull_request. Don't compare it with the string
-    # 'true': loose equality turns 'true' into NaN, so `!= 'true'` holds for fork PRs too.
-    if: ${{ needs.setup.outputs.frontend_change == 'true' && !github.event.pull_request.head.repo.fork }}
+    # Pull requests from forks run this job too: the build and sourcemap check still apply. They get
+    # no secrets (Publish skips itself) and a read-only token, so the steps that comment on the pull
+    # request, and the boot A/B that feeds one, check !github.event.pull_request.head.repo.fork.
+    # The payload field is a boolean (null outside pull_request): don't compare it with 'true'.
+    if: ${{ needs.setup.outputs.frontend_change == 'true' }}
     steps:
       - name: Check out the repo
         uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
@@ -176,7 +178,7 @@ jobs:
       # for the boot-only Lighthouse A/B step. continue-on-error keeps a measurement
       # failure from blocking the deploy.
       - name: Report initial JS bundle size
-        if: ${{ needs.setup.outputs.frontend_change == 'true' && github.event_name == 'pull_request' }}
+        if: ${{ needs.setup.outputs.frontend_change == 'true' && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork }}
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -221,7 +223,7 @@ jobs:
             '<!-- initial-js-bundle-size -->' "$SIZE_BODY" "$PR_NUMBER" "$GITHUB_REPOSITORY"
       - name: Set up Node for web-vitals
         uses: ./.github/actions/setup-toolchain
-        if: ${{ needs.setup.outputs.frontend_change == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) }}
+        if: ${{ needs.setup.outputs.frontend_change == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && !github.event.pull_request.head.repo.fork }}
         continue-on-error: true
         with:
           java: false
@@ -229,7 +231,7 @@ jobs:
           gradle: false
           node: true
       - name: Cache Puppeteer Chrome
-        if: ${{ needs.setup.outputs.frontend_change == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) }}
+        if: ${{ needs.setup.outputs.frontend_change == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && !github.event.pull_request.head.repo.fork }}
         continue-on-error: true
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -239,7 +241,7 @@ jobs:
       - name: Report boot web vitals
         # No GMS. Pull requests compare the two dist/ copies from the size step.
         # Pushes to master measure only the head tree. Does not replace the gzip comment.
-        if: ${{ needs.setup.outputs.frontend_change == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) }}
+        if: ${{ needs.setup.outputs.frontend_change == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && !github.event.pull_request.head.repo.fork }}
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -306,7 +308,7 @@ jobs:
             '<!-- web-vitals-boot-ab -->' results/ci-boot-comment.md "$PR_NUMBER" "$GITHUB_REPOSITORY"
           exit "$LH_RC"
       - name: Upload boot web vitals
-        if: ${{ needs.setup.outputs.frontend_change == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) }}
+        if: ${{ needs.setup.outputs.frontend_change == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && !github.event.pull_request.head.repo.fork }}
         continue-on-error: true
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:

@@ -1,0 +1,273 @@
+"""Frontend Preview on pull requests from forks.
+
+A fork's pull request gets no secrets and a read-only GITHUB_TOKEN. The deploy job
+still builds the frontend and checks sourcemap sizes for it, and Publish skips itself
+without the Cloudflare token. Only the steps that comment on the pull request and the
+boot A/B that feeds a comment must skip, on
+``!github.event.pull_request.head.repo.fork``.
+
+These tests evaluate every ``if`` of the deploy job with GitHub's expression rules
+(loose equality, so the boolean ``fork`` is never equal to the string ``'true'``) and
+compare the steps that run on a same-repo pull request with those on a fork's.
+"""
+
+import math
+import re
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+WORKFLOW = REPO_ROOT / ".github/workflows/react-cloudflare-pages.yml"
+FORK = "github.event.pull_request.head.repo.fork"
+
+# The PR comment step (it also makes the dist copies the A/B compares) and the A/B steps.
+SKIPPED_ON_FORKS = {
+    "Report initial JS bundle size",
+    "Set up Node for web-vitals",
+    "Cache Puppeteer Chrome",
+    "Report boot web vitals",
+    "Upload boot web vitals",
+}
+# Steps that call the API to write a pull request comment.
+_COMMENT_WRITERS = re.compile(r"upsert_pr_comment|gh pr comment|/comments\b")
+
+Value = str | bool | float | None
+
+_TOKEN = re.compile(
+    r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<num>\d+(?:\.\d+)?)"
+    r"|(?P<op>==|!=|&&|\|\||!|\(|\)|,)|(?P<name>[A-Za-z_][\w.\-]*))"
+)
+
+
+def _number(value: Value) -> float:
+    if value is None:
+        return 0.0
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    if isinstance(value, float):
+        return value
+    text = value.strip()
+    if text == "":
+        return 0.0
+    try:
+        return float(text)
+    except ValueError:
+        return math.nan
+
+
+def _equal(left: Value, right: Value) -> bool:
+    """GitHub's ==: same type compares directly (strings ignore case), else both become numbers."""
+    if type(left) is type(right):
+        if isinstance(left, str) and isinstance(right, str):
+            return left.casefold() == right.casefold()
+        return left == right
+    return _number(left) == _number(right)  # NaN is never equal, so true != 'true'
+
+
+def _truthy(value: Value) -> bool:
+    if isinstance(value, float):
+        return value != 0 and not math.isnan(value)
+    return bool(value)
+
+
+def _starts_with(text: Value, prefix: Value) -> bool:
+    return str(text or "").casefold().startswith(str(prefix or "").casefold())
+
+
+_FUNCTIONS: dict[str, Callable[..., Value]] = {
+    "startsWith": _starts_with,
+    "hashFiles": lambda *_patterns: "",  # no file matches: nothing was written in this test
+}
+
+
+class _Parser:
+    """Recursive descent over the subset of GitHub expressions this workflow uses."""
+
+    def __init__(self, expression: str, context: Mapping[str, Value]) -> None:
+        body = expression.strip()
+        if body.startswith("${{") and body.endswith("}}"):
+            body = body[3:-2]
+        self.tokens: list[tuple[str, str]] = []
+        pos = 0
+        body = body.strip()
+        while pos < len(body):
+            match = _TOKEN.match(body, pos)
+            if match is None:
+                raise ValueError(f"Unsupported expression at {body[pos:]!r}")
+            pos = match.end()
+            kind = match.lastgroup
+            assert kind is not None
+            self.tokens.append((kind, match.group(kind)))
+        self.pos = 0
+        self.context = context
+
+    def _peek(self) -> str | None:
+        return self.tokens[self.pos][1] if self.pos < len(self.tokens) else None
+
+    def _take(self, expected: str | None = None) -> tuple[str, str]:
+        token = self.tokens[self.pos]
+        if expected is not None and token[1] != expected:
+            raise ValueError(f"Expected {expected!r}, got {token[1]!r}")
+        self.pos += 1
+        return token
+
+    def parse(self) -> Value:
+        value = self._or()
+        if self.pos != len(self.tokens):
+            raise ValueError(f"Trailing tokens: {self.tokens[self.pos :]}")
+        return value
+
+    def _or(self) -> Value:
+        value = self._and()
+        while self._peek() == "||":
+            self._take()
+            right = self._and()
+            value = value if _truthy(value) else right
+        return value
+
+    def _and(self) -> Value:
+        value = self._equality()
+        while self._peek() == "&&":
+            self._take()
+            right = self._equality()
+            value = right if _truthy(value) else value
+        return value
+
+    def _equality(self) -> Value:
+        value = self._unary()
+        while self._peek() in ("==", "!="):
+            op = self._take()[1]
+            equal = _equal(value, self._unary())
+            value = equal if op == "==" else not equal
+        return value
+
+    def _unary(self) -> Value:
+        if self._peek() == "!":
+            self._take()
+            return not _truthy(self._unary())
+        return self._primary()
+
+    def _primary(self) -> Value:
+        kind, text = self._take()
+        if text == "(" and kind == "op":
+            value = self._or()
+            self._take(")")
+            return value
+        if kind == "str":
+            return text[1:-1].replace("''", "'")
+        if kind == "num":
+            return float(text)
+        if kind != "name":
+            raise ValueError(f"Unexpected {text!r}")
+        if self._peek() == "(":
+            self._take()
+            args: list[Value] = []
+            while self._peek() != ")":
+                args.append(self._or())
+                if self._peek() == ",":
+                    self._take()
+            self._take(")")
+            return _FUNCTIONS[text](*args)
+        if text in ("true", "false"):
+            return text == "true"
+        if text == "null":
+            return None
+        # A name the test does not set is a typo or a new input: fail loudly.
+        return self.context[text]
+
+
+def _evaluate(expression: str, context: Mapping[str, Value]) -> bool:
+    return _truthy(_Parser(expression, context).parse())
+
+
+def _deploy_job() -> dict[str, Any]:
+    return yaml.safe_load(WORKFLOW.read_text())["jobs"]["deploy"]
+
+
+def _default_ref() -> str:
+    # The same file runs in a repo whose push-only A/B runs on acryl-main instead of master.
+    if "refs/heads/acryl-main" in WORKFLOW.read_text():
+        return "refs/heads/acryl-main"
+    return "refs/heads/master"
+
+
+def _context(event: str, ref: str, fork: bool | None, token: bool = True) -> dict[str, Value]:
+    return {
+        "github.event_name": event,
+        "github.ref": ref,
+        "needs.setup.outputs.frontend_change": "true",
+        "needs.setup.outputs.cloudflare_token_available": "true" if token else "false",
+        # A boolean in the pull_request payload, and null when the event has no pull_request.
+        FORK: fork,
+    }
+
+
+def _steps_that_run(context: Mapping[str, Value]) -> set[str]:
+    job = _deploy_job()
+    assert _evaluate(job["if"], context), "the deploy job itself must run"
+    names = set()
+    for step in job["steps"]:
+        if "if" not in step or _evaluate(step["if"], context):
+            names.add(step.get("name") or step.get("uses", "?"))
+    return names
+
+
+SAME_REPO_PR = _context("pull_request", "refs/pull/1/merge", fork=False)
+FORK_PR = _context("pull_request", "refs/pull/1/merge", fork=True)
+
+
+def test_fork_pull_request_skips_exactly_the_comment_and_ab_steps() -> None:
+    # Same Cloudflare token answer on both sides, so only the fork guard differs.
+    same_repo = _steps_that_run(SAME_REPO_PR)
+    fork = _steps_that_run(FORK_PR)
+    assert fork <= same_repo
+    assert same_repo - fork == SKIPPED_ON_FORKS
+
+
+def test_fork_pull_request_still_builds_and_checks_sourcemaps() -> None:
+    # As GitHub runs it: no secrets, so setup reports no Cloudflare token and Publish skips too.
+    ran = _steps_that_run(_context("pull_request", "refs/pull/1/merge", fork=True, token=False))
+    assert {"Gradle build for frontend", "Check sourcemap sizes against Cloudflare limit"} <= ran
+    assert not ran & SKIPPED_ON_FORKS
+    assert not ran & {"Publish", "Record GitHub Deployment"}
+
+
+def test_same_repo_pull_request_runs_the_comment_and_ab_steps() -> None:
+    assert SKIPPED_ON_FORKS <= _steps_that_run(SAME_REPO_PR)
+
+
+def test_default_branch_push_keeps_its_boot_measurement() -> None:
+    ran = _steps_that_run(_context("push", _default_ref(), fork=None))
+    assert SKIPPED_ON_FORKS - {"Report initial JS bundle size"} <= ran
+
+
+def test_every_step_that_writes_a_pr_comment_skips_on_forks() -> None:
+    steps = _deploy_job()["steps"]
+    writers = {step["name"] for step in steps if _COMMENT_WRITERS.search(step.get("run", ""))}
+    assert writers, "no comment-writing step found: update _COMMENT_WRITERS"
+    assert writers <= SKIPPED_ON_FORKS
+
+
+@pytest.mark.parametrize(
+    ("expression", "context", "expected"),
+    [
+        # The old guard: boolean true is never equal to 'true' (NaN), so it held for forks.
+        (f"{FORK} != 'true'", {FORK: True}, True),
+        (f"!{FORK}", {FORK: True}, False),
+        (f"!{FORK}", {FORK: False}, True),
+        (f"!{FORK}", {FORK: None}, True),
+        ("'TRUE' == 'true'", {}, True),
+        ("startsWith('refs/tags/v1', 'refs/tags/')", {}, True),
+        ("hashFiles('x') != ''", {}, False),
+        ("true && false || true", {}, True),
+        ("!(true && false)", {}, True),
+    ],
+)
+def test_evaluate_follows_github_expression_rules(
+    expression: str, context: Mapping[str, Value], expected: bool
+) -> None:
+    assert _evaluate(expression, context) is expected
