@@ -33,6 +33,9 @@ import com.linkedin.metadata.entity.RollbackResult;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotLimits;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotManager;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.key.VersionSetKey;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.SortCriterion;
@@ -51,15 +54,97 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 public class EntityVersioningServiceImpl implements EntityVersioningService {
 
   private final EntityService<?> entityService;
+  private final VersionSnapshotManager versionSnapshotManager;
+  private final boolean snapshottingEnabled;
 
-  public EntityVersioningServiceImpl(EntityService<?> entityService) {
+  /**
+   * @param systemOperationContext may be a lazy proxy: the context is built after this service
+   * @param snapshotRules the per-type snapshot rules
+   * @param limits size and load limits of snapshot creation
+   * @param snapshottingEnabled the {@code entitySnapshotting} flag; when off, create, resolve,
+   *     batch resolve and list fail with FEATURE_DISABLED. {@code isSnapshot} and {@code
+   *     snapshotAsOfTimestamp} answer whatever the flag, since snapshots written while it was on
+   *     still exist
+   */
+  public EntityVersioningServiceImpl(
+      EntityService<?> entityService,
+      OperationContext systemOperationContext,
+      @Nonnull VersionSnapshotRules snapshotRules,
+      @Nonnull VersionSnapshotLimits limits,
+      boolean snapshottingEnabled) {
     this.entityService = entityService;
+    this.snapshottingEnabled = snapshottingEnabled;
+    this.versionSnapshotManager =
+        new VersionSnapshotManager(entityService, systemOperationContext, snapshotRules, limits);
+  }
+
+  private void requireSnapshotting() {
+    if (!snapshottingEnabled) {
+      throw new VersionSnapshotException(
+          VersionSnapshotException.Code.FEATURE_DISABLED,
+          "Version snapshots are disabled (featureFlags.entitySnapshotting)");
+    }
+  }
+
+  @Override
+  @Nonnull
+  public VersionSnapshotResult createVersionSnapshot(
+      @Nonnull OperationContext opContext,
+      @Nonnull Urn liveUrn,
+      @Nonnull VersionSnapshotRequest request) {
+    requireSnapshotting();
+    return versionSnapshotManager.createVersionSnapshot(opContext, liveUrn, request);
+  }
+
+  @Override
+  @Nonnull
+  public ResolvedVersion resolveVersion(
+      @Nonnull OperationContext opContext, @Nonnull Urn liveUrn, @Nonnull String version) {
+    requireSnapshotting();
+    return versionSnapshotManager.resolveVersion(opContext, liveUrn, version);
+  }
+
+  @Override
+  @Nonnull
+  public CurrentVersionsPage listCurrentVersions(
+      @Nonnull OperationContext opContext,
+      @Nonnull String entityType,
+      int count,
+      @Nullable String scrollId) {
+    requireSnapshotting();
+    return versionSnapshotManager.listCurrentVersions(opContext, entityType, count, scrollId);
+  }
+
+  @Override
+  @Nonnull
+  public List<BatchResolveResult> batchResolveVersions(
+      @Nonnull OperationContext opContext, @Nonnull List<BatchResolveItem> items) {
+    requireSnapshotting();
+    if (items.size() > MAX_BATCH_RESOLVE_ITEMS) {
+      throw new IllegalArgumentException(
+          "At most " + MAX_BATCH_RESOLVE_ITEMS + " items per batchResolveVersions call");
+    }
+    return versionSnapshotManager.resolveVersions(opContext, items);
+  }
+
+  @Override
+  @Nonnull
+  public Optional<Long> snapshotAsOfTimestamp(@Nonnull Urn snapshotUrn) {
+    return versionSnapshotManager.asOfTimestamp(snapshotUrn);
+  }
+
+  @Override
+  public boolean isSnapshot(@Nonnull OperationContext opContext, @Nonnull Urn urn) {
+    return VersionSnapshotMarkers.isSnapshot(opContext, urn);
   }
 
   /**

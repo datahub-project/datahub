@@ -2290,6 +2290,7 @@ featureFlags:
   showNavBarRedesign: ${SHOW_NAV_BAR_REDESIGN:true} # If turned on, show the newly designed nav bar in the V2 experience
   showAutoCompleteResults: ${SHOW_AUTO_COMPLETE_RESULTS:true} # If turned on, show the auto complete results in the search bar
   entityVersioning: ${ENTITY_VERSIONING_ENABLED:false} # Enables entity versioning APIs, validators, and side effects
+  entitySnapshotting: ${ENTITY_SNAPSHOTTING_ENABLED:false} # Gates the version snapshot service (create, resolve, list current versions); the snapshot APIs check entityVersioning as well. Code that acts only on marked snapshot data runs regardless of this flag.
   showHasSiblingsFilter: ${SHOW_HAS_SIBLINGS_FILTER:false} # If turned on, the "has siblings" filter will be visible in search results page
   # Sort and filter ingestion sources by their latest run. The fields come from the run event hook, so this follows it unless set.
   showIngestionSourceLastRunControls: ${SHOW_INGESTION_SOURCE_LAST_RUN_CONTROLS:${ENABLE_INGESTION_SOURCE_RUN_EVENTS_HOOK:true}}
@@ -2769,6 +2770,16 @@ entityVersioning:
     # Directory searched for extra policy files (*.yaml only), read after the defaults; entries
     # replace them by id. A plugin file with any problem is logged and ignored as a whole.
     pluginPath: ${VERSION_SNAPSHOT_POLICY_PLUGIN_PATH:}
+  snapshot:
+    # createVersionSnapshot refuses a snapshot above these sizes with SNAPSHOT_TOO_LARGE.
+    maxColumns: ${VERSION_SNAPSHOT_MAX_COLUMNS:5000} # schemaField column copies per snapshot
+    maxAspects: ${VERSION_SNAPSHOT_MAX_ASPECTS:50000} # aspect rows written per snapshot, columns included
+    # Aspect rows that snapshot creates on one GMS pod may write at once. A create waits in a queue
+    # until its rows fit, then fails with the retryable CREATE_LIMIT_REACHED after the timeout.
+    # The limit is per pod: the cluster can write pods x this many rows at once, so size it with
+    # the replica count in mind. Must be at least maxAspects.
+    maxConcurrentAspectWrites: ${VERSION_SNAPSHOT_MAX_CONCURRENT_ASPECT_WRITES:100000}
+    writeQueueTimeoutSeconds: ${VERSION_SNAPSHOT_WRITE_QUEUE_TIMEOUT_SECONDS:60}
 
 icebergCatalog:
   enablePublicRead: ${ENABLE_PUBLIC_READ:false}
