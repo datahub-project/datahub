@@ -2,9 +2,10 @@
 
 import logging
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from datahub.ingestion.graph.client import DataHubGraph
+from datahub.metadata.schema_classes import DomainPropertiesClass
 from datahub_agent_context.context import get_graph
 from datahub_agent_context.mcp_tools.base import execute_graphql
 
@@ -248,44 +249,38 @@ def remove_domains(
         raise RuntimeError(f"Error removing domain: {str(e)}") from e
 
 
-_GET_DOMAIN_QUERY = """
-    query getDomainWithParent($urn: String!) {
-        entity(urn: $urn) {
-            urn
-            type
-            ... on Domain {
-                properties {
-                    name
-                }
-                parentDomains {
-                    domains {
-                        urn
-                    }
-                }
-            }
-        }
-    }
-"""
+# Upper bound on the parent chain walked when checking a move, as a guard
+# against malformed or cyclic data.
+_MAX_DOMAIN_DEPTH = 100
 
 
-def _get_domain(graph: DataHubGraph, domain_urn: str) -> Optional[Dict[str, Any]]:
-    """Return the domain entity, or None if no domain exists at this URN."""
-    result = execute_graphql(
-        graph,
-        query=_GET_DOMAIN_QUERY,
-        variables={"urn": domain_urn},
-        operation_name="getDomainWithParent",
-    )
-    entity = result.get("entity")
-    if not entity or entity.get("type") != "DOMAIN" or not entity.get("properties"):
-        return None
-    return entity
+def _get_domain(
+    graph: DataHubGraph, domain_urn: str
+) -> Optional[DomainPropertiesClass]:
+    """Return a domain's properties, or None if no domain exists at this URN.
+
+    The direct parent is read from the domain's own aspect rather than GraphQL
+    parentDomains, which leaves out parents the caller cannot view and would
+    make a nested domain look top-level or parented at a grandparent.
+    """
+    return graph.get_aspect(domain_urn, DomainPropertiesClass)
 
 
-def _direct_parent_urn(domain: Dict[str, Any]) -> Optional[str]:
-    # parentDomains is ordered nearest-first, so the first entry is the direct parent.
-    parents = (domain.get("parentDomains") or {}).get("domains") or []
-    return parents[0]["urn"] if parents else None
+def _is_same_or_descendant(
+    graph: DataHubGraph, candidate_urn: str, domain_urn: str
+) -> bool:
+    """Whether candidate_urn is domain_urn or nested anywhere beneath it."""
+    seen = set()
+    current: Optional[str] = candidate_urn
+    for _ in range(_MAX_DOMAIN_DEPTH):
+        if current is None or current in seen:
+            return False
+        if current == domain_urn:
+            return True
+        seen.add(current)
+        properties = _get_domain(graph, current)
+        current = properties.parentDomain if properties else None
+    return False
 
 
 def _describe_parent(parent_domain_urn: Optional[str]) -> str:
@@ -322,7 +317,15 @@ def _find_domain_by_name(
         operation_name="listDomainsByName",
     )
     for domain in (result.get("listDomains") or {}).get("domains") or []:
-        if (domain.get("properties") or {}).get("name") == name:
+        if (domain.get("properties") or {}).get("name") != name:
+            continue
+        # Confirm the parent from the aspect: the search index can lag behind a move.
+        properties = _get_domain(graph, domain["urn"])
+        if (
+            properties is not None
+            and properties.name == name
+            and properties.parentDomain == parent_domain_urn
+        ):
             return domain["urn"]
     return None
 
@@ -363,13 +366,10 @@ def _walk_domain_slots(
     """
     for slot in range(_DOMAIN_ID_SLOTS):
         urn = _domain_urn_for(name, parent_domain_urn, slot)
-        domain = _get_domain(graph, urn)
-        if domain is None:
+        properties = _get_domain(graph, urn)
+        if properties is None:
             return None, urn
-        if (
-            domain["properties"].get("name") == name
-            and _direct_parent_urn(domain) == parent_domain_urn
-        ):
+        if properties.name == name and properties.parentDomain == parent_domain_urn:
             return urn, None
     raise ValueError(
         f"Every id create_domain derives for '{name}' under "
@@ -545,7 +545,7 @@ def move_domain(
     if parent_domain_urn:
         _validate_domain_urn(parent_domain_urn)
 
-    if _direct_parent_urn(domain) == parent_domain_urn:
+    if domain.parentDomain == parent_domain_urn:
         return {
             "success": True,
             "message": (
@@ -553,6 +553,19 @@ def move_domain(
                 f"{_describe_parent(parent_domain_urn)}; nothing to change"
             ),
         }
+
+    if parent_domain_urn:
+        try:
+            under_itself = _is_same_or_descendant(graph, parent_domain_urn, domain_urn)
+        except Exception as e:
+            raise RuntimeError(
+                f"Error reading the parents of {parent_domain_urn}: {str(e)}"
+            ) from e
+        if under_itself:
+            raise ValueError(
+                f"Cannot move domain {domain_urn} under {parent_domain_urn}: that "
+                f"domain is nested inside {domain_urn}."
+            )
 
     mutation = """
         mutation moveDomain($input: MoveDomainInput!) {

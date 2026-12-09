@@ -2,10 +2,11 @@
 
 import logging
 import uuid
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from datahub.ingestion.graph.client import DataHubGraph
-from datahub.metadata.schema_classes import DataProductPropertiesClass
+from datahub.ingestion.graph.client import DataHubGraph, RelationshipDirection
+from datahub.metadata.schema_classes import DataProductPropertiesClass, DomainsClass
 from datahub.metadata.urns import Urn
 from datahub_agent_context.context import get_graph
 from datahub_agent_context.mcp_tools.base import execute_graphql
@@ -13,58 +14,47 @@ from datahub_agent_context.mcp_tools.domains import _validate_domain_urn
 
 logger = logging.getLogger(__name__)
 
-_GET_DATA_PRODUCT_QUERY = """
-    query getDataProduct($urn: String!) {
-        entity(urn: $urn) {
-            urn
-            type
-            ... on DataProduct {
-                properties {
-                    name
-                    parentDataProduct {
-                        urn
-                    }
-                }
-                domain {
-                    domain {
-                        urn
-                    }
-                }
-            }
-        }
-    }
-"""
+
+@dataclass(frozen=True)
+class _DataProductState:
+    name: Optional[str]
+    domain_urn: Optional[str]
+    parent_urn: Optional[str]
 
 
 def _get_data_product(
     graph: DataHubGraph, data_product_urn: str
-) -> Optional[Dict[str, Any]]:
-    """Return the data product entity, or None if none exists at this URN."""
-    result = execute_graphql(
-        graph,
-        query=_GET_DATA_PRODUCT_QUERY,
-        variables={"urn": data_product_urn},
-        operation_name="getDataProduct",
-    )
-    entity = result.get("entity")
-    if (
-        not entity
-        or entity.get("type") != "DATA_PRODUCT"
-        or not entity.get("properties")
-    ):
+) -> Optional[_DataProductState]:
+    """Return a data product's name, domain and parent, or None if it does not exist.
+
+    Read from the data product's own aspects rather than GraphQL entity
+    resolution, which returns null for a parent or domain the caller cannot view
+    and would make an existing data product look like it has no parent.
+    """
+    properties = graph.get_aspect(data_product_urn, DataProductPropertiesClass)
+    if properties is None:
         return None
-    return entity
+    domains = graph.get_aspect(data_product_urn, DomainsClass)
+    domain_urn = domains.domains[0] if domains and domains.domains else None
+    return _DataProductState(
+        name=properties.name,
+        domain_urn=domain_urn,
+        parent_urn=properties.parentDataProduct,
+    )
 
 
-def _parent_urn(data_product: Dict[str, Any]) -> Optional[str]:
-    parent = (data_product.get("properties") or {}).get("parentDataProduct")
-    return parent.get("urn") if parent else None
-
-
-def _domain_urn(data_product: Dict[str, Any]) -> Optional[str]:
-    association = data_product.get("domain") or {}
-    domain = association.get("domain") or {}
-    return domain.get("urn")
+def _matches(
+    state: Optional[_DataProductState],
+    domain_urn: str,
+    name: str,
+    parent_data_product_urn: Optional[str],
+) -> bool:
+    return (
+        state is not None
+        and state.name == name
+        and state.domain_urn == domain_urn
+        and state.parent_urn == parent_data_product_urn
+    )
 
 
 def _find_data_product_by_name(
@@ -80,18 +70,9 @@ def _find_data_product_by_name(
                 searchResults {
                     entity {
                         urn
-                        type
                         ... on DataProduct {
                             properties {
                                 name
-                                parentDataProduct {
-                                    urn
-                                }
-                            }
-                            domain {
-                                domain {
-                                    urn
-                                }
                             }
                         }
                     }
@@ -116,11 +97,15 @@ def _find_data_product_by_name(
     search = result.get("searchAcrossEntities") or {}
     for item in search.get("searchResults") or []:
         entity = item.get("entity") or {}
-        properties = entity.get("properties") or {}
-        if (
-            properties.get("name") == name
-            and _domain_urn(entity) == domain_urn
-            and _parent_urn(entity) == parent_data_product_urn
+        if (entity.get("properties") or {}).get("name") != name:
+            continue
+        # Confirm domain and parent from the aspects: the search index can lag,
+        # and GraphQL hides a parent the caller cannot view.
+        if _matches(
+            _get_data_product(graph, entity["urn"]),
+            domain_urn,
+            name,
+            parent_data_product_urn,
         ):
             return entity["urn"]
     return None
@@ -174,15 +159,11 @@ def _find_existing_data_product(
     free_urn: Optional[str] = None
     for slot in range(_DATA_PRODUCT_ID_SLOTS):
         urn = _data_product_urn_for(domain_urn, name, parent_data_product_urn, slot)
-        data_product = _get_data_product(graph, urn)
-        if data_product is None:
+        state = _get_data_product(graph, urn)
+        if state is None:
             free_urn = urn
             break
-        if (
-            data_product["properties"].get("name") == name
-            and _domain_urn(data_product) == domain_urn
-            and _parent_urn(data_product) == parent_data_product_urn
-        ):
+        if _matches(state, domain_urn, name, parent_data_product_urn):
             return {"data_product_urn": urn, "note": note}, None
     else:
         raise ValueError(
@@ -498,6 +479,43 @@ def add_assets_to_data_product(
     }
 
 
+def _refuse_if_in_other_data_products(
+    graph: DataHubGraph, data_product_urn: str, asset_urns: List[str]
+) -> None:
+    """Raise if any asset's graph edges also name another data product.
+
+    Unsetting an asset's data product removes it from every data product its
+    edges name, so going ahead would remove it from those as well.
+    """
+    conflicts: Dict[str, List[str]] = {}
+    for asset_urn in asset_urns:
+        try:
+            related = graph.get_related_entities(
+                asset_urn,
+                relationship_types=["DataProductContains"],
+                direction=RelationshipDirection.INCOMING,
+            )
+            others = sorted(
+                {entity.urn for entity in related if entity.urn != data_product_urn}
+            )
+        except Exception as e:
+            raise RuntimeError(
+                f"Error reading the data products of {asset_urn}: {str(e)}"
+            ) from e
+        if others:
+            conflicts[asset_urn] = others
+    if conflicts:
+        details = "; ".join(
+            f"{asset} is also in {', '.join(others)}"
+            for asset, others in conflicts.items()
+        )
+        raise ValueError(
+            f"Nothing was removed. In this DataHub an asset's data product can only "
+            f"be unset as a whole, which would also remove these assets from other "
+            f"data products: {details}."
+        )
+
+
 def remove_assets_from_data_product(
     data_product_urn: str,
     entity_urns: List[str],
@@ -547,7 +565,8 @@ def remove_assets_from_data_product(
             ),
         }
 
-    if _multiple_data_products_per_asset(graph):
+    single_mode = not _multiple_data_products_per_asset(graph)
+    if not single_mode:
         mutation = """
             mutation batchRemoveFromDataProducts($input: BatchSetDataProductsInput!) {
                 batchRemoveFromDataProducts(input: $input)
@@ -558,11 +577,12 @@ def remove_assets_from_data_product(
             "input": {"dataProductUrns": [data_product_urn], "resourceUrns": to_remove}
         }
     else:
-        # With one data product per asset, unsetting the asset's data product
-        # removes it from this one only, because it cannot be in any other.
-        # batchRemoveFromDataProducts is rejected by GMS in this mode. GMS finds
-        # the asset's data product through graph edges, so an asset added moments
-        # before may not be unset until the graph index catches up.
+        # batchRemoveFromDataProducts is rejected by GMS in this mode, so the
+        # asset's data product is unset instead. GMS finds which data products to
+        # remove it from through the asset's graph edges, which can lag and can
+        # name other data products, so the edges are checked first and this data
+        # product's asset list is checked afterwards.
+        _refuse_if_in_other_data_products(graph, data_product_urn, to_remove)
         mutation = """
             mutation batchSetDataProduct($input: BatchSetDataProductInput!) {
                 batchSetDataProduct(input: $input)
@@ -584,6 +604,18 @@ def remove_assets_from_data_product(
         raise RuntimeError(
             "Failed to remove assets from data product - operation returned false"
         )
+
+    if single_mode:
+        remaining = set(_get_data_product_assets(graph, data_product_urn))
+        still_present = [urn for urn in to_remove if urn in remaining]
+        if still_present:
+            raise RuntimeError(
+                f"DataHub reported success but {len(still_present)} asset(s) are "
+                f"still in data product {data_product_urn}: "
+                f"{', '.join(still_present)}. DataHub finds an asset's data product "
+                f"through a graph index, which may not have caught up yet; "
+                f"calling remove_assets_from_data_product again is safe."
+            )
 
     message = f"Removed {len(to_remove)} asset(s) from data product {data_product_urn}"
     if not_in_data_product:
