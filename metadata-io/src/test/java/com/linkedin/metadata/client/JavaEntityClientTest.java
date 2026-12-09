@@ -3,6 +3,7 @@ package com.linkedin.metadata.client;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertThrows;
@@ -16,6 +17,8 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.GetMode;
 import com.linkedin.data.template.RequiredFieldNotPresentException;
 import com.linkedin.domain.Domains;
+import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.entity.client.EntityClientConfig;
 import com.linkedin.events.metadata.ChangeType;
@@ -26,6 +29,7 @@ import com.linkedin.metadata.entity.DeleteCeiling;
 import com.linkedin.metadata.entity.DeleteEntityService;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.GraphReferenceLimitExceededException;
+import com.linkedin.metadata.entity.GraphReferenceOverLimit;
 import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.RollbackResult;
@@ -56,6 +60,7 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -92,6 +97,10 @@ public class JavaEntityClientTest {
   }
 
   private JavaEntityClient getJavaEntityClient() {
+    return getJavaEntityClient(EntityClientConfig.builder().batchGetV2Size(1).build());
+  }
+
+  private JavaEntityClient getJavaEntityClient(EntityClientConfig config) {
     return new JavaEntityClient(
         _entityService,
         _deleteEntityService,
@@ -102,8 +111,14 @@ public class JavaEntityClientTest {
         _timeseriesAspectService,
         rollbackService,
         _eventProducer,
-        EntityClientConfig.builder().batchGetV2Size(1).build(),
+        config,
         _metricUtils);
+  }
+
+  /** Each proposal is its own ingest batch. */
+  private JavaEntityClient getJavaEntityClientIngestingOneProposalPerBatch() {
+    return getJavaEntityClient(
+        EntityClientConfig.builder().batchGetV2Size(1).batchIngestSize(1).build());
   }
 
   private JavaEntityClient getJavaEntityClient(HardDeleteService hardDeleteService) {
@@ -123,14 +138,18 @@ public class JavaEntityClientTest {
   }
 
   private HardDeleteService hardDeleteService(
-      final boolean reliableHardDelete, final HardDeleteDispatcher dispatcher) {
+      final boolean reliableHardDelete,
+      final HardDeleteDispatcher dispatcher,
+      final GraphReferenceOverLimit overLimit) {
     return new HardDeleteService(
         _entityService,
         _deleteEntityService,
         _timeseriesAspectService,
         new ReliableHardDelete(_entityService, reliableHardDelete),
         dispatcher,
-        100);
+        100,
+        overLimit,
+        List::of);
   }
 
   /** Without the service (system-update, tests): today's code. */
@@ -229,7 +248,7 @@ public class JavaEntityClientTest {
             new EntityClientCacheConfig(),
             EntityClientConfig.builder().batchGetV2Size(1).build(),
             _metricUtils,
-            hardDeleteService(true, dispatcher));
+            hardDeleteService(true, dispatcher, GraphReferenceOverLimit.SKIP));
 
     assertThrows(IllegalStateException.class, () -> client.deleteEntity(opContext, urn));
     verify(_entityService, never()).deleteUrn(any(OperationContext.class), any(Urn.class));
@@ -285,7 +304,7 @@ public class JavaEntityClientTest {
         .thenReturn(null);
 
     EntityClient.ReferencesCleanup references =
-        getJavaEntityClient(hardDeleteService(true, dispatcher))
+        getJavaEntityClient(hardDeleteService(true, dispatcher, GraphReferenceOverLimit.SKIP))
             .deleteReferencesThenEntity(opContext, urn);
 
     verify(dispatcher, times(1)).offer(any(), any());
@@ -306,7 +325,43 @@ public class JavaEntityClientTest {
     verify(_deleteEntityService, never()).deleteReferencesTo(opContext, urn, false);
   }
 
-  /** Over the limit the delete is refused once, with nothing removed, and not retried. */
+  /** Over the limit, when skipping, the entity goes without its graph references. */
+  @Test
+  void testDeleteReferencesThenEntityOverTheLimitSkipsTheGraphReferences() throws Exception {
+    Urn urn = UrnUtils.getUrn("urn:li:tag:overLimitSkipped");
+    DeleteCeiling ceiling = new DeleteCeiling(Map.of("tagKey", 1L), 1L);
+    when(_entityService.captureDeleteCeiling(opContext, urn)).thenReturn(Optional.of(ceiling));
+    when(_deleteEntityService.countGraphReferrers(opContext, urn)).thenReturn(101);
+    when(_entityService.deleteUrn(opContext, urn, ceiling))
+        .thenReturn(
+            new RollbackRunResult(
+                List.of(),
+                1,
+                List.of(
+                    new RollbackResult(
+                        urn,
+                        "tag",
+                        "tagKey",
+                        null,
+                        null,
+                        null,
+                        null,
+                        ChangeType.DELETE,
+                        true,
+                        0))));
+
+    EntityClient.ReferencesCleanup references =
+        getJavaEntityClient(hardDeleteService(true, null, GraphReferenceOverLimit.SKIP))
+            .deleteReferencesThenEntity(opContext, urn);
+
+    assertEquals(references.choice(), EntityClient.ReferencesCleanup.Choice.ENTITY_ONLY);
+    verify(_entityService).deleteUrn(opContext, urn, ceiling);
+    verify(_deleteEntityService, never()).deleteGraphReferences(any(), any());
+  }
+
+  /**
+   * Over the limit, when refusing, the delete is refused once with nothing removed, not retried.
+   */
   @Test
   void testDeleteReferencesThenEntityOverTheLimitIsRefusedWithoutRetry() throws Exception {
     Urn urn = UrnUtils.getUrn("urn:li:tag:overLimit");
@@ -317,7 +372,7 @@ public class JavaEntityClientTest {
     assertThrows(
         GraphReferenceLimitExceededException.class,
         () ->
-            getJavaEntityClient(hardDeleteService(true, null))
+            getJavaEntityClient(hardDeleteService(true, null, GraphReferenceOverLimit.REFUSE))
                 .deleteReferencesThenEntity(opContext, urn));
 
     verify(_deleteEntityService, times(1)).countGraphReferrers(opContext, urn);
@@ -341,7 +396,7 @@ public class JavaEntityClientTest {
     assertThrows(
         PartialHardDeleteException.class,
         () ->
-            getJavaEntityClient(hardDeleteService(true, null))
+            getJavaEntityClient(hardDeleteService(true, null, GraphReferenceOverLimit.SKIP))
                 .deleteReferencesThenEntity(opContext, urn));
 
     verify(_entityService, times(1)).deleteUrn(opContext, urn, ceiling);
@@ -359,7 +414,7 @@ public class JavaEntityClientTest {
     when(_entityService.captureDeleteCeiling(opContext, urn)).thenReturn(Optional.of(ceiling));
 
     EntityClient.ReferencesCleanup references =
-        getJavaEntityClient(hardDeleteService(false, dispatcher))
+        getJavaEntityClient(hardDeleteService(false, dispatcher, GraphReferenceOverLimit.SKIP))
             .deleteReferencesThenEntity(opContext, urn);
     references.run();
 
@@ -556,6 +611,115 @@ public class JavaEntityClientTest {
   }
 
   @Test
+  void batchIngestProposalsReturningWrittenReportsOnlyCommittedAspects() throws Exception {
+    MetadataChangeProposal committed = containerStatus("committed");
+    MetadataChangeProposal notCommitted = containerStatus("notCommitted");
+    Urn committedUrn = committed.getEntityUrn();
+    Urn notCommittedUrn = notCommitted.getEntityUrn();
+    AuditStamp auditStamp = AuditStampUtils.createDefaultAuditStamp();
+    when(_entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), eq(false)))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(committedUrn)
+                    .request(
+                        ProposedItem.builder()
+                            .build(committed, auditStamp, opContext.getEntityRegistry()))
+                    .result(
+                        UpdateAspectResult.builder()
+                            .urn(committedUrn)
+                            .newValue(new Status().setRemoved(false))
+                            .auditStamp(auditStamp)
+                            .build())
+                    .sqlCommitted(true)
+                    .build()))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(notCommittedUrn)
+                    .request(
+                        ProposedItem.builder()
+                            .build(notCommitted, auditStamp, opContext.getEntityRegistry()))
+                    .sqlCommitted(false)
+                    .build()));
+
+    Map<Urn, EntityResponse> written =
+        getJavaEntityClientIngestingOneProposalPerBatch()
+            .batchIngestProposalsReturningWritten(opContext, List.of(committed, notCommitted));
+
+    verify(_entityService, times(2))
+        .ingestProposal(any(OperationContext.class), any(AspectsBatch.class), eq(false));
+    assertEquals(written.keySet(), Set.of(committedUrn));
+    EnvelopedAspect status = written.get(committedUrn).getAspects().get("status");
+    assertFalse(new Status(status.getValue().data()).isRemoved());
+  }
+
+  @Test
+  void batchIngestProposalsReturningWrittenKeepsAnAcceptedBatchThatWroteNothingToSql()
+      throws Exception {
+    // The first batch is rejected whole; the second is accepted but reports no SQL-committed value,
+    // as a timeseries aspect does. The call must not fail because `written` is empty.
+    MetadataChangeProposal accepted = containerStatus("timeseriesLike");
+    AuditStamp auditStamp = AuditStampUtils.createDefaultAuditStamp();
+    when(_entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), eq(false)))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(accepted.getEntityUrn())
+                    .request(
+                        ProposedItem.builder()
+                            .build(accepted, auditStamp, opContext.getEntityRegistry()))
+                    .sqlCommitted(false)
+                    .build()));
+
+    Map<Urn, EntityResponse> written =
+        getJavaEntityClientIngestingOneProposalPerBatch()
+            .batchIngestProposalsReturningWritten(
+                opContext, List.of(invalidOriginDatasetStatus(), accepted));
+
+    assertTrue(written.isEmpty());
+  }
+
+  @Test
+  void batchIngestProposalsReturningWrittenFailsWhenEveryBatchIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            getJavaEntityClientIngestingOneProposalPerBatch()
+                .batchIngestProposalsReturningWritten(
+                    opContext,
+                    List.of(invalidOriginDatasetStatus(), invalidOriginDatasetStatus())));
+    verify(_entityService, never())
+        .ingestProposal(any(OperationContext.class), any(AspectsBatch.class), anyBoolean());
+  }
+
+  @Test
+  void batchIngestProposalsReturningWrittenSkipsACommittedResultWithoutAValue() throws Exception {
+    MetadataChangeProposal proposal = containerStatus("noValue");
+    Urn urn = proposal.getEntityUrn();
+    AuditStamp auditStamp = AuditStampUtils.createDefaultAuditStamp();
+    when(_entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), eq(false)))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(urn)
+                    .request(
+                        ProposedItem.builder()
+                            .build(proposal, auditStamp, opContext.getEntityRegistry()))
+                    .result(UpdateAspectResult.builder().urn(urn).auditStamp(auditStamp).build())
+                    .sqlCommitted(true)
+                    .build()));
+
+    Map<Urn, EntityResponse> written =
+        getJavaEntityClient().batchIngestProposalsReturningWritten(opContext, List.of(proposal));
+
+    assertTrue(written.isEmpty());
+  }
+
+  @Test
   void ingestValidProposalsWritesTheValidOnesAndReturnsTheRest() throws Exception {
     MetadataChangeProposal valid = containerStatus("valid");
     MetadataChangeProposal invalid = containerStatus("invalid").setAspectName("notAnAspect");
@@ -602,5 +766,50 @@ public class JavaEntityClientTest {
     assertEquals(
         stamp.getImpersonator().toString(),
         opContext.getSessionAuthentication().getActor().toUrnStr());
+  }
+
+  private static MetadataChangeProposal invalidOriginDatasetStatus() {
+    return new MetadataChangeProposal()
+        .setEntityUrn(
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"))
+        .setAspectName("status")
+        .setEntityType("dataset")
+        .setChangeType(ChangeType.UPSERT)
+        .setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+  }
+
+  @Test
+  void ingestProposalFailsWhenTheProposalIsRejected() {
+    // GraphQL resolvers and the single-record MCE consumer call this; a dropped write must surface.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> getJavaEntityClient().ingestProposal(opContext, invalidOriginDatasetStatus(), false));
+    verify(_entityService, never())
+        .ingestProposal(any(OperationContext.class), any(AspectsBatch.class), anyBoolean());
+  }
+
+  @Test
+  void batchIngestProposalsKeepsValidProposalsWhenOnlySomeAreRejected() throws Exception {
+    // More than one batchIngestSize group, the first made only of rejected proposals.
+    MetadataChangeProposal valid = containerStatus("valid");
+    List<MetadataChangeProposal> proposals =
+        List.of(
+            invalidOriginDatasetStatus(),
+            invalidOriginDatasetStatus(),
+            invalidOriginDatasetStatus(),
+            invalidOriginDatasetStatus(),
+            invalidOriginDatasetStatus(),
+            valid);
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenReturn(List.of());
+
+    getJavaEntityClient().batchIngestProposals(opContext, proposals, false);
+
+    assertEquals(
+        written.getValue().getMCPItems().stream()
+            .map(item -> item.getMetadataChangeProposal())
+            .toList(),
+        List.of(valid));
   }
 }

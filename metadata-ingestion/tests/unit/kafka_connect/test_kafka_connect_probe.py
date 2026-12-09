@@ -5,6 +5,8 @@ import base64
 import json
 import logging
 import re
+import subprocess
+import sys
 from typing import Dict, Iterable, List, Tuple
 from unittest import mock
 
@@ -926,3 +928,28 @@ def test_a_connector_listing_that_is_not_a_list_is_a_read_failure() -> None:
         with KafkaConnectMetadataProbe.for_config(_recipe()) as probe:
             with pytest.raises(ProbeReadFailed):
                 probe.connectors()
+
+
+def test_the_probe_shim_starts_the_jvm_for_topic_regex() -> None:
+    # source_for_probe skips KafkaConnectSource.__init__, which is what starts the
+    # JVM during ingestion. Without one, topics.regex and Debezium include/exclude
+    # matching fail or match nothing. A fresh interpreter is required: the session
+    # fixture in conftest.py has already started a JVM in this one.
+    probe = (
+        "import jpype, requests\n"
+        "from datahub.ingestion.source.kafka_connect.common import (\n"
+        "    KafkaConnectSourceConfig)\n"
+        "from datahub.ingestion.source.kafka_connect.kafka_connect_probe import (\n"
+        "    source_for_probe)\n"
+        "from datahub.ingestion.source.kafka_connect.pattern_matchers import (\n"
+        "    JavaRegexMatcher)\n"
+        "assert not jpype.isJVMStarted()\n"
+        "source_for_probe(\n"
+        "    KafkaConnectSourceConfig(connect_uri='http://localhost:8083'),\n"
+        "    session=requests.Session(), kafka_session=requests.Session())\n"
+        "print(JavaRegexMatcher().matches('ord.*', 'orders'))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip().splitlines()[-1] == "True"

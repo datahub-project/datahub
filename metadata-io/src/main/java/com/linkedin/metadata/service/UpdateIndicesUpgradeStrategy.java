@@ -99,9 +99,17 @@ public class UpdateIndicesUpgradeStrategy implements UpdateIndicesStrategy {
         return;
       }
 
+      // The old backing index is a V2 base index, so it takes the same document the live write
+      // does: without the embeddings and skip markers that only the semantic sidecar holds.
+      Optional<ObjectNode> baseDocument =
+          SearchDocumentTransformer.toV2BaseIndexDocument(searchDocument.get());
+      if (baseDocument.isEmpty()) {
+        return;
+      }
+
       String docId =
           opContext.getSearchContext().getIndexConvention().getEntityDocumentId(event.getUrn());
-      String document = searchDocument.get().toString();
+      String document = baseDocument.get().toString();
 
       elasticSearchService.upsertDocumentByIndexName(opContext, oldIndex.get(), document, docId);
 

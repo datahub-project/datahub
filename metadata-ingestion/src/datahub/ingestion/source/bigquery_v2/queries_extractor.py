@@ -215,8 +215,11 @@ class BigQueryQueriesExtractor(Closeable):
         schema_resolver: Optional[SchemaResolver] = None,
         discovered_tables: Optional[Collection[str]] = None,
         discovered_locations: Optional[Collection[str]] = None,
+        skip_project_ids: Optional[Collection[str]] = None,
     ):
         self.connection = connection
+        # Projects schema extraction already reported as having no BigQuery API.
+        self.skip_project_ids = frozenset(skip_project_ids or ())
 
         self.config = config
         self.filters = filters
@@ -389,6 +392,8 @@ class BigQueryQueriesExtractor(Closeable):
                 for project in get_projects(
                     self.schema_api, self.structured_report, self.filters
                 ):
+                    if project.id in self.skip_project_ids:
+                        continue
                     for entry in self.fetch_query_log(project):
                         self.report.num_queries_by_project[project.id] += 1
                         queries.append(entry)
@@ -468,7 +473,8 @@ class BigQueryQueriesExtractor(Closeable):
                 observed_query.usage_multiplier += 1
                 # Entries are time-ordered only within one project and region, so keep
                 # the newest job's timestamp, labels and extra_info (job_id etc.) rather
-                # than the last one read. user and session_id stay first-seen.
+                # than the last one read. user, session_id and source_query_id stay
+                # first-seen; source_query_id names the job whose text is parsed.
                 if observed_query.timestamp is None or (
                     query.timestamp is not None
                     and query.timestamp >= observed_query.timestamp
@@ -492,6 +498,20 @@ class BigQueryQueriesExtractor(Closeable):
                     yield entry
             except Exception as exc:
                 errored_regions.add(region)
+                if (
+                    f"The project {project.id} has not enabled BigQuery." in str(exc)
+                    and not self.filters.filter_config.project_ids
+                ):
+                    self.structured_report.warning(
+                        title="BigQuery API not enabled for project",
+                        message="Skipped query history: the BigQuery API is not enabled in this project.",
+                        context=project.id,
+                        exc=exc,
+                    )
+                    # BigQuery is off for the whole project: skip its other regions
+                    # and the empty-regions warning.
+                    errored_regions.update(regions)
+                    break
                 self.structured_report.failure(
                     title="BigQuery query log fetch failed",
                     message="Error fetching query log from BQ project for region",
@@ -550,10 +570,14 @@ class BigQueryQueriesExtractor(Closeable):
             try:
                 entry = self._parse_audit_log_row(row)
             except Exception as e:
+                # The exception text can quote row values, so only DEBUG gets it.
+                logger.debug("Error parsing query log row", exc_info=True)
                 self.structured_report.warning(
                     "Error parsing query log row",
-                    context=f"{row}",
-                    exc=e,
+                    context=(
+                        f"job {row.get('job_id')} in project {row.get('project_id')}: "
+                        f"{type(e).__name__}"
+                    ),
                 )
             else:
                 yield entry
@@ -585,6 +609,7 @@ class BigQueryQueriesExtractor(Closeable):
             default_db=row["project_id"],
             default_schema=TEMP_TABLE_QUALIFIER,
             query_hash=row["query_hash"],
+            source_query_id=row["job_id"],
             extra_info={
                 "job_id": row["job_id"],
                 "statement_type": row["statement_type"],

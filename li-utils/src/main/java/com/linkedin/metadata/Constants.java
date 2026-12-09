@@ -413,6 +413,10 @@ public class Constants {
   // DataHub Ingestion Source
   public static final String INGESTION_SOURCE_KEY_ASPECT_NAME = "dataHubIngestionSourceKey";
   public static final String INGESTION_INFO_ASPECT_NAME = "dataHubIngestionSourceInfo";
+  public static final String INGESTION_SOURCE_RUN_EVENT_ASPECT_NAME =
+      "dataHubIngestionSourceRunEvent";
+  public static final String INGESTION_SOURCE_RUN_SUMMARY_ASPECT_NAME =
+      "dataHubIngestionSourceRunSummary";
 
   // DataHub Secret
   public static final String SECRET_VALUE_ASPECT_NAME = "dataHubSecretValue";
@@ -430,6 +434,8 @@ public class Constants {
   public static final String EXECUTION_REQUEST_STATUS_ABORTED = "ABORTED";
   public static final String EXECUTION_REQUEST_STATUS_DUPLICATE = "DUPLICATE";
   public static final String EXECUTION_REQUEST_STATUS_ROLLING_BACK = "ROLLING_BACK";
+  public static final String EXECUTION_REQUEST_STATUS_ROLLED_BACK = "ROLLED_BACK";
+  public static final String EXECUTION_REQUEST_STATUS_ROLLBACK_FAILED = "ROLLBACK_FAILED";
 
   // DataHub Access Token
   public static final String ACCESS_TOKEN_KEY_ASPECT_NAME = "dataHubAccessTokenKey";
@@ -561,6 +567,14 @@ public class Constants {
   // Curated embedding-source text. A common aspect so any entity type can register it.
   public static final String SEMANTIC_TEXT_ASPECT_NAME = "semanticText";
 
+  public static final String SEMANTIC_CONTENT_ASPECT_NAME = "semanticContent";
+
+  /**
+   * System metadata property set on the write that applies embedding profile state. Stripped for
+   * non-system callers.
+   */
+  public static final String SEMANTIC_APPLY_PROPERTY = "semanticApply";
+
   public static final List<String> SKIP_REFERENCE_ASPECT =
       Arrays.asList("ownership", "status", "institutionalMemory");
 
@@ -685,7 +699,17 @@ public class Constants {
   public static final String READ_ONLY_LOG =
       "DataHub is currently in read only mode and this write will be dropped.";
 
+  /**
+   * Rest.li ingest response. A batch that was written without some of its proposals answers {@code
+   * "success; skipped N invalid proposal(s): ..."}, so clients match on the prefix.
+   */
   public static final String RESTLI_SUCCESS = "success";
+
+  /**
+   * Start of the error (a 400 over Rest.li and OpenAPI) when no proposal of a write could be
+   * accepted. Rest.li clients match on it to tell a rejected batch from other bad requests.
+   */
+  public static final String ALL_PROPOSALS_REJECTED_MESSAGE = "Every proposal was rejected";
 
   // The emit-mode marker is the same system-metadata key/value convention already
   // published by the Python REST emitter (EMIT_MODE_MARKER_KEY /

@@ -8,9 +8,9 @@ Many data platforms are built on top of SQL, which means deeply understanding SQ
 
 DataHub's SQL parser is built on top of [sqlglot](https://github.com/tobymao/sqlglot) and adds a number of additional features to improve the accuracy of SQL parsing.
 
-In our benchmarks, the DataHub SQL parser generates lineage with 97-99% accuracy and outperforms other SQL parsers by a wide margin.
+In our benchmarks, the DataHub SQL parser generates lineage for 97-99% of queries (lineage coverage; correctness is tested separately) and outperforms other SQL parsers on coverage by a wide margin.
 
-We've published a blog post on some of the technical details of the parser: [Extracting Column Lineage from SQL Queries](https://medium.com/datahub-project/extracting-column-level-lineage-from-sql-779b8ce17567).
+We've published a blog post on some of the technical details of the parser: [Extracting Column-Level Lineage from SQL](https://datahub.com/blog/extracting-column-level-lineage-from-sql/).
 
 ## Built-in SQL Parsing Support
 
@@ -25,7 +25,7 @@ Our SDK provides a [`DataHubGraph.parse_sql_lineage()`](../../python-sdk/clients
 
 The resulting object contains a `sql_parsing_result.debug_info.confidence_score` field, which is a 0-1 value indicating the confidence of the parser.
 
-There are also a number of utilities in the `datahub.sql_parsing` module. The `SqlParsingAggregator` is particularly useful, as it can also resolve lineage across temp tables and table renames/swaps.
+There are also a number of utilities in the `datahub.sql_parsing` module. The `SqlParsingAggregator` is particularly useful, as it can also resolve lineage across temp tables and table renames/swaps. When several definitions write into the same table, each one gets its own Query.
 Note that these utilities are not officially part of the DataHub SDK and hence do not have the same level of stability and support as the rest of the SDK.
 
 ## Capabilities
@@ -37,6 +37,7 @@ Note that these utilities are not officially part of the DataHub SDK and hence d
 - Subqueries
 - CTEs
 - `UNION ALL` constructs - will merge lineage across the clauses of the `UNION`
+- Several definitions writing into the same table (for example ClickHouse materialized views with `TO`) each keep their own column-level lineage into that table.
 - `SELECT *` and similar expressions will automatically be expanded with the table schemas registered in DataHub. This includes support for platform instances.
 - Automatic handling for systems where table and column names are case insensitive. Generally requires that `convert_urns_to_lowercase` is enabled when the corresponding table schemas were ingested into DataHub.
   - Specifically, we'll do fuzzy matching against the table names and schemas to resolve the correct URNs. We do not support having multiple tables/columns that only differ in casing.
@@ -58,7 +59,7 @@ Note that these utilities are not officially part of the DataHub SDK and hence d
 - We only support the 20+ SQL dialects supported by the underlying [sqlglot](https://github.com/tobymao/sqlglot) library.
 - There's a few SQL syntaxes that we don't support yet, but intend to support in the future.
   - `INSERT INTO (col1_new, col2_new) SELECT col1_old, col2_old FROM ...`. We only support `INSERT INTO` statements that either (1) don't specify a column list, or (2) specify a column list that matches the columns in the `SELECT` clause.
-  - `MERGE INTO` statements - We don't generate column-level lineage for these.
+  - `MERGE INTO` statements - Table-level lineage is captured. Column-level lineage is best effort: columns are matched by name, so it is reliable only when source and target column names match.
 - In cases where the table schema information in DataHub is outdated or otherwise incorrect, we may not be able to generate accurate column-level lineage.
 - We sometimes trip over BigQuery queries that use the `_partitiontime` and `_partitiondate` pseudo-columns with a table name prefix e.g. `my_table._partitiontime` fails. However, unqualified references like `_partitiontime` and `_partitiondate` will be fine.
 - We do not consider columns referenced in filtering or organizational clauses such as `WHERE`, `GROUP BY`, `ORDER BY`, `JOIN`, `HAVING`, or `PARTITION BY` to be part of lineage. For example, `SELECT col1, col2 FROM upstream_table WHERE col3 = 3` will not generate any lineage related to `col3`.

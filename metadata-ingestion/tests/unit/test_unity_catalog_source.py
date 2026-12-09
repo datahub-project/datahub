@@ -2,6 +2,8 @@ from typing import List, Tuple, Type, TypeVar
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
+from databricks.sdk.core import DatabricksError
+from databricks.sdk.errors import OperationFailed
 from databricks.sdk.service.catalog import TableType
 
 from datahub.api.entities.external.unity_catalog_external_entites import UnityCatalogTag
@@ -308,6 +310,69 @@ class TestUnityCatalogSource:
         # Verify they are EntityFilterReport objects
         assert isinstance(source.report.ml_models, EntityFilterReport)
         assert isinstance(source.report.ml_model_versions, EntityFilterReport)
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_start_warehouse_timeout_reported_as_failure(
+        self, mock_hive_proxy, mock_unity_proxy
+    ):
+        """A network timeout while starting the warehouse should surface as a
+        structured failure, not an uncaught pipeline exception."""
+        # The Databricks SDK raises a plain TimeoutError once its retry budget is
+        # exhausted (e.g. workspace host unreachable at the network layer).
+        mock_unity_proxy.return_value.start_warehouse.side_effect = TimeoutError(
+            "Timed out after 0:05:00"
+        )
+
+        config = UnityCatalogSourceConfig.model_validate(
+            {
+                "token": "test_token",
+                "workspace_url": "https://test.databricks.com",
+                "warehouse_id": "test_warehouse",
+                "include_hive_metastore": True,
+            }
+        )
+        source = UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
+
+        workunits = list(source.get_workunits_internal())
+
+        assert workunits == []
+        assert len(source.report.failures) == 1
+        assert "warehouse" in source.report.failures[0].message.lower()
+
+    @pytest.mark.parametrize(
+        "waiter_error",
+        [
+            OperationFailed("failed to reach RUNNING, got STOPPED"),
+            TimeoutError("timed out after 0:20:00"),
+            DatabricksError("warehouse failed to start"),
+        ],
+    )
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_warehouse_start_failure_reported(
+        self, mock_hive_proxy, mock_unity_proxy, waiter_error
+    ):
+        """A warehouse that never reaches RUNNING surfaces as a structured failure."""
+        wait = MagicMock()
+        wait.result.side_effect = waiter_error
+        mock_unity_proxy.return_value.start_warehouse.return_value = wait
+
+        config = UnityCatalogSourceConfig.model_validate(
+            {
+                "token": "test_token",
+                "workspace_url": "https://test.databricks.com",
+                "warehouse_id": "test_warehouse",
+                "include_hive_metastore": True,
+            }
+        )
+        source = UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
+
+        workunits = list(source.get_workunits_internal())
+
+        assert workunits == []
+        assert len(source.report.failures) == 1
+        assert "warehouse" in source.report.failures[0].message.lower()
 
     def test_test_connection_with_ml_model_configs(self):
         """Test that test_connection properly handles ML model configs."""
@@ -1799,6 +1864,84 @@ class TestUnityCatalogMetricViews:
         for child in fields[1:]:
             assert child.globalTags is None
 
+    def test_struct_column_populates_nested_descriptions_from_type_json(self):
+        import json
+
+        from datahub.ingestion.source.unity.proxy_types import ColumnTypeName
+        from datahub.utilities.urns.field_paths import (
+            get_simple_field_path_from_v2_field_path,
+        )
+
+        type_json = json.dumps(
+            {
+                "name": "address",
+                "type": {
+                    "type": "struct",
+                    "fields": [
+                        {
+                            "name": "streetName",
+                            "type": "string",
+                            "nullable": True,
+                            "metadata": {"comment": "Street address line"},
+                        },
+                        {
+                            "name": "zipCode",
+                            "type": "string",
+                            "nullable": True,
+                            "metadata": {},
+                        },
+                        {
+                            "name": "items",
+                            "type": {
+                                "type": "array",
+                                "elementType": {
+                                    "type": "struct",
+                                    "fields": [
+                                        {
+                                            "name": "itemId",
+                                            "type": "string",
+                                            "nullable": True,
+                                            "metadata": {"comment": "Item identifier"},
+                                        }
+                                    ],
+                                },
+                                "containsNull": True,
+                            },
+                            "nullable": True,
+                            "metadata": {"comment": "Nested items array"},
+                        },
+                    ],
+                },
+                "nullable": True,
+                "metadata": {"comment": "Root comment from type_json"},
+            }
+        )
+        column = Column(
+            id="cat.sch.tbl.address",
+            name="address",
+            comment="Top-level column comment",
+            type_text="struct<streetName:string,zipCode:string,items:array<struct<itemId:string>>>",
+            type_name=ColumnTypeName.STRUCT,
+            type_precision=0,
+            type_scale=0,
+            position=0,
+            nullable=True,
+            type_json=type_json,
+        )
+
+        fields = UnityCatalogSource._create_schema_field(column, tags=None)
+        by_simple_path = {
+            get_simple_field_path_from_v2_field_path(f.fieldPath): f.description
+            for f in fields
+        }
+        assert by_simple_path == {
+            "address": "Top-level column comment",
+            "address.streetname": "Street address line",
+            "address.zipcode": None,
+            "address.items": "Nested items array",
+            "address.items.itemid": "Item identifier",
+        }
+
     def test_load_metric_view_spec_non_dict_warns_and_counts(self):
         """YAML that parses to a non-mapping must warn and bump the shape-invalid counter."""
         source = self._build_source(include_metric_views=True)
@@ -1987,7 +2130,9 @@ class TestUnityCatalogMetricViews:
         spec = source._load_metric_view_spec(table)
         assert spec is not None
         source._extract_metric_view_column_lineage(table, spec)
-        assert source.report.num_metric_view_skipped_dim_measure_entries == 3
+        # The non-mapping entry has no name, so it is counted once, on load.
+        assert source.report.num_metric_view_entries_without_name == 1
+        assert source.report.num_metric_view_skipped_dim_measure_entries == 2
         warnings_for_view = [
             w
             for w in source.report.warnings

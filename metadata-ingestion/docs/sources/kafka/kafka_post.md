@@ -76,9 +76,9 @@ source:
 
 #### Confluent Cloud Stream Catalog
 
-On Confluent Cloud, tags and business metadata curated in Stream Governance are held in the
-Stream Catalog rather than on the topics themselves. Enable the `confluent_catalog` block to
-bring them across onto the corresponding DataHub topic datasets.
+On Confluent Cloud, the tags, business metadata, owner and description curated in Stream
+Governance are held in the Stream Catalog rather than on the topics themselves. Enable the
+`confluent_catalog` block to bring them across onto the corresponding DataHub topic datasets.
 
 The catalog is served from the Schema Registry endpoint and accepts the same API key, so a
 recipe that already reaches Schema Registry needs nothing beyond `enabled: true`:
@@ -97,8 +97,31 @@ source:
       enabled: true
 ```
 
-Confluent tags become DataHub tags and business metadata attributes become custom properties on
-the topic. Set `include_tags` or `include_business_metadata` to `false` to take only one of the two.
+Confluent tags become DataHub tags, business metadata attributes become custom properties, the
+topic owner becomes a DataHub technical owner, the topic description fills the dataset
+description, and the topic's creation and last-modified times become the dataset's
+source-platform timestamps. Each is independently switchable via `include_tags`,
+`include_business_metadata`, `include_owners`, `include_descriptions` and `include_timestamps`.
+All are on by default except `include_owners`: the ownership aspect DataHub emits replaces any
+owners added in the DataHub UI, so turn it on only if Confluent is your source of truth for
+topic ownership.
+
+Beyond tags and business metadata, only fields the Stream Catalog defines on a topic are read:
+`owner`, `ownerEmail`, `description`, `createTime` and `updateTime`. Business metadata attributes are
+organisation-specific, so they continue to arrive as custom properties under whatever names your
+Stream Governance setup uses; nothing here depends on a particular attribute being present.
+
+Two details worth knowing:
+
+- Ownership is taken from the catalog's `ownerEmail`, since the owner display name on its own
+  cannot identify a DataHub user. A topic owned by name but with no email recorded is left
+  unowned rather than guessed at, and counted in the report as `catalog_owners_without_email`.
+  `strip_user_ids_from_email` applies here as it does to `meta_mapping` owners, and both sets of
+  owners are kept when a topic has both. Removing a topic's owner in Confluent clears it in
+  DataHub only when the topic also has `meta_mapping` owners; otherwise no ownership aspect is
+  emitted and the last catalog owner stays until it is changed or removed in DataHub.
+- A description parsed from the Avro schema's `doc` field takes precedence over the catalog's,
+  so `include_descriptions` only fills topics that would otherwise have none.
 
 Requirements and limitations:
 

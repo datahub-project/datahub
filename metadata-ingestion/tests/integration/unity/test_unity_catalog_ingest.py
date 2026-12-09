@@ -1,7 +1,10 @@
+import contextlib
+import json
 import uuid
 from collections import namedtuple
 from datetime import datetime, timezone
-from typing import Iterable
+from pathlib import Path
+from typing import Any, ContextManager, Dict, Iterable, List, Optional, Set
 from unittest import mock
 from unittest.mock import patch
 
@@ -840,7 +843,9 @@ def test_ml_model_with_signature_and_run_details(pytestconfig, tmp_path, request
             )
 
 
-def register_metric_view_mock_data(workspace_client):
+def register_metric_view_mock_data(
+    workspace_client: mock.MagicMock, view_definition: Optional[str] = None
+) -> None:
     """Distinct metastore/catalog so this mock can be used without colliding with register_mock_data."""
     metric_view_metastore_id = "11111111-1111-1111-1111-111111111111"
     workspace_client.metastores.summary.return_value = (
@@ -1045,7 +1050,7 @@ def register_metric_view_mock_data(workspace_client):
         "owner": "abc@acryl.io",
         "metastore_id": metric_view_metastore_id,
         "full_name": "metric_catalog.analytics.revenue_metrics",
-        "view_definition": metric_view_yaml,
+        "view_definition": view_definition or metric_view_yaml,
         "properties": {
             "metric_view.from.name": "metric_catalog.analytics.orders",
             "metric_view.from.type": "ASSET",
@@ -1801,3 +1806,489 @@ def test_include_tables_false_skips_tables(pytestconfig, tmp_path, requests_mock
     urns = _run_view_filter_pipeline(tmp_path, requests_mock, {"include_tables": False})
     assert not any("my_table" in urn for urn in urns)
     assert any("my_view" in urn for urn in urns)
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+def test_metric_view_ingestion_semantic_model(pytestconfig, tmp_path, requests_mock):
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    test_resources_dir = pytestconfig.rootpath / "tests/integration/unity"
+    register_mock_api(request_mock=requests_mock)
+    output_file_name = "unity_catalog_metric_view_semantic_model_mcps.json"
+
+    with patch(
+        "datahub.ingestion.source.unity.connection.WorkspaceClient"
+    ) as mock_client:
+        workspace_client: mock.MagicMock = mock.MagicMock()
+        mock_client.return_value = workspace_client
+        register_metric_view_mock_data(workspace_client)
+
+        config_dict: dict = {
+            "run_id": "unity-catalog-metric-view-sm-test",
+            "pipeline_name": "unity-catalog-metric-view-sm-test-pipeline",
+            "source": {
+                "type": "unity-catalog",
+                "config": {
+                    "workspace_url": "https://dummy.cloud.databricks.com",
+                    "token": "fake",
+                    "include_metric_views": True,
+                    # No graph in this pipeline, so emission must be requested.
+                    "emit_semantic_model_entities": True,
+                    "include_hive_metastore": False,
+                    "include_ownership": False,
+                    "include_notebooks": False,
+                    "include_usage_statistics": False,
+                    "include_tags": False,
+                    "include_table_lineage": False,
+                    "include_column_lineage": True,
+                },
+            },
+            "sink": {
+                "type": "file",
+                "config": {
+                    "filename": f"/{tmp_path}/{output_file_name}",
+                },
+            },
+        }
+        pipeline = Pipeline.create(config_dict)
+        pipeline.run()
+        pipeline.raise_from_status()
+
+        mce_helpers.check_golden_file(
+            pytestconfig,
+            output_path=f"/{tmp_path}/{output_file_name}",
+            golden_path=f"{test_resources_dir}/metric_view_semantic_model_mces_golden.json",
+        )
+
+
+def register_metric_view_payload_mock_data(
+    workspace_client: mock.MagicMock, payload: Dict[str, Any]
+) -> None:
+    """Serve one metric view exactly as the tables API returns it."""
+    metastore_id = "22222222-2222-2222-2222-222222222222"
+    workspace_client.metastores.summary.return_value = (
+        GetMetastoreSummaryResponse.from_dict(
+            {
+                "name": "payload_metastore",
+                "metastore_id": metastore_id,
+                "global_metastore_id": f"aws:us-east-1:{metastore_id}",
+                "region": "us-east-1",
+                "cloud": "aws",
+                "owner": "test-user@example.com",
+            }
+        )
+    )
+    catalog_dict = {
+        "name": payload["catalog_name"],
+        "owner": "test-user@example.com",
+        "metastore_id": metastore_id,
+        "catalog_type": "MANAGED_CATALOG",
+    }
+    workspace_client.catalogs.list.return_value = [CatalogInfo.from_dict(catalog_dict)]
+    workspace_client.catalogs.get.return_value = CatalogInfo.from_dict(catalog_dict)
+    workspace_client.schemas.list.return_value = [
+        SchemaInfo.from_dict(
+            {
+                "name": payload["schema_name"],
+                "catalog_name": payload["catalog_name"],
+                "owner": "test-user@example.com",
+                "metastore_id": metastore_id,
+                "full_name": f"{payload['catalog_name']}.{payload['schema_name']}",
+            }
+        )
+    ]
+    workspace_client.tables.list = lambda *args, **kwargs: [
+        databricks.sdk.service.catalog.TableInfo.from_dict(payload)
+    ]
+    workspace_client.tables.get = lambda *args, **kwargs: (
+        databricks.sdk.service.catalog.TableInfo.from_dict(payload)
+    )
+    workspace_client.service_principals.list.return_value = []
+    workspace_client.groups.list.return_value = []
+    workspace_client.workspace.list.return_value = []
+    workspace_client.registered_models.list.return_value = []
+    workspace_client.model_versions.list.return_value = []
+
+
+def _aspects_by_urn(
+    mcps: List[Dict[str, Any]], aspect_name: str
+) -> Dict[str, Dict[str, Any]]:
+    return {
+        m["entityUrn"]: m["aspect"]["json"]
+        for m in mcps
+        if m.get("aspectName") == aspect_name
+    }
+
+
+_SALES_METRICS = "main.metric_view_test.sales_metrics"
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+@pytest.mark.parametrize("emit_semantic_model_entities", [True, False])
+def test_metric_view_real_payload_field_metadata(
+    pytestconfig: pytest.Config,
+    tmp_path: Path,
+    requests_mock: Any,
+    emit_semantic_model_entities: bool,
+) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    # Unity Catalog returns the metric view's YAML without the fields' comment,
+    # display_name, synonyms and format; they are on the columns instead.
+    payload = json.loads(
+        (
+            pytestconfig.rootpath
+            / "tests/integration/unity/sales_metrics_uc_table_api.json"
+        ).read_text()
+    )
+    register_mock_api(request_mock=requests_mock)
+    output_path = tmp_path / "metric_view_real_payload.json"
+    with patch(
+        "datahub.ingestion.source.unity.connection.WorkspaceClient"
+    ) as mock_client:
+        workspace_client: mock.MagicMock = mock.MagicMock()
+        mock_client.return_value = workspace_client
+        register_metric_view_payload_mock_data(workspace_client, payload)
+        pipeline = Pipeline.create(
+            {
+                "run_id": "unity-catalog-metric-view-payload-test",
+                "source": {
+                    "type": "unity-catalog",
+                    "config": {
+                        "workspace_url": "https://dummy.cloud.databricks.com",
+                        "token": "fake",
+                        "include_metric_views": True,
+                        "emit_semantic_model_entities": emit_semantic_model_entities,
+                        "include_hive_metastore": False,
+                        "include_ownership": False,
+                        "include_notebooks": False,
+                        "include_usage_statistics": False,
+                        "include_tags": False,
+                        "include_table_lineage": False,
+                        "include_column_lineage": True,
+                    },
+                },
+                "sink": {"type": "file", "config": {"filename": str(output_path)}},
+            }
+        )
+        pipeline.run()
+        pipeline.raise_from_status()
+    mcps = json.loads(output_path.read_text())
+
+    if not emit_semantic_model_entities:
+        dataset = (
+            f"urn:li:dataset:(urn:li:dataPlatform:databricks,{_SALES_METRICS},PROD)"
+        )
+        props = _aspects_by_urn(mcps, "datasetProperties")[dataset]["customProperties"]
+        assert props["metric_view.field.region.display_name"] == "Customer region"
+        assert props["metric_view.field.region.synonyms"] == "area,territory"
+        assert props["metric_view.field.revenue.format.type"] == "currency"
+        return
+
+    customer = f"urn:li:dataset:(urn:li:dataPlatform:databricks,{_SALES_METRICS}.customer,PROD)"
+    fields = {
+        f["fieldPath"]: f
+        for f in _aspects_by_urn(mcps, "schemaMetadata")[customer]["fields"]
+    }
+    assert fields["region"]["description"] == "Sales region of the customer."
+    revenue = (
+        "urn:li:metric:(urn:li:dataPlatform:databricks,"
+        "main.metric_view_test.sales_metrics,revenue)"
+    )
+    assert _aspects_by_urn(mcps, "metricInfo")[revenue]["name"] == "Revenue (USD)"
+    assert _aspects_by_urn(mcps, "aiContext")[revenue]["synonyms"]
+
+
+def _run_metric_view_pipeline(
+    tmp_path: Path,
+    requests_mock: Any,
+    run_name: str,
+    view_definition: Optional[str] = None,
+    failure: Optional[ContextManager[object]] = None,
+    **config: Any,
+) -> List[Dict[str, Any]]:
+    register_mock_api(request_mock=requests_mock)
+    output_path = tmp_path / f"{run_name}.json"
+    with (
+        patch(
+            "datahub.ingestion.source.unity.connection.WorkspaceClient"
+        ) as mock_client,
+        failure or contextlib.nullcontext(),
+    ):
+        workspace_client: mock.MagicMock = mock.MagicMock()
+        mock_client.return_value = workspace_client
+        register_metric_view_mock_data(workspace_client, view_definition)
+        pipeline = Pipeline.create(
+            {
+                "run_id": f"unity-catalog-metric-view-{run_name}",
+                "pipeline_name": "unity-catalog-metric-view-flip-pipeline",
+                "source": {
+                    "type": "unity-catalog",
+                    "config": {
+                        "workspace_url": "https://dummy.cloud.databricks.com",
+                        "token": "fake",
+                        "include_metric_views": True,
+                        "include_hive_metastore": False,
+                        "include_ownership": False,
+                        "include_notebooks": False,
+                        "include_usage_statistics": False,
+                        "include_tags": False,
+                        "include_table_lineage": False,
+                        "include_column_lineage": True,
+                        **config,
+                    },
+                },
+                "sink": {"type": "file", "config": {"filename": str(output_path)}},
+            }
+        )
+        pipeline.run()
+        pipeline.raise_from_status()
+    return json.loads(output_path.read_text())
+
+
+def _soft_deleted(mcps: List[Dict[str, Any]]) -> set:
+    return {
+        urn
+        for urn, status in _aspects_by_urn(mcps, "status").items()
+        if status["removed"]
+    }
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+def test_flag_flip_soft_deletes_legacy_tags(
+    pytestconfig: pytest.Config, tmp_path: Path, requests_mock: Any
+) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    stateful = _stateful(tmp_path)
+
+    legacy = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "legacy",
+        emit_semantic_model_entities=False,
+        **stateful,
+    )
+    assert _LEGACY_TAGS | {_METRIC_VIEW_DATASET} <= {m["entityUrn"] for m in legacy}
+    assert not _soft_deleted(legacy)
+
+    # The tags were only ever attached by the `Metric View` dataset path, so the
+    # switch retires them along with the dataset.
+    semantic = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "semantic",
+        emit_semantic_model_entities=True,
+        **stateful,
+    )
+    assert _soft_deleted(semantic) == _LEGACY_TAGS | {_METRIC_VIEW_DATASET}
+
+    again = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "semantic_again",
+        emit_semantic_model_entities=True,
+        **stateful,
+    )
+    assert not _soft_deleted(again)
+
+
+_METRIC_VIEW = "metric_catalog.analytics.revenue_metrics"
+_METRIC_VIEW_DATASET = (
+    f"urn:li:dataset:(urn:li:dataPlatform:databricks,{_METRIC_VIEW},PROD)"
+)
+_LEGACY_TAGS = {
+    "urn:li:tag:Dimension",
+    "urn:li:tag:Measure",
+    "urn:li:tag:Window Measure",
+}
+_UNREADABLE_YAML = 'version: 1.1\nsource: "unterminated\n'
+
+
+def _stateful(tmp_path: Path) -> Dict[str, Any]:
+    return {
+        "stateful_ingestion": {
+            "enabled": True,
+            "remove_stale_metadata": True,
+            "fail_safe_threshold": 100,
+            "state_provider": {
+                "type": "file",
+                "config": {"filename": str(tmp_path / "checkpoint.json")},
+            },
+        }
+    }
+
+
+def _checkpointed_urns(tmp_path: Path) -> Set[str]:
+    """URNs in the last committed checkpoint, as the stale-removal handler wrote it."""
+    from datahub.emitter.mcp import MetadataChangeProposalWrapper
+    from datahub.ingestion.source.file import read_metadata_file
+    from datahub.ingestion.source.state.checkpoint import Checkpoint
+    from datahub.ingestion.source.state.entity_removal_state import (
+        GenericCheckpointState,
+    )
+    from datahub.metadata.schema_classes import DatahubIngestionCheckpointClass
+    from datahub.utilities.urns.urn import guess_entity_type
+
+    (aspect,) = [
+        obj.aspect
+        for obj in read_metadata_file(tmp_path / "checkpoint.json")
+        if isinstance(obj, MetadataChangeProposalWrapper)
+        and isinstance(obj.aspect, DatahubIngestionCheckpointClass)
+    ]
+    checkpoint = Checkpoint.create_from_checkpoint_aspect(
+        job_name="checkpoint",
+        checkpoint_aspect=aspect,
+        state_class=GenericCheckpointState,
+    )
+    assert checkpoint is not None
+    assert all(guess_entity_type(urn) for urn in checkpoint.state.urns)
+    return set(checkpoint.state.urns)
+
+
+def _semantic_entity_urns(mcps: List[Dict[str, Any]]) -> Set[str]:
+    """The view's semantic model, metrics, logical datasets and their fields."""
+    return {
+        m["entityUrn"]
+        for m in mcps
+        if m["entityUrn"].startswith(("urn:li:semanticModel:", "urn:li:metric:"))
+        or f"{_METRIC_VIEW}." in m["entityUrn"]
+    }
+
+
+def _fail_mapping() -> ContextManager[object]:
+    from datahub.sdk.semantic_model import SemanticModel
+
+    original = SemanticModel.as_workunits
+
+    def as_workunits(self: SemanticModel, *args: Any, **kwargs: Any) -> Any:
+        if str(self.urn).endswith(",revenue_metrics)"):
+            raise RuntimeError("semantic model rejected")
+        return original(self, *args, **kwargs)
+
+    return patch.object(SemanticModel, "as_workunits", as_workunits)
+
+
+def _failure_run_args(kind: str) -> Dict[str, Any]:
+    if kind == "yaml":
+        return {"view_definition": _UNREADABLE_YAML}
+    return {"failure": _fail_mapping()}
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+@pytest.mark.parametrize("kind", ["yaml", "mapping"])
+def test_failed_view_keeps_its_semantic_entities_across_runs(
+    pytestconfig: pytest.Config, tmp_path: Path, requests_mock: Any, kind: str
+) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    semantic = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "semantic",
+        emit_semantic_model_entities=True,
+        **_stateful(tmp_path),
+    )
+    semantic_urns = _semantic_entity_urns(semantic)
+    assert any(urn.startswith("urn:li:schemaField:") for urn in semantic_urns)
+
+    failed = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "failed",
+        emit_semantic_model_entities=True,
+        **_failure_run_args(kind),
+        **_stateful(tmp_path),
+    )
+
+    assert not _soft_deleted(failed)
+    # Neither the semantic model nor a `Metric View` dataset is emitted.
+    assert not _semantic_entity_urns(failed)
+    assert _METRIC_VIEW_DATASET not in {m["entityUrn"] for m in failed}
+    assert semantic_urns <= _checkpointed_urns(tmp_path)
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+def test_switching_back_to_datasets_soft_deletes_semantic_entities(
+    pytestconfig: pytest.Config, tmp_path: Path, requests_mock: Any
+) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    semantic = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "semantic",
+        emit_semantic_model_entities=True,
+        **_stateful(tmp_path),
+    )
+    legacy = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "legacy",
+        emit_semantic_model_entities=False,
+        **_stateful(tmp_path),
+    )
+
+    assert _soft_deleted(legacy) == _semantic_entity_urns(semantic)
+    assert {"semanticModel", "metric", "dataset", "schemaField"} == {
+        urn.split(":")[2] for urn in _soft_deleted(legacy)
+    }
+    assert _METRIC_VIEW_DATASET in {m["entityUrn"] for m in legacy}
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+def test_view_failing_on_the_first_semantic_run_removes_its_dataset(
+    pytestconfig: pytest.Config, tmp_path: Path, requests_mock: Any
+) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "legacy",
+        emit_semantic_model_entities=False,
+        **_stateful(tmp_path),
+    )
+    failed = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "failed",
+        emit_semantic_model_entities=True,
+        view_definition=_UNREADABLE_YAML,
+        **_stateful(tmp_path),
+    )
+
+    # Only semantic-model entities of a failed view are kept; the dataset from
+    # the earlier dataset-mode run is removed with the legacy tags.
+    assert _soft_deleted(failed) == {_METRIC_VIEW_DATASET} | _LEGACY_TAGS
+    assert not [urn for urn in _checkpointed_urns(tmp_path) if _METRIC_VIEW in urn]

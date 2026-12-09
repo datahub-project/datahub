@@ -435,14 +435,25 @@ datahub:
 # In-process hard delete.
 hardDelete:
   # Most incoming graph edges an entity-and-references delete removes before deleting the entity,
-  # when the delete runs in this process. Above this the delete is refused and nothing is removed:
-  # deleting the entity alone would leave those referrers pointing at nothing. The error says to
-  # raise this limit or to remove the references first (datahub delete references --urn <urn>).
-  # References that are not graph edges are cleaned as part of a delete that goes ahead.
-  # 0 turns graph reference cleanup off: the entity is deleted alone and its referrers are left
-  # dangling. A value above the 1000-entry page size reads more than one page of referrers, and
-  # Neo4j pages by offset, so a referrer removed between pages can make it skip another one.
+  # when the delete runs in this process. Removing more than this in one request can time out, so
+  # above it graph-reference-over-limit decides what the delete does. Every edge is over a limit of
+  # 0. References that are not graph edges are cleaned as part of any delete that goes ahead.
+  # A value above the 1000-entry page size reads more than one page of referrers, and Neo4j pages
+  # by offset, so a referrer removed between pages can make it skip another one.
   graph-reference-cleanup-limit: ${DATAHUB_HARD_DELETE_GRAPH_REFERENCE_CLEANUP_LIMIT:100}
+  # What a delete that runs in this process does above the limit, SKIP or REFUSE, in any letter case.
+  # SKIP deletes the entity without removing the graph references to it, logs a warning and counts
+  # datahub.hard_delete.graph_references_skipped. The key delete drops the graph edges, so the
+  # entities that held them keep the entity's URN in their aspects, and `datahub delete references`
+  # finds none of them until restore-indices rebuilds their edges. REFUSE removes nothing and
+  # fails the delete with a 400.
+  graph-reference-over-limit: ${DATAHUB_HARD_DELETE_GRAPH_REFERENCE_OVER_LIMIT:SKIP}
+  # When false, hard delete never deletes an entity that depends on the deleted one (references are removed or skipped as before).
+  delete-dependents-enabled: ${DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED:true}
+  # Most dependents one in-request delete may remove; above it `graph-reference-over-limit` decides
+  # (SKIP: delete the entity and leave the dependents for the consistency check; REFUSE: reject the
+  # delete).
+  dependents-in-request-limit: ${DATAHUB_HARD_DELETE_DEPENDENTS_IN_REQUEST_LIMIT:100}
 
 entityService:
   impl: ${ENTITY_SERVICE_IMPL:ebean}
@@ -1149,6 +1160,24 @@ elasticsearch:
           spaceType: cosinesimil
           efConstruction: 128
           m: 16
+      # Which fields make a profile stale (triggers) and which further fields the embedding
+      # reads without making it stale (includes). A model entry selects a binding by name.
+      # An undeclared profile key uses defaultBinding. An external binding is never dirtied
+      # and declares neither. A binding with no triggers must set external: true.
+      # A defaultBinding or model binding that names no configured binding fails startup.
+      profiles:
+        generationEnabled: ${ELASTICSEARCH_SEMANTIC_GENERATION_ENABLED:false}
+        defaultBinding: documentText
+        bindings:
+          documentText:
+            triggers:
+              documentInfo:
+                - contents.text
+              semanticText:
+                - text
+            includes: {}
+          external:
+            external: true
       # Embedding provider configuration for generating query embeddings
       # Supports: "aws-bedrock", "openai", "cohere", "local", "vertex_ai", "onnx", or "classical"
       embeddingProvider:
@@ -1245,6 +1274,8 @@ elasticsearch:
     # When true, MAE UpdateIndices awaits bulk transfer before Kafka/pgQueue ack.
     ackAfterTransfer: ${ES_BULK_ACK_AFTER_TRANSFER:false}
     ackAfterTransferTimeoutSeconds: ${ES_BULK_ACK_AFTER_TRANSFER_TIMEOUT_SECONDS:60}
+    # Shutdown wait for in-flight bulks before the client closes; keep below the termination grace period.
+    closeTimeoutSeconds: ${ES_BULK_CLOSE_TIMEOUT_SECONDS:30}
     # By-query HTTP socket timeout (seconds) for delete/update-by-query RequestOptions (DEFAULT tuning).
     # Distinct from elasticsearch.buildIndices.slowOperationTimeoutSeconds (system-update / ESIndexBuilder jobs).
     slowByQueryOperationTimeoutSeconds: ${ELASTICSEARCH_BULK_BY_QUERY_SLOW_OPERATION_TIMEOUT_SECONDS:180}
@@ -1289,6 +1320,9 @@ elasticsearch:
     retentionValue: ${ELASTICSEARCH_BUILD_INDICES_RETENTION_VALUE:60}
     reindexOptimizationEnabled: ${ELASTICSEARCH_BUILD_INDICES_REINDEX_OPTIMIZATION_ENABLED:true} # Disable when Multi-AZ zone replication is set to required, will prevent index from setting zero replicas during reindexing
     reindexBatchSize: ${ELASTICSEARCH_BUILD_INDICES_REINDEX_BATCH_SIZE:5000} # documents per scroll batch during reindex
+    reindexBatchTargetBytes: ${ELASTICSEARCH_BUILD_INDICES_REINDEX_BATCH_TARGET_BYTES:67108864} # estimated bytes one reindex sends at once across slices, for indices that can hold embeddings; 0 disables
+    reindexBatchMinSize: ${ELASTICSEARCH_BUILD_INDICES_REINDEX_BATCH_MIN_SIZE:10} # floor for the vector-aware batch size and the retry back-off
+    reindexBatchAssumedChunks: ${ELASTICSEARCH_BUILD_INDICES_REINDEX_BATCH_ASSUMED_CHUNKS:100} # chunks per document the vector-aware batch size assumes; 0 assumes 200
     reindexMaxSlices: ${ELASTICSEARCH_BUILD_INDICES_REINDEX_MAX_SLICES:256} # max parallel slices (capped from target shard count)
     reindexNoProgressRetryMinutes: ${ELASTICSEARCH_BUILD_INDICES_REINDEX_NO_PROGRESS_RETRY_MINUTES:5} # minutes without doc-count progress before re-triggering reindex
     waitForUnresolvedReindexTask: ${ELASTICSEARCH_BUILD_INDICES_WAIT_FOR_UNRESOLVED_REINDEX_TASK:true} # skip stall resubmit while the ES reindex task is still running or status lookup failed
@@ -1454,6 +1488,9 @@ elasticsearch:
       # Copy a business attribute's name and other searchable fields onto the referring V3 document.
       # Off keeps the attribute URN and does not read the attribute while indexing.
       businessAttributeExpansionEnabled: ${SEARCH_V3_BUSINESS_ATTRIBUTE_EXPANSION_ENABLED:false}
+      # When a template search ranks a window wider than the page, read the matched-field source
+      # fields for the returned page only, in one extra request, instead of for the whole window.
+      deferMatchedFieldSource: ${SEARCH_V3_DEFER_MATCHED_FIELD_SOURCE:false}
       templates:
         enabled: ${SEARCH_V3_TEMPLATES_ENABLED:true}
         # Per-surface rollout. The flag above is the rollback to the Java V2.5 builder: false
@@ -1852,6 +1889,10 @@ assertions:
   hook:
     enabled: ${ENABLE_ASSERTIONS_HOOK:true}
     consumerGroupSuffix: ${ASSERTIONS_HOOK_CONSUMER_GROUP_SUFFIX:}
+ingestionSourceRunEvents:
+  hook:
+    enabled: ${ENABLE_INGESTION_SOURCE_RUN_EVENTS_HOOK:true} # Records ingestion source run events and run summaries so sources can be sorted and filtered by their latest run
+    consumerGroupSuffix: ${INGESTION_SOURCE_RUN_EVENTS_HOOK_CONSUMER_GROUP_SUFFIX:}
 
 bootstrap:
   async:
@@ -1908,6 +1949,11 @@ systemUpdate:
     batchSize: ${BOOTSTRAP_SYSTEM_UPDATE_ASSERTION_INFO_BATCH_SIZE:1000}
     delayMs: ${BOOTSTRAP_SYSTEM_UPDATE_ASSERTION_INFO_DELAY_MS:30000}
     limit: ${BOOTSTRAP_SYSTEM_UPDATE_ASSERTION_INFO_CLL_LIMIT:0}
+  postInfo:
+    enabled: ${BOOTSTRAP_SYSTEM_UPDATE_POST_INFO_ENABLED:true}
+    batchSize: ${BOOTSTRAP_SYSTEM_UPDATE_POST_INFO_BATCH_SIZE:1000}
+    delayMs: ${BOOTSTRAP_SYSTEM_UPDATE_POST_INFO_DELAY_MS:1000}
+    limit: ${BOOTSTRAP_SYSTEM_UPDATE_POST_INFO_LIMIT:0}
   restoreColumnLineageIndices:
     enabled: ${RESTORE_COLUMN_LINEAGE_INDICES_ENABLED:false}
   restoreFormInfoIndices:
@@ -1945,6 +1991,16 @@ systemUpdate:
     batchSize: ${BOOTSTRAP_SYSTEM_UPDATE_INGESTION_INDICES_BATCH_SIZE:5000}
     delayMs: ${BOOTSTRAP_SYSTEM_UPDATE_INGESTION_INDICES_DELAY_MS:1000}
     limit: ${BOOTSTRAP_SYSTEM_UPDATE_INGESTION_INDICES_CLL_LIMIT:0}
+  ingestionSourceRunEvents:
+    # Writes the dataHubIngestionSourceRunSummary of each ingestion source without one, and a
+    # dataHubIngestionSourceRunEvent for its latest, latest successful and latest failed runs. New
+    # runs are recorded by IngestionSourceRunEventHook. Each batch makes one execution request
+    # aggregation. Reprocess rewrites every source; the summary is merged on write, so it never
+    # moves backwards, and a summary for the same run repairs its status.
+    enabled: ${BOOTSTRAP_SYSTEM_UPDATE_INGESTION_SOURCE_RUN_EVENTS_ENABLED:true}
+    batchSize: ${BOOTSTRAP_SYSTEM_UPDATE_INGESTION_SOURCE_RUN_EVENTS_BATCH_SIZE:500}
+    reprocess:
+      enabled: ${REPROCESS_INGESTION_SOURCE_RUN_EVENTS:false}
   policyFields:
     enabled: ${BOOTSTRAP_SYSTEM_UPDATE_POLICY_FIELDS_ENABLED:true}
     batchSize: ${BOOTSTRAP_SYSTEM_UPDATE_POLICY_FIELDS_BATCH_SIZE:5000}
@@ -2093,6 +2149,8 @@ systemUpdate:
         mode: ${SYSTEM_UPDATE_ENTITY_CONSISTENCY_ASSERTION_INVALID_TYPE_MODE:dry-run}
       assertion-type-mismatch:
         mode: ${SYSTEM_UPDATE_ENTITY_CONSISTENCY_ASSERTION_TYPE_MISMATCH_MODE:dry-run}
+      assertion-entity-not-found:
+        mode: ${SYSTEM_UPDATE_ENTITY_CONSISTENCY_ASSERTION_ENTITY_NOT_FOUND_MODE:active}
     systemMetadataFilterConfig:  # Optional filtering via system metadata index
       gePitEpochMs: ${SYSTEM_UPDATE_ENTITY_CONSISTENCY_GE_PIT_EPOCH_MS:}  # Only entities modified >= this timestamp (uses aspectModifiedTime/aspectCreatedTime)
       lePitEpochMs: ${SYSTEM_UPDATE_ENTITY_CONSISTENCY_LE_PIT_EPOCH_MS:}  # Only entities modified <= this timestamp (uses aspectModifiedTime/aspectCreatedTime)
@@ -2116,6 +2174,7 @@ systemUpdate:
         - query
         - schemaField
         - dataProcessInstance
+        - assertion
   ingestEntityTypes:
     enabled: ${SYSTEM_UPDATE_INGEST_ENTITY_TYPES_ENABLED:true}
   restoreDbtSiblingsIndices:
@@ -2232,6 +2291,8 @@ featureFlags:
   showAutoCompleteResults: ${SHOW_AUTO_COMPLETE_RESULTS:true} # If turned on, show the auto complete results in the search bar
   entityVersioning: ${ENTITY_VERSIONING_ENABLED:false} # Enables entity versioning APIs, validators, and side effects
   showHasSiblingsFilter: ${SHOW_HAS_SIBLINGS_FILTER:false} # If turned on, the "has siblings" filter will be visible in search results page
+  # Sort and filter ingestion sources by their latest run. The fields come from the run event hook, so this follows it unless set.
+  showIngestionSourceLastRunControls: ${SHOW_INGESTION_SOURCE_LAST_RUN_CONTROLS:${ENABLE_INGESTION_SOURCE_RUN_EVENTS_HOOK:true}}
   showSearchBarAutocompleteRedesign: ${SHOW_SEARCH_BAR_AUTOCOMPLETE_REDESIGN:true} # If turned on, show the redesigned search bar's autocomplete
   showManageTags: ${SHOW_MANAGE_TAGS:true} # If turned on, allow users to manage tags in the UI
   showIntroducePage: ${SHOW_INTRODUCE_PAGE:true} # If turned on, we will show the introduce page in the V2 UI experience to add a title and select platforms
@@ -2280,6 +2341,7 @@ featureFlags:
   unknownEnumToleranceEnabled: ${UNKNOWN_ENUM_TOLERANCE_ENABLED:${UNKNOWN_DATA_TOLERANCE_ENABLED:false}} # Enum symbols and union members a newer version added to aspects this version knows: fall back in GraphQL, and rows failing only on them are skipped instead of failing consumers and upgrade steps. Defaults to UNKNOWN_DATA_TOLERANCE_ENABLED; set this to override that kind. Off keeps the previous behavior
   browserTracingEnabled: ${BROWSER_TRACING_ENABLED:false} # If enabled, the React app emits browser (RUM) OpenTelemetry spans, exported via the frontend /otel/v1/traces proxy and correlated with backend traces.
   browserWebVitalsEnabled: ${BROWSER_WEB_VITALS_ENABLED:false} # If enabled, the React app emits Core Web Vitals (LCP/CLS/FID/FCP/TTFB) as OTel spans. Requires browserTracingEnabled.
+  createMcpServersEnabled: ${CREATE_MCP_SERVERS_ENABLED:false} # If enabled, admins can create scoped MCP servers (exposed at /mcp/:slug) in addition to customizing the default server. When off, updateMcpSettings rejects servers whose slug is not already stored.
 
 entityChangeEvents:
   enabled: ${ENABLE_ENTITY_CHANGE_EVENTS_HOOK:true}
@@ -2397,6 +2459,13 @@ cache:
           dataPlatformInfo: 86400 # 1 day
         dataPlatformInstance:
           dataPlatformInstanceKey: 300 # 5 min
+        # Read by IngestionSourceRunEventHook for the source's type and to check it exists; the
+        # run validator reads it again on write.
+        dataHubIngestionSource:
+          dataHubIngestionSourceInfo: 10
+        # Written when the request is created and not changed after.
+        dataHubExecutionRequest:
+          dataHubExecutionRequestInput: 300 # 5 min
 
 graphQL:
   graphiql:
@@ -2428,6 +2497,10 @@ graphQL:
     maxParentDepth: ${GRAPHQL_QUERY_MAX_PARENT_DEPTH:50}
     # Relationship resolution cap per request (cycle/unbounded protection)
     maxVisitedUrns: ${GRAPHQL_QUERY_MAX_VISITED_URNS:20000}
+    # Domain and glossary child listing (relationships IsPartOf): page size when the caller omits
+    # count, and the most children one request may return. Each returned child costs a view check.
+    directChildDefaultCount: ${GRAPHQL_QUERY_DIRECT_CHILD_DEFAULT_COUNT:100}
+    directChildMaxCount: ${GRAPHQL_QUERY_DIRECT_CHILD_MAX_COUNT:1000}
     # Max datasets per siblingGroups request; 0 (the default) turns the query off, which hides
     # "Show siblings" in search and keeps the dataset "Composed of" list as before. Each request walks
     # up to 1,000 members per dataset and, with view authorization on, view-checks every member:
@@ -2591,6 +2664,9 @@ metadataChangeProposal:
     domainReferenceDetach:
       enabled: ${MCP_SIDE_EFFECTS_DOMAIN_REFERENCE_DETACH_ENABLED:true}
       maxFanoutPerCommit: ${MCP_SIDE_EFFECTS_DOMAIN_REFERENCE_DETACH_MAX_FANOUT:500}
+    roleReferenceDetach:
+      enabled: ${MCP_SIDE_EFFECTS_ROLE_REFERENCE_DETACH_ENABLED:true}
+      pageSize: ${MCP_SIDE_EFFECTS_ROLE_REFERENCE_DETACH_PAGE_SIZE:500} # Search page size; every reference is detached, however many pages
   throttle:
     updateIntervalMs: ${MCP_THROTTLE_UPDATE_INTERVAL_MS:60000}
 

@@ -1,7 +1,6 @@
 package com.linkedin.metadata.schemafields.sideeffects;
 
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
-import static com.linkedin.metadata.Constants.DATASET_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DOMAINS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.OWNERSHIP_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ALIASES_ASPECT;
@@ -46,23 +45,27 @@ import com.linkedin.metadata.entity.ebean.batch.DeleteItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
-import com.linkedin.metadata.timeline.eventgenerator.EntityChangeEventGeneratorRegistry;
-import com.linkedin.metadata.timeline.eventgenerator.EntityKeyChangeEventGenerator;
-import com.linkedin.metadata.timeline.eventgenerator.SchemaMetadataChangeEventGenerator;
-import com.linkedin.metadata.timeline.eventgenerator.StatusChangeEventGenerator;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.SchemaFieldUtils;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.schema.ForeignKeyConstraintArray;
+import com.linkedin.schema.SchemaField;
+import com.linkedin.schema.SchemaFieldArray;
+import com.linkedin.schema.SchemaFieldDataType;
 import com.linkedin.schema.SchemaMetadata;
+import com.linkedin.schema.StringType;
 import com.linkedin.schemafield.SchemaFieldAliases;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import io.datahubproject.metadata.context.RetrieverContext;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -542,7 +545,6 @@ public class SchemaFieldSideEffectTest {
   public void schemaMetadataRemovedFieldTest() {
     SchemaFieldSideEffect test = new SchemaFieldSideEffect();
     test.setConfig(TEST_PLUGIN_CONFIG);
-    test.setEntityChangeEventGeneratorRegistry(buildEntityChangeEventGeneratorRegistry());
 
     SchemaMetadata previousSchemaMetadata = getTestSchemaMetadata();
     SchemaMetadata currentSchemaMetadata = getTestSchemaMetadataWithRemovedField();
@@ -624,21 +626,171 @@ public class SchemaFieldSideEffectTest {
         rawSchemaMetadataBytes, "application/json", SchemaMetadata.class);
   }
 
-  private static EntityChangeEventGeneratorRegistry buildEntityChangeEventGeneratorRegistry() {
-    final EntityChangeEventGeneratorRegistry registry = new EntityChangeEventGeneratorRegistry();
-    registry.register(SCHEMA_METADATA_ASPECT_NAME, new SchemaMetadataChangeEventGenerator());
+  @Test
+  public void schemaMetadataCaseOnlyFieldPathChangeSoftDeletesOldCasing() {
+    // The timeline reports a case-only change as a MODIFY (rename), not a REMOVE
+    assertEquals(
+        softDeletedFieldUrns(
+            schemaWithFieldPaths("CUSTOMER_ID", "EMAIL"),
+            schemaWithFieldPaths("customer_id", "EMAIL")),
+        List.of(fieldUrn("CUSTOMER_ID")));
+    assertEquals(
+        softDeletedFieldUrns(
+            schemaWithFieldPaths("customer_id", "EMAIL"),
+            schemaWithFieldPaths("CUSTOMER_ID", "EMAIL")),
+        List.of(fieldUrn("customer_id")));
+  }
 
-    // Entity Lifecycle change event generators
-    registry.register(DATASET_KEY_ASPECT_NAME, new EntityKeyChangeEventGenerator<>());
-    registry.register(STATUS_ASPECT_NAME, new StatusChangeEventGenerator());
+  @Test
+  public void schemaMetadataV2NestedFieldPathCaseChangeSoftDeletesOldPaths() {
+    assertEquals(
+        softDeletedFieldUrns(
+            schemaWithFieldPaths(
+                "[version=2.0].[type=struct].ADDRESS",
+                "[version=2.0].[type=struct].ADDRESS.[type=string].CITY"),
+            schemaWithFieldPaths(
+                "[version=2.0].[type=struct].address",
+                "[version=2.0].[type=struct].address.[type=string].city")),
+        List.of(
+            fieldUrn("[version=2.0].[type=struct].ADDRESS"),
+            fieldUrn("[version=2.0].[type=struct].ADDRESS.[type=string].CITY")));
+  }
 
-    return registry;
+  @Test
+  public void schemaMetadataKeepsFieldsDifferingOnlyByCase() {
+    // Quoted identifiers allow two columns whose names differ only by case; both stay live
+    assertEquals(
+        softDeletedFieldUrns(
+            schemaWithFieldPaths("CUSTOMER_ID", "customer_id", "EMAIL"),
+            schemaWithFieldPaths("CUSTOMER_ID", "customer_id")),
+        List.of(fieldUrn("EMAIL")));
+    assertEquals(
+        softDeletedFieldUrns(
+            schemaWithFieldPaths("CUSTOMER_ID"),
+            schemaWithFieldPaths("CUSTOMER_ID", "customer_id")),
+        List.of());
+  }
+
+  @Test
+  public void schemaMetadataDroppingOneCaseVariantSoftDeletesOnlyThatField() {
+    assertEquals(
+        softDeletedFieldUrns(schemaWithFieldPaths("A", "a"), schemaWithFieldPaths("a")),
+        List.of(fieldUrn("A")));
+  }
+
+  @Test
+  public void schemaMetadataRenamedFieldSoftDeletesOldPath() {
+    // Same type and description: the timeline reports this as a rename (MODIFY), not a REMOVE
+    assertEquals(
+        softDeletedFieldUrns(schemaWithFieldPaths("foo", "id"), schemaWithFieldPaths("bar", "id")),
+        List.of(fieldUrn("foo")));
+  }
+
+  @Test
+  public void schemaMetadataV1ToV2FieldPathKeepsV1Alias() {
+    // The v1 path stays an alias of the v2 field (SchemaFieldUtils.getSchemaFieldAliases)
+    assertEquals(
+        softDeletedFieldUrns(
+            schemaWithFieldPaths("col"), schemaWithFieldPaths("[version=2.0].[type=string].col")),
+        List.of());
+  }
+
+  @Test
+  public void schemaMetadataV2TypeChangeSoftDeletesOldV2PathOnly() {
+    assertEquals(
+        softDeletedFieldUrns(
+            schemaWithFieldPaths("[version=2.0].[type=long].col"),
+            schemaWithFieldPaths("[version=2.0].[type=string].col")),
+        List.of(fieldUrn("[version=2.0].[type=long].col")));
+  }
+
+  @Test
+  public void schemaMetadataReappearingFieldIsRestoredWithoutDatasetStatus() {
+    // No dataset status aspect is stored, so nothing else would reset A after A -> a -> A
+    assertEquals(
+        schemaFieldStatusChanges(schemaWithFieldPaths("a"), schemaWithFieldPaths("A")),
+        Map.of(fieldUrn("a"), true, fieldUrn("A"), false));
+  }
+
+  @Test
+  public void schemaMetadataReappearingFieldFollowsStoredDatasetStatus() {
+    // With a stored dataset status, every current field mirrors it instead of the removed=false
+    // default for new fields: a soft-deleted dataset keeps its reappearing field soft-deleted.
+    stubLatestAspects(Map.of(STATUS_ASPECT_NAME, new Aspect(new Status().setRemoved(true).data())));
+    assertEquals(
+        schemaFieldStatusChanges(schemaWithFieldPaths("a"), schemaWithFieldPaths("A")),
+        Map.of(fieldUrn("a"), true, fieldUrn("A"), true));
+  }
+
+  /** Runs an UPSERT of {@code current} over {@code previous} and returns soft-deleted fields. */
+  private List<Urn> softDeletedFieldUrns(SchemaMetadata previous, SchemaMetadata current) {
+    return schemaFieldStatusChanges(previous, current).entrySet().stream()
+        .filter(Map.Entry::getValue)
+        .map(Map.Entry::getKey)
+        .sorted(Comparator.comparing(Urn::toString))
+        .toList();
+  }
+
+  /** Runs an UPSERT of {@code current} over {@code previous}; returns field URN to removed. */
+  private Map<Urn, Boolean> schemaFieldStatusChanges(
+      SchemaMetadata previous, SchemaMetadata current) {
+    SchemaFieldSideEffect test = new SchemaFieldSideEffect();
+    test.setConfig(TEST_PLUGIN_CONFIG);
+    ChangeItemImpl schemaMetadataChangeItem =
+        ChangeItemImpl.builder()
+            .urn(TEST_URN)
+            .aspectName(SCHEMA_METADATA_ASPECT_NAME)
+            .changeType(ChangeType.UPSERT)
+            .entitySpec(TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME))
+            .aspectSpec(
+                TEST_REGISTRY
+                    .getEntitySpec(DATASET_ENTITY_NAME)
+                    .getAspectSpec(SCHEMA_METADATA_ASPECT_NAME))
+            .recordTemplate(current)
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .build(mockAspectRetriever);
+    return test.postMCPSideEffect(
+            OperationFingerprint.EMPTY,
+            List.of(
+                MCLItemImpl.builder()
+                    .build(
+                        schemaMetadataChangeItem,
+                        previous,
+                        null,
+                        retrieverContext.getAspectRetriever())),
+            retrieverContext)
+        .filter(item -> STATUS_ASPECT_NAME.equals(item.getAspectName()))
+        .collect(
+            Collectors.toMap(
+                MCPItem::getUrn, item -> new Status(item.getRecordTemplate().data()).isRemoved()));
+  }
+
+  private static SchemaMetadata schemaWithFieldPaths(String... fieldPaths) {
+    SchemaMetadata schemaMetadata = getTestSchemaMetadata();
+    schemaMetadata.setForeignKeys(new ForeignKeyConstraintArray());
+    schemaMetadata.setFields(
+        new SchemaFieldArray(
+            Arrays.stream(fieldPaths)
+                .map(
+                    fieldPath ->
+                        new SchemaField()
+                            .setFieldPath(fieldPath)
+                            .setNullable(true)
+                            .setNativeDataType("varchar")
+                            .setType(
+                                new SchemaFieldDataType()
+                                    .setType(SchemaFieldDataType.Type.create(new StringType()))))
+                .toList()));
+    return schemaMetadata;
+  }
+
+  private static Urn fieldUrn(String fieldPath) {
+    return SchemaFieldUtils.generateSchemaFieldUrn(TEST_URN, fieldPath);
   }
 
   @Test
   public void schemaMetadataRestateAliasesTest() throws CloneNotSupportedException {
     SchemaFieldSideEffect test = new SchemaFieldSideEffect();
-    test.setEntityChangeEventGeneratorRegistry(mock(EntityChangeEventGeneratorRegistry.class));
     test.setConfig(TEST_PLUGIN_CONFIG);
     SchemaMetadata schemaMetadata = getTestSchemaMetadata();
 
@@ -1183,7 +1335,6 @@ public class SchemaFieldSideEffectTest {
   public void schemaMetadataUpsertMirrorsDomainsOnlyForNewFields() {
     SchemaFieldSideEffect test = new SchemaFieldSideEffect();
     test.setConfig(TEST_PLUGIN_CONFIG);
-    test.setEntityChangeEventGeneratorRegistry(buildEntityChangeEventGeneratorRegistry());
     test.setDomainEnabled(true);
     SchemaMetadata previousSchema = getTestSchemaMetadataWithRemovedField(); // user_id only
     SchemaMetadata currentSchema = getTestSchemaMetadata(); // user_id + user_name
@@ -1229,7 +1380,6 @@ public class SchemaFieldSideEffectTest {
   public void schemaMetadataUpsertSkipsDomainMirrorsForUnchangedFields() {
     SchemaFieldSideEffect test = new SchemaFieldSideEffect();
     test.setConfig(TEST_PLUGIN_CONFIG);
-    test.setEntityChangeEventGeneratorRegistry(buildEntityChangeEventGeneratorRegistry());
     test.setDomainEnabled(true);
     SchemaMetadata schemaMetadata = getTestSchemaMetadata();
     Domains domains = testDomains();
@@ -1271,7 +1421,6 @@ public class SchemaFieldSideEffectTest {
   public void schemaMetadataRestateMirrorsDomainsForAllFields() {
     SchemaFieldSideEffect test = new SchemaFieldSideEffect();
     test.setConfig(TEST_PLUGIN_CONFIG);
-    test.setEntityChangeEventGeneratorRegistry(buildEntityChangeEventGeneratorRegistry());
     test.setDomainEnabled(true);
     SchemaMetadata schemaMetadata = getTestSchemaMetadata();
     Domains domains = testDomains();
@@ -1303,7 +1452,6 @@ public class SchemaFieldSideEffectTest {
   public void schemaMetadataSystemUpdateMirrorsDomainsForAllFields() {
     SchemaFieldSideEffect test = new SchemaFieldSideEffect();
     test.setConfig(TEST_PLUGIN_CONFIG);
-    test.setEntityChangeEventGeneratorRegistry(buildEntityChangeEventGeneratorRegistry());
     test.setDomainEnabled(true);
     SchemaMetadata schemaMetadata = getTestSchemaMetadata();
     Domains domains = testDomains();
@@ -1354,7 +1502,6 @@ public class SchemaFieldSideEffectTest {
     // schemaMetadata path only mirrors new fields; domains must still fan out when co-batched.
     SchemaFieldSideEffect test = new SchemaFieldSideEffect();
     test.setConfig(TEST_PLUGIN_CONFIG);
-    test.setEntityChangeEventGeneratorRegistry(buildEntityChangeEventGeneratorRegistry());
     test.setDomainEnabled(true);
     SchemaMetadata schemaMetadata = getTestSchemaMetadata();
     Domains domains = testDomains();

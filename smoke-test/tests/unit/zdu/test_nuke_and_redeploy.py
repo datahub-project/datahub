@@ -62,10 +62,9 @@ class TestSkipsWhenOldTagIsDebug:
 
 class TestHappyPath:
     def test_captures_secrets_wipes_redeploys_and_waits_for_health(
-        self, phase, docker, monkeypatch
+        self, phase, docker
     ) -> None:
         cfg = ZDUTestConfig(clean_build=True, old_image_tag="zdu-old-abc12345")
-        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", "zdu-test.env")
 
         with patch.object(phase, "_wait_for_health", return_value=True):
             result = phase.run(TestContext(), cfg)
@@ -97,11 +96,11 @@ class TestHappyPath:
         assert compose_env["DATAHUB_GMS_VERSION"] == "zdu-old-abc12345"
         assert compose_env["DATAHUB_TOKEN_SERVICE_SIGNING_KEY"] == "captured-key"
         assert compose_env["DATAHUB_TOKEN_SERVICE_SALT"] == "captured-salt"
-        assert compose_env["DATAHUB_LOCAL_COMMON_ENV"] == "zdu-test.env"
-        # G20a — reindex flags do NOT go through compose_env. They reach the
-        # JVM via env_file (zdu-test.env, loaded by the compose YAML's
-        # ${DATAHUB_LOCAL_COMMON_ENV} substitution). Asserting absence here
-        # keeps the contract honest.
+        # The auth bypass comes from the ZDU job layer, not the ad-hoc file.
+        assert "DATAHUB_LOCAL_COMMON_ENV" not in compose_env
+        # G20a — reindex flags do NOT go through compose_env; they are
+        # one-shot -e flags on the explicit system-update runs. Asserting
+        # absence here keeps the contract honest.
         assert (
             "ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED" not in compose_env
         )
@@ -109,19 +108,6 @@ class TestHappyPath:
         # gets skipped (not in GMS's depends_on) and system-update-debug
         # crashes on Kafka producer init. Frontend/actions use :debug defaults.
         assert docker.up_stack.call_args.kwargs["services"] is None
-
-
-class TestMissingLocalCommonEnv:
-    def test_skips_authz_env_when_not_set(self, phase, docker, monkeypatch) -> None:
-        # No DATAHUB_LOCAL_COMMON_ENV in env → compose_env shouldn't carry it.
-        monkeypatch.delenv("DATAHUB_LOCAL_COMMON_ENV", raising=False)
-        cfg = ZDUTestConfig(clean_build=True, old_image_tag="zdu-old-abc12345")
-
-        with patch.object(phase, "_wait_for_health", return_value=True):
-            phase.run(TestContext(), cfg)
-
-        compose_env = docker.up_stack.call_args.kwargs["compose_env"]
-        assert "DATAHUB_LOCAL_COMMON_ENV" not in compose_env
 
 
 class TestPartialSecretCapture:

@@ -264,8 +264,13 @@ public class DeleteEntityServiceConditionalReferenceTest {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new DeleteEntityService(
-                entityService, graphService, searchService, null, null, true, 0));
+            DeleteEntityService.builder()
+                .entityService(entityService)
+                .graphService(graphService)
+                .searchService(searchService)
+                .conditionalReferenceWrites(true)
+                .conditionalWriteLimit(0)
+                .build());
   }
 
   @Test
@@ -559,8 +564,14 @@ public class DeleteEntityServiceConditionalReferenceTest {
                 .scrollId(null)
                 .entities(ImmutableList.of())
                 .build());
-    new DeleteEntityService(
-            entityService, graphService, searchService, null, metricUtils, conditional, writeLimit)
+    DeleteEntityService.builder()
+        .entityService(entityService)
+        .graphService(graphService)
+        .searchService(searchService)
+        .metricUtils(metricUtils)
+        .conditionalReferenceWrites(conditional)
+        .conditionalWriteLimit(writeLimit)
+        .build()
         .deleteReferencesTo(opContext, deleted, false);
   }
 
@@ -748,8 +759,13 @@ public class DeleteEntityServiceConditionalReferenceTest {
                             RelationshipDirection.INCOMING,
                             null)))
                 .build());
-    new DeleteEntityService(
-            entityService, graphService, searchService, null, null, conditional, writeLimit)
+    DeleteEntityService.builder()
+        .entityService(entityService)
+        .graphService(graphService)
+        .searchService(searchService)
+        .conditionalReferenceWrites(conditional)
+        .conditionalWriteLimit(writeLimit)
+        .build()
         .deleteReferencesTo(opContext, deleted, false);
   }
 

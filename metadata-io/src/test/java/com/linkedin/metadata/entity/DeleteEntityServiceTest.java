@@ -27,6 +27,7 @@ import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
+import com.linkedin.metadata.aspect.models.graph.RelatedEntity;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.entity.ebean.EbeanAspectDao;
@@ -129,7 +130,11 @@ public class DeleteEntityServiceTest {
             mock(MetricUtils.class));
     _entityServiceImpl.setUpdateIndicesService(_mockUpdateIndicesService);
     _deleteEntityService =
-        new DeleteEntityService(_entityServiceImpl, _graphService, _mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(_entityServiceImpl)
+            .graphService(_graphService)
+            .searchService(_mockSearchService)
+            .build();
 
     setupDefaultFileScrollMock(_mockSearchService);
   }
@@ -261,7 +266,11 @@ public class DeleteEntityServiceTest {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, _graphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn form = UrnUtils.getUrn("urn:li:form:12345");
@@ -370,7 +379,11 @@ public class DeleteEntityServiceTest {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, _graphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn form = UrnUtils.getUrn("urn:li:form:12345");
@@ -446,7 +459,11 @@ public class DeleteEntityServiceTest {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, _graphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn form = UrnUtils.getUrn("urn:li:form:12345");
@@ -547,7 +564,11 @@ public class DeleteEntityServiceTest {
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, mockGraphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(mockGraphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn container = UrnUtils.getUrn("urn:li:container:dry-run-test");
     final String containerStr = container.toString();
@@ -646,8 +667,11 @@ public class DeleteEntityServiceTest {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(
-            mockEntityService, mockGraphService, mock(EntitySearchService.class), null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(mockGraphService)
+            .searchService(mock(EntitySearchService.class))
+            .build();
 
     final Urn deleted = UrnUtils.getUrn("urn:li:tag:paged");
     final Urn firstReferrer = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:s,first,PROD)");
@@ -754,7 +778,11 @@ public class DeleteEntityServiceTest {
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, mockGraphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(mockGraphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn tag = UrnUtils.getUrn("urn:li:tag:pii");
     final Urn unknownTypeReferrer = UrnUtils.getUrn("urn:li:entityFromNewerBuild:abc");
@@ -820,8 +848,12 @@ public class DeleteEntityServiceTest {
     ObjectStorageClient mockObjectStorageClient = Mockito.mock(ObjectStorageClient.class);
     Mockito.when(mockObjectStorageClient.isConfigured()).thenReturn(true);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(
-            mockEntityService, _graphService, _mockSearchService, mockObjectStorageClient, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(_mockSearchService)
+            .objectStorageClient(mockObjectStorageClient)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn fileUrn = UrnUtils.getUrn("urn:li:dataHubFile:test-file-id");
@@ -924,7 +956,11 @@ public class DeleteEntityServiceTest {
   public void testDeleteFileReferencesWithoutObjectStorageClient() {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, _graphService, _mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(_mockSearchService)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn fileUrn = UrnUtils.getUrn("urn:li:dataHubFile:test-file-id");
@@ -1029,8 +1065,12 @@ public class DeleteEntityServiceTest {
     ObjectStorageClient mockObjectStorageClient = Mockito.mock(ObjectStorageClient.class);
     Mockito.when(mockObjectStorageClient.isConfigured()).thenReturn(true);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(
-            mockEntityService, _graphService, _mockSearchService, mockObjectStorageClient, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(_mockSearchService)
+            .objectStorageClient(mockObjectStorageClient)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn fileUrn = UrnUtils.getUrn("urn:li:dataHubFile:test-file-id");
@@ -1153,7 +1193,11 @@ public class DeleteEntityServiceTest {
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, mockGraphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(mockGraphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn tagUrn = UrnUtils.getUrn("urn:li:tag:stress-hot-tag-1");
     final String tagUrnStr = tagUrn.toString();
@@ -1295,7 +1339,11 @@ public class DeleteEntityServiceTest {
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, mockGraphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(mockGraphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn tagUrn = UrnUtils.getUrn("urn:li:tag:orphan-test");
 
@@ -1402,8 +1450,12 @@ public class DeleteEntityServiceTest {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(
-            mockEntityService, _graphService, mockSearchService, null, metricUtils);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(mockSearchService)
+            .metricUtils(metricUtils)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn form = UrnUtils.getUrn("urn:li:form:cascade-test");
@@ -1535,17 +1587,57 @@ public class DeleteEntityServiceTest {
         "cascade entities_processed counter should be emitted");
   }
 
+  /** The sample is one page of the requested size, read for its entities, and then closed. */
+  @Test
+  public void testSampleGraphReferrersReadsOnePageAndClosesTheScroll() {
+    GraphService mockGraphService = Mockito.mock(GraphService.class);
+    DeleteEntityService service =
+        DeleteEntityService.builder()
+            .entityService(Mockito.mock(EntityService.class))
+            .graphService(mockGraphService)
+            .searchService(Mockito.mock(EntitySearchService.class))
+            .build();
+    final Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+    final List<RelatedEntities> page =
+        List.of(
+            incomingRelation("OwnedBy", "urn:li:corpuser:a", urn.toString()),
+            incomingRelation("TaggedWith", "urn:li:dataset:b", urn.toString()));
+
+    Mockito.when(
+            mockGraphService.scrollRelatedEntities(
+                any(OperationContext.class),
+                nullable(Set.class),
+                eq(newFilter("urn", urn.toString())),
+                nullable(Set.class),
+                eq(EMPTY_FILTER),
+                eq(ImmutableSet.of()),
+                eq(newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.INCOMING)),
+                eq(Edge.EDGE_SORT_CRITERION),
+                nullable(String.class),
+                eq("5m"),
+                eq(10),
+                nullable(Long.class),
+                nullable(Long.class)))
+        .thenReturn(scrollGraphResult(2, "scroll-1", page));
+
+    final List<RelatedEntity> sample = service.sampleGraphReferrers(opContext, urn, 10);
+
+    assertEquals(
+        sample.stream().map(RelatedEntity::getUrn).toList(),
+        List.of("urn:li:corpuser:a", "urn:li:dataset:b"));
+    Mockito.verify(mockGraphService).closeRelatedEntitiesScroll(opContext, "scroll-1");
+  }
+
   /** The count is the scroll total, and the page that produced it is closed. */
   @Test
   public void testCountGraphReferrersReadsTheTotalAndClosesTheScroll() {
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService service =
-        new DeleteEntityService(
-            Mockito.mock(EntityService.class),
-            mockGraphService,
-            Mockito.mock(EntitySearchService.class),
-            null,
-            null);
+        DeleteEntityService.builder()
+            .entityService(Mockito.mock(EntityService.class))
+            .graphService(mockGraphService)
+            .searchService(Mockito.mock(EntitySearchService.class))
+            .build();
     final Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
 
     Mockito.when(

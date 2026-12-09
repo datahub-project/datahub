@@ -12,7 +12,7 @@ TOPIC_CATALOG_QUERY: Final[str] = """
   kafka_topic(limit: {limit}, offset: {offset}) {
     name
     qualifiedName
-    logical_cluster_id
+    logical_cluster_id{topic_fields}
     tags
     business_metadata {
       name
@@ -23,6 +23,19 @@ TOPIC_CATALOG_QUERY: Final[str] = """
 """
 
 MIRROR_FIELDS_PLACEHOLDER: Final[str] = "{mirror_fields}"
+
+# Requested only when the matching include_* toggle is on. They are documented as
+# catalog entity attributes, but if a tenant rejects one, turning its toggle off
+# restores the tags and business metadata the query would otherwise lose.
+TOPIC_FIELDS_PLACEHOLDER: Final[str] = "{topic_fields}"
+TOPIC_OWNER_FIELDS: Final[str] = """
+    owner
+    ownerEmail"""
+TOPIC_DESCRIPTION_FIELDS: Final[str] = """
+    description"""
+TOPIC_TIMESTAMP_FIELDS: Final[str] = """
+    createTime
+    updateTime"""
 
 # Cluster-link source of a mirror topic, requested only when `include_lineage` is
 # on. Its response shape has not been confirmed against a tenant with cluster

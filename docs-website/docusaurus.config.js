@@ -73,23 +73,6 @@ module.exports = {
     {
       src: "/scripts/reo.js",
     },
-    {
-      id: "runllm-widget-script",
-      type: "module",
-      src: "https://widget.runllm.com",
-      crossorigin: "true",
-      "runllm-name": "DataHub",
-      "runllm-assistant-id": "81",
-      "runllm-position": "BOTTOM_RIGHT",
-      "runllm-keyboard-shortcut": "Mod+j",
-      "runllm-preset": "docusaurus",
-      "runllm-theme-color": "#1890FF",
-      "runllm-brand-logo": "https://docs.datahub.com/img/datahub-logo-color-mark.svg",
-      "runllm-community-url": "https://datahub.com/slack",
-      "runllm-community-type": "slack",
-      "runllm-disable-ask-a-person": "true",
-      async: true,
-    },
   ],
   noIndex: isSaas,
   customFields: {
@@ -128,9 +111,9 @@ module.exports = {
     //   },
     // }),
     announcementBar: {
-      id: "announcement-4",
+      id: "announcement-5",
       content:
-        '<div class="shimmer-banner"><span>CONTEXT 2026: Join the virtual summit on context management, November 4</span><a href="https://datahub.com/context/" target="_blank" class="button"><div>Save my spot<span> →</span></div></a></div>',
+        '<div class="shimmer-banner"><span>CONTEXT 2026: All sessions available on demand</span><a href="https://datahub.com/context/" target="_blank" class="button"><div>Watch now<span> →</span></div></a></div>',
       backgroundColor: "transparent",
       textColor: "#ffffff",
       isCloseable: false,

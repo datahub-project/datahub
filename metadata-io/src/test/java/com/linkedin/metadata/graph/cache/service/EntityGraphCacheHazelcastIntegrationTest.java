@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 import com.hazelcast.config.Config;
@@ -14,7 +15,11 @@ import com.hazelcast.config.SerializerConfig;
 import com.hazelcast.core.Hazelcast;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.IMap;
+import com.linkedin.metadata.cache.visibility.IndexVisibilityEstimator;
 import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties;
+import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties.InvalidationVisibility;
+import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties.PopulationStrategy;
+import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties.RebuildExecution;
 import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties.ScopeMode;
 import com.linkedin.metadata.graph.cache.CacheStatus;
 import com.linkedin.metadata.graph.cache.EntityGraphCache;
@@ -126,7 +131,8 @@ public class EntityGraphCacheHazelcastIntegrationTest {
             localViews,
             snapshotBuilder,
             systemOperationContext,
-            Executors.newSingleThreadExecutor());
+            Executors.newSingleThreadExecutor(),
+            IndexVisibilityEstimator.DISABLED);
   }
 
   @AfterMethod
@@ -348,7 +354,8 @@ public class EntityGraphCacheHazelcastIntegrationTest {
             localViews,
             snapshotBuilder,
             systemOperationContext,
-            deferredExecutor);
+            deferredExecutor,
+            IndexVisibilityEstimator.DISABLED);
 
     Set<String> cold =
         expandCached(
@@ -379,6 +386,250 @@ public class EntityGraphCacheHazelcastIntegrationTest {
     assertTrue(warm.contains(ROOT));
     assertTrue(warm.contains(CHILD));
     assertEquals(distributedStore.getStatus(FULL_CACHE_KEY), CacheStatus.ACTIVE);
+  }
+
+  @Test
+  public void publishKeepsSnapshotBuiltFromALaterRead() {
+    long now = System.currentTimeMillis();
+    assertTrue(distributedStore.publish(fullSnapshot("newer", now), CacheStatus.ACTIVE));
+
+    assertFalse(distributedStore.publish(fullSnapshot("older", now - 10_000L), CacheStatus.ACTIVE));
+
+    assertEquals(distributedStore.getSnapshot(FULL_CACHE_KEY).getTopologyFingerprint(), "newer");
+  }
+
+  @Test
+  public void publishReplacesFailureTombstoneEvenWhenItIsNewer() {
+    distributedStore.markCooldown(FULL_CACHE_KEY);
+
+    assertTrue(
+        distributedStore.publish(
+            fullSnapshot("rebuilt", System.currentTimeMillis() - 10_000L), CacheStatus.ACTIVE));
+  }
+
+  @Test
+  public void refreshBuiltAtMovesBuildTimeForwardOnlyWhenTopologyIsConfirmed() {
+    long now = System.currentTimeMillis();
+    distributedStore.publish(fullSnapshot("fp", now - 10_000L), CacheStatus.ACTIVE);
+
+    distributedStore.refreshBuiltAt(FULL_CACHE_KEY, fullSnapshot("other", now));
+    assertEquals(
+        distributedStore.getSnapshot(FULL_CACHE_KEY).getBuiltAtMillis(),
+        now - 10_000L,
+        "a rebuild that disagrees confirms nothing");
+
+    distributedStore.refreshBuiltAt(FULL_CACHE_KEY, fullSnapshot("fp", now));
+    assertEquals(distributedStore.getSnapshot(FULL_CACHE_KEY).getBuiltAtMillis(), now);
+
+    distributedStore.refreshBuiltAt(FULL_CACHE_KEY, fullSnapshot("fp", now - 5_000L));
+    assertEquals(distributedStore.getSnapshot(FULL_CACHE_KEY).getBuiltAtMillis(), now);
+  }
+
+  @Test
+  public void everyWriteKeepsItsOwnVisibilityWatermark() {
+    long later = System.currentTimeMillis() + 60_000L;
+    assertEquals(distributedStore.getVisibilityWatermarks(FULL_GRAPH_ID).length, 0);
+
+    distributedStore.recordVisibilityWatermark(FULL_GRAPH_ID, later + 5_000L);
+    distributedStore.recordVisibilityWatermark(FULL_GRAPH_ID, later + 3_000L);
+
+    assertEquals(
+        distributedStore.getVisibilityWatermarks(FULL_GRAPH_ID),
+        new long[] {later + 3_000L, later + 5_000L});
+  }
+
+  @Test
+  public void supersededPartialSnapshotRebuildsWithoutCarryingForwardReparentedAncestors()
+      throws Exception {
+    String glossaryId = "glossary";
+    String term = "urn:li:glossaryTerm:term";
+    String leaf = "urn:li:glossaryNode:leaf";
+    String mid = "urn:li:glossaryNode:mid";
+    String rootNode = "urn:li:glossaryNode:root";
+    String newParent = "urn:li:glossaryNode:new";
+
+    List<ResolvedGraphEdge> glossaryEdges =
+        List.of(
+            ResolvedGraphEdge.builder()
+                .triplet(
+                    com.linkedin.metadata.graph.cache.config.EntityGraphModel.GraphEdgeTriplet
+                        .builder()
+                        .sourceEntityType("glossaryTerm")
+                        .destinationEntityType("glossaryNode")
+                        .relationshipType("IsPartOf")
+                        .build())
+                .aspectName("glossaryTermInfo")
+                .searchable(false)
+                .graphDirection(com.linkedin.metadata.query.filter.RelationshipDirection.OUTGOING)
+                .build(),
+            ResolvedGraphEdge.builder()
+                .triplet(
+                    com.linkedin.metadata.graph.cache.config.EntityGraphModel.GraphEdgeTriplet
+                        .builder()
+                        .sourceEntityType("glossaryNode")
+                        .destinationEntityType("glossaryNode")
+                        .relationshipType("IsPartOf")
+                        .build())
+                .aspectName("glossaryNodeInfo")
+                .searchable(false)
+                .graphDirection(com.linkedin.metadata.query.filter.RelationshipDirection.OUTGOING)
+                .build());
+
+    EntityGraphDefinition glossaryDef =
+        EntityGraphDefinition.builder()
+            .graphId(glossaryId)
+            .resolvedEdges(glossaryEdges)
+            .scope(EntityGraphScope.builder().mode(ScopeMode.PARTIAL).maxDepth(15).build())
+            .bindings(GraphBindings.builder().build())
+            .bounds(GraphBounds.builder().maxVertices(100).maxEdges(OptionalInt.of(150)).build())
+            .populationStrategy(PopulationStrategy.LAZY)
+            .rebuildExecution(RebuildExecution.SYNC)
+            .populationIntervalSeconds(300)
+            .invalidationVisibility(InvalidationVisibility.SUBMIT_BOUND)
+            .buildSource(GraphSnapshotSource.GRAPH)
+            .scrollBatchSize(100)
+            .localEviction(
+                LocalEvictionLimits.builder()
+                    .enabled(true)
+                    .maxViews(8)
+                    .maxEstimatedBytes(1024)
+                    .build())
+            .enabled(true)
+            .build();
+
+    EntityGraphRegistry localRegistry = mock(EntityGraphRegistry.class);
+    when(localRegistry.getGraphsById()).thenReturn(Map.of(glossaryId, glossaryDef));
+    when(localRegistry.getDefinition(glossaryId)).thenReturn(glossaryDef);
+
+    Map<String, String> parentByUrn = new java.util.concurrent.ConcurrentHashMap<>();
+    parentByUrn.put(term, leaf);
+    parentByUrn.put(leaf, mid);
+    parentByUrn.put(mid, rootNode);
+
+    com.linkedin.metadata.aspect.GraphRetriever graphRetriever =
+        Mockito.spy(com.linkedin.metadata.aspect.GraphRetriever.class);
+    Mockito.doAnswer(
+            invocation -> {
+              com.linkedin.metadata.query.filter.Filter sourceFilter = invocation.getArgument(1);
+              List<com.linkedin.metadata.aspect.models.graph.RelatedEntities> entities =
+                  new java.util.ArrayList<>();
+              if (sourceFilter != null && sourceFilter.getOr() != null) {
+                sourceFilter.getOr().stream()
+                    .filter(or -> or.getAnd() != null)
+                    .flatMap(or -> or.getAnd().stream())
+                    .filter(c -> c.getValues() != null)
+                    .flatMap(c -> c.getValues().stream())
+                    .distinct()
+                    .forEach(
+                        src -> {
+                          String parent = parentByUrn.get(src);
+                          if (parent != null) {
+                            entities.add(
+                                new com.linkedin.metadata.aspect.models.graph.RelatedEntities(
+                                    "IsPartOf",
+                                    src,
+                                    parent,
+                                    com.linkedin.metadata.query.filter.RelationshipDirection
+                                        .OUTGOING,
+                                    null));
+                          }
+                        });
+              }
+              return new com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult(
+                  entities.size(), entities.size(), null, entities);
+            })
+        .when(graphRetriever)
+        .scrollRelatedEntities(
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            Mockito.nullable(String.class),
+            Mockito.anyInt(),
+            any(),
+            any());
+
+    com.linkedin.metadata.models.registry.EntityRegistry entityRegistry =
+        new com.linkedin.test.metadata.aspect.TestEntityRegistry();
+    com.linkedin.metadata.aspect.CachingAspectRetriever aspectRetriever =
+        mock(com.linkedin.metadata.aspect.CachingAspectRetriever.class);
+    when(aspectRetriever.getEntityRegistry()).thenReturn(entityRegistry);
+    OperationContext opContext =
+        TestOperationContexts.systemContext(
+            null,
+            null,
+            null,
+            () -> entityRegistry,
+            () ->
+                io.datahubproject.metadata.context.RetrieverContext.builder()
+                    .aspectRetriever(aspectRetriever)
+                    .cachingAspectRetriever(
+                        TestOperationContexts.emptyActiveUsersAspectRetriever(() -> entityRegistry))
+                    .graphRetriever(graphRetriever)
+                    .searchRetriever(com.linkedin.metadata.entity.SearchRetriever.EMPTY)
+                    .build(),
+            null,
+            null,
+            null);
+
+    EntityGraphLocalViewCache joinedLocalViews = new EntityGraphLocalViewCache();
+    EntityGraphDistributedStore joinedStore =
+        new EntityGraphDistributedStore(
+            hazelcast,
+            localRegistry,
+            cacheKey -> {
+              joinedLocalViews.evict(cacheKey);
+            });
+    EntityGraphCacheService joinedService =
+        new EntityGraphCacheService(
+            EntityGraphCacheProperties.builder().enabled(true).build(),
+            localRegistry,
+            joinedStore,
+            joinedLocalViews,
+            new EntityGraphSnapshotBuilder(),
+            opContext,
+            Executors.newSingleThreadExecutor(),
+            IndexVisibilityEstimator.DISABLED);
+
+    List<String> initialAncestors =
+        joinedService
+            .walkOrderedForwardAncestors(
+                glossaryId, GraphSnapshotSource.GRAPH, term, 25, ReadMode.CACHED)
+            .ancestorsOrEmpty();
+    assertEquals(initialAncestors, List.of(leaf, mid, rootNode));
+
+    String cacheKey =
+        joinedStore
+            .findCacheKeyForSeeds(glossaryId, GraphSnapshotSource.GRAPH, Set.of(term))
+            .orElseThrow();
+    long initialBuiltAt = joinedStore.getSnapshot(cacheKey).getBuiltAtMillis();
+
+    // Reparent leaf -> newParent (removing leaf -> mid -> rootNode) and let watermark pass.
+    parentByUrn.put(leaf, newParent);
+    parentByUrn.remove(mid);
+    while (System.currentTimeMillis() <= initialBuiltAt + 2L) {
+      Thread.sleep(2L);
+    }
+    joinedStore.recordVisibilityWatermark(glossaryId, initialBuiltAt + 1L);
+
+    List<String> afterReparent =
+        joinedService
+            .walkOrderedForwardAncestors(
+                glossaryId, GraphSnapshotSource.GRAPH, term, 25, ReadMode.CACHED)
+            .ancestorsOrEmpty();
+    assertEquals(afterReparent, List.of(leaf, newParent));
+    assertFalse(afterReparent.contains(mid));
+    assertFalse(afterReparent.contains(rootNode));
+  }
+
+  private static EntityGraphSnapshot fullSnapshot(String fingerprint, long builtAtMillis) {
+    return fullSnapshotWithEdge().toBuilder()
+        .topologyFingerprint(fingerprint)
+        .builtAtMillis(builtAtMillis)
+        .build();
   }
 
   private Set<String> expandCached(
