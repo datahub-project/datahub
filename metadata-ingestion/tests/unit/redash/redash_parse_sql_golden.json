@@ -36,6 +36,22 @@
 },
 {
     "entityType": "chart",
+    "entityUrn": "urn:li:chart:(redash,10)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:redash"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796811482262,
+        "runId": "redash-golden-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "chart",
     "entityUrn": "urn:li:chart:(redash,11)",
     "changeType": "UPSERT",
     "aspectName": "chartInfo",
@@ -65,6 +81,22 @@
     },
     "systemMetadata": {
         "lastObserved": 1793291153083,
+        "runId": "redash-golden-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(redash,11)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:redash"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796811482262,
         "runId": "redash-golden-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -130,6 +162,38 @@
     },
     "systemMetadata": {
         "lastObserved": 1793291153084,
+        "runId": "redash-golden-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(redash,12)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:redash"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796811482263,
+        "runId": "redash-golden-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(redash,1)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:redash"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796811482263,
         "runId": "redash-golden-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -212,6 +276,22 @@
     },
     "systemMetadata": {
         "lastObserved": 1793291153084,
+        "runId": "redash-golden-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(redash,2)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:redash"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796811482263,
         "runId": "redash-golden-test",
         "lastRunId": "no-run-id-provided"
     }

@@ -14,6 +14,7 @@ from urllib3.util.retry import Retry
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import AllowDenyPattern, TransparentSecretStr
+from datahub.configuration.source_common import PlatformInstanceConfigMixin
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -44,6 +45,7 @@ from datahub.metadata.schema_classes import (
     ChartInfoClass,
     ChartTypeClass,
     DashboardInfoClass,
+    DataPlatformInstanceClass,
 )
 from datahub.sql_parsing.sqlglot_lineage import create_lineage_sql_parsed_result
 from datahub.utilities.lossy_collections import LossyDict, LossyList, LossySet
@@ -246,6 +248,7 @@ def get_full_qualified_name(platform: str, database_name: str, table_name: str) 
 
 class RedashConfig(
     StatefulIngestionConfigBase,
+    PlatformInstanceConfigMixin,
 ):
     # See the Redash API for details
     # https://redash.io/help/user-guide/integrations-and-api/api
@@ -318,6 +321,7 @@ class RedashSourceReport(StaleEntityRemovalSourceReport):
 @config_class(RedashConfig)
 @support_status(SupportStatus.BETA)
 @capability(SourceCapability.LINEAGE_COARSE, "Enabled by default")
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class RedashSource(StatefulIngestionSourceBase):
     """
     This plugin extracts the following:
@@ -384,6 +388,38 @@ class RedashSource(StatefulIngestionSourceBase):
             logger.info("Redash API connected succesfully")
         else:
             raise ValueError(f"Failed to connect to {self.config.connect_uri}/api")
+
+    def _make_dashboard_urn(self, dashboard_id: int) -> str:
+        return builder.make_dashboard_urn(
+            platform=self.platform,
+            name=str(dashboard_id),
+            platform_instance=self.config.platform_instance or None,
+        )
+
+    def _make_chart_urn(self, visualization_id: int) -> str:
+        return builder.make_chart_urn(
+            platform=self.platform,
+            name=str(visualization_id),
+            platform_instance=self.config.platform_instance or None,
+        )
+
+    def _gen_platform_instance_workunits(
+        self, entity_urn: str
+    ) -> Iterable[MetadataWorkUnit]:
+        yield MetadataChangeProposalWrapper(
+            entityUrn=entity_urn,
+            aspect=DataPlatformInstanceClass(
+                platform=builder.make_data_platform_urn(self.platform),
+                instance=(
+                    builder.make_dataplatform_instance_urn(
+                        platform=self.platform,
+                        instance=self.config.platform_instance,
+                    )
+                    if self.config.platform_instance
+                    else None
+                ),
+            ),
+        ).as_workunit()
 
     def _get_chart_data_source(self, data_source_id: Optional[int] = None) -> Dict:
         url = f"/api/data_sources/{data_source_id}"
@@ -498,9 +534,7 @@ class RedashSource(StatefulIngestionSourceBase):
             if visualization:
                 visualization_id = visualization.get("id", None)
                 if visualization_id is not None:
-                    chart_urns.append(
-                        f"urn:li:chart:({self.platform},{visualization_id})"
-                    )
+                    chart_urns.append(self._make_chart_urn(visualization_id))
 
         return chart_urns
 
@@ -578,10 +612,12 @@ class RedashSource(StatefulIngestionSourceBase):
                     redash_version = REDASH_VERSION_V9
 
                 logger.debug(dashboard_data)
+                dashboard_urn = self._make_dashboard_urn(dashboard_data["id"])
                 yield MetadataChangeProposalWrapper(
-                    entityUrn=f"urn:li:dashboard:({self.platform},{dashboard_data['id']})",
+                    entityUrn=dashboard_urn,
                     aspect=self._build_dashboard_info(dashboard_data, redash_version),
                 ).as_workunit()
+                yield from self._gen_platform_instance_workunits(dashboard_urn)
 
             self.report.timing[f"dashboard-{current_page}"] = int(
                 timer.elapsed_seconds()
@@ -635,7 +671,7 @@ class RedashSource(StatefulIngestionSourceBase):
 
     def _build_chart_info(self, query_data: Dict, viz_data: Dict) -> ChartInfoClass:
         viz_id = viz_data["id"]
-        chart_urn = f"urn:li:chart:({self.platform},{viz_id})"
+        chart_urn = self._make_chart_urn(viz_id)
 
         modified_actor = f"urn:li:corpuser:{viz_data.get('changed_by', {}).get('username', 'unknown')}"
         modified_ts = int(
@@ -701,10 +737,12 @@ class RedashSource(StatefulIngestionSourceBase):
 
                 # In Redash, chart is called visualization
                 for visualization in query_data.get("visualizations", []):
+                    chart_urn = self._make_chart_urn(visualization["id"])
                     yield MetadataChangeProposalWrapper(
-                        entityUrn=f"urn:li:chart:({self.platform},{visualization['id']})",
+                        entityUrn=chart_urn,
                         aspect=self._build_chart_info(query_data, visualization),
                     ).as_workunit()
+                    yield from self._gen_platform_instance_workunits(chart_urn)
 
             self.report.timing[f"query-{current_page}"] = int(timer.elapsed_seconds())
             logger.info(f"Ending processing query for {current_page}")
