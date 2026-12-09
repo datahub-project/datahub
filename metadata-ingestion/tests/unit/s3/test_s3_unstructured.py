@@ -221,3 +221,16 @@ def test_local_paths_are_rejected(include: str) -> None:
         DataLakeSourceConfig.model_validate(
             {"path_specs": [{"include": include, "unstructured": {"enabled": True}}]}
         )
+
+
+def test_unstructured_path_specs_cannot_span_accounts() -> None:
+    # aws_accounts needs a bucket wildcard, which unstructured paths reject.
+    with pytest.raises(ValueError):
+        DataLakeSourceConfig.model_validate(
+            {
+                "path_specs": [
+                    {"include": "s3://*/filings/", "unstructured": {"enabled": True}}
+                ],
+                "aws_accounts": [{"aws_role": "arn:aws:iam::111111111111:role/r"}],
+            }
+        )
