@@ -1,14 +1,14 @@
-"""Frontend Preview on pull requests from forks.
+"""Frontend Preview on pull requests from other repositories (forks).
 
 A fork's pull request gets no secrets and a read-only GITHUB_TOKEN. The deploy job
 still builds the frontend and checks sourcemap sizes for it, and Publish skips itself
 without the Cloudflare token. Only the steps that comment on the pull request and the
-boot A/B that feeds a comment must skip, on
-``!github.event.pull_request.head.repo.fork``.
+boot A/B that feeds a comment must skip, on the job's ``HEAD_IN_THIS_REPO``.
 
-These tests evaluate every ``if`` of the deploy job with GitHub's expression rules
-(loose equality, so the boolean ``fork`` is never equal to the string ``'true'``) and
-compare the steps that run on a same-repo pull request with those on a fork's.
+These tests evaluate the job env and every ``if`` of the deploy job with GitHub's
+expression rules (loose equality, so the boolean ``fork`` is never equal to the string
+``'true'``) and compare the steps that run on a same-repo pull request with those on a
+fork's.
 """
 
 import math
@@ -23,6 +23,9 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO_ROOT / ".github/workflows/react-cloudflare-pages.yml"
 FORK = "github.event.pull_request.head.repo.fork"
+HEAD_REPO = "github.event.pull_request.head.repo.full_name"
+REPOSITORY = "owner/datahub"
+GUARD = " && env.HEAD_IN_THIS_REPO == 'true' }}"
 
 # The PR comment step (it also makes the dist copies the A/B compares) and the A/B steps.
 SKIPPED_ON_FORKS = {
@@ -189,13 +192,23 @@ def _deploy_job() -> dict[str, Any]:
     return yaml.safe_load(WORKFLOW.read_text())["jobs"]["deploy"]
 
 
-def _context(event: str, ref: str, fork: bool | None, token: bool = True) -> dict[str, Value]:
+def _context(event: str, ref: str, head: str | None = None, token: bool = True) -> dict[str, Value]:
+    """head names the pull request's head repository; None when there is no pull request."""
+    head_repo: dict[str | None, tuple[Value, Value]] = {
+        None: (None, None),  # no pull_request in the payload
+        "same": (REPOSITORY, False),
+        "fork": ("someone/datahub", True),
+        "deleted fork": (None, None),  # head.repo is null once the fork is deleted
+        "same in a fork": (REPOSITORY, True),  # this repository is itself a GitHub fork
+    }
+    full_name, fork = head_repo[head]
     return {
         "github.event_name": event,
         "github.ref": ref,
+        "github.repository": REPOSITORY,
         "needs.setup.outputs.frontend_change": "true",
         "needs.setup.outputs.cloudflare_token_available": "true" if token else "false",
-        # A boolean in the pull_request payload, and null when the event has no pull_request.
+        HEAD_REPO: full_name,
         FORK: fork,
     }
 
@@ -203,41 +216,48 @@ def _context(event: str, ref: str, fork: bool | None, token: bool = True) -> dic
 def _steps_that_run(context: Mapping[str, Value], *, without_guard: bool = False) -> set[str]:
     job = _deploy_job()
     assert _evaluate(job["if"], context), "the deploy job itself must run"
+    full = dict(context)
+    for name, expression in job.get("env", {}).items():
+        # A job env value is the expression's result as a string.
+        full[f"env.{name}"] = "true" if _evaluate(expression, context) else "false"
     names = set()
     for step in job["steps"]:
         condition = step.get("if")
         if condition is not None and without_guard:
             # The guard is one clause appended to the step's own condition, so dropping it
-            # gives the condition as it was before. Any other use of the field fails here.
-            condition = condition.replace(f" && !{FORK} }}}}", " }}")
-            assert "head.repo.fork" not in condition, step["name"]
-        if condition is None or _evaluate(condition, context):
+            # gives the condition as it was before. Any other use of the guard fails here.
+            condition = condition.replace(GUARD, " }}")
+            assert "HEAD_IN_THIS_REPO" not in condition, step["name"]
+            assert "head.repo" not in condition, step["name"]
+        if condition is None or _evaluate(condition, full):
             names.add(step.get("name") or step.get("uses", "?"))
     return names
 
 
-SAME_REPO_PR = _context("pull_request", "refs/pull/1/merge", fork=False)
-FORK_PR = _context("pull_request", "refs/pull/1/merge", fork=True)
+PR_REF = "refs/pull/1/merge"
+SAME_REPO_PR = _context("pull_request", PR_REF, head="same")
 
 
-def test_fork_pull_request_skips_exactly_the_comment_and_ab_steps() -> None:
+@pytest.mark.parametrize("head", ["fork", "deleted fork"])
+def test_fork_pull_request_skips_exactly_the_comment_and_ab_steps(head: str) -> None:
     # Same Cloudflare token answer on both sides, so only the fork guard differs.
     same_repo = _steps_that_run(SAME_REPO_PR)
-    fork = _steps_that_run(FORK_PR)
+    fork = _steps_that_run(_context("pull_request", PR_REF, head=head))
     assert fork <= same_repo
     assert same_repo - fork == SKIPPED_ON_FORKS
 
 
 def test_fork_pull_request_still_builds_and_checks_sourcemaps() -> None:
     # As GitHub runs it: no secrets, so setup reports no Cloudflare token and Publish skips too.
-    ran = _steps_that_run(_context("pull_request", "refs/pull/1/merge", fork=True, token=False))
+    ran = _steps_that_run(_context("pull_request", PR_REF, head="fork", token=False))
     assert {"Gradle build for frontend", "Check sourcemap sizes against Cloudflare limit"} <= ran
     assert not ran & SKIPPED_ON_FORKS
     assert not ran & {"Publish", "Record GitHub Deployment"}
 
 
-def test_same_repo_pull_request_runs_the_comment_and_ab_steps() -> None:
-    assert SKIPPED_ON_FORKS <= _steps_that_run(SAME_REPO_PR)
+@pytest.mark.parametrize("head", ["same", "same in a fork"])
+def test_same_repo_pull_request_runs_the_comment_and_ab_steps(head: str) -> None:
+    assert SKIPPED_ON_FORKS <= _steps_that_run(_context("pull_request", PR_REF, head=head))
 
 
 def test_default_branch_push_keeps_its_boot_measurement() -> None:
@@ -245,7 +265,7 @@ def test_default_branch_push_keeps_its_boot_measurement() -> None:
     steps = {step["name"]: step for step in _deploy_job()["steps"] if "name" in step}
     match = re.search(r"refs/heads/[\w.-]+", steps["Report boot web vitals"]["if"])
     assert match is not None
-    ran = _steps_that_run(_context("push", match.group(0), fork=None))
+    ran = _steps_that_run(_context("push", match.group(0)))
     assert SKIPPED_ON_FORKS - {"Report initial JS bundle size"} <= ran
 
 
@@ -253,11 +273,11 @@ def test_default_branch_push_keeps_its_boot_measurement() -> None:
     "context",
     [
         SAME_REPO_PR,
-        _context("push", "refs/heads/master", fork=None),
-        _context("push", "refs/heads/acryl-main", fork=None),
-        _context("release", "refs/tags/v1.0.0", fork=None),
-        _context("workflow_dispatch", "refs/tags/v1.0.0", fork=None),
-        _context("workflow_dispatch", "refs/heads/acryl-main", fork=None),
+        _context("push", "refs/heads/master"),
+        _context("push", "refs/heads/acryl-main"),
+        _context("release", "refs/tags/v1.0.0"),
+        _context("workflow_dispatch", "refs/tags/v1.0.0"),
+        _context("workflow_dispatch", "refs/heads/acryl-main"),
     ],
     ids=lambda context: f"{context['github.event_name']}:{context['github.ref']}",
 )
@@ -278,8 +298,9 @@ def test_every_step_that_writes_a_pr_comment_skips_on_forks() -> None:
         # The old guard: boolean true is never equal to 'true' (NaN), so it held for forks.
         (f"{FORK} != 'true'", {FORK: True}, True),
         (f"!{FORK}", {FORK: True}, False),
-        (f"!{FORK}", {FORK: False}, True),
         (f"!{FORK}", {FORK: None}, True),
+        (f"{HEAD_REPO} == 'owner/datahub'", {HEAD_REPO: None}, False),
+        (f"{HEAD_REPO} == 'OWNER/datahub'", {HEAD_REPO: "owner/datahub"}, True),
         ("'TRUE' == 'true'", {}, True),
         ("startsWith('refs/tags/v1', 'refs/tags/')", {}, True),
         ("hashFiles('x') != ''", {}, False),
