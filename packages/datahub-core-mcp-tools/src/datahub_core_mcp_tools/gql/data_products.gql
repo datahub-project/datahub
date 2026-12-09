@@ -1,6 +1,5 @@
-# Data product writes and the server setting the asset tools read.
-# createDataProduct and batchSetDataProduct exist on GMS 1.4.0; the rest, and
-# parentDataProduct in CreateDataProductPropertiesInput (GMS 1.8.0), are newer.
+# createDataProduct and batchSetDataProduct exist on GMS 1.4.0; the rest on
+# 1.5.0, and parentDataProduct in CreateDataProductPropertiesInput on 1.8.0.
 
 mutation createDataProduct($input: CreateDataProductInput!) {
   createDataProduct(input: $input) {
@@ -9,22 +8,22 @@ mutation createDataProduct($input: CreateDataProductInput!) {
 }
 
 # Single-membership servers move each asset out of any other data product. A
-# null dataProductUrn takes the assets out of every data product they are in.
+# null dataProductUrn takes the assets out of every data product the graph
+# index links them to.
 mutation batchSetDataProduct($input: BatchSetDataProductInput!) {
   batchSetDataProduct(input: $input)
 }
 
-# Only while multipleDataProductsPerAsset is on (GMS 1.5.0+).
+# Refused unless multipleDataProductsPerAsset is on.
 mutation batchAddToDataProducts($input: BatchSetDataProductsInput!) {
   batchAddToDataProducts(input: $input)
 }
 
-# Only while multipleDataProductsPerAsset is on (GMS 1.5.0+).
+# Refused unless multipleDataProductsPerAsset is on.
 mutation batchRemoveFromDataProducts($input: BatchSetDataProductsInput!) {
   batchRemoveFromDataProducts(input: $input)
 }
 
-# GMS 1.5.0+; an older GMS has single membership only.
 query dataProductMembershipMode {
   appConfig {
     featureFlags {
@@ -33,8 +32,7 @@ query dataProductMembershipMode {
   }
 }
 
-# The data products linked to an asset by DataProductContains in the graph
-# index: what a null batchSetDataProduct takes the asset out of.
+# The links a null batchSetDataProduct walks.
 query dataProductsContaining($urn: String!, $count: Int!) {
   entity(urn: $urn) {
     urn

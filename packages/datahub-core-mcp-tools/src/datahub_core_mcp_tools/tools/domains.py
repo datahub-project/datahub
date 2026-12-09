@@ -26,28 +26,23 @@ _DOMAIN_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:li:domain")
 _NAME_MATCH_CANDIDATES = 50
 # Derived ids create_domain tries for one name and parent (see _domain_urn_for).
 _DOMAIN_ID_SLOTS = 10
-# Parents move_domain follows up from the new parent looking for the domain
-# itself; deeper than any real hierarchy, and a guard against a parent cycle.
+# Bounds the ancestor walk in case of a parent cycle.
 _MAX_DOMAIN_DEPTH = 100
 
 
 def soft_deleted(aspects: Mapping[str, object]) -> bool:
-    """Whether ``aspects`` belong to a soft-deleted entity. Its key and
-    properties aspects survive the delete, so exists() and a properties read
-    still find it; only status.removed tells."""
+    """Soft delete keeps the key and properties aspects, so exists() and
+    property reads still find the entity; only status.removed tells."""
     status = aspects.get("status")
     return isinstance(status, dict) and status.get("removed") is True
 
 
 def live_aspects(urn: str) -> Optional[dict]:
-    """The aspects of the entity at ``urn``; None when it is missing or
-    soft-deleted."""
     aspects = get_read_backend().aspects(urn)
     return None if aspects is None or soft_deleted(aspects) else aspects
 
 
 def require_existing_entity(urn: str, *, tool: str, kind: str, hint: str) -> None:
-    """A ToolError unless ``urn`` exists and is not soft-deleted."""
     aspects = get_read_backend().aspects(urn)
     if aspects is None:
         raise ToolError(f"{tool}: {kind} {urn} does not exist in DataHub. {hint}.")
@@ -230,8 +225,8 @@ def _holds(urn: str, name: str, parent: Optional[str]) -> Optional[bool]:
     """Whether the domain at ``urn`` is ``name`` under ``parent``; None when the
     id is free.
 
-    A soft-deleted domain holds its id for something else: creating into it
-    would leave status.removed set and the new domain hidden.
+    A soft-deleted domain keeps its id: creating into it would leave
+    status.removed set and hide the new domain.
     """
     aspects = get_read_backend().aspects(urn) or {}
     properties = aspects.get("domainProperties")
@@ -362,15 +357,13 @@ def create_domain(
 
 
 def _parent_of(domain_urn: str) -> Optional[str]:
-    """The domain's parent; None at the top level, and for a missing or
-    soft-deleted domain, where the hierarchy above it ends."""
+    """None for a deleted domain: its stale parent link no longer counts."""
     properties = (live_aspects(domain_urn) or {}).get("domainProperties")
     parent = properties.get("parentDomain") if isinstance(properties, dict) else None
     return parent if isinstance(parent, str) else None
 
 
 def _is_within(candidate: str, domain: str) -> bool:
-    """Whether ``candidate`` is ``domain`` or one of its sub-domains."""
     current: Optional[str] = candidate
     seen: set[str] = set()
     while current is not None and current not in seen and len(seen) < _MAX_DOMAIN_DEPTH:
@@ -390,14 +383,10 @@ def move_domain(
 ) -> dict:
     """Move a domain under another parent domain, or to the top level.
 
-    The domain keeps its URN, its assets, its data products and its sub-domains,
-    which move with it. Calling move_domain again with the same arguments is
-    safe: when the domain is already under the requested parent, nothing is
-    changed and the call succeeds.
-
-    A domain cannot be moved under itself or under one of its own sub-domains.
-    Names are unique among a parent's direct children, so the move fails when
-    the new parent already has a sub-domain with the same name.
+    The domain keeps its URN, assets, data products and sub-domains. If it is
+    already under the requested parent, nothing changes and the call succeeds,
+    so retrying is safe. It cannot move under itself or one of its sub-domains,
+    or under a parent that already has a sub-domain with the same name.
 
     Requires the Manage Domains privilege.
 
@@ -453,8 +442,7 @@ def move_domain(
             ),
         )
     except ToolError as e:
-        # GMS runs the same descendant check; this one keeps the reason clear
-        # when its view of the hierarchy is ahead of the read above.
+        # GMS's own check can see a newer hierarchy than the read above.
         if "descendant" in str(e):
             raise ToolError(
                 f"{tool}: cannot move {domain} under {parent}, which is one of its "

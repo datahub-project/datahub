@@ -1,6 +1,5 @@
-"""Data product tools: create_data_product makes a data product in a domain;
-add_assets_to_data_product and remove_assets_from_data_product change its
-assets."""
+"""Data product tools: create_data_product, add_assets_to_data_product and
+remove_assets_from_data_product."""
 
 import re
 import uuid
@@ -23,25 +22,20 @@ _FIND_DATA_PRODUCTS = (
     'dataProduct"), or make one with create_data_product'
 )
 _DATA_PRODUCT_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:li:dataProduct")
-# Derived ids create_data_product tries for one domain, name and parent.
 _DATA_PRODUCT_ID_SLOTS = 10
-# Data products in one domain to compare against the name: an exact match ranks
-# near the top of a search for it.
+# Enough for an exact name match, which ranks near the top of the search.
 _NAME_MATCH_CANDIDATES = 50
 _PARENT_MIN_OSS = "1.8.0"
-# graphql-java's refusal of a variable naming an input field the schema lacks:
-# how a GMS older than parent data products answers parentDataProduct.
+# graphql-java's wording when a GMS older than 1.8.0 meets parentDataProduct.
 _UNKNOWN_PARENT_FIELD = re.compile(
     r"contains a field name 'parentDataProduct' that is not defined for input "
     r"object type 'CreateDataProductPropertiesInput'"
 )
-# Data products whose DataProductContains edges are read per asset; GMS's own
-# unset walks at most 10.
+# Above the 10 links GMS's own unset walks.
 _CONTAINING_COUNT = 20
 
 
 def require_data_product(value: str, *, tool: str, param: str) -> str:
-    """``value`` as the URN of an existing data product, or a ToolError."""
     problem = arg_validation.urn_error_message(
         value, tool=tool, param=param, example=f"{DATA_PRODUCT_PREFIX}orders"
     )
@@ -74,26 +68,16 @@ def _in_domain(aspects: dict, domain: str) -> bool:
 def _data_product_urn_for(
     domain: str, name: str, parent: Optional[str], slot: int
 ) -> str:
-    """The URN create_data_product tries in ``slot`` for ``name`` in ``domain``
-    under ``parent``.
-
-    Derived rather than random for the reasons _domain_urn_for gives: a repeated
-    call finds the data product by a direct read, which does not lag writes the
-    way search does, and a create that gets no reply names the data product to
-    look for. GMS does not refuse a second data product with the same name, so
-    without this a retry would make a duplicate.
-    """
+    """Derived, not random: GMS allows duplicate names and search lags writes,
+    so a retry finds the data product by a direct read of this id instead of
+    making a second one."""
     key = f"{domain}/{parent or ''}/{name}" + (f"#{slot}" if slot else "")
     return f"{DATA_PRODUCT_PREFIX}{uuid.uuid5(_DATA_PRODUCT_ID_NAMESPACE, key)}"
 
 
 def _holds(urn: str, domain: str, name: str, parent: Optional[str]) -> Optional[bool]:
-    """Whether the data product at ``urn`` is ``name`` in ``domain`` under
-    ``parent``; None when the id is free.
-
-    A soft-deleted data product holds its id for something else: creating into
-    it would leave status.removed set and the new data product hidden.
-    """
+    """None when the id is free. A soft-deleted data product keeps its id:
+    creating into it would leave status.removed set and hide the new one."""
     aspects = get_read_backend().aspects(urn) or {}
     properties = aspects.get("dataProductProperties")
     if not isinstance(properties, dict):
@@ -116,8 +100,7 @@ def _existing(urn: str, *, description_given: bool) -> dict:
 
 
 def _sibling_named(domain: str, name: str, parent: Optional[str]) -> Optional[str]:
-    """The URN of a data product called exactly ``name`` in ``domain`` under
-    ``parent`` that create_data_product did not make, e.g. one made in the UI."""
+    """Finds one made elsewhere (e.g. the UI) under a random id."""
     response = get_read_backend().search_entities(
         {
             "query": name,
@@ -136,8 +119,7 @@ def _sibling_named(domain: str, name: str, parent: Optional[str]) -> Optional[st
             continue
         properties = entity.get("properties")
         display = properties.get("name") if isinstance(properties, dict) else None
-        # Search matches loosely and its index lags: the name is compared here
-        # exactly, and the parent and domain are read from the data product.
+        # Search matches loosely and lags writes, so confirm from the aspects.
         if display == name and _holds(str(entity["urn"]), domain, name, parent):
             return str(entity["urn"])
     return None
@@ -153,18 +135,11 @@ def create_data_product(
 ) -> dict:
     """Create a data product in a domain, or return the existing one with that name.
 
-    Data products group the assets (tables, dashboards, pipelines, ...) that a
-    team publishes for others to use, e.g. "Customer 360". Each belongs to a
-    domain. To put assets in a data product that may not exist yet: call
-    create_data_product(domain_urn=..., name=...), then pass the
-    `data_product_urn` it returns to add_assets_to_data_product. Calling
-    create_data_product again with the same domain, name and parent is safe: it
-    returns the same data product with created=false instead of making a second
-    one.
-
-    The name is compared exactly, within one domain and parent: the same name
-    in another domain, or under another parent data product, is a different
-    data product.
+    Data products group the assets a team publishes for others, e.g. "Customer
+    360". Pass the returned `data_product_urn` to add_assets_to_data_product.
+    Calling again with the same domain, name and parent is safe: it returns the
+    same data product with created=false. Names are compared exactly; the same
+    name in another domain or under another parent is a different data product.
 
     Requires the Manage Data Products privilege on the domain.
 
@@ -212,8 +187,7 @@ def create_data_product(
             "held by a data product that has since been renamed or moved. Create "
             "this data product in the DataHub UI, or pick another name."
         )
-    # GMS allows two data products with one name, so one made elsewhere (the
-    # UI, another client) is looked for before making a second.
+    # GMS does not refuse a duplicate name.
     existing = _sibling_named(domain, product_name, parent)
     if existing is not None:
         return _existing(existing, description_given=described)
@@ -240,8 +214,8 @@ def create_data_product(
             ),
         )
     except ToolError as e:
-        # GMS refused the id itself: an overlapping call made it first, or an
-        # earlier call whose reply was lost landed after the read above.
+        # An overlapping call, or an earlier one whose reply was lost, may have
+        # made it since the read above.
         if isinstance(e.__cause__, GraphError) and _holds(
             urn, domain, product_name, parent
         ):
@@ -273,14 +247,12 @@ def _graph_error_messages(error: Optional[BaseException]) -> list[str]:
 
 
 def _is_unknown_parent_field(error: Optional[BaseException]) -> bool:
-    """Whether GMS refused the request because its schema has no
-    parentDataProduct input field. The resolver's own failures quote the whole
-    input, parentDataProduct included, so the name alone does not tell."""
+    """The resolver quotes the whole input in its own failures, so the field
+    name alone does not mean the schema lacks it."""
     return any(_UNKNOWN_PARENT_FIELD.search(m) for m in _graph_error_messages(error))
 
 
 def _members(data_product: str) -> set[str]:
-    """The assets in ``data_product``, read from the data product itself."""
     assets: JsonValue = (_properties(data_product) or {}).get("assets")
     members: set[str] = set()
     for asset in assets if isinstance(assets, list) else []:
@@ -294,7 +266,6 @@ def _distinct(urns: list[str]) -> list[str]:
 
 
 def _multiple_per_asset() -> bool:
-    """Whether this DataHub lets an asset be in several data products at once."""
     try:
         result = graphql_helpers.execute_graphql(
             graphql_helpers.get_datahub_client()._graph,
@@ -303,7 +274,7 @@ def _multiple_per_asset() -> bool:
             format_exception=False,
         )
     except GraphError as e:
-        # A GMS older than the setting has single membership only.
+        # GMS before 1.5.0 has no such setting and single membership only.
         if any(
             "Field 'multipleDataProductsPerAsset'" in m and "is undefined" in m
             for m in _graph_error_messages(e)
@@ -319,8 +290,7 @@ def _multiple_per_asset() -> bool:
 
 
 def _containing(asset: str) -> set[str]:
-    """The data products the graph index says contain ``asset``: the ones GMS's
-    unset (batchSetDataProduct with no data product) takes it out of."""
+    """Read from the graph index, because that is what GMS's unset walks."""
     try:
         result = graphql_helpers.execute_graphql(
             graphql_helpers.get_datahub_client()._graph,
@@ -344,13 +314,9 @@ def _containing(asset: str) -> set[str]:
 
 
 def _unset(data_product: str, assets: list[str], *, tool: str, hint: str) -> None:
-    """Take ``assets`` out of ``data_product`` on a single-membership server.
-
-    The only write there is an unset, which removes each asset from every data
-    product the graph index links it to, and reports success even when the
-    index has no link yet. So the links are checked first, and the data
-    product itself is read back after.
-    """
+    """Single membership offers only an unset, which takes each asset out of
+    every data product the graph index links it to and returns true even when
+    the index has no link yet. Hence the check before and the read-back after."""
     elsewhere = {
         asset: sorted(others)
         for asset in assets
@@ -409,21 +375,16 @@ def add_assets_to_data_product(
 ) -> dict:
     """Add assets to a data product.
 
-    Assets already in the data product are skipped and listed in
-    `already_present`. Whether an asset can be in more than one data product
-    depends on the DataHub server's setting:
-    - Several data products per asset: the asset is added here and stays in any
-      other data product it is in (replaced_existing=false).
-    - One data product per asset: the asset is moved here, out of any other
-      data product it was in (replaced_existing=true).
-
-    The data product must already exist: find it with
-    search(filter="entity_type = dataProduct"), or make it with
-    create_data_product and pass the data_product_urn it returns here.
+    Assets already in it are skipped. If the server allows several data
+    products per asset, other memberships are kept (replaced_existing=false);
+    otherwise each asset moves here from any other data product
+    (replaced_existing=true). The data product must exist: find it with
+    search(filter="entity_type = dataProduct") or make it with
+    create_data_product.
 
     Requires the Manage Data Products privilege on the data product's domain,
-    or the privilege to edit data products on each asset; which one DataHub
-    checks depends on the server's setting above.
+    or the privilege to edit data products on each asset, depending on that
+    server setting.
 
     Args:
         data_product_urn: Data product URN, e.g. "urn:li:dataProduct:customer_360"
@@ -500,17 +461,14 @@ def remove_assets_from_data_product(
 ) -> dict:
     """Remove assets from a data product.
 
-    Only this data product is changed: an asset stays in any other data
-    product it belongs to. Assets that are not in this data product are
-    skipped and listed in `not_in_data_product`. On a DataHub that keeps one
-    data product per asset, the call removes nothing and says why if an asset
-    is also linked to another data product, since removing it there would take
-    it out of both.
+    Other data products the assets belong to are left alone; assets not in
+    this one are skipped. On a server with one data product per asset, the
+    call removes nothing and says why if an asset is also linked to another
+    data product.
 
     Requires the Manage Data Products privilege on the data product's domain,
-    or the privilege to edit data products on each asset; which one DataHub
-    checks depends on whether the server allows an asset in several data
-    products.
+    or the privilege to edit data products on each asset, depending on whether
+    the server allows several data products per asset.
 
     Args:
         data_product_urn: Data product URN, e.g. "urn:li:dataProduct:customer_360"

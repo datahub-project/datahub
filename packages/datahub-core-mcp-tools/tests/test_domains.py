@@ -473,8 +473,7 @@ EMAIL = "urn:li:domain:email"
 def _hierarchy(
     graph: MagicMock, parents: dict[str, str | None], deleted: frozenset = frozenset()
 ) -> None:
-    """Domains and their parents; the URNs not named do not exist, and those in
-    ``deleted`` are soft-deleted."""
+    """URNs not in ``parents`` do not exist."""
     graph.exists.side_effect = lambda urn: urn in parents
     graph.get_entity_semityped.side_effect = lambda urn: {
         "domainProperties": DomainPropertiesClass(
@@ -547,7 +546,7 @@ def test_a_domain_cannot_move_under_itself_or_a_descendant(
 
 
 def test_gms_refusing_a_descendant_is_a_clear_error(graph: MagicMock) -> None:
-    # GMS saw a hierarchy newer than the read: its refusal still reads plainly.
+    # GMS can see a newer hierarchy than the tool's read.
     _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None, FINANCE: None})
     graph.execute_graphql.side_effect = GraphError(
         [
@@ -593,7 +592,7 @@ def test_a_move_without_a_reply_says_a_retry_is_safe(graph: MagicMock) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Soft-deleted domains: their key and properties aspects survive the delete.
+# Soft-deleted domains
 # ---------------------------------------------------------------------------
 
 
@@ -615,7 +614,6 @@ def test_a_soft_deleted_domain_is_not_found(graph: MagicMock) -> None:
 def test_a_soft_deleted_domain_at_the_derived_id_is_not_returned(
     graph: MagicMock,
 ) -> None:
-    # Creating into its id would leave it deleted, hiding the new domain.
     _creates(graph)
     first = create_domain(name="Campaigns", parent_domain=MARKETING)["urn"]
     graph.get_entity_semityped.side_effect = lambda urn: (
@@ -657,8 +655,6 @@ def test_a_soft_deleted_namesake_is_not_the_conflicting_domain(
 
 
 def test_a_soft_deleted_ancestor_ends_the_descendant_walk(graph: MagicMock) -> None:
-    # EMAIL sits under a deleted domain that once sat under CAMPAIGNS: that
-    # stale link does not make EMAIL a sub-domain of CAMPAIGNS.
     old = "urn:li:domain:old"
     _hierarchy(
         graph,

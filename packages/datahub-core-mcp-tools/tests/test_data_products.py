@@ -42,22 +42,18 @@ NO_FIELD = GraphError(
 
 
 class FakeDataHub:
-    """Domains and data products held in memory, behind a mock client's graph."""
-
     def __init__(self, graph: Any) -> None:
         self.domains = {MARKETING, FINANCE}
         # urn -> (name, domain, parent, assets)
         self.products: dict[str, tuple[str, str, Optional[str], list[str]]] = {}
         self.multiple_per_asset: object = True
         self.searchable: list[str] = []
-        # Soft-deleted: every aspect survives, with status.removed set.
+        # Soft delete keeps every aspect and sets status.removed.
         self.deleted: set[str] = set()
         self.writes: list[tuple[str, dict]] = []
         self.write_error: Optional[Exception] = None
-        # Another call makes the data product just before this one's create.
         self.made_meanwhile = False
-        # The graph index's DataProductContains links per asset, where they
-        # differ from the data products' own asset lists (index lag).
+        # Graph index links that lag the data products' own asset lists.
         self.links: dict[str, list[str]] = {}
         graph.exists.side_effect = self.exists
         graph.get_entity_semityped.side_effect = self.aspects
@@ -154,7 +150,7 @@ class FakeDataHub:
                 raise GraphError([{"message": "This Data product already exists!"}])
             return {"createDataProduct": {"urn": urn}}
         if operation == "batchSetDataProduct" and variables["dataProductUrn"] is None:
-            # GMS's unset: out of every data product the index links it to.
+            # Like GMS: out of every data product the index links it to.
             for asset in variables["resourceUrns"]:
                 for urn in self.linked(asset):
                     self.products[urn][3].remove(asset)
@@ -195,7 +191,6 @@ def test_create_a_data_product_in_a_domain(datahub: FakeDataHub) -> None:
 def test_a_repeated_create_returns_the_same_data_product(datahub: FakeDataHub) -> None:
     first = create_data_product(domain_urn=MARKETING, name="Customer 360")
 
-    # The search index lags the write: the repeat must find it by its id.
     second = create_data_product(
         domain_urn=MARKETING, name="Customer 360", description="later"
     )
@@ -227,7 +222,6 @@ def test_the_same_name_in_another_domain_or_parent_is_a_new_data_product(
 
 
 def test_a_same_named_sibling_made_elsewhere_is_returned(datahub: FakeDataHub) -> None:
-    # Made in the UI, with a random id; GMS would accept a second one.
     datahub.product("urn:li:dataProduct:c360-eu", "Customer 360 EU")
     datahub.product(CUSTOMER_360, "Customer 360")
     datahub.searchable = ["urn:li:dataProduct:c360-eu", CUSTOMER_360]
@@ -276,7 +270,6 @@ def test_a_data_product_renamed_away_from_its_id_does_not_block_a_new_one(
 def test_a_refused_id_holding_this_data_product_returns_it(
     datahub: FakeDataHub,
 ) -> None:
-    # An overlapping call made it between the read and the write.
     datahub.made_meanwhile = True
 
     result = create_data_product(domain_urn=MARKETING, name="Customer 360")
@@ -303,7 +296,6 @@ def test_other_create_refusals_reach_the_caller(
 def test_a_soft_deleted_data_product_at_the_derived_id_is_not_returned(
     datahub: FakeDataHub,
 ) -> None:
-    # Creating into its id would leave it deleted, hiding the new one.
     first = create_data_product(domain_urn=MARKETING, name="Customer 360")
     datahub.deleted.add(first["data_product_urn"])
 
@@ -379,8 +371,7 @@ def test_a_server_without_parent_data_products_says_so(datahub: FakeDataHub) -> 
 def test_other_refusals_naming_the_parent_keep_their_reason(
     datahub: FakeDataHub,
 ) -> None:
-    # The resolver quotes the whole input, parentDataProduct included, in
-    # failures that have nothing to do with the server's version.
+    # The resolver quotes the whole input in its own failures.
     datahub.product(CUSTOMER_360, "Customer 360")
     datahub.write_error = GraphError(
         [
@@ -458,7 +449,6 @@ def test_add_keeps_other_memberships_when_assets_may_have_several(
 def test_add_moves_assets_when_the_server_keeps_one_data_product_per_asset(
     datahub: FakeDataHub, mode: object
 ) -> None:
-    # A GMS older than the setting has single membership only.
     datahub.product(CUSTOMER_360, "Customer 360")
     datahub.multiple_per_asset = mode
 
@@ -531,7 +521,6 @@ def test_remove_unsets_on_a_server_with_one_data_product_per_asset(
 def test_single_mode_remove_refuses_an_asset_linked_to_another_data_product(
     datahub: FakeDataHub,
 ) -> None:
-    # Unsetting would take ORDERS out of the other data product too.
     other = "urn:li:dataProduct:orders"
     datahub.product(CUSTOMER_360, "Customer 360", assets=[USERS, ORDERS])
     datahub.product(other, "Orders", assets=[ORDERS])
@@ -551,8 +540,7 @@ def test_single_mode_remove_refuses_an_asset_linked_to_another_data_product(
 def test_single_mode_remove_reports_assets_the_lagging_index_missed(
     datahub: FakeDataHub,
 ) -> None:
-    # The index has no link for ORDERS yet, so GMS's unset skips it and still
-    # answers true: the read-back must catch it.
+    # GMS's unset skips an asset the index has no link for and still answers true.
     datahub.product(CUSTOMER_360, "Customer 360", assets=[USERS, ORDERS])
     datahub.links[ORDERS] = []
     datahub.multiple_per_asset = False
