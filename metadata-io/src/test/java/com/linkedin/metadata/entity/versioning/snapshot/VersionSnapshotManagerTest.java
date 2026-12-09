@@ -4,11 +4,11 @@ import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -537,7 +537,7 @@ public class VersionSnapshotManagerTest {
                 new VersionSetProperties().setVersioningScheme(SERVER).setLatest(HEAD).data()));
 
     assertEquals(codeOf(() -> create(server(null))), Code.NOT_SNAPSHOTTABLE);
-    assertNull(manager.resolveVersion(HEAD, "HEAD").entityUrn());
+    assertNull(manager.resolveVersion(userContext, HEAD, "HEAD").entityUrn());
     assertNothingWritten();
   }
 
@@ -996,11 +996,12 @@ public class VersionSnapshotManagerTest {
     final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
     headInSet(snapshot, 1L, SERVER);
 
-    assertEquals(manager.resolveVersion(HEAD, "HEAD").entityUrn(), HEAD);
-    assertEquals(manager.resolveVersion(HEAD, "latest").entityUrn(), snapshot);
-    assertEquals(manager.resolveVersion(HEAD, "1").entityUrn(), snapshot);
-    assertNull(manager.resolveVersion(HEAD, "9").entityUrn());
-    assertEquals(codeOf(() -> manager.resolveVersion(snapshot, "HEAD")), Code.NOT_LIVE);
+    assertEquals(manager.resolveVersion(userContext, HEAD, "HEAD").entityUrn(), HEAD);
+    assertEquals(manager.resolveVersion(userContext, HEAD, "latest").entityUrn(), snapshot);
+    assertEquals(manager.resolveVersion(userContext, HEAD, "1").entityUrn(), snapshot);
+    assertNull(manager.resolveVersion(userContext, HEAD, "9").entityUrn());
+    assertEquals(
+        codeOf(() -> manager.resolveVersion(userContext, snapshot, "HEAD")), Code.NOT_LIVE);
   }
 
   @Test
@@ -1012,8 +1013,8 @@ public class VersionSnapshotManagerTest {
         .put(VERSION_PROPERTIES_ASPECT_NAME, versionProperties("1", "AAAAAAAB", false, SERVER));
     headInSet(regular, null, SERVER);
 
-    assertNull(manager.resolveVersion(HEAD, "1").entityUrn());
-    assertEquals(manager.resolveVersion(HEAD, "latest").entityUrn(), HEAD);
+    assertNull(manager.resolveVersion(userContext, HEAD, "1").entityUrn());
+    assertEquals(manager.resolveVersion(userContext, HEAD, "latest").entityUrn(), HEAD);
   }
 
   @Test
@@ -1026,7 +1027,7 @@ public class VersionSnapshotManagerTest {
     headInSet(regular, null, SERVER);
 
     // resolveVersion reports HEAD as latest here, so create must accept that expectation.
-    assertEquals(manager.resolveVersion(HEAD, "latest").entityUrn(), HEAD);
+    assertEquals(manager.resolveVersion(userContext, HEAD, "latest").entityUrn(), HEAD);
     assertEquals(create(server("HEAD")).label(), "1");
     // The new snapshot still sorts above the regular latest, so it supersedes it.
     final MCPItem snapshotWrite =
@@ -1085,16 +1086,28 @@ public class VersionSnapshotManagerTest {
   public void testResolveLatestOfSetWithoutSnapshotIsHead() {
     headInSet(HEAD, null, SERVER);
 
-    assertEquals(manager.resolveVersion(HEAD, "latest").entityUrn(), HEAD);
+    assertEquals(manager.resolveVersion(userContext, HEAD, "latest").entityUrn(), HEAD);
+  }
+
+  @Test
+  public void testResolveRejectsAColumnSnapshot() {
+    final Urn columnCopy = UrnUtils.getUrn("urn:li:schemaField:(" + snapshotUrn("1") + ",col_a)");
+    existing.add(columnCopy);
+    markedSnapshots.add(columnCopy);
+
+    assertEquals(
+        codeOf(() -> manager.resolveVersion(userContext, columnCopy, "HEAD")), Code.NOT_LIVE);
+    assertEquals(
+        codeOf(() -> manager.resolveVersion(userContext, columnCopy, "latest")), Code.NOT_LIVE);
   }
 
   @Test
   public void testResolveUnversionedEntity() {
-    assertEquals(manager.resolveVersion(HEAD, "HEAD").entityUrn(), HEAD);
-    assertEquals(manager.resolveVersion(HEAD, "latest").entityUrn(), HEAD);
-    assertNull(manager.resolveVersion(HEAD, "1").entityUrn());
+    assertEquals(manager.resolveVersion(userContext, HEAD, "HEAD").entityUrn(), HEAD);
+    assertEquals(manager.resolveVersion(userContext, HEAD, "latest").entityUrn(), HEAD);
+    assertNull(manager.resolveVersion(userContext, HEAD, "1").entityUrn());
     final Urn missing = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.gone,PROD)");
-    assertNull(manager.resolveVersion(missing, "HEAD").entityUrn());
+    assertNull(manager.resolveVersion(userContext, missing, "HEAD").entityUrn());
   }
 
   @Test
@@ -1135,7 +1148,8 @@ public class VersionSnapshotManagerTest {
                     .setVersioningScheme(CALLER)
                     .setLatest(newestMember)
                     .data())));
-    when(searchRetriever.scroll(anyList(), any(), any(), anyInt(), anyList(), any()))
+    when(searchService.scrollAcrossEntities(
+            any(OperationContext.class), anyList(), any(), any(), anyList(), any(), any(), any()))
         .thenReturn(
             new ScrollResult()
                 .setEntities(
@@ -1159,16 +1173,28 @@ public class VersionSnapshotManagerTest {
     for (BatchResolveItem item : items) {
       try {
         singles.add(
-            BatchResolveResult.ok(item, manager.resolveVersion(item.liveUrn(), item.version())));
+            BatchResolveResult.ok(
+                item, manager.resolveVersion(userContext, item.liveUrn(), item.version())));
       } catch (VersionSnapshotException e) {
         singles.add(BatchResolveResult.error(item, e.getCode(), e.getMessage()));
       }
     }
     clearInvocations(aspectRetriever);
 
-    assertEquals(manager.resolveVersions(items), singles);
+    assertEquals(manager.resolveVersions(userContext, items), singles);
     assertEquals(singles.get(4).resolved(), new ResolvedVersion(member, "v2", newestMember));
     assertEquals(singles.get(8).errorCode(), Code.NOT_LIVE);
+    // The label lookup in the append-only set ran as the caller, not as the system.
+    verify(searchService, atLeastOnce())
+        .scrollAcrossEntities(
+            argThat(ctx -> ctx.getRequestContext() == userContext.getRequestContext()),
+            anyList(),
+            any(),
+            any(),
+            anyList(),
+            any(),
+            any(),
+            any());
     // Key and versionProperties, existence, sets, then the versions compared against.
     verify(aspectRetriever, times(1))
         .getLatestSystemAspects(any(OperationFingerprint.class), any());

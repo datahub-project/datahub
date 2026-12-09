@@ -7,19 +7,14 @@ import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
-import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport;
-import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.Filter;
-import com.linkedin.metadata.query.filter.SortCriterion;
-import com.linkedin.metadata.query.filter.SortOrder;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
-import com.linkedin.metadata.search.SearchServiceSearchRetriever;
 import com.linkedin.metadata.search.utils.QueryUtils;
 import com.linkedin.metadata.utils.CriterionUtils;
 import com.linkedin.versionset.VersionSetProperties;
@@ -71,28 +66,8 @@ final class VersionSnapshotReader {
         QueryUtils.newConjunctiveFilter(
             CriterionUtils.buildCriterion(
                 VERSION_LABEL_FIELD_NAME, Condition.EQUAL, VersionSnapshotMarker.HEAD_LABEL));
-    final List<SortCriterion> sort =
-        List.of(new SortCriterion().setField("urn").setOrder(SortOrder.ASCENDING));
-    final SearchRetriever retriever = support.system().getRetrieverContext().getSearchRetriever();
-    final SearchFlags flags = SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS;
-    // Only the search service applies the caller's view restrictions; the retriever's own scroll
-    // runs as the system and would list HEADs the caller can't view.
-    if (!(retriever instanceof SearchServiceSearchRetriever searchRetriever)) {
-      throw new IllegalStateException(
-          "listCurrentVersions needs a search service to apply the caller's view restrictions");
-    }
     final ScrollResult result =
-        searchRetriever
-            .getSearchService()
-            .scrollAcrossEntities(
-                callerContext.withSkipTemplateExecution(true).withSearchFlags(f -> flags),
-                List.of(entityType),
-                "*",
-                filter,
-                sort,
-                scrollId,
-                null,
-                pageSize);
+        support.scrollAsCaller(callerContext, entityType, filter, scrollId, pageSize);
     final List<Urn> hits = result.getEntities().stream().map(SearchEntity::getEntity).toList();
     return new CurrentVersionsPage(currentVersions(support.primary(), hits), result.getScrollId());
   }

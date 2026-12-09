@@ -15,11 +15,17 @@ import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException.Code;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport;
 import com.linkedin.metadata.key.VersionSetKey;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.query.filter.Filter;
+import com.linkedin.metadata.query.filter.SortCriterion;
+import com.linkedin.metadata.query.filter.SortOrder;
+import com.linkedin.metadata.search.ScrollResult;
+import com.linkedin.metadata.search.SearchServiceSearchRetriever;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.versionset.VersionSetProperties;
 import io.datahubproject.metadata.context.OperationContext;
@@ -31,6 +37,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -79,6 +86,46 @@ public final class VersionSnapshotSupport {
   @Nonnull
   OperationContext system() {
     return systemOperationContext;
+  }
+
+  /**
+   * Scrolls one entity type, in URN order, as the caller, so the caller's view restrictions apply.
+   * Only the search service applies them; the retriever's own scroll runs as the system and would
+   * return entities the caller can't view.
+   *
+   * @param callerContext the caller's context
+   * @param entityType the type to scroll
+   * @param filter which entities
+   * @param scrollId where the previous page ended, or null for the first page
+   * @param count page size
+   * @return the page
+   */
+  @Nonnull
+  ScrollResult scrollAsCaller(
+      @Nonnull OperationContext callerContext,
+      @Nonnull String entityType,
+      @Nonnull Filter filter,
+      @Nullable String scrollId,
+      int count) {
+    final SearchRetriever retriever =
+        systemOperationContext.getRetrieverContext().getSearchRetriever();
+    if (!(retriever instanceof SearchServiceSearchRetriever searchRetriever)) {
+      throw new IllegalStateException(
+          "Version snapshot searches need a search service to apply the caller's view restrictions");
+    }
+    return searchRetriever
+        .getSearchService()
+        .scrollAcrossEntities(
+            callerContext
+                .withSkipTemplateExecution(true)
+                .withSearchFlags(f -> SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS),
+            List.of(entityType),
+            "*",
+            filter,
+            List.of(new SortCriterion().setField("urn").setOrder(SortOrder.ASCENDING)),
+            scrollId,
+            null,
+            count);
   }
 
   /**
