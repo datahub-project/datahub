@@ -18,6 +18,7 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.key.VersionSetKey;
@@ -37,11 +38,13 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
@@ -65,6 +68,7 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
     return validatePropertiesProposals(
+        operationContext,
         mcpItems.stream()
             .filter(mcpItem -> VERSION_PROPERTIES_ASPECT_NAME.equals(mcpItem.getAspectName()))
             .filter(mcpItem -> SHOULD_VALIDATE_PROPOSED.contains(mcpItem.getChangeType()))
@@ -76,12 +80,88 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
-    return validatePropertiesUpserts(
-        operationContext,
+    final List<ChangeMCP> versionPropertiesChanges =
         changeMCPs.stream()
             .filter(changeMCP -> VERSION_PROPERTIES_ASPECT_NAME.equals(changeMCP.getAspectName()))
-            .collect(Collectors.toList()),
-        retrieverContext);
+            .collect(Collectors.toList());
+    return Stream.concat(
+        validateReservedFields(operationContext, versionPropertiesChanges, retrieverContext),
+        validatePropertiesUpserts(operationContext, versionPropertiesChanges, retrieverContext));
+  }
+
+  /**
+   * Guards the fields that make a version HEAD or a snapshot, on the merged value so patches are
+   * covered too. Outside the snapshot service and system-update, no write may take HEAD's label
+   * away or change isSnapshot, and in a set with a HEAD no write may give a version the label HEAD
+   * or latest. Sets without a HEAD keep free-text labels, including those two. A write that keeps
+   * the stored label and flag is always allowed, so side effects that rewrite a version's other
+   * fields pass. The set is read only when a label changes to or from a reserved one.
+   *
+   * @param operationFingerprint the write's context; the snapshot service marks it exempt
+   * @param changeMCPs versionProperties writes, with their stored value
+   * @param retrieverContext reads the version set when a reserved label is involved
+   * @return one exception per rejected write
+   */
+  @VisibleForTesting
+  public static Stream<AspectValidationException> validateReservedFields(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Collection<ChangeMCP> changeMCPs,
+      @Nonnull RetrieverContext retrieverContext) {
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    if (VersionSnapshotWriters.isExempt(operationFingerprint)) {
+      return exceptions.streamAllExceptions();
+    }
+    for (ChangeMCP item : changeMCPs) {
+      final VersionProperties proposed = item.getAspect(VersionProperties.class);
+      if (proposed == null || VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item)) {
+        continue;
+      }
+      final VersionProperties stored = item.getPreviousAspect(VersionProperties.class);
+      final String proposedLabel =
+          proposed.hasVersion() ? proposed.getVersion().getVersionTag() : null;
+      final String storedLabel =
+          stored != null && stored.hasVersion() ? stored.getVersion().getVersionTag() : null;
+      final boolean labelChanged = !Objects.equals(proposedLabel, storedLabel);
+      final boolean leavesHeadLabel = VersionSnapshotMarker.hasHeadLabel(stored);
+      final boolean takesReservedLabel = VersionSnapshotMarker.isReservedLabel(proposedLabel);
+      if (labelChanged && (leavesHeadLabel || takesReservedLabel)) {
+        final VersionSetProperties set =
+            storedSet(operationFingerprint, proposed.getVersionSet(), retrieverContext);
+        final boolean setHasHead = set != null && set.hasHead();
+        if (leavesHeadLabel && VersionSnapshotMarker.isHead(item.getUrn(), set)) {
+          exceptions.addException(
+              item, "HEAD's label is managed by the snapshot service and cannot be changed.");
+        } else if (takesReservedLabel && setHasHead) {
+          exceptions.addException(
+              item,
+              "Version label "
+                  + proposedLabel
+                  + " is reserved in a version set with snapshots; HEAD and latest are set by the"
+                  + " snapshot service.");
+        }
+      }
+      if (Boolean.TRUE.equals(proposed.isIsSnapshot())
+          != (stored != null && Boolean.TRUE.equals(stored.isIsSnapshot()))) {
+        exceptions.addException(
+            item, "IsSnapshot is set by the snapshot service and cannot be changed.");
+      }
+    }
+    return exceptions.streamAllExceptions();
+  }
+
+  @Nullable
+  private static VersionSetProperties storedSet(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Urn versionSetUrn,
+      @Nonnull RetrieverContext retrieverContext) {
+    final Aspect aspect =
+        retrieverContext
+            .getAspectRetriever()
+            .getLatestAspectObject(
+                operationFingerprint, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
+    return aspect == null
+        ? null
+        : RecordUtils.toRecordTemplate(VersionSetProperties.class, aspect.data());
   }
 
   @VisibleForTesting
@@ -155,6 +235,12 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
         }
       }
 
+      // Named snapshot writers pick labels and sort ids themselves under their own checks; a
+      // search-based check would only trip over index lag (e.g. right after a delete).
+      if (VersionSnapshotWriters.isExempt(operationFingerprint)) {
+        continue;
+      }
+
       // Best effort validate on uniqueness for sort ID and version label, search has potential
       // timing gap
       SearchRetriever searchRetriever = retrieverContext.getSearchRetriever();
@@ -215,8 +301,10 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
 
   @VisibleForTesting
   public static Stream<AspectValidationException> validatePropertiesProposals(
+      @Nullable OperationFingerprint operationFingerprint,
       @Nonnull Collection<? extends BatchItem> mcpItems) {
     ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    final boolean snapshotWriter = VersionSnapshotWriters.isExempt(operationFingerprint);
     for (BatchItem mcpItem : mcpItems) {
       if (mcpItem instanceof PatchItemImpl) {
         throw new IllegalStateException("Patch item must have change type of PATCH.");
@@ -226,6 +314,12 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       if (versionProperties.hasIsLatest()) {
         exceptions.addException(
             mcpItem, "IsLatest should not be specified, this is a computed field.");
+      }
+      // Only the snapshot service marks a version as a snapshot; a client-set flag would make the
+      // side effects treat an ordinary version as one.
+      if (versionProperties.hasIsSnapshot() && !snapshotWriter) {
+        exceptions.addException(
+            mcpItem, "IsSnapshot should not be specified, it is set by the snapshot service.");
       }
     }
     return exceptions.streamAllExceptions();

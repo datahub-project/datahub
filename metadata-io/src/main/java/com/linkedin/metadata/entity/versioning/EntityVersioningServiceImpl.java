@@ -32,6 +32,7 @@ import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.RollbackResult;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport;
 import com.linkedin.metadata.key.VersionSetKey;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.SortCriterion;
@@ -300,13 +301,11 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
 
     if (updatedLatestVersionUrn != null) {
 
-      // Might want to refactor this to a Patch w/ Create if not exists logic if more properties
-      // get added
-      // to Version Set Properties
+      // Copy the stored set so custom properties and the server-managed snapshot fields survive;
+      // only latest changes. The If-Version-Match header below guards against a concurrent write.
       log.info("Setting new latest version: {}", updatedLatestVersionUrn);
       VersionSetProperties newVersionSetProperties =
-          new VersionSetProperties()
-              .setVersioningScheme(versionSetProperties.getVersioningScheme())
+          VersioningSideEffectSupport.copyOf(versionSetProperties)
               .setLatest(UrnUtils.getUrn(updatedLatestVersionUrn));
       MetadataChangeProposal versionSetPropertiesProposal = new MetadataChangeProposal();
       versionSetPropertiesProposal.setEntityUrn(versionSetUrn);
