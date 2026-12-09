@@ -672,10 +672,7 @@ def test_warehouse_endpoint_host_unknown_leaves_hosts_empty(
 
     assert workspace.fabric_sql_endpoint_hosts == set()
     assert WAREHOUSE_ID in workspace.fabric_artifacts
-    warned = any(
-        w.title == "Fabric Endpoint Host Unknown" for w in api.reporter.warnings
-    )
-    assert warned == (failure is not None)
+    assert "Fabric Endpoint Host Unknown" in {w.title for w in api.reporter.warnings}
 
 
 @pytest.mark.parametrize(
