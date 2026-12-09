@@ -201,3 +201,32 @@ def test_a_one_file_include_only_includes_its_parent_folders(
 
     (verdict,) = result.results
     assert verdict.included is (excluded_by is None)
+
+
+def test_preview_and_filter_read_excludes_like_ingestion(
+    s3_client_brackets: None,
+) -> None:
+    recipe = _recipe("s3://brackets/docs/")
+    recipe["path_specs"][0]["exclude"] = ["s3://brackets/docs/file[1].pdf"]  # type: ignore[index]
+
+    rows = _datasets(recipe)
+    verdicts = check_filters(
+        source_type="s3",
+        config_dict=recipe,
+        kind="Table",
+        parent_path=[],
+        names=["s3://brackets/docs/file[1].pdf", "s3://brackets/docs/file1.pdf"],
+    )
+
+    assert [row["name"] for row in rows] == ["s3://brackets/docs/file1.pdf"]
+    assert [v.included for v in verdicts.results] == [False, True]
+
+
+@pytest.fixture
+def s3_client_brackets() -> Iterator[None]:
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        client.create_bucket(Bucket="brackets")
+        for key in ("docs/file[1].pdf", "docs/file1.pdf"):
+            client.put_object(Bucket="brackets", Key=key, Body=b"x")
+        yield

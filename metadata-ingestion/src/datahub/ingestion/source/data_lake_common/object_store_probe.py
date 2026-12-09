@@ -63,6 +63,9 @@ from datahub.ingestion.source.data_lake_common.unstructured.models import (
     PathKind,
     StoredObject,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.verdict import (
+    with_literal_excludes,
+)
 
 # Listings one include may cost while its wildcards are expanded: every
 # folder listed on the way, plus (for tables) each resolved prefix, which is
@@ -423,6 +426,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
     def _unstructured_files(self, spec: PathSpec) -> Iterator[Dict[str, str]]:
         """The files ingestion would catalog, chosen as ingestion chooses them,
         from listings alone: a named file is found by listing its key."""
+        spec = with_literal_excludes(spec)
         lister = self._lister()
         for path in self._unstructured_paths(spec):
             try:
