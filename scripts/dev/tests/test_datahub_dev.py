@@ -608,16 +608,61 @@ def test_dev_env_exports_env_mode_without_job(monkeypatch):
     assert datahub_dev._dev_env()["DATAHUB_ENV_MODE"] == "ci"
 
 
-def test_dev_env_uses_recorded_job_as_absolute_dir(monkeypatch):
+def test_dev_env_uses_recorded_job_as_absolute_dir(monkeypatch, tmp_path):
     monkeypatch.delenv("CI", raising=False)
+    for name in ("common/gms.env", "docker/gms.env", "docker/variants/debug/gms.env"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    monkeypatch.setenv("DATAHUB_ENV_EXTENSION_DIR", str(tmp_path))
+    extension = os.path.relpath(tmp_path, datahub_dev.REPO_ROOT)
     _register_docker_instance({"job": "smoke-test"})
     env = datahub_dev._dev_env()
     assert env["DATAHUB_ENV_JOB_DIR"] == str(datahub_dev.REPO_ROOT / "smoke-test/env")
     assert datahub_dev._docker_layer_order(datahub_dev._get_instance()) == [
+        "env/common/gms.env",
+        "env/docker/shared/datastore.env",
+        "env/docker/shared/search.env",
+        "env/docker/shared/neo4j.env",
+        "env/docker/shared/indexing.env",
         "env/docker/gms.env",
+        "env/docker/variants/debug/gms.env",
+        f"{extension}/common/gms.env",
+        f"{extension}/docker/gms.env",
+        f"{extension}/docker/variants/debug/gms.env",
         "smoke-test/env/gms.env",
+        "smoke-test/env/docker/all.env",
+        "smoke-test/env/docker/gms.env",
         datahub_dev.DEV_ENV_FILE.relative_to(datahub_dev.REPO_ROOT).as_posix(),
     ]
+
+
+def test_shared_env_groups_agree_across_readers(monkeypatch):
+    """Every hand-written list of env/docker/shared/ group files names the same groups per service."""
+    import re
+
+    monkeypatch.delenv("DATAHUB_ENV_EXTENSION_DIR", raising=False)
+    # A run of group-file entries followed by the service file they belong to.
+    run = re.compile(
+        r"((?:^\s*- \.\./\.\./env/docker/shared/[\w-]+\.env\n)+)"
+        r"^\s*- \.\./\.\./env/docker/([\w-]+)\.env$",
+        re.M,
+    )
+    readers = [
+        "docker/profiles/docker-compose.gms.yml",
+        "docker/profiles/docker-compose.actions.yml",
+        "docker/mysql/docker-compose.mysql.yml",
+        "docker/datahub-upgrade/datahub-upgrade.sh",
+    ]
+    groups: dict[str, set[tuple[str, ...]]] = {}
+    for reader in readers:
+        matches = run.findall((datahub_dev.REPO_ROOT / reader).read_text())
+        assert matches, reader
+        for entries, service in matches:
+            found = tuple(re.findall(r"shared/([\w-]+)\.env", entries))
+            groups.setdefault(service, set()).add(found)
+    assert all(len(lists) == 1 for lists in groups.values()), groups
+    layers = " ".join(datahub_dev._docker_layer_order(None))
+    assert {tuple(re.findall(r"shared/([\w-]+)\.env", layers))} == groups["gms"]
 
 
 def test_dev_env_drops_inherited_job_dir_without_recorded_job(monkeypatch):

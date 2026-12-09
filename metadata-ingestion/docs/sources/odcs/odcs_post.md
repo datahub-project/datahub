@@ -49,7 +49,9 @@ replaces only what the contract gave and other sources' entries stay:
 - the contract's description (table description, grain, contract description and context) as
   an entry in the table's `documentation`. It is removed when the contract has none, and, with
   stateful ingestion, when the table is unbound or the contract is retired or deleted, with the
-  same exceptions and table check as glossary terms;
+  same exceptions and table check as glossary terms. The entity page shows it only when the
+  table has no description of its own (edited or ingested) and no other source's
+  `documentation` entry; it is always searchable;
 - glossary terms (see [Glossary terms](#glossary-terms)).
 
 The rest of this mapping:
@@ -73,6 +75,8 @@ The rest of this mapping:
 - A rule without an `id` is keyed on the table and what it checks (its schema entry, column
   and check, without its name, description or annotations), so renaming or reordering it keeps
   its history, but changing the check starts a new one. A text rule's description is its check.
+  Rules in one schema entry that check the same thing are numbered in order, so each keeps its
+  own assertion, and a warning names them.
   These rules are reported; give each an `id` to keep one history through any edit.
 - `bind_to_physical_dataset` requires `data_contract_urn: id`, so the contract can't replace a
   hand-written one on the table, and `emit_logical_parent`, the switch for writing onto
@@ -177,8 +181,8 @@ A retired contract, with `emit_data_contract` on:
   away with a DataHub connection, otherwise by stale removal. One already soft-deleted isn't
   sent again.
 - Neither happens while another contract in this run emits the same data contract urn, part of
-  the run couldn't be read, or the data contract couldn't be read from DataHub. It stays as it
-  is, and a later run tries again.
+  the run couldn't be read, or the data contract or the server's lifecycle stages couldn't be
+  read from DataHub. It stays as it is, and a later run tries again.
 - A dataset-keyed contract on a physical table may be hand-written, so it's only reported.
 - A change made in DataHub, such as clearing the Archived stage, lasts until the next run. To
   bring a contract back, set its status back to `active`.
@@ -186,14 +190,15 @@ A retired contract, with `emit_data_contract` on:
 How the stage is written:
 
 - The file decides the stage. ODCS writes the contract's `status` aspect whole on every run, so a
-  stage set in DataHub lasts until the next run.
+  stage set in DataHub lasts until the next run. A run that can't read the server's lifecycle
+  stages (no DataHub connection, or the read failed) doesn't write the `status` aspect of a
+  contract whose status maps to a stage, so the stage an earlier run set stays; an info says so.
 - The stage needs a DataHub connection. ODCS reads the server's lifecycle stages once a run and
   uses a stage only if its entity types include `dataContract`, or are unset. DataHub adds
   `dataContract` to Draft, In Review, Deprecated and Archived on new instances, and with a
   one-time system update on existing ones, unless the stage was set to apply to every entity
-  type or to none, or deleted. Without a usable
-  stage, the contract gets only its state, and a retired one is soft-deleted; an info names the
-  stage.
+  type or to none, or deleted. Where the server doesn't accept the stage, the contract gets only
+  its state, and a retired one is soft-deleted; an info names the stage.
 - ODCS doesn't set `lifecycleLastUpdated`. Stamping it on every run would add a version each
   time; the contract's timeline records who changed the stage and when. A stamp set in DataHub
   is cleared by the next run, with the rest of the aspect.

@@ -723,7 +723,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._contract_url_supported: Optional[bool] = None
         # Lifecycle stage urns the server accepts on a data contract, read once.
         self._contract_stages: Optional[Set[str]] = None
+        self._contract_stages_read = False
         self._unusable_stages_reported: Set[str] = set()
+        self._unknown_stage_reported = False
         self._descriptions_cleared: Set[TermTarget] = set()
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
@@ -1655,15 +1657,17 @@ class ODCSSource(StatefulIngestionSourceBase):
             self._contract_url_supported = supported
         return self._contract_url_supported
 
-    def _usable_contract_stages(self) -> Set[str]:
+    def _usable_contract_stages(self) -> Optional[Set[str]]:
         """The lifecycle stage urns the DataHub server accepts on a data
         contract: those it lists whose entity types are unset (every type) or
         include dataContract. The server rejects any other stage, so none is
-        sent; empty on a server without lifecycle stages or a run without one."""
-        if self._contract_stages is None:
-            stages: Set[str] = set()
+        sent; empty on a server without lifecycle stages. None when this run
+        couldn't find out (no server, or the read failed)."""
+        if not self._contract_stages_read:
+            self._contract_stages_read = True
             graph = self.ctx.graph
             if graph is not None:
+                stages: Set[str] = set()
                 try:
                     result = graph.execute_graphql(
                         "{ listLifecycleStages { urn entityTypes } }"
@@ -1672,19 +1676,41 @@ class ODCSSource(StatefulIngestionSourceBase):
                         types = stage.get("entityTypes")
                         if types is None or "dataContract" in types:
                             stages.add(stage.get("urn"))
+                    self._contract_stages = stages
                 except Exception as e:
                     # A server without lifecycle stages has no such query.
-                    if not _is_unknown_field(e):
+                    if _is_unknown_field(e):
+                        self._contract_stages = stages
+                    else:
                         self.report.warning(
                             title="Could not read DataHub's lifecycle stages",
-                            message="ODCS contract statuses get no lifecycle stage "
-                            "this run: deprecated, draft and proposed contracts get "
-                            "only their contract state, and retired ones are "
-                            "soft-deleted.",
+                            message="Lifecycle stages an earlier run set on ODCS "
+                            "data contracts are left as they are this run, and "
+                            "retired contracts' data contracts are kept.",
                             exc=e,
                         )
-            self._contract_stages = stages
         return self._contract_stages
+
+    def _contract_stages_unknown(self, context: str) -> bool:
+        """Whether this run couldn't read the server's lifecycle stages (no
+        server, or the read failed). Then a stage an earlier run set is left
+        alone rather than cleared, so the metadata doesn't flip with
+        connectivity; reported once."""
+        if self._usable_contract_stages() is not None:
+            return False
+        if not self._unknown_stage_reported:
+            self._unknown_stage_reported = True
+            self.report.info(
+                title="ODCS contracts' lifecycle stages left as they are",
+                message="This run couldn't read DataHub's lifecycle stages (no "
+                "DataHub connection, or the read failed), so it doesn't write the "
+                "status of contracts whose ODCS status maps to a stage, and keeps "
+                "retired contracts' data contracts. A run that can read them "
+                "updates both.",
+                context=f"first={context}",
+                log=False,
+            )
+        return True
 
     def _contract_stage(self, contract: ODCSContract, context: str) -> Optional[str]:
         """The lifecycle stage to write for `contract`: the one its ODCS status
@@ -1697,23 +1723,22 @@ class ODCSSource(StatefulIngestionSourceBase):
     def _stage_usable(self, stage: str, context: str) -> bool:
         """Whether the server accepts `stage` on data contracts; reported once
         per stage when it doesn't."""
-        if stage in self._usable_contract_stages():
+        if stage in (self._usable_contract_stages() or set()):
             return True
         if stage not in self._unusable_stages_reported:
             self._unusable_stages_reported.add(stage)
             fallback = (
-                "Retired contracts are soft-deleted instead."
+                "retired contracts are soft-deleted instead"
                 if stage == LIFECYCLE_STAGE_ARCHIVED
-                else "These contracts get only their contract state."
+                else "these contracts get only their contract state"
             )
             self.report.info(
                 title="ODCS contracts written without a lifecycle stage",
-                message="The DataHub server (or a run without one) doesn't accept "
-                "this lifecycle stage on data contracts: it has no lifecycle "
-                "stages, doesn't list this one, or the stage's entity types leave "
-                f"out dataContract. {fallback} Add dataContract to the stage's "
-                "entity types to use it.",
-                context=f"stage={stage} first={context}",
+                message="The DataHub server doesn't accept this lifecycle stage on "
+                "data contracts: it has no lifecycle stages, doesn't list this one, "
+                "or the stage's entity types leave out dataContract. Add "
+                "dataContract to the stage's entity types to use it.",
+                context=f"stage={stage} fallback={fallback} first={context}",
                 log=False,
             )
         return False
@@ -2903,6 +2928,19 @@ class ODCSSource(StatefulIngestionSourceBase):
             column_paths=column_paths,
         )
         self.report.rules_routed_to_custom.extend(trace.routed_to_custom)
+        if trace.repeated_rule_checks:
+            self.report.warning(
+                title="ODCS quality rules without an id that repeat a check",
+                message="These rules check the same thing as an earlier rule in the "
+                "same schema entry, so each gets its own assertion numbered by its "
+                "order among them. Reordering them can swap their histories; give "
+                "each an `id`, or remove the duplicate.",
+                context=(
+                    f"file={source_uri} contract={contract.id} "
+                    f"schema={schema_entry.name} "
+                    f"rules={', '.join(trace.repeated_rule_checks)}"
+                ),
+            )
         if trace.deprecated_rule_key:
             self.report.info(
                 title="ODCS quality rules use the deprecated `rule` key",
@@ -3324,6 +3362,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         }
         stored = self._stored_data_contracts([*to_delete, *shared])
         existing = [urn for urn in to_delete if urn in stored]
+        if existing and self._contract_stages_unknown(
+            f"{to_delete[existing[0]]} urn={existing[0]}"
+        ):
+            # Archiving or soft-deleting would each clear what the other set.
+            for urn in existing:
+                self._keep_contract(urn)
+            existing = []
         archive = bool(existing) and self._stage_usable(
             LIFECYCLE_STAGE_ARCHIVED, f"{to_delete[existing[0]]} urn={existing[0]}"
         )
@@ -4286,9 +4331,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         if assertions.is_empty:
             self.report.data_contracts_skipped_no_assertions += 1
             return
-        stage = self._contract_stage(
-            contract, f"contract={contract.id} entity={entity_urn}"
-        )
+        context = f"contract={contract.id} entity={entity_urn}"
+        # A status mapping to a stage is left unwritten when this run can't
+        # read the stages, rather than written whole without one.
+        write_status = contract_lifecycle_stage(
+            contract
+        ) is None or not self._contract_stages_unknown(context)
+        stage = self._contract_stage(contract, context) if write_status else None
         emitted_urn, contract_mcps = odcs_to_data_contract_mcps(
             contract=contract,
             entity_urn=entity_urn,
@@ -4298,6 +4347,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             contract_urn=contract_urn,
             raw_contract=raw_contract,
             lifecycle_stage=stage,
+            write_status=write_status,
         )
         if emitted_urn is None:
             return

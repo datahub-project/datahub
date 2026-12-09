@@ -1020,13 +1020,29 @@ def test_contract_gets_no_stage_the_server_does_not_accept(
     assert not src.report.warnings
 
 
-def test_contract_gets_no_stage_without_a_datahub_connection(
-    tmp_path: pathlib.Path,
-) -> None:
-    src, workunits = _status_run(tmp_path, "deprecated")
+_STAGES_LEFT = "ODCS contracts' lifecycle stages left as they are"
 
-    assert _contract_stages(workunits) == [None]
-    assert any(
+
+@pytest.mark.parametrize(
+    "status, stages",
+    [
+        # The status aspect is left out, so a stage an earlier, connected run
+        # set isn't cleared by this one.
+        ("deprecated", []),
+        ("draft", []),
+        # No stage to keep: written whole, as with a connection.
+        ("active", [None]),
+    ],
+)
+def test_contract_stage_is_left_alone_without_a_datahub_connection(
+    tmp_path: pathlib.Path, status: str, stages: List[Optional[str]]
+) -> None:
+    src, workunits = _status_run(tmp_path, status)
+
+    assert _contract_stages(workunits) == stages
+    assert len(_aspects_of(workunits, DataContractStatusClass)) == 1
+    assert any(i.title == _STAGES_LEFT for i in src.report.infos) is (not stages)
+    assert not any(
         i.title == "ODCS contracts written without a lifecycle stage"
         for i in src.report.infos
     )
@@ -1037,11 +1053,41 @@ def test_unreadable_lifecycle_stages_are_a_warning(tmp_path: pathlib.Path) -> No
     graph.execute_graphql.side_effect = RuntimeError("gms hiccup")
     src, workunits = _status_run(tmp_path, "deprecated", graph=graph)
 
-    assert _contract_stages(workunits) == [None]
+    assert _contract_stages(workunits) == []
     assert any(
         w.title == "Could not read DataHub's lifecycle stages"
         for w in src.report.warnings
     )
+    assert any(i.title == _STAGES_LEFT for i in src.report.infos)
+
+
+def test_retired_contract_is_kept_when_lifecycle_stages_are_unreadable(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Neither archived nor soft-deleted: either would clear what the other
+    set, so the outcome would flip with the stage read."""
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = _graph_with_contracts(False, stage=_ARCHIVED)
+    graph.execute_graphql.side_effect = RuntimeError("gms hiccup")
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        verify_physical_urns_exist=False,
+    )
+    with patch.object(
+        src.stale_entity_removal_handler, "add_entity_to_state"
+    ) as add_to_state:
+        workunits = list(src.get_workunits_internal())
+
+    urn = "urn:li:dataContract:test-contract-1/t"
+    assert not _soft_deleted_urns(workunits)
+    assert _contract_stages(workunits) == []
+    assert src.report.data_contracts_archived == 0
+    assert urn in [c.args[1] for c in add_to_state.call_args_list]
+    assert any(i.title == _STAGES_LEFT for i in src.report.infos)
 
 
 def test_lifecycle_stages_are_read_once_per_run(tmp_path: pathlib.Path) -> None:
@@ -5909,7 +5955,11 @@ def _bound_assertion_urns(
         for wu in src.get_workunits_internal()
         if isinstance(wu.metadata, MetadataChangeProposalWrapper)
         and isinstance(info := wu.metadata.aspect, AssertionInfoClass)
-        and (info.fieldAssertion is not None or info.customAssertion is not None)
+        and (
+            info.fieldAssertion is not None
+            or info.customAssertion is not None
+            or info.sqlAssertion is not None
+        )
     }
 
 
@@ -5954,6 +6004,43 @@ def test_bound_rules_without_id_keep_their_urns_when_reordered(
     assert forward == reversed_
 
 
+def test_bound_rules_without_id_that_repeat_a_check_keep_separate_urns(
+    tmp_path: pathlib.Path,
+) -> None:
+    single = _bound_assertion_urns(
+        tmp_path / "a", "          - name: id not null (warn)\n" + _NO_NULLS
+    )
+    rules = (
+        "          - name: id not null (warn)\n            severity: warning\n"
+        + _NO_NULLS
+        + "          - name: id not null (block)\n            severity: error\n"
+        + _NO_NULLS
+    )
+    body = _VALID_CONTRACT_BODY.replace(
+        "          - id: t_id_no_nulls\n            metric: nullValues\n            mustBe: 0\n",
+        rules,
+    )
+    src = _physical_first_source(tmp_path / "b", body)
+    urns = {
+        wu.metadata.entityUrn or ""
+        for wu in src.get_workunits_internal()
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(info := wu.metadata.aspect, AssertionInfoClass)
+        and (info.fieldAssertion is not None or info.customAssertion is not None)
+    }
+
+    # Neither replaces the other, and the first keeps the urn it has alone.
+    assert len(urns) == 2
+    assert single < urns
+    warnings = [
+        w
+        for w in src.report.warnings
+        if w.title == "ODCS quality rules without an id that repeat a check"
+    ]
+    assert len(warnings) == 1
+    assert any("id not null (block)" in c for c in warnings[0].context)
+
+
 def test_bound_rule_key_ignores_annotations_and_equivalent_spellings(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -5988,6 +6075,22 @@ def test_bound_rule_key_ignores_annotations_and_equivalent_spellings(
             False,
         ),
         ("          - metric: duplicateValues\n            mustBe: 0\n", False),
+        (
+            "          - metric: invalidValues\n            mustBe: 0\n"
+            "            arguments:\n              validValues: [a, b]\n",
+            False,
+        ),
+        (
+            "          - metric: invalidValues\n            mustBeLessOrEqualTo: 5\n"
+            "            arguments:\n              validValues: [a, b]\n",
+            True,
+        ),
+        (
+            "          - type: sql\n            query: SELECT COUNT(*) FROM {object}\n"
+            "            mustBe: 0\n",
+            False,
+        ),
+        ("          - type: text\n            description: ids are unique\n", False),
     ],
 )
 def test_bound_rule_key_has_the_unit_only_where_the_check_uses_it(
