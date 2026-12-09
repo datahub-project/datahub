@@ -402,11 +402,23 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
     def _lister(self) -> S3ObjectLister:
         return S3ObjectLister(self._aws_config.get_s3_client())
 
+    def _record_store_error(self, error: StoreAccessError, action: str) -> None:
+        """Through _storage_errors, like every other listing here: a denial is a
+        scrubbed failure, a rejected credential a connection error, and the raw
+        storage message never reaches the caller."""
+        context = f"{action} {self._display(error.uri)}"
+        cause = error.__cause__
+        with self._storage_errors(context):
+            if isinstance(cause, (ClientError, BotoCoreError)):
+                raise cause
+            self.failures.append(f"{context}: {error.kind.value}")
+
     def _unstructured_paths(self, spec: PathSpec) -> Iterator[CorpusPath]:
-        try:
-            yield from resolve_corpus_paths(spec.include, self._lister())
-        except StoreAccessError as e:
-            self.failures.append(f"resolving {self._display(e.uri)}: {e}")
+        yield from resolve_corpus_paths(
+            spec.include,
+            self._lister(),
+            lambda error: self._record_store_error(error, "resolving"),
+        )
 
     def _unstructured_files(self, spec: PathSpec) -> Iterator[Dict[str, str]]:
         """The files ingestion would catalog, chosen as ingestion chooses them,
@@ -434,7 +446,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                     allowed=spec.folder_allowed,
                 )
             except StoreAccessError as e:
-                self.failures.append(f"listing {self._display(e.uri)}: {e}")
+                self._record_store_error(e, "listing")
                 continue
             for obj in scan.selection.selected:
                 yield self._file_row(
