@@ -63,6 +63,7 @@ from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
     DatasetObject,
     Datasource,
+    DerivedMetricSpec,
     MetricEnrichment,
     MicroStrategyObject,
     ModelTablesResponse,
@@ -7167,6 +7168,134 @@ def test_datasets_and_charts_are_linked_to_the_metrics_they_use(
         for urn, aspect in links.items()
     } == {_DATASET_URN: [_REVENUE_URN], _CHART_URN: []}
     assert source.report.metric_consumer_edges_emitted == 1
+
+
+_MARGIN_URN = "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,METRIC-2)"
+
+
+def _metric_column_dataset() -> DatasetObject:
+    return DatasetObject.model_validate(
+        {
+            "id": "ds-1",
+            "name": "Sales",
+            "availableObjects": {
+                "metrics": [
+                    {"id": "metric-1", "name": "Revenue"},
+                    {"id": "metric-2", "name": "Margin"},
+                    {"id": "metric-3", "name": "Units"},
+                ],
+                "attributes": [{"id": "attr-1", "name": "Region"}],
+            },
+        }
+    )
+
+
+def test_metric_columns_are_linked_to_their_metrics() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    dataset = _metric_column_dataset()
+    dataset_urn = source.lineage.report_dataset_urn(_PROJECT.id, dataset)
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            _PROJECT.id,
+            dataset,
+            source.mapper.project_key(_PROJECT.id),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    # METRIC-3 has no metric entity, so its column gets no link.
+    workunits = list(
+        source._gen_metric_consumer_workunits(
+            source.mapper.take_metric_consumers(),
+            {"METRIC-1": _REVENUE_URN, "METRIC-2": _MARGIN_URN},
+        )
+    )
+
+    links = _aspects_by_urn(workunits, UpstreamMetricsClass)
+    assert set(links) == {dataset_urn}
+    aspect = links[dataset_urn]
+    assert [edge.destinationUrn for edge in aspect.metrics] == [
+        _REVENUE_URN,
+        _MARGIN_URN,
+    ]
+    assert {
+        entry.field: [edge.destinationUrn for edge in entry.metrics]
+        for entry in aspect.fieldMetrics or []
+    } == {
+        f"urn:li:schemaField:({dataset_urn},Margin)": [_MARGIN_URN],
+        f"urn:li:schemaField:({dataset_urn},Revenue)": [_REVENUE_URN],
+    }
+    assert source.report.metric_consumer_field_edges_emitted == 2
+
+
+def test_derived_metric_column_gets_no_metric_link() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    dataset = _metric_column_dataset()
+    # Report-level derived metrics have no catalog metric entity.
+    dataset.derived_metrics["D-1"] = DerivedMetricSpec(id="D-1", name="Profit")
+    dataset_urn = source.lineage.report_dataset_urn(_PROJECT.id, dataset)
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            _PROJECT.id,
+            dataset,
+            source.mapper.project_key(_PROJECT.id),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    workunits = list(
+        source._gen_metric_consumer_workunits(
+            source.mapper.take_metric_consumers(),
+            {"METRIC-1": _REVENUE_URN, "D-1": _MARGIN_URN},
+        )
+    )
+
+    fields = {
+        entry.field
+        for entry in _aspects_by_urn(workunits, UpstreamMetricsClass)[
+            dataset_urn
+        ].fieldMetrics
+        or []
+    }
+    assert fields == {f"urn:li:schemaField:({dataset_urn},Revenue)"}
+
+
+def test_unread_dataset_keeps_its_previous_metric_links() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    dataset = DatasetObject.model_validate({"id": "ds-1", "name": "Sales"})
+    dataset.definition_unread = True
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            _PROJECT.id,
+            dataset,
+            source.mapper.project_key(_PROJECT.id),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    # Nothing is recorded, so no write replaces the dataset's earlier links.
+    assert source.mapper.take_metric_consumers() == {}
+
+
+def test_cleared_dataset_also_clears_its_column_metric_links() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    source.mapper.record_metric_consumer(_DATASET_URN, [])
+    source.mapper.record_metric_consumer(_CHART_URN, [])
+
+    workunits = list(
+        source._gen_metric_consumer_workunits(
+            source.mapper.take_metric_consumers(), {"METRIC-1": _REVENUE_URN}
+        )
+    )
+
+    links = _aspects_by_urn(workunits, UpstreamMetricsClass)
+    assert links[_DATASET_URN].metrics == []
+    assert links[_DATASET_URN].fieldMetrics == []
+    # Charts have no columns, so they keep the entity-level list only.
+    assert links[_CHART_URN].fieldMetrics is None
 
 
 def test_metric_links_are_cleared_when_the_project_has_no_model_tables() -> None:
