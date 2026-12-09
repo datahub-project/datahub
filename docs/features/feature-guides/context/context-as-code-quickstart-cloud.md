@@ -1,0 +1,165 @@
+---
+title: "Quickstart: Context as Code on DataHub Cloud"
+description: "Find a question DataHub's AI agent gets wrong, write a page that fixes it, prove the fix with an eval, and publish both, in about twenty minutes."
+---
+
+import FeatureAvailability from '@site/src/components/FeatureAvailability';
+
+# Quickstart: Context as Code on DataHub Cloud
+
+<FeatureAvailability saasOnly/>
+
+`ctx` keeps what your AI agents need to know about your data as files in git, where your team reviews and tests every change before it's published to DataHub.
+
+In this quickstart you find a question that Ask DataHub answers wrong today, write a page that should fix it, and prove the fix with an eval: `ctx test` asks DataHub's AI agent the question without your page and with it, and reports whether the answer got better. Then you publish the page and the question. It takes about twenty minutes, and needs no GitHub repository yet.
+
+Using open-source DataHub? See [Quickstart: Context as Code](context-as-code-quickstart.md). For the full setup with a shared repository, reviews and CI, see [Context as Code (ctx)](context-as-code.md).
+
+## What you need
+
+- DataHub Cloud 2.4.4 or later, with the **Context** add-on. If you're not sure you have it, ask your DataHub admin or your DataHub account team.
+- A DataHub [personal access token](../../../authentication/personal-access-tokens.md). An Admin's token has everything this quickstart needs. With another token, `ctx doctor` in Step 8 lists any privilege it lacks.
+- [uv](https://docs.astral.sh/uv/) and git.
+
+## Step 1: Find a question the agent gets wrong
+
+Pick a table your team knows well, and a question about it that has a catch: a filter everyone forgets, a column that looks right but isn't, a definition that differs from the obvious one. Put the question to Ask DataHub, and note its answer.
+
+This quickstart uses `analytics.core.accounts` and "How many accounts churned last month?", where the catch is that test accounts must be left out. Use your own table and question.
+
+## Step 2: Point ctx at your instance
+
+```bash
+export DATAHUB_GMS_URL=https://<your-instance>.acryl.io/gms
+export DATAHUB_GMS_TOKEN=<your token>
+```
+
+`ctx` also reads `~/.datahubenv` if you use `datahub init`.
+
+## Step 3: Install ctx and its DataHub Cloud plugin
+
+Your instance serves `ctx` from its own package index, together with the DataHub Cloud plugin that lets `ctx test` ask DataHub's AI agent its questions:
+
+```bash
+UV_INDEX_CTX_USERNAME=__token__ UV_INDEX_CTX_PASSWORD=$DATAHUB_GMS_TOKEN \
+  uv tool install \
+  --index ctx=https://<your-instance>.acryl.io/integrations/curator/simple/ \
+  --with datahub-context-cloud \
+  'datahub-context[deploy,evals]'
+ctx --version
+```
+
+## Step 4: Create a context repository
+
+```bash
+ctx init acme-context --domain revenue
+cd acme-context
+git switch -c add-churn-guide
+```
+
+`ctx init` creates a git repository with a folder for the `revenue` domain and the repository's settings in `ctx.yaml`, and commits it to `main`. You then work on a branch, as you would for a pull request, so `ctx test` can compare `main` with your change.
+
+## Step 5: Write the page
+
+```bash
+ctx new guide churn-by-segment --domain revenue --covers table:analytics.core.accounts
+```
+
+`--covers` names the table the page is about, as `database.schema.table`, the way the table is named in DataHub. `ctx new` writes `domains/revenue/guides/churn-by-segment.md` with placeholder sections. Replace them with what the agent needs to know:
+
+```markdown
+---
+id: guide:churn-by-segment
+type: Guide
+title: Churn by segment
+description: How to answer questions about churn by segment.
+domain: domain:revenue
+covers:
+  - table:analytics.core.accounts
+---
+
+# Churn by segment
+
+Churn is counted per account, monthly. Use `analytics.core.accounts.churned_at`, and leave out test accounts (`is_test = true`).
+```
+
+## Step 6: Write the question down as an eval
+
+An **eval** is a real question with a known right answer. It's how `ctx test` knows whether a page helps.
+
+```bash
+ctx new eval monthly-churn --domain revenue --covers guide:churn-by-segment \
+  --question "How many accounts churned last month?"
+```
+
+`--covers guide:churn-by-segment` says this eval tests your page. Open `domains/revenue/evals/monthly-churn.yaml` and replace the placeholder under `reference_query` with the SQL that answers the question correctly:
+
+```yaml
+reference_query: |
+  SELECT COUNT(*) FROM analytics.core.accounts
+  WHERE is_test = false
+    AND churned_at >= DATE_TRUNC('month', CURRENT_DATE - INTERVAL '1 month')
+    AND churned_at < DATE_TRUNC('month', CURRENT_DATE)
+```
+
+An AI judge compares the agent's query with this one. It isn't run against your warehouse.
+
+A new eval starts as a `candidate`: it reports its result, but never blocks a change. Under `owners`, replace `TODO(owner)` with your email, so the eval is published with an owner.
+
+Check both files, and commit:
+
+```bash
+ctx check     # ✓ 1 page, 1 eval: 0 errors, 0 warnings
+git add -A && git commit -m "Add the churn guide and its eval"
+```
+
+`ctx check` also prints two notes: the starter pages are held back (see Step 8), and `CODEOWNERS` still names placeholder teams, which matters only once you share the repository.
+
+## Step 7: Test whether the page fixes the answer
+
+```bash
+ctx test --dry-run   # which evals would run, and why. Offline: lists eval:monthly-churn.
+ctx test
+```
+
+`ctx test` asks DataHub's AI agent the eval's question twice: once with the pages on `main`, which don't have your guide, and once with your branch. An AI judge grades each answer against your reference query. The verdict tells you what the page did:
+
+| You see                     | What it means, and what to do                                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| **helps**                   | The answer was wrong without your page and right with it. That's the proof.                                              |
+| **already correct on main** | The agent got it right without the page. Pick a question it gets wrong (Step 1).                                         |
+| **benefit not measured**    | The agent didn't use the page. Check that the question is one the page answers, and that the page names the right table. |
+| **Fail**                    | An answer got worse. Read both answers in the output.                                                                    |
+
+The output shows each answer's SQL and the judge's reason, on both sides. In a pull request, the same result arrives as a comment. See [Testing Your Context](context-as-code-testing.md) for every verdict.
+
+## Step 8: Publish
+
+Merge the branch, as a reviewer would after reading the test result:
+
+```bash
+git switch main && git merge add-churn-guide
+```
+
+Check the token, and preview what will be published. The preview lists your guide and eval, and lists the starter pages `domain.md` and `gotchas.md` as **held back**: until someone replaces their starter text, they're published as unpublished, so they never show up in search or in answers.
+
+```bash
+ctx doctor            # can this token publish the repository? Writes nothing.
+ctx deploy --dry-run  # what would be published. Writes nothing.
+ctx deploy
+```
+
+`ctx deploy` publishes the guide as a [Context Document](context-documents.md), linked to `analytics.core.accounts`, and publishes the eval as a [Context Eval](context-evals.md), which DataHub then runs on a schedule.
+
+## Step 9: See it in DataHub
+
+- Search DataHub for **Churn by segment** to open the published guide.
+- Find `monthly-churn` among your [Context Evals](context-evals.md) to see its results over time.
+- Put the question from Step 1 to Ask DataHub again, and compare its answer with the one you noted.
+
+## Next steps
+
+- **Share the repository.** One command pushes it to GitHub and sets up CI: `ctx init . --github <owner>/<name> --set-secrets --protect`. After that, every pull request gets a test-result comment, and every merge publishes. Use a service account's token for CI. See [Context as Code (ctx)](context-as-code.md#step-2-create-the-repository).
+- **Bring in what you have.** `ctx import` brings in Markdown guides and DataHub documents, and `ctx import evals` brings in the evals you already have in DataHub. See [Step 3](context-as-code.md#step-3-bring-in-what-you-already-have).
+- **Certify pages.** When a person verifies a page in review, deploy certifies it in DataHub, so agents and people know to trust it. See [Draft, verified and certified pages](context-as-code-publishing.md#draft-verified-and-certified-pages).
+- **Use open standards.** Every page is an [OKF](../../../standards/okf.md) (Open Knowledge Format) file. `ctx standards add` turns on more: [Apache Ossie](../../../standards/apache-ossie.md) for metric definitions, [ODCS](../../../standards/odcs.md) for data contracts, and [RDF](../../../standards/rdf.md) for ontologies.
