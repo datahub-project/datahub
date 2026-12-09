@@ -13,6 +13,7 @@ class UnstructuredSourceReport(StaleEntityRemovalSourceReport):
     unstructured_files_listed: int = 0
     unstructured_files_cataloged: int = 0
     unstructured_files_beyond_max_depth: int = 0
+    unstructured_files_with_modified_by: int = 0
     # Files sampling left out that an earlier run cataloged, kept in the catalog.
     unstructured_files_kept_from_earlier_runs: int = 0
     # Files and folders skipped by `exclude` or as hidden paths.

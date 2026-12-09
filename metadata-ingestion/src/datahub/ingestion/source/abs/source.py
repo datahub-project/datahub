@@ -38,6 +38,7 @@ from datahub.ingestion.source.azure.abs_folder_utils import (
     get_abs_tags,
     list_folders,
 )
+from datahub.ingestion.source.azure.abs_log_analytics import AbsLogAnalyticsLookup
 from datahub.ingestion.source.azure.abs_object_lister import AbsObjectLister
 from datahub.ingestion.source.azure.abs_utils import (
     get_container_name,
@@ -553,6 +554,20 @@ class ABSSource(StatefulIngestionSourceBase):
             self.report,
             CatalogedFileKeeper(self.state_provider, self.source_config.platform),
             self.source_config.max_workers,
+            self._modified_by_lookup(),
+        )
+
+    def _modified_by_lookup(self) -> Optional[AbsLogAnalyticsLookup]:
+        settings = self.source_config.last_modified_by
+        if not settings.enabled:
+            return None
+        assert self.source_config.azure_config is not None
+        assert settings.workspace_id is not None
+        credential = self.source_config.azure_config.get_credentials()
+        # The config validator only enables this with an Entra ID sign-in.
+        assert credential is not None and not isinstance(credential, str)
+        return AbsLogAnalyticsLookup(
+            credential, settings.workspace_id, settings.lookback_days
         )
 
     def get_dir_to_process(

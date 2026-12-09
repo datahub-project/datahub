@@ -4,11 +4,15 @@ from typing import Any, Dict, List, Optional, Union
 from pydantic import ValidationInfo, field_validator, model_validator
 from pydantic.fields import Field
 
-from datahub.configuration.common import AllowDenyPattern
+from datahub.configuration.common import AllowDenyPattern, ConfigModel
 from datahub.configuration.source_common import DatasetSourceConfigMixin
 from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
 from datahub.ingestion.source.abs.datalake_profiler_config import DataLakeProfilerConfig
+from datahub.ingestion.source.azure.abs_log_analytics_constants import (
+    DEFAULT_LOOKBACK_DAYS,
+    MAX_LOOKBACK_DAYS,
+)
 from datahub.ingestion.source.azure.abs_utils import is_abs_uri
 from datahub.ingestion.source.azure.azure_common import AzureConnectionConfig
 from datahub.ingestion.source.data_lake_common.config import PathSpecsConfigMixin
@@ -30,6 +34,35 @@ logging.getLogger("py4j").setLevel(logging.ERROR)
 logger: logging.Logger = logging.getLogger(__name__)
 
 
+class AbsLastModifiedByConfig(ConfigModel):
+    enabled: bool = Field(
+        default=False,
+        description="Look up who last wrote each unstructured file in the storage "
+        "account's write logs. Needs the account's diagnostic settings to send the "
+        "StorageWrite category to `workspace_id`, and an `azure_config` sign-in that "
+        "issues Entra ID tokens (`token_authentication` or a service principal) "
+        "with Log Analytics Reader on the workspace.",
+    )
+    workspace_id: Optional[str] = Field(
+        default=None,
+        description="Workspace (customer) ID of the Log Analytics workspace holding "
+        "the StorageBlobLogs table.",
+    )
+    lookback_days: int = Field(
+        default=DEFAULT_LOOKBACK_DAYS,
+        ge=1,
+        le=MAX_LOOKBACK_DAYS,
+        description="How far back to search the logs. Files last written before "
+        "this, or before logging was turned on, get no last-modified-by.",
+    )
+
+    @model_validator(mode="after")
+    def _workspace_needed(self) -> "AbsLastModifiedByConfig":
+        if self.enabled and not self.workspace_id:
+            raise ValueError("last_modified_by.workspace_id is required when enabled")
+        return self
+
+
 class DataLakeSourceConfig(
     StatefulIngestionConfigBase,
     DatasetSourceConfigMixin,
@@ -42,6 +75,11 @@ class DataLakeSourceConfig(
         "If not specified, the platform will be inferred from the path_specs.",
     )
 
+    last_modified_by: AbsLastModifiedByConfig = Field(
+        default_factory=AbsLastModifiedByConfig,
+        description="Opt-in: who last modified each file cataloged by an "
+        "unstructured path spec, from Azure Monitor logs.",
+    )
     azure_config: Optional[AzureConnectionConfig] = Field(
         default=None, description="Azure configuration"
     )
@@ -131,6 +169,23 @@ class DataLakeSourceConfig(
         if len(path_specs) == 0:
             raise ValueError("path_specs must not be empty")
         return path_specs
+
+    @model_validator(mode="after")
+    def _last_modified_by_needs_entra_sign_in(self) -> "DataLakeSourceConfig":
+        if not self.last_modified_by.enabled:
+            return self
+        azure = self.azure_config
+        if azure is None or not (
+            azure.token_authentication
+            or (azure.client_id and azure.client_secret and azure.tenant_id)
+        ):
+            raise ValueError(
+                "last_modified_by needs azure_config to sign in with Entra ID "
+                "(token_authentication or client_id, client_secret and tenant_id); "
+                "account keys, SAS tokens and connection strings cannot query "
+                "Log Analytics"
+            )
+        return self
 
     @staticmethod
     def _infer_platform_from_path_spec(

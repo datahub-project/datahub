@@ -29,6 +29,10 @@ from datahub.ingestion.source.data_lake_common.unstructured.models import (
     PathKind,
     StoredObject,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.modified_by import (
+    ModifiedByLookup,
+    ModifiedByLookupError,
+)
 from datahub.ingestion.source.data_lake_common.unstructured.parallel import (
     ordered_parallel_map,
 )
@@ -49,6 +53,7 @@ class _ScanContext(BaseModel):
     lister: ObjectLister
     detail_pool: ThreadPoolExecutor
     cataloged_urn: Callable[[StoredObject], Optional[str]]
+    modified_by: Optional[ModifiedByLookup] = None
 
 
 def _detail_one(
@@ -74,15 +79,33 @@ def _with_details(objs: List[StoredObject], ctx: _ScanContext) -> DetailedObject
     return detailed
 
 
+def _with_modified_by(
+    objs: List[StoredObject], ctx: _ScanContext, result: CorpusResult
+) -> List[StoredObject]:
+    """Adds who last wrote each file; when the logs cannot be read the files are
+    kept as they are and the error is recorded on the result."""
+    if ctx.modified_by is None or not objs:
+        return objs
+    try:
+        writers = ctx.modified_by.lookup(objs)
+    except ModifiedByLookupError as e:
+        result.modified_by_error = str(e)
+        return objs
+    return [
+        obj.model_copy(update={"modified_by": writers[obj.uri]})
+        if obj.uri in writers
+        else obj
+        for obj in objs
+    ]
+
+
 def _scan_file(path: CorpusPath, obj: StoredObject, ctx: _ScanContext) -> CorpusResult:
     if not ctx.path_spec.folder_allowed(obj.uri):
         return CorpusResult(uri=path.uri)
     detailed = _with_details([obj], ctx)
-    return CorpusResult(
-        uri=path.uri,
-        single_file=detailed.objects[0],
-        detail_failures=detailed.failures,
-    )
+    result = CorpusResult(uri=path.uri, detail_failures=detailed.failures)
+    result.single_file = _with_modified_by(detailed.objects, ctx, result)[0]
+    return result
 
 
 def _scan_folder(uri: str, ctx: _ScanContext) -> CorpusResult:
@@ -96,12 +119,11 @@ def _scan_folder(uri: str, ctx: _ScanContext) -> CorpusResult:
         cataloged_urn=ctx.cataloged_urn,
     )
     detailed = _with_details(scan.selection.selected, ctx)
-    selection = scan.selection.model_copy(update={"selected": detailed.objects})
-    return CorpusResult(
-        uri=uri,
-        scan=scan.model_copy(update={"selection": selection}),
-        detail_failures=detailed.failures,
-    )
+    result = CorpusResult(uri=uri, detail_failures=detailed.failures)
+    selected = _with_modified_by(detailed.objects, ctx, result)
+    selection = scan.selection.model_copy(update={"selected": selected})
+    result.scan = scan.model_copy(update={"selection": selection})
+    return result
 
 
 def _scan_path(path: CorpusPath, ctx: _ScanContext) -> CorpusResult:
@@ -145,6 +167,12 @@ def _report_result(result: CorpusResult, report: UnstructuredSourceReport) -> No
             context=result.uri,
         )
         return
+    if result.modified_by_error is not None:
+        report.warning(
+            title="Unstructured last-modified-by could not be read",
+            message="The files were cataloged without who last modified them.",
+            context=f"{result.uri}: {result.modified_by_error}",
+        )
     if result.detail_failures:
         report.warning(
             title="Unstructured file details could not be read",
@@ -166,6 +194,9 @@ def _report_result(result: CorpusResult, report: UnstructuredSourceReport) -> No
     report.unstructured_files_beyond_max_depth += stats.files_beyond_max_depth
     report.unstructured_paths_excluded += stats.paths_excluded
     report.unstructured_files_cataloged += len(result.scan.selection.selected)
+    report.unstructured_files_with_modified_by += sum(
+        obj.modified_by is not None for obj in result.scan.selection.selected
+    )
     report.unstructured_files_kept_from_earlier_runs += len(result.scan.kept_urns)
     if result.scan.selection.sampled:
         report.unstructured_corpora_sampled.append(result.uri)
@@ -206,6 +237,7 @@ def unstructured_workunits(
     report: UnstructuredSourceReport,
     keeper: CatalogedFileKeeper,
     max_workers: int,
+    modified_by: Optional[ModifiedByLookup] = None,
 ) -> Iterable[MetadataWorkUnit]:
     """Catalog the files under each folder (or the one file) `include` names.
 
@@ -247,6 +279,7 @@ def unstructured_workunits(
             lister=lister,
             detail_pool=detail_pool,
             cataloged_urn=cataloged_urn,
+            modified_by=modified_by,
         )
         for result in ordered_parallel_map(
             partial(_scan_path, ctx=ctx), paths, max_workers

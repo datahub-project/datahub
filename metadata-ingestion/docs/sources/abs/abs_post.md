@@ -236,6 +236,55 @@ path_specs:
 - **Scale**: each folder is listed once, page by page, and only the files to catalog are kept in memory, so a folder with millions of files needs memory for `max_objects` files. Listing time grows with the number of files under the folder, including files below `max_depth`, so point `include` at the folders you mean to catalog. Folders matched by one `include` are listed in parallel, up to the source-level `max_workers` (default 8) at a time.
 - Content type, content language and creation time come from the blob listing. On ADLS Gen2 accounts, directories are counted as folders.
 
+#### Last modified by (opt-in)
+
+Azure records who wrote a file only in the storage account's logs, not in the file's properties. Set `last_modified_by` to read those logs from a Log Analytics workspace and add the writer to each file cataloged by an `unstructured` path spec.
+
+```yaml
+source:
+  type: abs
+  config:
+    azure_config:
+      account_name: myaccount
+      container_name: my-container
+      token_authentication: default # or managed_identity, or a service principal
+    last_modified_by:
+      enabled: true
+      workspace_id: 00000000-0000-0000-0000-000000000000 # the workspace's Workspace ID
+      lookback_days: 90 # default 90, up to 730
+    path_specs:
+      - include: https://myaccount.blob.core.windows.net/my-container/filings/*/
+        unstructured:
+          enabled: true
+```
+
+Set up the logs once per storage account:
+
+1. Create a diagnostic setting on the account's **blob** service that sends the **StorageWrite** category to a Log Analytics workspace:
+
+   ```shell
+   az monitor diagnostic-settings create --name blob-writes \
+     --resource "$(az storage account show -n myaccount -g my-rg --query id -o tsv)/blobServices/default" \
+     --workspace "$(az monitor log-analytics workspace show -n my-workspace -g my-rg --query id -o tsv)" \
+     --logs '[{"category":"StorageWrite","enabled":true}]'
+   ```
+
+2. Give the identity ingestion signs in as **Log Analytics Reader** on the workspace. `last_modified_by` needs an Entra ID sign-in (`token_authentication` or `client_id`, `client_secret` and `tenant_id`); account keys, SAS tokens and connection strings cannot query Log Analytics, and the recipe is rejected if one is used.
+3. Use the workspace's **Workspace ID** (a GUID, on its Overview page) as `workspace_id`.
+
+What gets recorded:
+
+- The newest successful write in the logs (`PutBlob`, `PutBlockList`, copies, appends, and the ADLS Gen2 create, flush and rename operations).
+- For a person, their user principal name, which also becomes the actor on the dataset's last-modified time. For a service principal or managed identity, its application or object ID. For a write made with an account key or SAS token, which has no identity, `AccountKey` or `SAS`. The value is stored as the `last_modified_by` property.
+- Files with no write in the logs (written before logging was turned on, or before `lookback_days`) get no `last_modified_by`.
+
+Things to know:
+
+- Logs reach the workspace a few minutes after each write, so a file written just before a run may not have a writer yet.
+- Each folder costs one query per 100 cataloged files. Log Analytics charges for the logs it ingests and keeps; set the workspace's retention to cover `lookback_days`.
+- If the workspace cannot be queried, the files are still cataloged without `last_modified_by`, and the run reports a warning per folder.
+- S3 and GCS do not support `last_modified_by` yet.
+
 #### File type detection
 
 The format of a file is detected from its name. The connector first checks the apparent extension (everything after the last dot) and accepts it only if it matches one of the supported file types above. For files compressed with `.gz`, `.gzip`, or `.bz2` (when `enable_compression` is enabled on the path_spec, which is the default), the compression suffix is stripped and the inner extension is checked the same way (so `data.json.gz` is treated as JSON). Extension matching is case-insensitive.

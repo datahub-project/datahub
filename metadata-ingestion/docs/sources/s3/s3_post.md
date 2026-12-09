@@ -260,6 +260,7 @@ path_specs:
 - `exclude` and hidden-path rules apply. `file_types`, `default_extension`, `table_name`, `tables_filter_pattern`, `extension_map` and `emit_folders_only` cannot be combined with `unstructured`.
 - A missing or unreadable path is reported as a failure and the other paths still run. An empty folder is reported as a warning. A file whose details cannot be read is still cataloged, with a warning.
 - With stateful ingestion, a file that sampling leaves out stays in DataHub if an earlier run cataloged it, until it is deleted from storage. A file that is deleted, moves below `max_depth`, or matches an `exclude` is removed on the next run.
+- Who last modified a file is not available on this source; the Azure Blob Storage source can read it from Azure Monitor logs (`last_modified_by`).
 - **Scale**: each folder is listed once, page by page, and only the files to catalog are kept in memory, so a folder with millions of files needs memory for `max_objects` files. Listing time grows with the number of files under the folder, including files below `max_depth`, so point `include` at the folders you mean to catalog. Folders matched by one `include` are listed in parallel, up to the source-level `max_workers` (default 8) at a time.
 - S3 listings have no content type, language or version id, so these are read with one `HeadObject` request per cataloged file. The role needs `s3:GetObject` (for `HeadObject`) as well as `s3:ListBucket`. S3 has no creation time, only last modified.
 
