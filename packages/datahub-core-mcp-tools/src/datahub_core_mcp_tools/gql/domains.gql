@@ -9,7 +9,6 @@ mutation createDomain($input: CreateDomainInput!) {
   createDomain(input: $input)
 }
 
-# A null parentDomain moves the domain to the top level.
 mutation moveDomain($input: MoveDomainInput!) {
   moveDomain(input: $input)
 }

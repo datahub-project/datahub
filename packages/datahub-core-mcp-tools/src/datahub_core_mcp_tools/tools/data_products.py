@@ -1,6 +1,3 @@
-"""Data product tools: create_data_product, add_assets_to_data_product and
-remove_assets_from_data_product."""
-
 import re
 import uuid
 from typing import Optional
@@ -23,15 +20,12 @@ _FIND_DATA_PRODUCTS = (
 )
 _DATA_PRODUCT_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:li:dataProduct")
 _DATA_PRODUCT_ID_SLOTS = 10
-# Enough for an exact name match, which ranks near the top of the search.
 _NAME_MATCH_CANDIDATES = 50
 _PARENT_MIN_OSS = "1.8.0"
-# graphql-java's wording when a GMS older than 1.8.0 meets parentDataProduct.
 _UNKNOWN_PARENT_FIELD = re.compile(
     r"contains a field name 'parentDataProduct' that is not defined for input "
     r"object type 'CreateDataProductPropertiesInput'"
 )
-# Above the 10 links GMS's own unset walks.
 _CONTAINING_COUNT = 20
 
 
@@ -68,20 +62,17 @@ def _in_domain(aspects: dict, domain: str) -> bool:
 def _data_product_urn_for(
     domain: str, name: str, parent: Optional[str], slot: int
 ) -> str:
-    """Derived, not random: GMS allows duplicate names and search lags writes,
-    so a retry finds the data product by a direct read of this id instead of
-    making a second one."""
+    # Derived from the inputs, not random: GMS allows duplicate names and search lags writes.
     key = f"{domain}/{parent or ''}/{name}" + (f"#{slot}" if slot else "")
     return f"{DATA_PRODUCT_PREFIX}{uuid.uuid5(_DATA_PRODUCT_ID_NAMESPACE, key)}"
 
 
 def _holds(urn: str, domain: str, name: str, parent: Optional[str]) -> Optional[bool]:
-    """None when the id is free. A soft-deleted data product keeps its id:
-    creating into it would leave status.removed set and hide the new one."""
     aspects = get_read_backend().aspects(urn) or {}
     properties = aspects.get("dataProductProperties")
     if not isinstance(properties, dict):
         return None
+    # Never create into a soft-deleted id: status.removed stays set and hides the new one.
     return (
         not soft_deleted(aspects)
         and properties.get("name") == name
@@ -100,7 +91,6 @@ def _existing(urn: str, *, description_given: bool) -> dict:
 
 
 def _sibling_named(domain: str, name: str, parent: Optional[str]) -> Optional[str]:
-    """Finds one made elsewhere (e.g. the UI) under a random id."""
     response = get_read_backend().search_entities(
         {
             "query": name,
@@ -119,7 +109,6 @@ def _sibling_named(domain: str, name: str, parent: Optional[str]) -> Optional[st
             continue
         properties = entity.get("properties")
         display = properties.get("name") if isinstance(properties, dict) else None
-        # Search matches loosely and lags writes, so confirm from the aspects.
         if display == name and _holds(str(entity["urn"]), domain, name, parent):
             return str(entity["urn"])
     return None
@@ -187,7 +176,6 @@ def create_data_product(
             "held by a data product that has since been renamed or moved. Create "
             "this data product in the DataHub UI, or pick another name."
         )
-    # GMS does not refuse a duplicate name.
     existing = _sibling_named(domain, product_name, parent)
     if existing is not None:
         return _existing(existing, description_given=described)
@@ -214,8 +202,6 @@ def create_data_product(
             ),
         )
     except ToolError as e:
-        # An overlapping call, or an earlier one whose reply was lost, may have
-        # made it since the read above.
         if isinstance(e.__cause__, GraphError) and _holds(
             urn, domain, product_name, parent
         ):
@@ -247,8 +233,7 @@ def _graph_error_messages(error: Optional[BaseException]) -> list[str]:
 
 
 def _is_unknown_parent_field(error: Optional[BaseException]) -> bool:
-    """The resolver quotes the whole input in its own failures, so the field
-    name alone does not mean the schema lacks it."""
+    # The resolver echoes the whole input in its own errors, so match graphql-java's wording.
     return any(_UNKNOWN_PARENT_FIELD.search(m) for m in _graph_error_messages(error))
 
 
@@ -274,7 +259,6 @@ def _multiple_per_asset() -> bool:
             format_exception=False,
         )
     except GraphError as e:
-        # GMS before 1.5.0 has no such setting and single membership only.
         if any(
             "Field 'multipleDataProductsPerAsset'" in m and "is undefined" in m
             for m in _graph_error_messages(e)
@@ -290,7 +274,6 @@ def _multiple_per_asset() -> bool:
 
 
 def _containing(asset: str) -> set[str]:
-    """Read from the graph index, because that is what GMS's unset walks."""
     try:
         result = graphql_helpers.execute_graphql(
             graphql_helpers.get_datahub_client()._graph,
@@ -314,9 +297,7 @@ def _containing(asset: str) -> set[str]:
 
 
 def _unset(data_product: str, assets: list[str], *, tool: str, hint: str) -> None:
-    """Single membership offers only an unset, which takes each asset out of
-    every data product the graph index links it to and returns true even when
-    the index has no link yet. Hence the check before and the read-back after."""
+    # GMS's unset follows graph-index links and returns true with none: keep the check and read-back.
     elsewhere = {
         asset: sorted(others)
         for asset in assets

@@ -461,10 +461,6 @@ async def test_create_domain_is_a_safe_write() -> None:
     assert "create_domain" in (tools["set_domains"].description or "")
 
 
-# ---------------------------------------------------------------------------
-# move_domain
-# ---------------------------------------------------------------------------
-
 CAMPAIGNS = "urn:li:domain:campaigns"
 FINANCE = "urn:li:domain:finance"
 EMAIL = "urn:li:domain:email"
@@ -473,7 +469,6 @@ EMAIL = "urn:li:domain:email"
 def _hierarchy(
     graph: MagicMock, parents: dict[str, str | None], deleted: frozenset = frozenset()
 ) -> None:
-    """URNs not in ``parents`` do not exist."""
     graph.exists.side_effect = lambda urn: urn in parents
     graph.get_entity_semityped.side_effect = lambda urn: {
         "domainProperties": DomainPropertiesClass(
@@ -523,7 +518,6 @@ def test_move_a_domain_to_the_top_level(graph: MagicMock) -> None:
 def test_a_domain_already_under_the_parent_is_left_alone(
     graph: MagicMock, parents: dict[str, str | None], parent: str | None
 ) -> None:
-    # GMS would report the domain's own name as a conflict in its parent.
     _hierarchy(graph, parents)
 
     result = move_domain(domain_urn=CAMPAIGNS, parent_domain_urn=parent)
@@ -546,7 +540,6 @@ def test_a_domain_cannot_move_under_itself_or_a_descendant(
 
 
 def test_gms_refusing_a_descendant_is_a_clear_error(graph: MagicMock) -> None:
-    # GMS can see a newer hierarchy than the tool's read.
     _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None, FINANCE: None})
     graph.execute_graphql.side_effect = GraphError(
         [
@@ -591,11 +584,6 @@ def test_a_move_without_a_reply_says_a_retry_is_safe(graph: MagicMock) -> None:
     assert "again is also safe" in str(raised.value)
 
 
-# ---------------------------------------------------------------------------
-# Soft-deleted domains
-# ---------------------------------------------------------------------------
-
-
 def test_a_soft_deleted_domain_is_not_found(graph: MagicMock) -> None:
     _hierarchy(graph, {CAMPAIGNS: None, FINANCE: None}, deleted=frozenset({FINANCE}))
 
@@ -636,7 +624,6 @@ def test_a_soft_deleted_domain_at_the_derived_id_is_not_returned(
 def test_a_soft_deleted_namesake_is_not_the_conflicting_domain(
     graph: MagicMock,
 ) -> None:
-    # The search index can still list a domain deleted moments ago.
     deleted = "urn:li:domain:campaigns"
     graph.get_entity_semityped.side_effect = lambda urn: (
         {

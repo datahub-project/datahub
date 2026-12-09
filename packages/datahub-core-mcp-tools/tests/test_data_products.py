@@ -1,5 +1,3 @@
-"""create_data_product, add_assets_to_data_product and remove_assets_from_data_product."""
-
 from typing import Any, Iterator, Optional
 from unittest.mock import MagicMock
 
@@ -44,16 +42,13 @@ NO_FIELD = GraphError(
 class FakeDataHub:
     def __init__(self, graph: Any) -> None:
         self.domains = {MARKETING, FINANCE}
-        # urn -> (name, domain, parent, assets)
         self.products: dict[str, tuple[str, str, Optional[str], list[str]]] = {}
         self.multiple_per_asset: object = True
         self.searchable: list[str] = []
-        # Soft delete keeps every aspect and sets status.removed.
         self.deleted: set[str] = set()
         self.writes: list[tuple[str, dict]] = []
         self.write_error: Optional[Exception] = None
         self.made_meanwhile = False
-        # Graph index links that lag the data products' own asset lists.
         self.links: dict[str, list[str]] = {}
         graph.exists.side_effect = self.exists
         graph.get_entity_semityped.side_effect = self.aspects
@@ -150,7 +145,6 @@ class FakeDataHub:
                 raise GraphError([{"message": "This Data product already exists!"}])
             return {"createDataProduct": {"urn": urn}}
         if operation == "batchSetDataProduct" and variables["dataProductUrn"] is None:
-            # Like GMS: out of every data product the index links it to.
             for asset in variables["resourceUrns"]:
                 for urn in self.linked(asset):
                     self.products[urn][3].remove(asset)
@@ -163,11 +157,6 @@ def datahub() -> Iterator[FakeDataHub]:
     fake = FakeDataHub(client._graph)
     with with_datahub_client(client):
         yield fake
-
-
-# ---------------------------------------------------------------------------
-# create_data_product
-# ---------------------------------------------------------------------------
 
 
 def test_create_a_data_product_in_a_domain(datahub: FakeDataHub) -> None:
@@ -348,7 +337,6 @@ def test_a_create_without_a_reply_names_the_data_product_to_check(
 
 def test_a_server_without_parent_data_products_says_so(datahub: FakeDataHub) -> None:
     datahub.product(CUSTOMER_360, "Customer 360")
-    # graphql-java's wording for an input field the schema does not have.
     datahub.write_error = GraphError(
         [
             {
@@ -371,7 +359,6 @@ def test_a_server_without_parent_data_products_says_so(datahub: FakeDataHub) -> 
 def test_other_refusals_naming_the_parent_keep_their_reason(
     datahub: FakeDataHub,
 ) -> None:
-    # The resolver quotes the whole input in its own failures.
     datahub.product(CUSTOMER_360, "Customer 360")
     datahub.write_error = GraphError(
         [
@@ -417,11 +404,6 @@ def test_invalid_arguments_create_nothing(
         )
 
     assert datahub.writes == []
-
-
-# ---------------------------------------------------------------------------
-# add_assets_to_data_product / remove_assets_from_data_product
-# ---------------------------------------------------------------------------
 
 
 def test_add_keeps_other_memberships_when_assets_may_have_several(
@@ -540,7 +522,6 @@ def test_single_mode_remove_refuses_an_asset_linked_to_another_data_product(
 def test_single_mode_remove_reports_assets_the_lagging_index_missed(
     datahub: FakeDataHub,
 ) -> None:
-    # GMS's unset skips an asset the index has no link for and still answers true.
     datahub.product(CUSTOMER_360, "Customer 360", assets=[USERS, ORDERS])
     datahub.links[ORDERS] = []
     datahub.multiple_per_asset = False

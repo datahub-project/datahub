@@ -26,13 +26,10 @@ _DOMAIN_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:li:domain")
 _NAME_MATCH_CANDIDATES = 50
 # Derived ids create_domain tries for one name and parent (see _domain_urn_for).
 _DOMAIN_ID_SLOTS = 10
-# Bounds the ancestor walk in case of a parent cycle.
 _MAX_DOMAIN_DEPTH = 100
 
 
 def soft_deleted(aspects: Mapping[str, object]) -> bool:
-    """Soft delete keeps the key and properties aspects, so exists() and
-    property reads still find the entity; only status.removed tells."""
     status = aspects.get("status")
     return isinstance(status, dict) and status.get("removed") is True
 
@@ -66,8 +63,7 @@ def require_domain(value: str, *, tool: str, param: str) -> str:
             f"{tool}: `{param}` must be a domain URN ({DOMAIN_PREFIX}...), got "
             f"{urn!r}. {_FIND_DOMAINS}."
         )
-    # GMS checks the domain too, but its refusal does not say which URN failed,
-    # and it accepts a soft-deleted one.
+    # GMS checks the domain too, but its refusal does not say which URN failed.
     require_existing_entity(urn, tool=tool, kind="domain", hint=_FIND_DOMAINS)
     return urn
 
@@ -223,15 +219,12 @@ def _domain_urn_for(name: str, parent: Optional[str], slot: int) -> str:
 
 def _holds(urn: str, name: str, parent: Optional[str]) -> Optional[bool]:
     """Whether the domain at ``urn`` is ``name`` under ``parent``; None when the
-    id is free.
-
-    A soft-deleted domain keeps its id: creating into it would leave
-    status.removed set and hide the new domain.
-    """
+    id is free."""
     aspects = get_read_backend().aspects(urn) or {}
     properties = aspects.get("domainProperties")
     if not isinstance(properties, dict):
         return None
+    # Never create into a soft-deleted id: status.removed stays set and hides the new one.
     return (
         not soft_deleted(aspects)
         and properties.get("name") == name
@@ -255,8 +248,7 @@ def _sibling_named(name: str, parent: Optional[str]) -> Optional[str]:
     ):
         properties = domain.get("properties")
         display = properties.get("name") if isinstance(properties, dict) else None
-        # GMS compares names exactly, so this does too. The search index can
-        # still list a domain deleted moments ago.
+        # GMS compares names exactly, so this does too.
         if display == name and live_aspects(str(domain["urn"])) is not None:
             return str(domain["urn"])
     return None
@@ -357,7 +349,6 @@ def create_domain(
 
 
 def _parent_of(domain_urn: str) -> Optional[str]:
-    """None for a deleted domain: its stale parent link no longer counts."""
     properties = (live_aspects(domain_urn) or {}).get("domainProperties")
     parent = properties.get("parentDomain") if isinstance(properties, dict) else None
     return parent if isinstance(parent, str) else None
@@ -442,7 +433,6 @@ def move_domain(
             ),
         )
     except ToolError as e:
-        # GMS's own check can see a newer hierarchy than the read above.
         if "descendant" in str(e):
             raise ToolError(
                 f"{tool}: cannot move {domain} under {parent}, which is one of its "
