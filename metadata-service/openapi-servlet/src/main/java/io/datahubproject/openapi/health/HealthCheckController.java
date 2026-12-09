@@ -1,25 +1,35 @@
 package io.datahubproject.openapi.health;
 
+import com.datahub.context.OperationFingerprint;
 import com.google.common.base.Supplier;
 import com.google.common.base.Suppliers;
+import com.linkedin.gms.factory.common.IndexConventionFactory;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.gms.factory.search.SearchClusterRegistry;
 import com.linkedin.gms.factory.search.SearchClusterRegistry.ClusterConnection;
+import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.boot.BootstrapManager;
 import com.linkedin.metadata.boot.GracefulShutdownHandler;
+import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
+import com.linkedin.metadata.config.search.SearchComponent;
+import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
+import io.datahubproject.metadata.context.OperationContext;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import org.opensearch.action.admin.cluster.health.ClusterHealthRequest;
-import org.opensearch.action.admin.cluster.health.ClusterHealthResponse;
+import org.opensearch.action.search.SearchRequest;
+import org.opensearch.action.search.SearchResponse;
+import org.opensearch.action.support.IndicesOptions;
 import org.opensearch.client.RequestOptions;
-import org.opensearch.cluster.health.ClusterHealthStatus;
+import org.opensearch.index.query.MatchNoneQueryBuilder;
+import org.opensearch.search.builder.SearchSourceBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,6 +48,22 @@ import org.springframework.web.bind.annotation.RestController;
 public class HealthCheckController {
 
   private static final Logger log = LoggerFactory.getLogger(HealthCheckController.class);
+
+  /**
+   * Components whose index is probed, in preference order. The first one routed to a cluster names
+   * the probe index for that cluster.
+   */
+  private static final List<SearchComponent> PROBE_COMPONENTS =
+      List.of(
+          SearchComponent.SYSTEM_METADATA,
+          SearchComponent.GRAPH,
+          SearchComponent.SEARCH_V2,
+          SearchComponent.SEARCH_V3,
+          SearchComponent.SEMANTIC,
+          SearchComponent.TIMESERIES,
+          SearchComponent.USAGE);
+
+  private static final String PRIMARY_SEARCH_GROUP = "primary";
 
   @Autowired
   @Qualifier("searchClientShim")
@@ -63,6 +89,24 @@ public class HealthCheckController {
    */
   @Autowired(required = false)
   private GracefulShutdownHandler shutdownHandler;
+
+  /**
+   * Resolves the index names a probe targets, including per-cluster and per-operation prefixes.
+   * Optional so that contexts without the search stack still start; without it the probe falls back
+   * to the unprefixed system metadata index.
+   */
+  @Autowired(required = false)
+  @Qualifier(IndexConventionFactory.INDEX_CONVENTION_BEAN)
+  private IndexConvention indexConvention;
+
+  /**
+   * Operation context whose fingerprint reaches shim decorators (e.g. cloud enrichment) and
+   * per-operation prefix resolvers. Optional; the probe falls back to {@link
+   * OperationFingerprint#EMPTY}.
+   */
+  @Autowired(required = false)
+  @Qualifier("systemOperationContext")
+  private OperationContext systemOperationContext;
 
   private final Supplier<ResponseEntity<String>> memoizedSupplier;
 
@@ -216,21 +260,31 @@ public class HealthCheckController {
   }
 
   /**
-   * Query ElasticSearch health. Cached by {@link #memoizedSupplier} so readiness polling does not
-   * hit the cluster on every request. Split-cluster deploys probe each distinct connection once per
-   * cache window; names that share a client are not pinged twice.
+   * Probes ElasticSearch by searching one DataHub index per cluster. Cached by {@link
+   * #memoizedSupplier} so readiness polling does not hit the cluster on every request.
+   * Split-cluster deploys probe each distinct connection once per cache window; names that share a
+   * client are not pinged twice.
+   *
+   * <p>A search needs only {@code indices:data/read/search} on that index, unlike {@code GET
+   * /_cluster/health}, which restricted roles are denied.
    */
   private ResponseEntity<String> getElasticHealth() {
+    OperationFingerprint op = probeOperation();
     Collection<ClusterConnection> connections =
         searchClusterRegistry != null ? searchClusterRegistry.uniqueConnections() : List.of();
     if (connections.isEmpty()) {
-      return probeCluster("primary", elasticClient);
+      String probeIndex =
+          indexConvention != null
+              ? componentIndex(op, SearchComponent.SYSTEM_METADATA)
+              : Constants.SYSTEM_METADATA_SERVICE_INDEX;
+      return probeCluster(probeIndex, elasticClient, op);
     }
 
     List<String> details = new ArrayList<>();
     boolean allHealthy = true;
     for (ClusterConnection connection : connections) {
-      ResponseEntity<String> result = probeCluster(connection.getName(), connection.getClient());
+      ResponseEntity<String> result =
+          probeCluster(probeIndexFor(op, connection), connection.getClient(), op);
       details.add(connection.getName() + "=" + result.getBody());
       if (!result.getStatusCode().is2xxSuccessful()) {
         allHealthy = false;
@@ -243,22 +297,104 @@ public class HealthCheckController {
     return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body);
   }
 
-  private static ResponseEntity<String> probeCluster(
-      String clusterName, SearchClientShim<?> client) {
-    String responseString = null;
-    try {
-      ClusterHealthResponse response =
-          client.clusterHealth(new ClusterHealthRequest(), RequestOptions.DEFAULT);
-      boolean isHealthy = !response.isTimedOut() && response.getStatus() != ClusterHealthStatus.RED;
-      responseString = response.toString();
-      if (isHealthy) {
-        return ResponseEntity.ok(responseString);
-      }
-    } catch (Exception e) {
-      if (responseString == null) {
-        responseString = clusterName + ": " + e.getMessage();
+  private OperationFingerprint probeOperation() {
+    return systemOperationContext != null ? systemOperationContext : OperationFingerprint.EMPTY;
+  }
+
+  /**
+   * The index a probe of {@code connection} searches: the index of the first probed component
+   * served by that connection's client, otherwise the connection's effective-prefixed system index.
+   */
+  private String probeIndexFor(OperationFingerprint op, ClusterConnection connection) {
+    if (indexConvention != null && searchClusterRegistry != null) {
+      for (SearchComponent component : PROBE_COMPONENTS) {
+        if (searchClusterRegistry.clientFor(component) == connection.getClient()) {
+          return componentIndex(op, component);
+        }
       }
     }
-    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(responseString);
+    return fallbackProbeIndex(op, connection);
+  }
+
+  private String componentIndex(OperationFingerprint op, SearchComponent component) {
+    switch (component) {
+      case SYSTEM_METADATA:
+        return indexConvention.getIndexName(op, component, Constants.SYSTEM_METADATA_SERVICE_INDEX);
+      case GRAPH:
+        return indexConvention.getIndexName(op, component, Constants.GRAPH_SERVICE_INDEX);
+      case SEARCH_V2:
+        return indexConvention.getEntityIndexName(op, Constants.CORP_USER_ENTITY_NAME);
+      case SEARCH_V3:
+        return indexConvention.getEntityIndexNameV3(op, PRIMARY_SEARCH_GROUP);
+      case SEMANTIC:
+        return indexConvention.getEntityIndexNameSemantic(op, Constants.DATASET_ENTITY_NAME);
+      case TIMESERIES:
+        return indexConvention.getTimeseriesAspectIndexName(
+            op, Constants.DATASET_ENTITY_NAME, Constants.DATASET_PROFILE_ASPECT_NAME);
+      case USAGE:
+        return indexConvention.getIndexName(op, component, Constants.DATAHUB_USAGE_EVENT_INDEX);
+      default:
+        throw new IllegalArgumentException("No probe index for component " + component);
+    }
+  }
+
+  /**
+   * Prefixes the system index with the connection's effective index prefix (or {@link
+   * IndexConvention#getPrefix(OperationFingerprint)} when blank). Used only for clusters that serve
+   * no probed component, such as a migration target.
+   */
+  private String fallbackProbeIndex(OperationFingerprint op, ClusterConnection connection) {
+    ElasticSearchConfiguration config = connection.getConfig();
+    String prefix =
+        config == null || config.getIndex() == null ? null : config.getIndex().getPrefix();
+    if ((prefix == null || prefix.isBlank()) && indexConvention != null) {
+      prefix = indexConvention.getPrefix(op).orElse(null);
+    }
+    String token =
+        prefix == null || prefix.isBlank() ? "" : prefix.trim().toLowerCase(Locale.ROOT) + "_";
+    return token + Constants.SYSTEM_METADATA_SERVICE_INDEX;
+  }
+
+  private static ResponseEntity<String> probeCluster(
+      String probeIndex, SearchClientShim<?> client, OperationFingerprint op) {
+    try {
+      SearchResponse response = client.search(op, probeRequest(probeIndex), RequestOptions.DEFAULT);
+      if (response == null) {
+        return unhealthy("no search response from index " + probeIndex);
+      }
+      boolean healthy = !response.isTimedOut() && response.getFailedShards() == 0;
+      String body =
+          String.format(
+              "index=%s, shards=%d/%d, failed=%d, timedOut=%s",
+              probeIndex,
+              response.getSuccessfulShards(),
+              response.getTotalShards(),
+              response.getFailedShards(),
+              response.isTimedOut());
+      return healthy ? ResponseEntity.ok(body) : unhealthy(body);
+    } catch (Exception e) {
+      return unhealthy(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+    }
+  }
+
+  /**
+   * Matches no documents, so the probe checks reachability, authorization and shard health without
+   * reading data. Lenient index options make a not-yet-created index report zero shards instead of
+   * failing, so the probe passes before bootstrap creates indices.
+   */
+  private static SearchRequest probeRequest(String probeIndex) {
+    SearchSourceBuilder source =
+        new SearchSourceBuilder()
+            .query(new MatchNoneQueryBuilder())
+            .size(0)
+            .trackTotalHits(false)
+            .fetchSource(false);
+    return new SearchRequest(probeIndex)
+        .source(source)
+        .indicesOptions(IndicesOptions.lenientExpandOpen());
+  }
+
+  private static ResponseEntity<String> unhealthy(String body) {
+    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body);
   }
 }
