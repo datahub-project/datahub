@@ -234,3 +234,21 @@ def test_unstructured_path_specs_cannot_span_accounts() -> None:
                 "aws_accounts": [{"aws_role": "arn:aws:iam::111111111111:role/r"}],
             }
         )
+
+
+def test_excludes_match_brackets_literally(s3_client: S3Client) -> None:
+    s3_client.create_bucket(Bucket="brackets")
+    for key in ("docs/file[1].pdf", "docs/file1.pdf"):
+        s3_client.put_object(Bucket="brackets", Key=key, Body=b"x")
+
+    _, wus = _ingest(
+        {
+            "include": "s3://brackets/docs/",
+            "exclude": ["s3://brackets/docs/file[1].pdf"],
+            "unstructured": {"enabled": True},
+        }
+    )
+
+    assert [p.name for p in _by_aspect(wus, DatasetPropertiesClass).values()] == [
+        "file1.pdf"
+    ]
