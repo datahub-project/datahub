@@ -78,6 +78,9 @@ from datahub.ingestion.source.data_lake_common.path_spec import (
     FolderTraversalMethod,
     PathSpec,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
+    literal_except_wildcards,
+)
 from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
     FileObjectEmitter,
 )
@@ -837,13 +840,16 @@ class S3Source(StatefulIngestionSourceBase):
         )
         include = re.sub(URI_SCHEME_REGEX, scheme, path_spec.include)
         if path_spec.exclude:
-            # Excludes are matched against the file URIs, which keep their scheme.
+            # Excludes are matched against the file URIs, which keep their scheme,
+            # and only * and ** are wildcards, as in the include.
             # Revalidated rather than copied: PathSpec caches derived values.
             path_spec = PathSpec.model_validate(
                 {
                     **path_spec.model_dump(),
                     "exclude": [
-                        re.sub(URI_SCHEME_REGEX, scheme, exclude)
+                        literal_except_wildcards(
+                            re.sub(URI_SCHEME_REGEX, scheme, exclude)
+                        )
                         for exclude in path_spec.exclude
                     ],
                 }
