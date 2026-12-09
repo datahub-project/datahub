@@ -12,6 +12,7 @@ from datahub.ingestion.source.data_lake_common.object_store import (
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.data_lake_common.unstructured.corpus import scan_corpus
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
+    literal_except_wildcards,
     resolve_corpus_paths,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
@@ -198,22 +199,46 @@ def _result_workunits(
         yield from emitter.file_workunits(obj, result.uri)
 
 
+def _same_uri(uri: str) -> str:
+    return uri
+
+
+def with_literal_excludes(
+    spec: PathSpec, to_uri: Callable[[str], str] = _same_uri
+) -> PathSpec:
+    """The spec as unstructured ingestion applies it: each exclude rewritten by
+    `to_uri` into the form files are listed under, with only `*` and `**` as
+    wildcards."""
+    if not spec.exclude:
+        return spec
+    # Revalidated rather than copied: PathSpec caches derived values.
+    return PathSpec.model_validate(
+        {
+            **spec.model_dump(),
+            "exclude": [literal_except_wildcards(to_uri(e)) for e in spec.exclude],
+        }
+    )
+
+
 def unstructured_workunits(
     path_spec: PathSpec,
-    include: str,
     lister: ObjectLister,
     emitter: FileObjectEmitter,
     report: UnstructuredSourceReport,
     keeper: CatalogedFileKeeper,
     max_workers: int,
+    to_uri: Callable[[str], str] = _same_uri,
 ) -> Iterable[MetadataWorkUnit]:
-    """Catalog the files under each folder (or the one file) `include` names.
+    """Catalog the files under each folder (or the one file) the path spec's
+    include names.
 
-    `include` is the path spec's include in the URI form the source names
-    datasets with. Paths are listed on `max_workers` threads and emitted in path
-    order from this thread. A missing or unreadable path is a failure for that
-    path only.
+    `to_uri` rewrites the include and excludes into the URI form the lister
+    reports files under. Paths are listed on `max_workers` threads and emitted
+    in path order from this thread. A missing or unreadable path is a failure
+    for that path only.
     """
+    include = to_uri(path_spec.include)
+    path_spec = with_literal_excludes(path_spec, to_uri)
     resolution_errors: List[StoreAccessError] = []
 
     def resolution_failed(e: StoreAccessError) -> None:
