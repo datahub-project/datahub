@@ -803,7 +803,8 @@ class SchemaFieldsTool:
         both. Each `documentation` entry carries an `origin` — `propagated` and
         `ui_authored` are copies of text a human wrote, `document_extracted` is an
         excerpt of a human-written document about this asset, `ai_generated` is model
-        output that may be wrong.
+        output that may be wrong, and `declared` was stated by the entity in its
+        `source` (for example a data contract).
 
         A dataset's `aiContext`, always returned when set, holds guidance its owners
         wrote for agents (instructions, constraints as `customInstructions`, worked

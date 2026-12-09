@@ -70,6 +70,34 @@ def test_documentation_entries_carry_their_origin() -> None:
     ]
 
 
+def test_documentation_entry_from_a_source_is_declared_by_it() -> None:
+    contract = "urn:li:dataContract:accounts-contract"
+    documentation = {
+        "documentations": [
+            {
+                "documentation": "One row per account.",
+                "attribution": {
+                    "source": {"urn": contract, "type": "DATA_CONTRACT"},
+                    "sourceDetail": [{"key": "contractVersion", "value": "1.2.0"}],
+                },
+            },
+            {
+                # A flag outranks the source: propagation names its action as source.
+                "documentation": "Copied from upstream.",
+                "attribution": {
+                    "source": {"urn": "urn:li:dataHubAction:propagation"},
+                    "sourceDetail": [{"key": "propagated", "value": "true"}],
+                },
+            },
+        ]
+    }
+
+    assert documentation_entries(documentation, max_length=100) == [
+        {"text": "One row per account.", "origin": "declared", "source": contract},
+        {"text": "Copied from upstream.", "origin": "propagated"},
+    ]
+
+
 def _schema_entity(fields: list[dict], edits: list[dict] | None = None) -> dict:
     return {
         "urn": DATASET,
