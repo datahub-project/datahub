@@ -846,7 +846,13 @@ class S3Source(StatefulIngestionSourceBase):
             self.source_config.platform,
         )
         yield from unstructured_workunits(
-            path_spec, include, lister, emitter, self.report, keeper
+            path_spec,
+            include,
+            lister,
+            emitter,
+            self.report,
+            keeper,
+            self.source_config.max_workers,
         )
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
