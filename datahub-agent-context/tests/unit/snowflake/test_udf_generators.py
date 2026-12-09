@@ -4,6 +4,9 @@ from typing import Callable
 
 import pytest
 
+from datahub_agent_context.snowflake.udfs.add_assets_to_data_product import (
+    generate_add_assets_to_data_product_udf,
+)
 from datahub_agent_context.snowflake.udfs.add_glossary_terms import (
     generate_add_glossary_terms_udf,
 )
@@ -12,6 +15,12 @@ from datahub_agent_context.snowflake.udfs.add_structured_properties import (
     generate_add_structured_properties_udf,
 )
 from datahub_agent_context.snowflake.udfs.add_tags import generate_add_tags_udf
+from datahub_agent_context.snowflake.udfs.create_data_product import (
+    generate_create_data_product_udf,
+)
+from datahub_agent_context.snowflake.udfs.create_domain import (
+    generate_create_domain_udf,
+)
 from datahub_agent_context.snowflake.udfs.get_dataset_queries import (
     generate_get_dataset_queries_udf,
 )
@@ -26,6 +35,10 @@ from datahub_agent_context.snowflake.udfs.grep_documents import (
 )
 from datahub_agent_context.snowflake.udfs.list_schema_fields import (
     generate_list_schema_fields_udf,
+)
+from datahub_agent_context.snowflake.udfs.move_domain import generate_move_domain_udf
+from datahub_agent_context.snowflake.udfs.remove_assets_from_data_product import (
+    generate_remove_assets_from_data_product_udf,
 )
 from datahub_agent_context.snowflake.udfs.remove_domains import (
     generate_remove_domains_udf,
@@ -367,6 +380,103 @@ class TestRemoveDomainsUdf:
         assert "return remove_domains(" in result
 
 
+class TestCreateDomainUdf:
+    """Tests for CREATE_DOMAIN UDF generator."""
+
+    def test_function_signature(self) -> None:
+        result = generate_create_domain_udf()
+
+        assert (
+            "CREATE OR REPLACE FUNCTION CREATE_DOMAIN(name STRING, description STRING, "
+            "parent_domain_urn STRING)" in result
+        )
+        assert "RETURNS VARIANT" in result
+
+    def test_passes_null_optionals_as_none(self) -> None:
+        result = generate_create_domain_udf()
+
+        assert "from datahub_agent_context.mcp_tools import create_domain" in result
+        assert "return create_domain(" in result
+        assert "description=description if description else None" in result
+        assert (
+            "parent_domain_urn=parent_domain_urn if parent_domain_urn else None"
+            in result
+        )
+
+
+class TestMoveDomainUdf:
+    """Tests for MOVE_DOMAIN UDF generator."""
+
+    def test_function_signature(self) -> None:
+        result = generate_move_domain_udf()
+
+        assert (
+            "CREATE OR REPLACE FUNCTION MOVE_DOMAIN(domain_urn STRING, parent_domain_urn STRING)"
+            in result
+        )
+
+    def test_null_parent_moves_to_top_level(self) -> None:
+        result = generate_move_domain_udf()
+
+        assert "return move_domain(" in result
+        assert (
+            "parent_domain_urn=parent_domain_urn if parent_domain_urn else None"
+            in result
+        )
+
+
+class TestCreateDataProductUdf:
+    """Tests for CREATE_DATA_PRODUCT UDF generator."""
+
+    def test_function_signature(self) -> None:
+        result = generate_create_data_product_udf()
+
+        assert (
+            "CREATE OR REPLACE FUNCTION CREATE_DATA_PRODUCT(domain_urn STRING, name STRING, "
+            "description STRING, parent_data_product_urn STRING)" in result
+        )
+
+    def test_uses_create_data_product_tool(self) -> None:
+        result = generate_create_data_product_udf()
+
+        assert (
+            "from datahub_agent_context.mcp_tools import create_data_product" in result
+        )
+        assert "return create_data_product(" in result
+
+
+class TestDataProductAssetUdfs:
+    """Tests for ADD_ASSETS_TO_DATA_PRODUCT and REMOVE_ASSETS_FROM_DATA_PRODUCT."""
+
+    @pytest.mark.parametrize(
+        "generator_func,udf_name,tool_name",
+        [
+            (
+                generate_add_assets_to_data_product_udf,
+                "ADD_ASSETS_TO_DATA_PRODUCT",
+                "add_assets_to_data_product",
+            ),
+            (
+                generate_remove_assets_from_data_product_udf,
+                "REMOVE_ASSETS_FROM_DATA_PRODUCT",
+                "remove_assets_from_data_product",
+            ),
+        ],
+    )
+    def test_signature_and_json_entity_urns(
+        self, generator_func: Callable[[], str], udf_name: str, tool_name: str
+    ) -> None:
+        result = generator_func()
+
+        assert (
+            f"CREATE OR REPLACE FUNCTION {udf_name}(data_product_urn STRING, entity_urns STRING)"
+            in result
+        )
+        assert f"from datahub_agent_context.mcp_tools import {tool_name}" in result
+        assert "json.loads(entity_urns)" in result
+        assert "entity_urns=entity_urn_list" in result
+
+
 class TestAddOwnersUdf:
     """Tests for ADD_OWNERS UDF generator."""
 
@@ -524,6 +634,11 @@ class TestAllUdfsHaveErrorHandling:
             generate_update_description_udf,
             generate_set_domains_udf,
             generate_remove_domains_udf,
+            generate_create_domain_udf,
+            generate_move_domain_udf,
+            generate_create_data_product_udf,
+            generate_add_assets_to_data_product_udf,
+            generate_remove_assets_from_data_product_udf,
             generate_add_owners_udf,
             generate_remove_owners_udf,
             generate_add_glossary_terms_udf,
@@ -564,6 +679,11 @@ class TestAllUdfsUseDataHubContext:
             generate_update_description_udf,
             generate_set_domains_udf,
             generate_remove_domains_udf,
+            generate_create_domain_udf,
+            generate_move_domain_udf,
+            generate_create_data_product_udf,
+            generate_add_assets_to_data_product_udf,
+            generate_remove_assets_from_data_product_udf,
             generate_add_owners_udf,
             generate_remove_owners_udf,
             generate_add_glossary_terms_udf,

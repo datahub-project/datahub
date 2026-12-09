@@ -35,7 +35,7 @@ def generate_cortex_agent_sql(
       - Lineage analysis (get_lineage, get_lineage_paths_between)
       - Query patterns (get_dataset_queries)
       - Data quality (get_dataset_assertions)
-      - Metadata management (tags, descriptions, owners, domains, glossary terms)
+      - Metadata management (tags, descriptions, owners, domains, data products, glossary terms)
       - User information (get_me)"""
 
         orchestration_guidance = """You are an assistant for business analytics and operational data questions for analysts, data engineers, and decision makers.
@@ -78,7 +78,7 @@ def generate_cortex_agent_sql(
       For metadata management:
       1. Search entities first and collect exact URNs.
       2. Propose the intended changes clearly.
-      3. Ask for explicit confirmation before any write action (tags, descriptions, owners, domains, glossary, structured properties).
+      3. Ask for explicit confirmation before any write action (tags, descriptions, owners, domains, data products, glossary, structured properties).
       4. Execute only after confirmation and report what changed.
 
       If DataHub search returns no useful results:
@@ -222,6 +222,91 @@ def generate_cortex_agent_sql(
               type: "string"
               description: "JSON array of entity URNs"
           required: [entity_urns]
+
+    - tool_spec:
+        type: "generic"
+        name: "create_domain"
+        description: "Create a domain, or return the existing domain with the same name under the same parent (created=false). Safe to retry. Confirm with user first."
+        input_schema:
+          type: "object"
+          properties:
+            name:
+              type: "string"
+              description: "Domain display name"
+            description:
+              type: "string"
+              description: "Domain description. Default: null"
+            parent_domain_urn:
+              type: "string"
+              description: "Parent domain URN. Default: null (top-level domain)"
+          required: [name, description, parent_domain_urn]
+
+    - tool_spec:
+        type: "generic"
+        name: "move_domain"
+        description: "Move a domain under another domain, or to the top level. No change if it is already there. Confirm with user first."
+        input_schema:
+          type: "object"
+          properties:
+            domain_urn:
+              type: "string"
+              description: "URN of the domain to move"
+            parent_domain_urn:
+              type: "string"
+              description: "New parent domain URN. Default: null (move to top level)"
+          required: [domain_urn, parent_domain_urn]
+
+    # Data Product Management
+    - tool_spec:
+        type: "generic"
+        name: "create_data_product"
+        description: "Create a data product in a domain, or return the existing one with the same name and parent (created=false). Safe to retry. Confirm with user first."
+        input_schema:
+          type: "object"
+          properties:
+            domain_urn:
+              type: "string"
+              description: "Domain URN the data product belongs to"
+            name:
+              type: "string"
+              description: "Data product display name"
+            description:
+              type: "string"
+              description: "Data product description. Default: null"
+            parent_data_product_urn:
+              type: "string"
+              description: "Parent data product URN. Default: null"
+          required: [domain_urn, name, description, parent_data_product_urn]
+
+    - tool_spec:
+        type: "generic"
+        name: "add_assets_to_data_product"
+        description: "Add assets to a data product. Skips assets already in it. If the server allows only one data product per asset, added assets leave their previous data product. Confirm with user first."
+        input_schema:
+          type: "object"
+          properties:
+            data_product_urn:
+              type: "string"
+              description: "Data product URN"
+            entity_urns:
+              type: "string"
+              description: "JSON array of asset URNs"
+          required: [data_product_urn, entity_urns]
+
+    - tool_spec:
+        type: "generic"
+        name: "remove_assets_from_data_product"
+        description: "Remove assets from a data product only. Skips assets not in it. Confirm with user first."
+        input_schema:
+          type: "object"
+          properties:
+            data_product_urn:
+              type: "string"
+              description: "Data product URN"
+            entity_urns:
+              type: "string"
+              description: "JSON array of asset URNs"
+          required: [data_product_urn, entity_urns]
 
     # Owner Management
     - tool_spec:
@@ -417,6 +502,42 @@ def generate_cortex_agent_sql(
         warehouse: {warehouse}
       identifier: {database}.{schema}.REMOVE_DOMAINS
 
+    create_domain:
+      type: "function"
+      execution_environment:
+        type: "warehouse"
+        warehouse: {warehouse}
+      identifier: {database}.{schema}.CREATE_DOMAIN
+
+    move_domain:
+      type: "function"
+      execution_environment:
+        type: "warehouse"
+        warehouse: {warehouse}
+      identifier: {database}.{schema}.MOVE_DOMAIN
+
+    # Data Products
+    create_data_product:
+      type: "function"
+      execution_environment:
+        type: "warehouse"
+        warehouse: {warehouse}
+      identifier: {database}.{schema}.CREATE_DATA_PRODUCT
+
+    add_assets_to_data_product:
+      type: "function"
+      execution_environment:
+        type: "warehouse"
+        warehouse: {warehouse}
+      identifier: {database}.{schema}.ADD_ASSETS_TO_DATA_PRODUCT
+
+    remove_assets_from_data_product:
+      type: "function"
+      execution_environment:
+        type: "warehouse"
+        warehouse: {warehouse}
+      identifier: {database}.{schema}.REMOVE_ASSETS_FROM_DATA_PRODUCT
+
     # Owners
     add_owners:
       type: "function"
@@ -490,7 +611,7 @@ def generate_cortex_agent_sql(
 
     # Calculate tool counts
     base_count = 10
-    mutation_count = 11 if include_mutations else 0
+    mutation_count = 16 if include_mutations else 0
     cloud_count = 2 if include_cloud else 0
     total_tool_count = base_count + mutation_count + cloud_count
 
@@ -584,7 +705,7 @@ CREATE OR REPLACE AGENT {agent_name}
       - If the request is ambiguous, ask one focused clarifying question.
 
       Safety for metadata updates:
-      - For any metadata mutation (tags, owners, descriptions, domains, glossary, structured properties), summarize the proposed change and request explicit confirmation before execution.
+      - For any metadata mutation (tags, owners, descriptions, domains, data products, glossary, structured properties), summarize the proposed change and request explicit confirmation before execution.
       - After execution, report exactly what changed.
 
     orchestration: |

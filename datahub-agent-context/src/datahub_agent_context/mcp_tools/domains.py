@@ -1,8 +1,10 @@
 """Domain management tools for DataHub MCP server."""
 
 import logging
-from typing import List
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
 
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub_agent_context.context import get_graph
 from datahub_agent_context.mcp_tools.base import execute_graphql
 
@@ -244,3 +246,342 @@ def remove_domains(
         if isinstance(e, RuntimeError):
             raise
         raise RuntimeError(f"Error removing domain: {str(e)}") from e
+
+
+_GET_DOMAIN_QUERY = """
+    query getDomainWithParent($urn: String!) {
+        entity(urn: $urn) {
+            urn
+            type
+            ... on Domain {
+                properties {
+                    name
+                }
+                parentDomains {
+                    domains {
+                        urn
+                    }
+                }
+            }
+        }
+    }
+"""
+
+
+def _get_domain(graph: DataHubGraph, domain_urn: str) -> Optional[Dict[str, Any]]:
+    """Return the domain entity, or None if no domain exists at this URN."""
+    result = execute_graphql(
+        graph,
+        query=_GET_DOMAIN_QUERY,
+        variables={"urn": domain_urn},
+        operation_name="getDomainWithParent",
+    )
+    entity = result.get("entity")
+    if not entity or entity.get("type") != "DOMAIN" or not entity.get("properties"):
+        return None
+    return entity
+
+
+def _direct_parent_urn(domain: Dict[str, Any]) -> Optional[str]:
+    # parentDomains is ordered nearest-first, so the first entry is the direct parent.
+    parents = (domain.get("parentDomains") or {}).get("domains") or []
+    return parents[0]["urn"] if parents else None
+
+
+def _describe_parent(parent_domain_urn: Optional[str]) -> str:
+    return parent_domain_urn if parent_domain_urn else "the top level"
+
+
+def _find_domain_by_name(
+    graph: DataHubGraph, name: str, parent_domain_urn: Optional[str]
+) -> Optional[str]:
+    """Find a domain with exactly this name directly under the given parent."""
+    query = """
+        query listDomainsByName($input: ListDomainsInput!) {
+            listDomains(input: $input) {
+                domains {
+                    urn
+                    properties {
+                        name
+                    }
+                }
+            }
+        }
+    """
+    result = execute_graphql(
+        graph,
+        query=query,
+        variables={
+            "input": {
+                "start": 0,
+                "count": 100,
+                "query": name,
+                "parentDomain": parent_domain_urn,
+            }
+        },
+        operation_name="listDomainsByName",
+    )
+    for domain in (result.get("listDomains") or {}).get("domains") or []:
+        if (domain.get("properties") or {}).get("name") == name:
+            return domain["urn"]
+    return None
+
+
+_DOMAIN_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:li:domain")
+
+# How many derived ids create_domain tries for one name and parent.
+_DOMAIN_ID_SLOTS = 10
+
+
+def _domain_urn_for(name: str, parent_domain_urn: Optional[str], slot: int) -> str:
+    """The URN create_domain tries in ``slot`` for ``name`` under the given parent.
+
+    The id is derived rather than random so a retried create resolves to the
+    same domain instead of making a second one. DataHub's other MCP tools derive
+    ids the same way, so a domain made by either is found by the other. A domain
+    keeps its id when it is renamed or moved, so if the slot's id is taken by a
+    domain that no longer has this name and parent, the next slot is tried.
+    """
+    key = f"{parent_domain_urn or ''}/{name}" + (f"#{slot}" if slot else "")
+    return f"urn:li:domain:{uuid.uuid5(_DOMAIN_ID_NAMESPACE, key)}"
+
+
+def _existing_domain_note(name: str, parent_domain_urn: Optional[str]) -> str:
+    return (
+        f"Domain '{name}' already exists under "
+        f"{_describe_parent(parent_domain_urn)}; returned the existing domain."
+    )
+
+
+def _walk_domain_slots(
+    graph: DataHubGraph, name: str, parent_domain_urn: Optional[str]
+) -> Tuple[Optional[str], Optional[str]]:
+    """Return (existing_urn, free_urn) for this name and parent.
+
+    existing_urn is set when a derived id holds a domain with this exact name
+    and parent. Otherwise free_urn is the first derived id no domain holds.
+    """
+    for slot in range(_DOMAIN_ID_SLOTS):
+        urn = _domain_urn_for(name, parent_domain_urn, slot)
+        domain = _get_domain(graph, urn)
+        if domain is None:
+            return None, urn
+        if (
+            domain["properties"].get("name") == name
+            and _direct_parent_urn(domain) == parent_domain_urn
+        ):
+            return urn, None
+    raise ValueError(
+        f"Every id create_domain derives for '{name}' under "
+        f"{_describe_parent(parent_domain_urn)} is held by a domain that has since "
+        f"been renamed or moved. Create this domain in the DataHub UI, or pick "
+        f"another name."
+    )
+
+
+def create_domain(
+    name: str,
+    description: Optional[str] = None,
+    parent_domain_urn: Optional[str] = None,
+) -> dict:
+    """Create a domain, or return the existing domain with the same name and parent.
+
+    Domains group data assets by business area (for example Marketing or Finance)
+    and can be nested. This call is idempotent: if a domain with exactly this name
+    already exists directly under the same parent (or at the top level when no
+    parent is given), that domain is returned with created=false instead of a
+    duplicate being made. The new domain's id is derived from the name and parent
+    (the same way DataHub's other MCP tools derive it), so retrying a create that
+    timed out cannot produce a second domain.
+
+    Args:
+        name: Display name of the domain (exact, case-sensitive match is used to
+            find an existing domain)
+        description: Optional description of the domain
+        parent_domain_urn: Optional parent domain URN to nest the new domain under
+            (e.g. "urn:li:domain:marketing"). Omit for a top-level domain.
+
+    Returns:
+        Dictionary with:
+        - success: True
+        - domain_urn: URN of the created or existing domain
+        - created: True if a new domain was created, False if an existing one was returned
+        - note: Present when an existing domain was returned, explaining why
+
+    Examples:
+        # Create a top-level domain
+        create_domain(name="Marketing", description="Marketing analytics assets")
+
+        # Create a sub-domain
+        create_domain(name="Campaigns", parent_domain_urn="urn:li:domain:marketing")
+
+    Example:
+        from datahub_agent_context.context import DataHubContext
+
+        with DataHubContext(client.graph):
+            result = create_domain(name="Marketing")
+    """
+    graph = get_graph()
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("name cannot be empty")
+    if parent_domain_urn:
+        _validate_domain_urn(parent_domain_urn)
+    else:
+        parent_domain_urn = None
+
+    try:
+        existing_urn, free_urn = _walk_domain_slots(graph, name, parent_domain_urn)
+        if existing_urn is None:
+            # A domain with this name made elsewhere (e.g. the UI) has a random id.
+            existing_urn = _find_domain_by_name(graph, name, parent_domain_urn)
+    except ValueError:
+        raise
+    except Exception as e:
+        raise RuntimeError(f"Error looking up existing domains: {str(e)}") from e
+    if existing_urn is not None:
+        return {
+            "success": True,
+            "domain_urn": existing_urn,
+            "created": False,
+            "note": _existing_domain_note(name, parent_domain_urn),
+        }
+    assert free_urn is not None
+
+    mutation = """
+        mutation createDomain($input: CreateDomainInput!) {
+            createDomain(input: $input)
+        }
+    """
+    variables = {
+        "input": {
+            "id": free_urn[len("urn:li:domain:") :],
+            "name": name,
+            "description": description,
+            "parentDomain": parent_domain_urn,
+        }
+    }
+
+    try:
+        result = execute_graphql(
+            graph,
+            query=mutation,
+            variables=variables,
+            operation_name="createDomain",
+        )
+    except Exception as e:
+        # A concurrent or retried call may have created the domain between the
+        # lookup and the create, in which case GMS rejects the duplicate.
+        try:
+            existing_urn, _ = _walk_domain_slots(graph, name, parent_domain_urn)
+            if existing_urn is None:
+                existing_urn = _find_domain_by_name(graph, name, parent_domain_urn)
+        except Exception:
+            existing_urn = None
+        if existing_urn is not None:
+            return {
+                "success": True,
+                "domain_urn": existing_urn,
+                "created": False,
+                "note": _existing_domain_note(name, parent_domain_urn),
+            }
+        raise RuntimeError(f"Error creating domain: {str(e)}") from e
+
+    domain_urn = result.get("createDomain")
+    if not domain_urn:
+        raise RuntimeError("Failed to create domain - operation returned no URN")
+
+    return {"success": True, "domain_urn": domain_urn, "created": True}
+
+
+def move_domain(
+    domain_urn: str,
+    parent_domain_urn: Optional[str] = None,
+) -> dict:
+    """Move a domain under another domain, or to the top level.
+
+    If the domain is already directly under the requested parent (or already at
+    the top level when no parent is given) nothing is changed and the call still
+    succeeds. DataHub rejects moving a domain under itself or one of its own
+    descendants, and moving it next to a sibling with the same name; those
+    errors are returned as failures with the server's reason.
+
+    Args:
+        domain_urn: URN of the domain to move (e.g. "urn:li:domain:campaigns")
+        parent_domain_urn: URN of the new parent domain. Omit or pass null to
+            make the domain a top-level domain.
+
+    Returns:
+        Dictionary with:
+        - success: True
+        - message: What was changed, or that the domain was already in place
+
+    Examples:
+        # Nest a domain under another
+        move_domain(
+            domain_urn="urn:li:domain:campaigns",
+            parent_domain_urn="urn:li:domain:marketing",
+        )
+
+        # Move a domain to the top level
+        move_domain(domain_urn="urn:li:domain:campaigns")
+    """
+    graph = get_graph()
+    if not domain_urn:
+        raise ValueError("domain_urn cannot be empty")
+    parent_domain_urn = parent_domain_urn or None
+    if parent_domain_urn == domain_urn:
+        raise ValueError("A domain cannot be moved under itself")
+
+    try:
+        domain = _get_domain(graph, domain_urn)
+    except Exception as e:
+        raise ValueError(f"Failed to validate domain URN: {str(e)}") from e
+    if domain is None:
+        raise ValueError(
+            f"Domain URN does not exist in DataHub: {domain_urn}. "
+            f"Please use the search tool with entity_type filter to find existing domains."
+        )
+    if parent_domain_urn:
+        _validate_domain_urn(parent_domain_urn)
+
+    if _direct_parent_urn(domain) == parent_domain_urn:
+        return {
+            "success": True,
+            "message": (
+                f"Domain {domain_urn} is already under "
+                f"{_describe_parent(parent_domain_urn)}; nothing to change"
+            ),
+        }
+
+    mutation = """
+        mutation moveDomain($input: MoveDomainInput!) {
+            moveDomain(input: $input)
+        }
+    """
+    variables = {
+        "input": {"resourceUrn": domain_urn, "parentDomain": parent_domain_urn}
+    }
+
+    try:
+        result = execute_graphql(
+            graph,
+            query=mutation,
+            variables=variables,
+            operation_name="moveDomain",
+        )
+    except Exception as e:
+        raise RuntimeError(
+            f"DataHub rejected moving domain {domain_urn} under "
+            f"{_describe_parent(parent_domain_urn)}: {str(e)}"
+        ) from e
+
+    if not result.get("moveDomain", False):
+        raise RuntimeError("Failed to move domain - operation returned false")
+
+    return {
+        "success": True,
+        "message": (
+            f"Moved domain {domain_urn} under {_describe_parent(parent_domain_urn)}"
+        ),
+    }

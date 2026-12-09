@@ -70,8 +70,8 @@ class TestGenerateAllUdfs:
         """Test that all UDFs are generated when mutations are enabled."""
         udfs = generate_all_udfs(include_mutations=True)
 
-        # Should have all 21 tools
-        assert len(udfs) == 21
+        # Should have all 26 tools
+        assert len(udfs) == 26
 
         # Read-only tools (10)
         assert "SEARCH_DATAHUB" in udfs
@@ -85,12 +85,17 @@ class TestGenerateAllUdfs:
         assert "GREP_DOCUMENTS" in udfs
         assert "GET_ME" in udfs
 
-        # Write tools (11)
+        # Write tools (16)
         assert "ADD_TAGS" in udfs
         assert "REMOVE_TAGS" in udfs
         assert "UPDATE_DESCRIPTION" in udfs
         assert "SET_DOMAINS" in udfs
         assert "REMOVE_DOMAINS" in udfs
+        assert "CREATE_DOMAIN" in udfs
+        assert "MOVE_DOMAIN" in udfs
+        assert "CREATE_DATA_PRODUCT" in udfs
+        assert "ADD_ASSETS_TO_DATA_PRODUCT" in udfs
+        assert "REMOVE_ASSETS_FROM_DATA_PRODUCT" in udfs
         assert "ADD_OWNERS" in udfs
         assert "REMOVE_OWNERS" in udfs
         assert "ADD_GLOSSARY_TERMS" in udfs
@@ -159,8 +164,8 @@ class TestGenerateDatahubUdfsSql:
         assert "Step 2: DataHub API UDFs for Cortex Agent" in sql
         assert "using datahub-agent-context" in sql
 
-        # Should mention total count (21 UDFs)
-        assert "21 Python UDFs" in sql or "21" in sql
+        # Should mention total count (26 UDFs)
+        assert "26 Python UDFs" in sql
 
         # Should contain USE statements
         assert "USE DATABASE IDENTIFIER($SF_DATABASE);" in sql
@@ -207,6 +212,19 @@ class TestGenerateDatahubUdfsSql:
             "GRANT USAGE ON FUNCTION UPDATE_DESCRIPTION(STRING, STRING, STRING, STRING)"
             in sql
         )
+        assert "GRANT USAGE ON FUNCTION CREATE_DOMAIN(STRING, STRING, STRING)" in sql
+        assert "GRANT USAGE ON FUNCTION MOVE_DOMAIN(STRING, STRING)" in sql
+        assert (
+            "GRANT USAGE ON FUNCTION CREATE_DATA_PRODUCT(STRING, STRING, STRING, STRING)"
+            in sql
+        )
+        assert (
+            "GRANT USAGE ON FUNCTION ADD_ASSETS_TO_DATA_PRODUCT(STRING, STRING)" in sql
+        )
+        assert (
+            "GRANT USAGE ON FUNCTION REMOVE_ASSETS_FROM_DATA_PRODUCT(STRING, STRING)"
+            in sql
+        )
 
     def test_generate_udfs_sql_show_statements(self) -> None:
         """Test that SHOW statements are generated for verification."""
@@ -223,7 +241,7 @@ class TestGenerateDatahubUdfsSql:
 
         # Should have final SELECT statement with all functions
         assert "SELECT" in sql
-        assert "'All 21 DataHub UDFs created successfully!'" in sql or "All 21" in sql
+        assert "'All 26 DataHub UDFs created successfully!'" in sql
         assert "$SF_DATABASE || '.' || $SF_SCHEMA || '.SEARCH_DATAHUB'" in sql
 
 
