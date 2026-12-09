@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### MySQL: `performance_schema` usage counts executions per window, not lifetime totals
+### MySQL: `performance_schema` usage counts executions per window, not lifetime totals ([#22098](https://github.com/datahub-project/datahub/pull/22098))
 
 **Affected:** MySQL, MariaDB and other MySQL-based sources with `include_usage_statistics: true` and
 the default `usage_source: performance_schema`.
