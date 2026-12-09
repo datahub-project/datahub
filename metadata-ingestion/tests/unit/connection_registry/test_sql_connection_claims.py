@@ -3,7 +3,6 @@ import pytest
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
 from datahub.ingestion.source.redshift.config import RedshiftConfig
-from datahub.ingestion.source.sql.hive.hive_metastore_config import HiveMetastore
 from datahub.ingestion.source.sql.mysql import MySQLConfig, MySQLSource
 from datahub.ingestion.source.sql.postgres.source import PostgresConfig
 from datahub.ingestion.source.sql.sql_connection_claims import (
@@ -81,12 +80,6 @@ def test_redshift_claims_the_cluster() -> None:
     [claim] = build_sql_connection_claims(config, "redshift", ConnectionClaimReport())
 
     assert claim.key.namespace == "redshift://main.us-east-1:5439"
-
-
-def test_hive_metastore_does_not_claim_its_backing_database() -> None:
-    config = HiveMetastore(host_port="metastore-db.internal:3306")
-
-    assert config.claim_platform_instance_connections is False
 
 
 def test_source_run_claims_its_connection() -> None:

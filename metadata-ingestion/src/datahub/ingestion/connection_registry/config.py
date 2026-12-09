@@ -1,6 +1,6 @@
 from pydantic import Field
 
-from datahub.configuration.common import ConfigModel
+from datahub.configuration.common import ConfigModel, HiddenFromDocs
 
 
 class PlatformInstanceRegistryProducerConfigMixin(ConfigModel):
@@ -14,6 +14,15 @@ class PlatformInstanceRegistryProducerConfigMixin(ConfigModel):
             "Kafka or file sink."
         ),
     )
+
+
+class NoConnectionClaimsConfigMixin(ConfigModel):
+    """For a source that inherits ``claim_platform_instance_connections`` from a shared
+    base such as ``BasicSQLAlchemyConfig`` but claims no connection: a usage-only source,
+    or one whose ``host_port`` is not the platform's own server. List it before the base
+    so this declaration wins: the option is off and left out of the source's docs."""
+
+    claim_platform_instance_connections: HiddenFromDocs[bool] = Field(default=False)
 
 
 class PlatformInstanceRegistryConsumerConfigMixin(ConfigModel):

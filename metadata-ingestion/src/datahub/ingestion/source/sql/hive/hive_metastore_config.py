@@ -15,6 +15,7 @@ from pydantic import Field, model_validator
 
 from datahub.configuration.common import AllowDenyPattern, Filters, HiddenFromDocs
 from datahub.ingestion.agent.verdicts import ancestors_in
+from datahub.ingestion.connection_registry.config import NoConnectionClaimsConfigMixin
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
@@ -112,6 +113,8 @@ class HiveMetastoreConnectionType(StrEnum):
 
 
 class HiveMetastore(
+    # host_port is the metastore's backing database, not a Hive server.
+    NoConnectionClaimsConfigMixin,
     BasicSQLAlchemyConfig,
     HiveStorageLineageConfigMixin,
     StatefulIngestionConfigBase,
@@ -123,10 +126,6 @@ class HiveMetastore(
     - sql: Direct database access (MySQL/PostgreSQL) to HMS backend
     - thrift: HMS Thrift API with Kerberos support
     """
-
-    # host_port is the metastore's backing database, not a Hive server, so it is not a
-    # Hive connection to claim.
-    claim_platform_instance_connections: HiddenFromDocs[bool] = Field(default=False)
 
     # -------------------------------------------------------------------------
     # Connection settings
