@@ -243,11 +243,16 @@ def _git_url_may_hide_credentials(url: str) -> bool:
 
 def _masked_url(url: str) -> str:
     """A URL for reports: everything before its last `@` masked, and nothing
-    after the host and path, where tokens live."""
+    after the host and path, where tokens live. With a `?` or `#` before that
+    `@`, it may sit in the query or fragment rather than the userinfo, so
+    nothing after the scheme is shown."""
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url
-    match = re.match(r"[\w.~%/:-]*", rest.rpartition("@")[2])
+    before, _, after = rest.rpartition("@")
+    if "?" in before or "#" in before:
+        return f"{scheme}://<redacted>"
+    match = re.match(r"[\w.~%/:-]*", after)
     return f"{scheme}://<redacted>@{match.group() if match else ''}"
 
 

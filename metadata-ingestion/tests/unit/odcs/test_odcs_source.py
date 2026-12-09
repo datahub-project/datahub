@@ -6206,6 +6206,11 @@ def test_server_checks_need_no_introspection(tmp_path: pathlib.Path) -> None:
             "https://contracts.example.com/c.odcs.yaml?sig=abc",
             "https://contracts.example.com/c.odcs.yaml",
         ),
+        (
+            # An `@` in the query: what follows it is part of the query.
+            "https://contracts.example.com/c.odcs.yaml?sig=abc@s3cr3t",
+            "https://<redacted>",
+        ),
         # Nothing to hide: the library's error is kept.
         (
             "https://contracts.example.com/c.odcs.yaml",
@@ -6236,6 +6241,7 @@ def test_failed_remote_reads_report_no_credentials(
     userinfo = uri.partition("://")[2].rpartition("@")[0]
     assert not userinfo or userinfo not in text
     assert "sig=abc" not in text
+    assert "s3cr3t" not in text
     assert ("Not Found" in text) is (shown == uri)
 
 
@@ -6418,17 +6424,16 @@ def test_git_links_carry_no_credentials_or_repo_query(
 @pytest.mark.parametrize(
     "uri, masked",
     [
-        (
-            "https://user:to#ken@contracts.example.com/c.odcs.yaml",
-            "https://<redacted>@contracts.example.com/c.odcs.yaml",
-        ),
+        # Whether the `@` ends a password or sits in the query or fragment
+        # can't be told, so nothing after the scheme is shown.
+        ("https://user:to#ken@contracts.example.com/c.odcs.yaml", "https://<redacted>"),
         (
             "https://user:p?w@contracts.example.com/c.odcs.yaml?sig=s3cr3t",
-            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>",
         ),
         (
-            "https://contracts.example.com?x=@evil.example&tok=s3cr3t",
-            "https://<redacted>@evil.example",
+            "https://contracts.example.com?x=@s3cr3t&tok=more",
+            "https://<redacted>",
         ),
     ],
 )
