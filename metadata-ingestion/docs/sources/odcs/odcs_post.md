@@ -87,7 +87,8 @@ The rest of this mapping:
   contract (hand-written, made in the UI, another source's, or another `schema[]` entry's,
   including one in the same contract or run), the data contract isn't written and a warning
   names both. The assertions still are, and a contract an earlier run wrote there is kept,
-  not stale-removed.
+  not stale-removed. A soft-deleted or archived contract doesn't count, since DataHub
+  doesn't show it.
 - When an entry gains or changes its `id`, the new contract replaces the one under its old
   key, soft-deleted and reported in the same run, if `remove_stale_metadata` is on, the
   previous run wrote it and no other live contract blocks the table. Otherwise the old one
