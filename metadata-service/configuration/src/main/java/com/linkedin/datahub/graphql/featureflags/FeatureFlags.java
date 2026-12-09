@@ -131,8 +131,8 @@ public class FeatureFlags {
   // set in application.yaml (featureFlags.reliableHardDelete).
   private boolean reliableHardDelete;
   // Turns on DataHub's built-in MCP server: /mcp on the datahub-ai-service, and the MCP settings
-  // page and home page module in the UI. Off until the feature is released.
-  private boolean mcpServerEnabled = false;
+  // page and home page module in the UI. On by default from v1.10.0.
+  private boolean mcpServerEnabled = true;
 
   /** Per-operation read: the operation's resolved value, else the bound one. */
   public boolean isMetricsEnabled(@Nonnull final OperationFingerprint operation) {

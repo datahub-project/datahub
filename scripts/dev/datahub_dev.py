@@ -1881,15 +1881,34 @@ def cmd_env_list(args: argparse.Namespace) -> int:
 
 
 def _docker_layer_order(instance: Optional[Mapping[str, Any]]) -> List[str]:
-    """Existing env files compose reads for GMS, lowest precedence first, repo-relative."""
+    """Existing env files compose reads for datahub-gms-debug, lowest precedence first, repo-relative.
+
+    start only runs debug profiles, so the debug variant is the one variant file that applies.
+    """
     mode, job_dir = _docker_env_layers(instance)
-    folders = [REPO_ROOT / "env/docker", REPO_ROOT / "env/docker" / mode]
+    folders = [
+        REPO_ROOT / "env/common",
+        REPO_ROOT / "env/docker",
+        REPO_ROOT / "env/docker" / mode,
+    ]
     extension_dir = _extension_docker_dir()
     if extension_dir is not None:
-        folders.append(extension_dir)
+        folders += [
+            extension_dir.parent / "common",
+            extension_dir,
+            extension_dir / "variants/debug",
+        ]
     if job_dir is not None:
         folders += [job_dir, job_dir / mode, job_dir / "docker"]
     files = [f / f"{name}.env" for f in folders for name in ("all", "gms")]
+    # Compose lists GMS's env/docker/shared/ group files right before env/docker/gms.env.
+    service_file = files.index(REPO_ROOT / "env/docker/gms.env")
+    files[service_file:service_file] = [
+        REPO_ROOT / "env/docker/shared" / f"{group}.env"
+        for group in ("datastore", "search", "neo4j", "indexing")
+    ]
+    mode_file = files.index(REPO_ROOT / "env/docker" / mode / "gms.env")
+    files.insert(mode_file + 1, REPO_ROOT / "env/docker/variants/debug/gms.env")
     files.append(DEV_ENV_FILE)
     return [os.path.relpath(f, REPO_ROOT) for f in files if f.exists()]
 

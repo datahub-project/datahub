@@ -2322,7 +2322,7 @@ featureFlags:
   glossaryBasedPoliciesEnabled: ${GLOSSARY_BASED_POLICIES_ENABLED:true} # Enables glossary-based policies to be created
   structuredPropertiesInPoliciesEnabled: ${STRUCTURED_PROPERTIES_IN_POLICIES_ENABLED:true} # Enables structured properties as criteria in policies
   showTestsInHealthIcon: ${SHOW_TESTS_IN_HEALTH_ICON:false} # If enabled, shows tests status in the health icon on entity pages
-  mcpServerEnabled: ${MCP_SERVER_ENABLED:false} # If enabled, DataHub's built-in MCP server is on: datahub-ai-service serves /mcp, and the UI shows the MCP settings page and the Connect AI Tools home page module. Off: /mcp answers 404 and the UI hides both. GMS reports it in /config so the service can follow it.
+  mcpServerEnabled: ${MCP_SERVER_ENABLED:true} # If enabled, DataHub's built-in MCP server is on: datahub-ai-service serves /mcp, and the UI shows the MCP settings page and the Connect AI Tools home page module. Off: /mcp answers 404 and the UI hides both. GMS reports it in /config so the service can follow it.
   i18nEnabled: ${I18N_ENABLED:true} # If enabled, internationalization (i18n) features are active
   timeseriesAspectBatchLoadEnabled: ${TIMESERIES_ASPECT_BATCH_LOAD_ENABLED:true} # If enabled, TimeSeriesAspectResolver uses the DataLoader batch path; disable to revert to single-URN queries
   timeseriesAspectAggBatchLoadEnabled: ${TIMESERIES_ASPECT_AGG_BATCH_LOAD_ENABLED:true} # If enabled, Dashboard.statsSummary uses the batch aggregation DataLoader; disable to revert to per-URN queries
@@ -2731,6 +2731,12 @@ trace:
   searchCommitGraceMillis: ${TRACE_SEARCH_COMMIT_GRACE_MILLIS:#{null}}
   futures:
     cancel-on-timeout: ${TRACE_FUTURES_CANCEL_ON_TIMEOUT:true}
+  ingress:
+    # What an inbound W3C traceparent does to a request's trace. link: a trace ID that carries a
+    # DataHub timestamp within +/-1 hour of server time continues; any other starts a new DataHub
+    # trace that links to the caller's span (while preserving the caller's sampling decision).
+    # honor: every inbound trace ID continues, and such writes cannot be located by time.
+    parentMode: ${TRACE_INGRESS_PARENT_MODE:link}
   executor:
     thread-pool-size: ${TRACE_EXECUTOR_THREAD_POOL_SIZE:10}
     queue-size: ${TRACE_EXECUTOR_QUEUE_SIZE:${TRACE_EXECUTOR_THREAD_POOL_SIZE:10}}
