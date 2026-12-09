@@ -741,6 +741,20 @@ def test_extension_map_target_must_be_in_file_types() -> None:
     assert path_spec.zip_member_types == ["csv"]
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        # The include's mapped format must be one of file_types.
+        {"include": "s3://bucket/{table}/*.js", "file_types": ["csv"]},
+        # Folders-only specs read no files, so a mapping would be ignored.
+        {"include": "s3://bucket/*/", "emit_folders_only": True},
+    ],
+)
+def test_extension_map_rejected_where_it_cannot_apply(fields: dict) -> None:
+    with pytest.raises(ValueError, match="extension_map"):
+        PathSpec.model_validate({**fields, "extension_map": {"js": "json"}})
+
+
 def test_extension_map_wins_over_default_extension() -> None:
     path_spec = PathSpec(
         include="s3://bucket/{table}/*.*",
