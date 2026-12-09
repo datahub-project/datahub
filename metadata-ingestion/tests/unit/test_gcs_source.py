@@ -838,3 +838,19 @@ def test_gcs_enable_schema_inference_forwarded_to_s3_config():
     }
     gcs_source = GCSSource.create(source, ctx)
     assert gcs_source.s3_source.source_config.enable_schema_inference is False
+
+
+def test_inner_s3_source_keeps_unstructured_files_in_the_gcs_state():
+    graph = mock.MagicMock(spec=DataHubGraph)
+    ctx = PipelineContext(run_id="test-gcs", graph=graph, pipeline_name="test-gcs")
+    source: dict = {
+        "path_specs": [
+            {"include": "gs://bucket/filings/", "unstructured": {"enabled": True}}
+        ],
+        "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        "stateful_ingestion": {"enabled": "true"},
+    }
+
+    gcs = GCSSource.create(source, ctx)
+
+    assert gcs.s3_source.unstructured_state_provider is gcs.state_provider

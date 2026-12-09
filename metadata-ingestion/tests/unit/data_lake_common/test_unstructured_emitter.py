@@ -154,6 +154,12 @@ def test_corpus_stats_on_folder_or_bucket(corpus_uri: str, name: str) -> None:
     stats = _corpus_stats(wus)
     assert list(stats) == [name]
     assert stats[name]["number_of_files"] == "7"
+    envs = {
+        aspect.env
+        for aspect in _aspects(wus, ContainerPropertiesClass).values()
+        if "number_of_files" in aspect.customProperties
+    }
+    assert envs == {"PROD"}
 
 
 def test_corpus_stats_survive_a_folder_emitted_earlier() -> None:

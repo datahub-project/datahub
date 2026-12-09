@@ -9,9 +9,10 @@ from datahub.configuration.source_common import DatasetSourceConfigMixin
 from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
 from datahub.ingestion.source.abs.datalake_profiler_config import DataLakeProfilerConfig
-from datahub.ingestion.source.azure.abs_utils import is_abs_uri, is_azure_path
+from datahub.ingestion.source.azure.abs_utils import is_abs_uri
 from datahub.ingestion.source.azure.azure_common import AzureConnectionConfig
 from datahub.ingestion.source.data_lake_common.config import PathSpecsConfigMixin
+from datahub.ingestion.source.data_lake_common.object_store import ABSObjectStore
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
@@ -149,9 +150,9 @@ class DataLakeSourceConfig(
         if not include:
             raise ValueError("Each path_spec must specify a non-empty include path.")
 
-        # Unstructured path specs also take abfss:// and the other Azure forms;
-        # table path specs read only blob https:// URIs.
-        if is_abs_uri(include) or (unstructured and is_azure_path(include)):
+        # Unstructured path specs also take abfss:// paths; table path specs
+        # read only blob https:// URIs.
+        if is_abs_uri(include) or (unstructured and ABSObjectStore.is_uri(include)):
             return "abs"
         return "file"
 

@@ -302,7 +302,8 @@
                 "files_matching[*.csv]": "7",
                 "files_matching[*.parquet]": "2"
             },
-            "name": "folder_aa"
+            "name": "folder_aa",
+            "env": "UAT"
         }
     },
     "systemMetadata": {

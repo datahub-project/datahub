@@ -1,5 +1,5 @@
 import fnmatch
-from typing import Callable, Iterable, List, Set
+from typing import Callable, Iterable, List, Optional, Set
 
 from datahub.ingestion.source.data_lake_common.unstructured.config import (
     UnstructuredConfig,
@@ -9,6 +9,7 @@ from datahub.ingestion.source.data_lake_common.unstructured.models import (
     CorpusStats,
     ListedEntry,
     StoredFolder,
+    StoredObject,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.selection import (
     BoundedSelector,
@@ -29,6 +30,7 @@ def scan_corpus(
     entries: Iterable[ListedEntry],
     config: UnstructuredConfig,
     allowed: Callable[[str], bool] = lambda _uri: True,
+    cataloged_urn: Callable[[StoredObject], Optional[str]] = lambda _obj: None,
 ) -> CorpusScan:
     """Folder statistics and the files to catalog for the folder at `root_key`.
 
@@ -36,13 +38,22 @@ def scan_corpus(
     depth 1; files deeper than `max_depth` are counted separately and never
     selected, and subfolders are counted down to `max_depth`. Entries `allowed`
     rejects (excludes, hidden paths) are counted and otherwise ignored.
+    `cataloged_urn` returns the URN of a file an earlier run cataloged; such files
+    that sampling leaves out are returned in `kept_urns`.
     """
     prefix = _folder_prefix(root_key)
     stats = CorpusStats(
         files_matching={pattern: 0 for pattern in config.stats_patterns}
     )
     folders: Set[str] = set()
-    selector = BoundedSelector(config)
+    dropped_urns: List[str] = []
+
+    def on_dropped(obj: StoredObject) -> None:
+        urn = cataloged_urn(obj)
+        if urn is not None:
+            dropped_urns.append(urn)
+
+    selector = BoundedSelector(config, on_dropped)
 
     def note_folders(parts: List[str]) -> None:
         for depth in range(1, min(len(parts), config.max_depth) + 1):
@@ -72,5 +83,9 @@ def scan_corpus(
         selector.offer(entry)
 
     stats.number_of_subfolders = len(folders)
-    selected, sampled = selector.selected(stats.number_of_files)
-    return CorpusScan(stats=stats, selected=selected, sampled=sampled)
+    selection = selector.selection(stats.number_of_files)
+    return CorpusScan(
+        stats=stats,
+        selection=selection,
+        kept_urns=dropped_urns if selection.sampled else [],
+    )

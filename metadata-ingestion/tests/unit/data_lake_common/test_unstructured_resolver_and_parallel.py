@@ -5,9 +5,10 @@ from typing import List
 import pytest
 
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
-    resolve_corpus_uris,
+    resolve_corpus_paths,
     validate_corpus_include,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.models import PathKind
 from datahub.ingestion.source.data_lake_common.unstructured.parallel import (
     ordered_parallel_map,
 )
@@ -50,8 +51,25 @@ _KEYS = [
         ("s3://bucket/", ["s3://bucket/"]),
     ],
 )
-def test_resolve_corpus_uris(include: str, expected: List[str]) -> None:
-    assert list(resolve_corpus_uris(include, FakeLister(_KEYS))) == expected
+def test_resolve_corpus_paths(include: str, expected: List[str]) -> None:
+    paths = list(resolve_corpus_paths(include, FakeLister(_KEYS)))
+
+    assert [path.uri for path in paths] == expected
+
+
+@pytest.mark.parametrize(
+    "include, kind",
+    [
+        ("s3://bucket/filings/", PathKind.FOLDER),
+        ("s3://bucket/top.pdf", PathKind.FILE_OR_FOLDER),
+        ("s3://bucket/*/", PathKind.FOLDER),
+        ("s3://bucket/*/2025/report.pdf", PathKind.FILE),
+    ],
+)
+def test_resolved_path_kinds(include: str, kind: PathKind) -> None:
+    paths = list(resolve_corpus_paths(include, FakeLister(_KEYS)))
+
+    assert {path.kind for path in paths} == {kind}
 
 
 @pytest.mark.parametrize(

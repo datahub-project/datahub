@@ -302,7 +302,8 @@
                 "files_matching[*.csv]": "7",
                 "files_matching[*.parquet]": "2"
             },
-            "name": "folder_aa"
+            "name": "folder_aa",
+            "env": "UAT"
         }
     },
     "systemMetadata": {
@@ -356,7 +357,7 @@
             "name": "countries_json.json",
             "qualifiedName": "s3://my-test-bucket/folder_a/folder_aa/folder_aaa/countries_json.json",
             "lastModified": {
-                "time": 1796820747000
+                "time": 1796822524000
             },
             "tags": []
         }

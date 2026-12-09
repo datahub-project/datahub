@@ -85,6 +85,9 @@ from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
     unstructured_workunits,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.models import FilePaths
+from datahub.ingestion.source.data_lake_common.unstructured.state import (
+    CatalogedFileKeeper,
+)
 from datahub.ingestion.source.data_lake_common.zip_utils import (
     ZipEntry,
     is_zip_path,
@@ -96,6 +99,7 @@ from datahub.ingestion.source.schema_inference import avro, csv_tsv, json, parqu
 from datahub.ingestion.source.schema_inference.base import SchemaInferenceBase
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
+    StateProviderWrapper,
 )
 from datahub.metadata.com.linkedin.pegasus2avro.common import TimeStamp
 from datahub.metadata.com.linkedin.pegasus2avro.schema import (
@@ -272,6 +276,8 @@ class S3Source(StatefulIngestionSourceBase):
     report: DataLakeSourceReport
     profiling_times_taken: List[float]
     container_WU_creator: ContainerWUCreator
+    # Set by GCSSource, which wraps this source and owns its stale-removal state.
+    unstructured_state_provider: Optional[StateProviderWrapper] = None
     object_store_adapter: Any
 
     def __init__(self, config: DataLakeSourceConfig, ctx: PipelineContext):
@@ -835,8 +841,12 @@ class S3Source(StatefulIngestionSourceBase):
                     ],
                 }
             )
+        keeper = CatalogedFileKeeper(
+            self.unstructured_state_provider or self.state_provider,
+            self.source_config.platform,
+        )
         yield from unstructured_workunits(
-            path_spec, include, lister, emitter, self.report
+            path_spec, include, lister, emitter, self.report, keeper
         )
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
