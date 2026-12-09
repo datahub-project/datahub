@@ -21,6 +21,7 @@ import com.linkedin.entity.client.EntityClient;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.query.QueryLanguage;
@@ -57,7 +58,7 @@ public class QueryServiceTest {
     final QueryService service = new QueryService(mockClient);
 
     // Case 1: All fields provided
-    Urn urn =
+    WrittenEntity created =
         service.createQuery(
             opContext,
             "test query",
@@ -67,15 +68,15 @@ public class QueryServiceTest {
             ImmutableList.of(new QuerySubject().setEntity(TEST_DATASET_URN)),
             0L);
 
-    Assert.assertEquals(urn, TEST_QUERY_URN);
+    Assert.assertEquals(created.urn().getEntityType(), QUERY_ENTITY_NAME);
 
-    // Ingests both aspects - properties and subjects
-    Mockito.verify(mockClient, Mockito.times(2))
-        .ingestProposal(
-            any(OperationContext.class), any(MetadataChangeProposal.class), Mockito.eq(false));
+    // Ingests both aspects - properties and subjects - in one batch
+    Mockito.verify(mockClient, Mockito.times(1))
+        .batchIngestProposalsReturningWritten(
+            any(OperationContext.class), Mockito.argThat(mcps -> mcps.size() == 2));
 
     // Case 2: Null fields provided
-    urn =
+    created =
         service.createQuery(
             opContext,
             null,
@@ -85,10 +86,10 @@ public class QueryServiceTest {
             ImmutableList.of(),
             0L);
 
-    Assert.assertEquals(urn, TEST_QUERY_URN);
-    Mockito.verify(mockClient, Mockito.times(4))
-        .ingestProposal(
-            any(OperationContext.class), any(MetadataChangeProposal.class), Mockito.eq(false));
+    Assert.assertEquals(created.urn().getEntityType(), QUERY_ENTITY_NAME);
+    Mockito.verify(mockClient, Mockito.times(2))
+        .batchIngestProposalsReturningWritten(
+            any(OperationContext.class), Mockito.argThat(mcps -> mcps.size() == 2));
   }
 
   @Test
@@ -142,8 +143,7 @@ public class QueryServiceTest {
 
     Mockito.doThrow(new RemoteInvocationException())
         .when(mockClient)
-        .ingestProposal(
-            any(OperationContext.class), any(MetadataChangeProposal.class), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(OperationContext.class), Mockito.anyCollection());
 
     final QueryService service = new QueryService(mockClient);
 
@@ -194,7 +194,7 @@ public class QueryServiceTest {
     service.updateQuery(opContext, TEST_QUERY_URN, newName, null, null, null, 1L);
 
     Mockito.verify(mockClient, Mockito.times(1))
-        .batchIngestProposals(
+        .batchIngestProposalsReturningWritten(
             any(OperationContext.class),
             Mockito.eq(
                 ImmutableList.of(
@@ -205,8 +205,7 @@ public class QueryServiceTest {
                         QuerySource.MANUAL,
                         oldStatement,
                         0L,
-                        1L))),
-            Mockito.eq(false));
+                        1L))));
 
     resetQueryPropertiesClient(
         mockClient,
@@ -223,7 +222,7 @@ public class QueryServiceTest {
     service.updateQuery(opContext, TEST_QUERY_URN, null, newDescription, null, null, 1L);
 
     Mockito.verify(mockClient, Mockito.times(1))
-        .batchIngestProposals(
+        .batchIngestProposalsReturningWritten(
             any(OperationContext.class),
             Mockito.eq(
                 ImmutableList.of(
@@ -234,8 +233,7 @@ public class QueryServiceTest {
                         QuerySource.MANUAL,
                         oldStatement,
                         0L,
-                        1L))),
-            Mockito.eq(false));
+                        1L))));
 
     resetQueryPropertiesClient(
         mockClient,
@@ -252,7 +250,7 @@ public class QueryServiceTest {
     service.updateQuery(opContext, TEST_QUERY_URN, null, null, newStatement, null, 1L);
 
     Mockito.verify(mockClient, Mockito.times(1))
-        .batchIngestProposals(
+        .batchIngestProposalsReturningWritten(
             any(OperationContext.class),
             Mockito.eq(
                 ImmutableList.of(
@@ -263,8 +261,7 @@ public class QueryServiceTest {
                         QuerySource.MANUAL,
                         newStatement,
                         0L,
-                        1L))),
-            Mockito.eq(false));
+                        1L))));
 
     resetQueryPropertiesClient(
         mockClient,
@@ -281,7 +278,7 @@ public class QueryServiceTest {
     service.updateQuery(opContext, TEST_QUERY_URN, null, null, null, newSubjects, 1L);
 
     Mockito.verify(mockClient, Mockito.times(1))
-        .batchIngestProposals(
+        .batchIngestProposalsReturningWritten(
             any(OperationContext.class),
             Mockito.eq(
                 ImmutableList.of(
@@ -293,15 +290,14 @@ public class QueryServiceTest {
                         oldStatement,
                         0L,
                         1L),
-                    buildUpdateQuerySubjectsProposal(TEST_QUERY_URN, newSubjects))),
-            Mockito.eq(false));
+                    buildUpdateQuerySubjectsProposal(TEST_QUERY_URN, newSubjects))));
 
     // Case 5: Update all fields
     service.updateQuery(
         opContext, TEST_QUERY_URN, newName, newDescription, newStatement, newSubjects, 1L);
 
     Mockito.verify(mockClient, Mockito.times(1))
-        .batchIngestProposals(
+        .batchIngestProposalsReturningWritten(
             any(OperationContext.class),
             Mockito.eq(
                 ImmutableList.of(
@@ -313,8 +309,7 @@ public class QueryServiceTest {
                         newStatement,
                         0L,
                         1L),
-                    buildUpdateQuerySubjectsProposal(TEST_QUERY_URN, newSubjects))),
-            Mockito.eq(false));
+                    buildUpdateQuerySubjectsProposal(TEST_QUERY_URN, newSubjects))));
   }
 
   @Test
@@ -575,12 +570,7 @@ public class QueryServiceTest {
   }
 
   private static SystemEntityClient createQueryMockEntityClient() throws Exception {
-    SystemEntityClient mockClient = mock(SystemEntityClient.class);
-    Mockito.when(
-            mockClient.ingestProposal(
-                any(OperationContext.class), any(MetadataChangeProposal.class), Mockito.eq(false)))
-        .thenReturn(TEST_QUERY_URN.toString());
-    return mockClient;
+    return mock(SystemEntityClient.class);
   }
 
   private static void resetQueryPropertiesClient(

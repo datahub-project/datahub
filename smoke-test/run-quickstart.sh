@@ -4,6 +4,21 @@ set -euxo pipefail
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 cd "$DIR"
 
+# Smoke settings come from the smoke job layer (smoke-test/env, see env/README.md), which compose
+# reads through the job slot of each service's env_file list. Compose resolves a relative job dir
+# from docker/profiles/, so the path is absolute. Mode follows the Docker-free launcher: ci when CI
+# is set.
+export DATAHUB_ENV_JOB_DIR="$DIR/env"
+# Compose skips a missing job or extension folder silently (required: false), so check them here.
+[[ -d "$DATAHUB_ENV_JOB_DIR" ]] || { echo "ERROR: DATAHUB_ENV_JOB_DIR $DATAHUB_ENV_JOB_DIR does not exist" >&2; exit 1; }
+if [[ -n "${DATAHUB_ENV_EXTENSION_DIR:-}" ]]; then
+  ext_dir="$DATAHUB_ENV_EXTENSION_DIR"; [[ "$ext_dir" == /* ]] || ext_dir="$DIR/../docker/profiles/$ext_dir"
+  [[ -d "$ext_dir" ]] || { echo "ERROR: DATAHUB_ENV_EXTENSION_DIR does not exist: $ext_dir" >&2; exit 1; }
+fi
+DATAHUB_ENV_MODE=local
+[[ -z "${CI+x}" ]] || DATAHUB_ENV_MODE=ci
+export DATAHUB_ENV_MODE
+
 # installDev (Gradle start-up plus the venv) takes 1-2 min and the containers do
 # not need it, so it runs in the background while compose starts. The venv is
 # activated at the end of this script, which smoke.sh sources.
@@ -29,36 +44,25 @@ XPACK_SECURITY_ENABLED="${XPACK_SECURITY_ENABLED:=plugins.security.disabled=true
 ELASTICSEARCH_USE_SSL="${ELASTICSEARCH_USE_SSL:=false}"
 USE_AWS_ELASTICSEARCH="${USE_AWS_ELASTICSEARCH:=true}"
 
-# Env applied to every service, including the standalone MAE/MCE consumers
-export DATAHUB_LOCAL_COMMON_ENV="${DATAHUB_LOCAL_COMMON_ENV:-$(pwd)/smoke.common.env}"
-
 # Usage-aggregation metrics tests wait for the next flush, so each one waited up to a
-# full interval (compose default 30s). Exported rather than put in smoke.common.env:
-# the compose file sets this key under `environment:`, which overrides env_file.
+# full interval (compose default 30s). smoke-test/env/gms.env sets the same default, but compose
+# resolves its ${KEY:-default} against the 30 that env/common/gms.env sets earlier, and the
+# standalone consumers and system-update read the key from other files. Only the shell reaches
+# them all.
 export USAGE_AGGREGATION_FLUSH_INTERVAL_SECONDS="${USAGE_AGGREGATION_FLUSH_INTERVAL_SECONDS:-5}"
 
-# POLICY_CACHE_REFRESH_INTERVAL_SECONDS is 2 below, not the 120s default. Creating a policy
-# refreshes GMS's policy cache before the new policy is searchable, so the grant only takes
-# effect at the next scheduled refresh, and every policy test polls until then.
-
+# The two settings left inline cannot move to the job layer without changing which services get
+# them: the shell value reaches only the services that name the key. DATAHUB_TELEMETRY_ENABLED is
+# named by every GMS and consumer service but by the debug system-update services only,
+# KAFKA_LISTENER_CONCURRENCY by the MAE/MCE consumers except four postgres ones.
 quickstart_compose() {
-  THEME_V2_DEFAULT=false \
-  SHOW_HAS_SIBLINGS_FILTER=false \
-  SHOW_SEARCH_BAR_AUTOCOMPLETE_REDESIGN=false \
-  SHOW_HOME_PAGE_REDESIGN=true \
-  SEARCH_BAR_API_VARIANT=AUTOCOMPLETE_FOR_MULTIPLE \
   DATAHUB_TELEMETRY_ENABLED=false \
-  DEV_TOOLING_ENABLED=true \
-  MCP_SERVER_ENABLED=true \
   DOCKER_COMPOSE_BASE="file://$( dirname "$DIR" )" \
   DATAHUB_SEARCH_IMAGE="$DATAHUB_SEARCH_IMAGE" DATAHUB_SEARCH_TAG="$DATAHUB_SEARCH_TAG" \
   XPACK_SECURITY_ENABLED="$XPACK_SECURITY_ENABLED" ELASTICSEARCH_USE_SSL="$ELASTICSEARCH_USE_SSL" \
   USE_AWS_ELASTICSEARCH="$USE_AWS_ELASTICSEARCH" \
   DATAHUB_VERSION=${DATAHUB_VERSION} \
-  ELASTICSEARCH_INDEX_BUILDER_REFRESH_INTERVAL_SECONDS=1 \
-  ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS=1 \
   KAFKA_LISTENER_CONCURRENCY=3 \
-  POLICY_CACHE_REFRESH_INTERVAL_SECONDS=2 \
   DATAHUB_ACTIONS_IMAGE=acryldata/datahub-actions \
   DATAHUB_TOKEN_SERVICE_SIGNING_KEY=${DATAHUB_TOKEN_SERVICE_SIGNING_KEY} \
   DATAHUB_TOKEN_SERVICE_SALT=${DATAHUB_TOKEN_SERVICE_SALT} \

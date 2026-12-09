@@ -19,6 +19,7 @@ extend type DataProduct implements HasGlossaryTerms
 extend type Dataset implements HasGlossaryTerms
 extend type Document implements HasGlossaryTerms
 extend type ERModelRelationship implements HasGlossaryTerms
+extend type GenericEntity implements HasGlossaryTerms
 extend type MLFeature implements HasGlossaryTerms
 extend type MLFeatureTable implements HasGlossaryTerms
 extend type MLModel implements HasGlossaryTerms

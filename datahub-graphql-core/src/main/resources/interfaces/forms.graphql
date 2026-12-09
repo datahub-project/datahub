@@ -19,6 +19,7 @@ extend type DataJob implements HasForms
 extend type DataProduct implements HasForms
 extend type Dataset implements HasForms
 extend type Domain implements HasForms
+extend type GenericEntity implements HasForms
 extend type GlossaryNode implements HasForms
 extend type GlossaryTerm implements HasForms
 extend type MLFeature implements HasForms

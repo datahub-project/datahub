@@ -154,7 +154,8 @@ public class StatefulTokenService extends StatelessTokenService {
       if (tokenClaims.getTokenVersion().equals(TokenVersion.TWO)) {
         final String hash = hash(accessToken);
         if (isRevoked(hash)) {
-          throw new TokenException("Failed to validate DataHub token: Token has been revoked");
+          throw new TokenRevokedException(
+              "Failed to validate DataHub token: Token has been revoked");
         }
       }
       return tokenClaims;

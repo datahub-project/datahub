@@ -17,6 +17,7 @@ extend type DataPlatformInstance implements HasDeprecation
 extend type DataProduct implements HasDeprecation
 extend type Dataset implements HasDeprecation
 extend type Domain implements HasDeprecation
+extend type GenericEntity implements HasDeprecation
 extend type GlossaryTerm implements HasDeprecation
 extend type MLFeature implements HasDeprecation
 extend type MLFeatureTable implements HasDeprecation
