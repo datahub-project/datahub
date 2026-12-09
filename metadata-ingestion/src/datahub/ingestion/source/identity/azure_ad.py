@@ -201,6 +201,15 @@ class AzureADConfig(StatefulIngestionConfigBase, DatasetSourceConfigMixin):
             )
         return [n for n in dict.fromkeys(names) if n not in mapped]
 
+    request_timeout_sec: float = Field(
+        default=30.0,
+        gt=0,
+        le=600,
+        description="Timeout in seconds for each HTTP request to Microsoft Graph and to "
+        "the token endpoint. Prevents ingestion from hanging indefinitely on a stalled "
+        "connection. Timed-out Graph requests are retried like other connection errors.",
+    )
+
     # Configuration for stateful ingestion
     stateful_ingestion: Optional[StatefulStaleMetadataRemovalConfig] = Field(
         default=None, description="Azure AD Stateful Ingestion Config."
@@ -289,7 +298,11 @@ class AzureADSource(StatefulIngestionSourceBase):
         self.urns_missing_account_enabled: Set[str] = set()
 
     def get_token(self):
-        token_response = requests.post(self.config.token_url, data=self.token_data)
+        token_response = requests.post(
+            self.config.token_url,
+            data=self.token_data,
+            timeout=self.config.request_timeout_sec,
+        )
         if token_response.status_code == 200:
             token = token_response.json().get("access_token")
             return token
@@ -526,13 +539,17 @@ class AzureADSource(StatefulIngestionSourceBase):
         while True:
             if not url:
                 break
-            response = self.session.get(url, headers=headers)
+            response = self.session.get(
+                url, headers=headers, timeout=self.config.request_timeout_sec
+            )
             if response.status_code == 401:
                 # Runs can outlive the token; get a fresh one and retry this page once.
                 # The new header also carries over to the following pages.
                 self.token = self.get_token()
                 headers = {"Authorization": f"Bearer {self.token}"}
-                response = self.session.get(url, headers=headers)
+                response = self.session.get(
+                    url, headers=headers, timeout=self.config.request_timeout_sec
+                )
             if response.status_code == 200:
                 json_data = json.loads(response.text)
                 try:
