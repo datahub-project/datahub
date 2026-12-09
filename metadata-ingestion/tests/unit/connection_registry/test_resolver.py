@@ -151,11 +151,18 @@ def test_from_graph_fails_open() -> None:
     graph = MagicMock()
     graph.get_platform_instance_snapshot.side_effect = RuntimeError("boom")
     report = PlatformInstanceRegistryReport()
+    source_report = SourceReport()
 
-    resolver = PlatformInstanceResolver.from_graph(graph, report=report)
+    resolver = PlatformInstanceResolver.from_graph(
+        graph, report=report, source_report=source_report
+    )
 
     assert not resolver.resolve("snowflake", "acme-prod", label="c").resolved
     assert report.snapshot_error == "boom"
+    # The run still succeeds, but says why no upstream URN carries a claimed instance.
+    assert [w.title for w in source_report.warnings] == [
+        "Platform instance registry unavailable"
+    ]
 
 
 def test_from_graph_handles_server_without_registry() -> None:

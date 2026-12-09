@@ -133,6 +133,14 @@ class PlatformInstanceResolver:
                 f"Could not load the platform instance registry; continuing without it: {e}"
             )
             report.snapshot_error = str(e)
+            if source_report is not None:
+                source_report.warning(
+                    title="Platform instance registry unavailable",
+                    message="DataHub's platform instance registry could not be read, so "
+                    "upstream URNs carry only the platform instances the recipe "
+                    "configures.",
+                    context=str(e),
+                )
             return cls({}, report, registry_overrides_config, source_report)
         if not isinstance(snapshot, dict):
             report.snapshot_error = (
