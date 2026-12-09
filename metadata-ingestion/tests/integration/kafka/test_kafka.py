@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Callable, Dict
 
 import pytest
@@ -13,7 +14,11 @@ import time_machine
 import yaml
 from confluent_kafka import Consumer
 from confluent_kafka.avro import AvroProducer
-from confluent_kafka.schema_registry import SchemaRegistryClient
+from confluent_kafka.schema_registry import (
+    Schema,
+    SchemaReference,
+    SchemaRegistryClient,
+)
 
 from datahub.configuration.common import ConfigurationError
 from datahub.ingestion.api.source import SourceCapability
@@ -196,6 +201,144 @@ def test_kafka_ingest(
         golden_path=test_resources_dir / f"{approach}_mces_golden.json",
         ignore_paths=[],
     )
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+@pytest.mark.usefixtures("mock_kafka_service", "mock_time")
+def test_kafka_ingest_with_schema_references(
+    test_resources_dir: Path, pytestconfig: pytest.Config, tmp_path: Path
+) -> None:
+    registry_url = "http://localhost:28081"
+    registry = SchemaRegistryClient({"url": registry_url})
+    output = tmp_path / "kafka_with_references_mces.json"
+    registered_subjects: list[str] = []
+
+    def register(subject: str, schema: Schema) -> None:
+        registry.register_schema(subject, schema)
+        if subject not in registered_subjects:
+            registered_subjects.append(subject)
+
+    try:
+        leaf_fields = [{"name": "count", "type": "int"}]
+        leaf = {
+            "type": "record",
+            "name": "example.Detail",
+            "fields": leaf_fields,
+        }
+        register("example-avro-detail", Schema(json.dumps(leaf), "AVRO"))
+        register(
+            "example-avro-value",
+            Schema(
+                json.dumps(
+                    {
+                        "type": "record",
+                        "name": "example.Value",
+                        "doc": "Example event",
+                        "fields": [
+                            {"name": "union_value", "type": ["null", "example.Detail"]},
+                            {
+                                "name": "array_value",
+                                "type": {"type": "array", "items": "example.Detail"},
+                            },
+                            {
+                                "name": "map_value",
+                                "type": {"type": "map", "values": "example.Detail"},
+                            },
+                        ],
+                    }
+                ),
+                "AVRO",
+                [
+                    SchemaReference(
+                        name="example.Detail", subject="example-avro-detail", version=1
+                    )
+                ],
+            ),
+        )
+        register(
+            "example-avro-detail",
+            Schema(
+                json.dumps(
+                    {
+                        **leaf,
+                        "fields": [
+                            *leaf_fields,
+                            {"name": "added_later", "type": "int", "default": 0},
+                        ],
+                    }
+                ),
+                "AVRO",
+            ),
+        )
+
+        register(
+            "example-protobuf-leaf",
+            Schema('syntax = "proto3"; message Leaf { int32 count = 1; }', "PROTOBUF"),
+        )
+        register(
+            "example-protobuf-detail",
+            Schema(
+                'syntax = "proto3"; import "leaf.proto"; message Detail { Leaf leaf = 1; }',
+                "PROTOBUF",
+                [
+                    SchemaReference(
+                        name="leaf.proto", subject="example-protobuf-leaf", version=1
+                    )
+                ],
+            ),
+        )
+        register(
+            "example-protobuf-key",
+            Schema(
+                'syntax = "proto3"; import "detail.proto"; message Key { Detail detail = 1; }',
+                "PROTOBUF",
+                [
+                    SchemaReference(
+                        name="detail.proto",
+                        subject="example-protobuf-detail",
+                        version=1,
+                    )
+                ],
+            ),
+        )
+        register(
+            "example-protobuf-leaf",
+            Schema(
+                'syntax = "proto3"; message Leaf { int32 count = 1; string added_later = 2; }',
+                "PROTOBUF",
+            ),
+        )
+
+        pipeline = Pipeline.create(
+            {
+                "run_id": "kafka-references-test",
+                "source": {
+                    "type": "kafka",
+                    "config": {
+                        "connection": {
+                            "bootstrap": "localhost:29092",
+                            "schema_registry_url": registry_url,
+                        },
+                        "topic_patterns": {"allow": ["^value_topic$"]},
+                        "topic_subject_map": {
+                            "value_topic-value": "example-avro-value",
+                            "value_topic-key": "example-protobuf-key",
+                        },
+                    },
+                },
+                "sink": {"type": "file", "config": {"filename": str(output)}},
+            }
+        )
+        pipeline.run()
+        pipeline.raise_from_status()
+        mce_helpers.check_golden_file(
+            pytestconfig,
+            output_path=output,
+            golden_path=test_resources_dir / "kafka_with_references_mces_golden.json",
+        )
+    finally:
+        for subject in reversed(registered_subjects):
+            registry.delete_subject(subject)
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)

@@ -15,6 +15,26 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Kafka: referenced Avro schemas get a new schema version ([#22093](https://github.com/datahub-project/datahub/pull/22093))
+
+**Affected:** Kafka topics whose Avro or Protobuf schemas use Schema Registry references, and custom
+registry implementations configured through `schema_registry_class` that use the removed helpers.
+
+**Before:** Avro and Protobuf reference resolution used the latest reference version instead of the
+pinned version. Protobuf resolution only loaded direct imports, and Avro `documentSchema` could
+contain unresolved references.
+
+**Now:** schema fields come from the pinned reference version; fields present only in the latest
+version disappear. Protobuf resolution includes transitive imports. For Avro, `documentSchema`
+contains the fully resolved schema. This changes the schema hash, so each affected Avro topic gets a
+new schema version on its first ingestion after the upgrade.
+`ConfluentSchemaRegistry.get_schema_str_replace_confluent_ref_avro` and
+`ConfluentSchemaRegistry.get_schemas_from_confluent_ref_protobuf` were removed.
+
+**What to do:** no recipe changes are needed for the built-in registry. There are no public
+replacements for the removed helpers. If you subclass `ConfluentSchemaRegistry` to customize
+resolution, override `_parse_avro_schema` for Avro or `_resolve_protobuf_imports` for Protobuf.
+
 ### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 
 **Affected:** deployments that upgrade GMS to v1.10.0 without setting `MCP_SERVER_ENABLED`.

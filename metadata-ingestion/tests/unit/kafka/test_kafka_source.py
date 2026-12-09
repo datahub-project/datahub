@@ -1,13 +1,15 @@
 import json
 from itertools import chain
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 from unittest.mock import MagicMock, patch
 
 import pytest
 import time_machine
+from confluent_kafka.schema_registry.error import SchemaRegistryError
 from confluent_kafka.schema_registry.schema_registry_client import (
     RegisteredSchema,
     Schema,
+    SchemaReference,
 )
 
 from datahub.configuration.common import ConfigurationError
@@ -29,9 +31,376 @@ from datahub.ingestion.source.kafka.kafka import KafkaSource, KafkaSourceConfig
 from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     DataPlatformInstanceClass,
+    DatasetPropertiesClass,
     KafkaSchemaClass,
     SchemaMetadataClass,
 )
+from datahub.sdk._attribution import KnownAttribution, change_default_attribution
+from tests.unit.kafka.conftest import KafkaClientMocks, SourceFactory, emitted_aspects
+
+
+def _registered_schema(
+    subject: str,
+    schema: str,
+    schema_type: str,
+    version: int = 1,
+    references: Optional[List[SchemaReference]] = None,
+) -> RegisteredSchema:
+    return RegisteredSchema(
+        subject=subject,
+        version=version,
+        schema_id=version,
+        guid=None,
+        schema=Schema(
+            schema_str=schema, schema_type=schema_type, references=references
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure", "error_detail"),
+    [
+        ("missing_version", "Schema reference has no version"),
+        ("cycle", "Circular schema reference"),
+        ("registry_error", "Referenced schema not found"),
+        ("parse_error", "Could not make an Avro Schema object"),
+        ("conflicting_avro_versions", 'The name "example.Detail" is already in use'),
+        ("conflicting_imports", "Conflicting Protobuf imports"),
+    ],
+)
+def test_invalid_schema_references_emit_schemaless_topic(
+    kafka_clients: KafkaClientMocks,
+    make_kafka_source: SourceFactory,
+    failure: str,
+    error_detail: str,
+) -> None:
+    topic = "example"
+    kafka_clients.set_topics([topic])
+    registry = kafka_clients.registry.return_value
+    registry.get_subjects.return_value = [f"{topic}-value"]
+    schema_type = "AVRO"
+    ref = SchemaReference(
+        name="example.Detail",
+        subject="detail",
+        version=None if failure == "missing_version" else 1,
+    )
+    references = [ref]
+    schema = '"example.Detail"'
+    registry.get_version.return_value = _registered_schema(
+        "detail",
+        '{"type": "record", "name": "example.Detail", "fields": []}',
+        schema_type,
+        references=[ref] if failure == "cycle" else None,
+    )
+    if failure == "registry_error":
+        registry.get_version.side_effect = SchemaRegistryError(
+            404, 40403, "Referenced schema not found"
+        )
+    elif failure == "parse_error":
+        schema = '"example.Unknown"'
+    elif failure == "conflicting_avro_versions":
+        references = [
+            SchemaReference(name="example.Detail", subject="detail", version=version)
+            for version in (1, 2)
+        ]
+        versions = {
+            version: _registered_schema(
+                "detail",
+                json.dumps(
+                    {
+                        "type": "record",
+                        "name": "example.Detail",
+                        "fields": [{"name": field_name, "type": "string"}],
+                    }
+                ),
+                schema_type,
+                version=version,
+            )
+            for version, field_name in ((1, "first"), (2, "second"))
+        }
+        registry.get_version.side_effect = lambda subject_name, version: versions[
+            version
+        ]
+    elif failure == "conflicting_imports":
+        schema_type = "PROTOBUF"
+        schema = 'syntax = "proto3"; import "detail.proto";'
+        references = [
+            SchemaReference(name="detail.proto", subject=subject, version=1)
+            for subject in ("detail", "other")
+        ]
+        imports = {
+            subject: _registered_schema(subject, f"message {name} {{}}", schema_type)
+            for subject, name in (("detail", "Detail"), ("other", "Other"))
+        }
+        registry.get_version.side_effect = lambda subject_name, version: imports[
+            subject_name
+        ]
+    registry.get_latest_version.return_value = _registered_schema(
+        f"{topic}-value", schema, schema_type, references=references
+    )
+
+    source = make_kafka_source()
+    aspects = [
+        wu.metadata.aspect
+        for wu in source.get_workunits()
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and wu.metadata.entityUrn == make_dataset_urn("kafka", topic)
+    ]
+    assert any(isinstance(aspect, DatasetPropertiesClass) for aspect in aspects)
+    assert not any(isinstance(aspect, SchemaMetadataClass) for aspect in aspects)
+    assert any(
+        warning.title == "Failed to resolve Kafka schema"
+        and any(topic in ctx and error_detail in ctx for ctx in warning.context)
+        for warning in source.report.warnings
+    )
+
+    direct_source = make_kafka_source()
+    assert (
+        direct_source.schema_registry_client.get_schema_metadata(
+            topic, make_data_platform_urn("kafka"), is_subject=False
+        )
+        is None
+    )
+    assert any(
+        warning.title == "Failed to resolve Kafka schema"
+        and any(topic in ctx and error_detail in ctx for ctx in warning.context)
+        for warning in direct_source.report.warnings
+    )
+
+
+@pytest.mark.parametrize("converter_raises", [False, True])
+def test_protobuf_parse_failure_keeps_schema_without_fields(
+    kafka_clients: KafkaClientMocks,
+    make_kafka_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    converter_raises: bool,
+) -> None:
+    topic = "malformed_protobuf_example"
+    schema = 'syntax = "proto3"; message Broken {'
+    kafka_clients.set_topics([topic])
+    registry = kafka_clients.registry.return_value
+    registry.get_subjects.return_value = [f"{topic}-value"]
+    registry.get_latest_version.return_value = _registered_schema(
+        f"{topic}-value", schema, "PROTOBUF"
+    )
+    warning_title = "Protobuf schema produced no fields"
+    if converter_raises:
+        monkeypatch.setattr(
+            "datahub.ingestion.extractor.protobuf_util.protobuf_schema_to_mce_fields",
+            MagicMock(side_effect=RuntimeError("Failed to compile schema")),
+        )
+        warning_title = "Failed to parse protobuf schema"
+
+    source = make_kafka_source()
+    [metadata] = emitted_aspects(source, SchemaMetadataClass)
+    assert metadata.fields == []
+    assert isinstance(metadata.platformSchema, KafkaSchemaClass)
+    assert metadata.platformSchema.documentSchema == schema
+    assert any(warning.title == warning_title for warning in source.report.warnings)
+
+
+def test_batch_emits_topic_when_schema_conversion_raises_unexpected_error(
+    kafka_clients: KafkaClientMocks,
+    make_kafka_source: SourceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    topic = "example"
+    kafka_clients.set_topics([topic])
+    registry = kafka_clients.registry.return_value
+    registry.get_subjects.return_value = [f"{topic}-value"]
+    registry.get_latest_version.return_value = _registered_schema(
+        f"{topic}-value", '"string"', "AVRO"
+    )
+    monkeypatch.setattr(
+        "datahub.ingestion.extractor.schema_util.avro_schema_to_mce_fields",
+        MagicMock(side_effect=RuntimeError("Unexpected conversion failure")),
+    )
+
+    source = make_kafka_source()
+    aspects = [
+        wu.metadata.aspect
+        for wu in source.get_workunits()
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and wu.metadata.entityUrn == make_dataset_urn("kafka", topic)
+    ]
+    assert any(isinstance(aspect, DatasetPropertiesClass) for aspect in aspects)
+    assert not any(isinstance(aspect, SchemaMetadataClass) for aspect in aspects)
+    assert any(
+        warning.title == "Failed to retrieve schema for topic"
+        for warning in source.report.warnings
+    )
+
+
+@pytest.mark.parametrize(
+    "field_type",
+    [
+        "example.Detail",
+        ["null", "example.Detail"],
+        {"type": "array", "items": "example.Detail"},
+        {"type": "map", "values": "example.Detail"},
+    ],
+    ids=["direct", "union", "array", "map"],
+)
+def test_avro_references_emit_topic_fields_and_description(
+    kafka_clients: KafkaClientMocks,
+    make_kafka_source: SourceFactory,
+    field_type: Union[str, List[str], Dict[str, str]],
+) -> None:
+    kafka_clients.set_topics(["example"])
+    registry = kafka_clients.registry.return_value
+    registry.get_subjects.return_value = ["example-value", "detail", "leaf"]
+    root = _registered_schema(
+        "example-value",
+        json.dumps(
+            {
+                "type": "record",
+                "name": "example.Value",
+                "doc": "Example event",
+                "fields": [
+                    {"name": "first", "type": field_type},
+                    {"name": "second", "type": "example.Detail"},
+                    {"name": "direct_leaf", "type": "example.Leaf"},
+                ],
+            }
+        ),
+        "AVRO",
+        references=[
+            SchemaReference(name="example.Detail", subject="detail", version=1),
+            SchemaReference(name="example.Leaf", subject="leaf", version=1),
+        ],
+    )
+    detail = _registered_schema(
+        "detail",
+        json.dumps(
+            {
+                "type": "record",
+                "name": "example.Detail",
+                "fields": [{"name": "nested", "type": "example.Leaf"}],
+            }
+        ),
+        "AVRO",
+        references=[SchemaReference(name="example.Leaf", subject="leaf", version=1)],
+    )
+    leaf_fields = [{"name": "count", "type": "int"}]
+    leaf = {
+        "type": "record",
+        "name": "example.Leaf",
+        "fields": leaf_fields,
+    }
+    pinned = _registered_schema("leaf", json.dumps(leaf), "AVRO")
+    latest = _registered_schema(
+        "leaf",
+        json.dumps(
+            {**leaf, "fields": [*leaf_fields, {"name": "added_later", "type": "int"}]}
+        ),
+        "AVRO",
+        version=2,
+    )
+    latest_versions = {
+        "example-value": root,
+        "detail": detail,
+        "leaf": latest,
+    }
+    registry.get_latest_version.side_effect = lambda subject_name: latest_versions[
+        subject_name
+    ]
+    versions = {("detail", 1): detail, ("leaf", 1): pinned, ("leaf", 2): latest}
+    registry.get_version.side_effect = lambda subject_name, version: versions[
+        subject_name, version
+    ]
+
+    with change_default_attribution(KnownAttribution.INGESTION):
+        aspects = [
+            wu.metadata.aspect
+            for wu in make_kafka_source().get_workunits()
+            if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        ]
+    [metadata] = [a for a in aspects if isinstance(a, SchemaMetadataClass)]
+    paths = [f.fieldPath for f in metadata.fields]
+    for field in ("first", "second", "direct_leaf"):
+        assert any(field in path and path.endswith(".count") for path in paths)
+    assert not any("added_later" in path for path in paths)
+    [properties] = [a for a in aspects if isinstance(a, DatasetPropertiesClass)]
+    assert properties.description == "Example event"
+
+
+def test_avro_top_level_union_emits_fields_from_each_reference(
+    kafka_clients: KafkaClientMocks, make_kafka_source: SourceFactory
+) -> None:
+    kafka_clients.set_topics(["example"])
+    registry = kafka_clients.registry.return_value
+    refs = [
+        SchemaReference(name="example.First", subject="first", version=1),
+        SchemaReference(name="example.Second", subject="second", version=1),
+    ]
+    registry.get_subjects.return_value = ["example-value", "first", "second"]
+    registry.get_latest_version.return_value = _registered_schema(
+        "example-value", json.dumps([ref.name for ref in refs]), "AVRO", references=refs
+    )
+    registry.get_version.side_effect = lambda subject_name, version: _registered_schema(
+        subject_name,
+        json.dumps(
+            {
+                "type": "record",
+                "name": f"example.{subject_name.title()}",
+                "fields": [{"name": f"{subject_name}_value", "type": "string"}],
+            }
+        ),
+        "AVRO",
+        version,
+    )
+
+    [metadata] = emitted_aspects(make_kafka_source(), SchemaMetadataClass)
+    assert {f.fieldPath.split(".")[-1] for f in metadata.fields} >= {
+        "first_value",
+        "second_value",
+    }
+
+
+def test_protobuf_transitive_imports_emit_pinned_fields(
+    kafka_clients: KafkaClientMocks, make_kafka_source: SourceFactory
+) -> None:
+    kafka_clients.set_topics(["example"])
+    registry = kafka_clients.registry.return_value
+    registry.get_subjects.return_value = ["example-value", "detail", "leaf"]
+    root = _registered_schema(
+        "example-value",
+        'syntax = "proto3"; import "detail.proto"; message Value { Detail detail = 1; }',
+        "PROTOBUF",
+        references=[SchemaReference(name="detail.proto", subject="detail", version=1)],
+    )
+    detail = _registered_schema(
+        "detail",
+        'syntax = "proto3"; import "leaf.proto"; message Detail { Leaf leaf = 1; }',
+        "PROTOBUF",
+        references=[SchemaReference(name="leaf.proto", subject="leaf", version=1)],
+    )
+    pinned = _registered_schema(
+        "leaf", 'syntax = "proto3"; message Leaf { int32 count = 1; }', "PROTOBUF"
+    )
+    latest = _registered_schema(
+        "leaf",
+        'syntax = "proto3"; message Leaf { int32 count = 1; string added_later = 2; }',
+        "PROTOBUF",
+        version=2,
+    )
+    latest_versions = {
+        "example-value": root,
+        "detail": detail,
+        "leaf": latest,
+    }
+    registry.get_latest_version.side_effect = lambda subject_name: latest_versions[
+        subject_name
+    ]
+    versions = {("detail", 1): detail, ("leaf", 1): pinned, ("leaf", 2): latest}
+    registry.get_version.side_effect = lambda subject_name, version: versions[
+        subject_name, version
+    ]
+
+    [metadata] = emitted_aspects(make_kafka_source(), SchemaMetadataClass)
+    leaves = {f.fieldPath.split(".")[-1] for f in metadata.fields}
+    assert "count" in leaves
+    assert "added_later" not in leaves
 
 
 @pytest.fixture

@@ -14,7 +14,7 @@ from datahub.ingestion.source.kafka.kafka import KafkaSourceConfig, KafkaSourceR
 
 
 class ConfluentSchemaRegistryTest(unittest.TestCase):
-    def test_get_schema_str_replace_confluent_ref_avro(self):
+    def test_avro_schema_resolves_reference_by_name_or_subject(self):
         schema_str_orig = """
         {
           "fields": [
@@ -38,7 +38,7 @@ class ConfluentSchemaRegistryTest(unittest.TestCase):
               "type": "int"
             }
           ],
-          "name": "TestTopic1",
+          "name": "ReferencedRecord",
           "namespace": "io.acryl",
           "type": "record"
         }
@@ -74,60 +74,60 @@ class ConfluentSchemaRegistryTest(unittest.TestCase):
             kafka_source_config, KafkaSourceReport()
         )
 
-        def new_get_latest_version(subject_name: str) -> RegisteredSchema:
+        def new_get_version(subject_name: str, version: int) -> RegisteredSchema:
             return RegisteredSchema(
                 schema_id=1,
                 guid=None,
                 schema=Schema(schema_str=schema_str_ref, schema_type="AVRO"),
                 subject="test",
-                version=1,
+                version=version,
             )
 
         with patch.object(
             confluent_schema_registry.schema_registry_client,
-            "get_latest_version",
-            new_get_latest_version,
+            "get_version",
+            new_get_version,
         ):
-            schema_str = (
-                confluent_schema_registry.get_schema_str_replace_confluent_ref_avro(
-                    # The external reference would match by name.
-                    schema=Schema(
-                        schema_str=schema_str_orig,
-                        schema_type="AVRO",
-                        references=[
-                            SchemaReference(
-                                name="TestTopic1", subject="schema_subject_1", version=1
-                            )
-                        ],
-                    )
-                )
+            resolved, fields = confluent_schema_registry._resolve_schema_and_fields(
+                topic="example",
+                # The external reference would match by name.
+                schema=Schema(
+                    schema_str=schema_str_orig,
+                    schema_type="AVRO",
+                    references=[
+                        SchemaReference(
+                            name="TestTopic1", subject="schema_subject_1", version=1
+                        )
+                    ],
+                ),
+                is_key_schema=False,
             )
-            assert schema_str == ConfluentSchemaRegistry._compact_schema(
-                schema_str_final
-            )
+            assert resolved.schema_str is not None
+            assert json.loads(resolved.schema_str) == json.loads(schema_str_final)
+            assert any(f.fieldPath.count("my_field1") == 2 for f in fields)
 
         with patch.object(
             confluent_schema_registry.schema_registry_client,
-            "get_latest_version",
-            new_get_latest_version,
+            "get_version",
+            new_get_version,
         ):
-            schema_str = (
-                confluent_schema_registry.get_schema_str_replace_confluent_ref_avro(
-                    # The external reference would match by subject.
-                    schema=Schema(
-                        schema_str=schema_str_orig,
-                        schema_type="AVRO",
-                        references=[
-                            SchemaReference(
-                                name="schema_subject_1", subject="TestTopic1", version=1
-                            )
-                        ],
-                    )
-                )
+            resolved, fields = confluent_schema_registry._resolve_schema_and_fields(
+                topic="example",
+                # The external reference would match by subject.
+                schema=Schema(
+                    schema_str=schema_str_orig,
+                    schema_type="AVRO",
+                    references=[
+                        SchemaReference(
+                            name="schema_subject_1", subject="TestTopic1", version=1
+                        )
+                    ],
+                ),
+                is_key_schema=False,
             )
-            assert schema_str == ConfluentSchemaRegistry._compact_schema(
-                schema_str_final
-            )
+            assert resolved.schema_str is not None
+            assert json.loads(resolved.schema_str) == json.loads(schema_str_final)
+            assert any(f.fieldPath.count("my_field1") == 2 for f in fields)
 
     def test_get_schema_fields_with_hyphenated_namespace(self):
         """Test that schemas with hyphens in namespace (e.g., from Debezium CDC)
@@ -157,7 +157,7 @@ class ConfluentSchemaRegistryTest(unittest.TestCase):
         )
 
         schema = Schema(schema_str=debezium_schema_str, schema_type="AVRO")
-        fields = confluent_schema_registry._get_schema_fields(
+        _, fields = confluent_schema_registry._resolve_schema_and_fields(
             topic="my-debezium-topic.public.users",
             schema=schema,
             is_key_schema=False,
