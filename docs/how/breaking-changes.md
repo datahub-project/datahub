@@ -217,6 +217,19 @@ System update now writes version 20 of the shipped search templates. With Search
 
 **Action:** none for the shipped templates. A custom template whose ladder reaches `light` also runs `fulltext-plain` for long queries.
 
+### CLI: `datahub datapack load` and `unload` stop with an error in more cases, and load records need this CLI version ([#21937](https://github.com/datahub-project/datahub/pull/21937))
+
+**Affected:** anyone who loads or unloads data packs with `datahub datapack`, especially from scripts.
+
+**Now:**
+
+- `datahub datapack unload` exits with an error when rolling back a load fails. Before, it could exit as if it had succeeded. The loads it did not roll back stay recorded, so you can run `unload` again to retry.
+- An unload without `--hard` keeps the pack's load record. The entities are soft-deleted, and `unload --hard` can still remove them later.
+- Load records written by this CLI version cannot be read by older versions. A downgraded CLI cannot unload packs that this version loaded. Running an older CLI's `load` for a pack that this version loaded replaces the load record, so the loads this version recorded can no longer be unloaded.
+- `datahub datapack load` checks every record before it writes anything. If a record in the pack's regular files refers to a kind of entity the server does not have, or this CLI cannot read it, the load stops without writing, and `load --dry-run` exits with an error. Before, the load wrote what the server accepted. Records whose entity type or aspect the server does not register are still dropped and counted, not stopped on, and a record this CLI cannot read in a Cloud-only file is sent as written with a warning.
+
+**Action:** make scripts that call `datahub datapack unload` or `datahub datapack load` (with or without `--dry-run`) handle a non-zero exit. Do not mix CLI versions for data packs on one machine. Unload packs before you downgrade the CLI, or upgrade it again to unload them. If a load now stops, fix the records it names, or move records that need DataHub Cloud into the pack's Cloud-only files.
+
 ### Search V2 entity indices are rebuilt once to drop stored embeddings
 
 The V2 search indices (for example `datasetindex_v2` and `documentindex_v2`) no longer hold embedding vectors. Only the `*_semantic` indices do, and semantic search reads only those. Before, the vectors were also written to the V2 index. On Elasticsearch 8 that made writes fail with `doesn't support indexing multiple values` for entities whose text split into more than one chunk, and left those documents out of the V2 index. OpenSearch accepted the writes and kept the unused copy. If `ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX` is `true`, the upgrade rebuilds each V2 index that still holds the vectors, once, and removes them. You do not need to change anything, and semantic search is not affected. Plan the upgrade for a quiet period on large deployments. If the setting is `false`, new writes stop adding vectors, and the old ones stay until the index is rebuilt for another reason.
@@ -735,6 +748,51 @@ another parent, before deleting the parent. This applies to the UI, GraphQL, Ope
 Rest.li and the `datahub delete` CLI. A bulk delete that removes parents and children together may
 reject some parents on the first pass; run it again, or delete the children first. Rolling back an
 ingestion run is not affected.
+
+### Custom environments
+
+DataHub can now accept environment names beyond the built-in ones (`PROD`, `DEV`, `STG` and so
+on), such as `PERF` or `EU_PROD`. Administrators register them in **Settings > Environments**, and
+assets such as datasets, ML models, containers and pipelines can then use them. See
+[Custom Environment](../generated/metamodel/entities/customFabricType.md).
+
+The feature is off by default (`CUSTOM_FABRIC_TYPES_ENABLED=false`), and nothing changes until you
+turn it on: existing metadata needs no migration or reindex, and only the built-in environments are
+accepted. Turn it on only after every GMS and consumer runs this release, and only once you won't
+roll back below it.
+
+**Rolling back:**
+
+- If the feature was never turned on, you can roll back to an earlier release as usual.
+- Once custom environments are in use, an earlier release can't read or update the assets that use
+  them, so don't roll back below this release.
+
+Treat turning the feature on as a one-time step. If you turn it off again after custom environments
+are in use, writes to the assets that use them, including re-ingestion, are rejected until you turn
+it back on; those assets can still be read.
+
+The Java `FabricType` enum and the Python `FabricTypeClass` still list only the built-in
+environments. If your own code reads an asset's environment through them, a custom value reads as
+`$UNKNOWN` in Java; read the value as a string instead, for example with the `getEnv()` methods of
+the Java URN classes.
+
+### Misspelled environments in Spark and OpenLineage settings now fail instead of becoming a default
+
+This is a behaviour fix. The Spark lineage agent and DataHub's OpenLineage endpoint used to replace
+an unrecognized environment with a default and only logged a warning. A misspelled value such as
+`env = staging` (the built-in value is `STG`) became `PROD`, or, for a per-connection `env`, the
+job's environment, so lineage was recorded under the wrong environment and only the agent's log
+pointed at the mistake. Now the value is used as written, in uppercase, and DataHub rejects the
+metadata with an error that names the environment if it is neither a built-in environment nor a
+registered custom environment. If lineage from Spark or OpenLineage stops appearing after the
+upgrade, check these settings for a misspelled environment and correct it:
+
+- `spark.datahub.metadata.dataset.env`
+- `spark.datahub.metadata.dataset.connections."<namespace>".env`
+- `datahub.openlineage.env` and `datahub.openlineage.commonDatasetEnv` (OpenLineage endpoint)
+
+A value that isn't shaped like an environment name at all, such as one containing `-`, is still
+ignored as before and falls back to the default.
 
 ### Writes that fail validation are no longer reported as successful ([#21458](https://github.com/datahub-project/datahub/pull/21458))
 

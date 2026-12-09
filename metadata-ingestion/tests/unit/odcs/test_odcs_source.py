@@ -1357,12 +1357,19 @@ def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
     assert not _aspects_of(workunits, AssertionInfoClass)
 
 
+@pytest.mark.parametrize(
+    "stage, reported",
+    [
+        pytest.param(None, True, id="live"),
+        pytest.param(_ARCHIVED, False, id="archived"),
+    ],
+)
 def test_retired_contract_keeps_a_shared_physical_contract_and_reports_it(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, stage: Optional[str], reported: bool
 ) -> None:
     body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
-    graph = _graph_with_contracts(removed=False)
+    graph = _graph_with_contracts(removed=False, stage=stage)
     src = _make_source(
         tmp_path,
         graph=graph,
@@ -1377,9 +1384,12 @@ def test_retired_contract_keeps_a_shared_physical_contract_and_reports_it(
             "urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)"
         )
     ]
-    assert any(
-        w.title == "Retired ODCS contract still has a data contract on its table"
-        for w in src.report.warnings
+    assert (
+        any(
+            w.title == "Retired ODCS contract still has a data contract on its table"
+            for w in src.report.warnings
+        )
+        is reported
     )
 
 
@@ -1927,10 +1937,12 @@ def _bound_with_graph(
     )
 
 
-def _live_contract(removed: bool = False) -> Dict[str, Any]:
+def _live_contract(
+    removed: bool = False, stage: Optional[str] = None
+) -> Dict[str, Any]:
     return {
         "dataContractProperties": DataContractPropertiesClass(entity=_PHYSICAL_URN),
-        "status": StatusClass(removed=removed),
+        "status": StatusClass(removed=removed, lifecycleStage=stage),
     }
 
 
@@ -1959,6 +1971,9 @@ def test_table_with_another_contract_gets_no_second_one(
         pytest.param(
             {_OTHER_CONTRACT_URN: _live_contract(removed=True)}, id="soft-deleted"
         ),
+        pytest.param(
+            {_OTHER_CONTRACT_URN: _live_contract(stage=_ARCHIVED)}, id="archived"
+        ),
         pytest.param({_OTHER_CONTRACT_URN: {}}, id="hard-deleted"),
         pytest.param({_OWN_CONTRACT_URN: _live_contract()}, id="its-own"),
     ],
@@ -1972,6 +1987,25 @@ def test_table_without_another_live_contract_gets_this_one(
     [props] = _aspects_of(workunits, DataContractPropertiesClass)
     assert props.entity == _PHYSICAL_URN
     assert src.report.data_contracts_skipped_existing_contract == 0
+
+
+def test_archived_contract_from_an_earlier_run_is_not_soft_deleted(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An archived contract the previous run wrote doesn't block the new one,
+    so it isn't soft-deleted as a blocker only to be archived again."""
+    graph = _graph_with_table_contracts(
+        {_OTHER_CONTRACT_URN: _live_contract(stage=_ARCHIVED)}
+    )
+    src = _bound_with_graph(tmp_path, graph)
+    with patch.object(
+        src, "_previous_run_contract_urns", return_value={_OTHER_CONTRACT_URN}
+    ):
+        workunits = list(src.get_workunits_internal())
+
+    [props] = _aspects_of(workunits, DataContractPropertiesClass)
+    assert props.entity == _PHYSICAL_URN
+    assert not [a for a in _aspects_of(workunits, StatusClass) if a.removed]
 
 
 @pytest.mark.parametrize(
