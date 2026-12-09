@@ -1710,7 +1710,7 @@ class PowerBiAPI:
         """Every endpoint of a workspace shares one host, so a lakehouse's
         already recorded it; a workspace with only warehouses needs one
         warehouse properties call. Without a host, Sql.Database queries that
-        name an item by display name match on any host, as before."""
+        name an item by display name match on any host, which is reported."""
         if workspace.fabric_sql_endpoint_hosts:
             return
         warehouse = next((i for i in items if i.type == FABRIC_ITEM_WAREHOUSE), None)
@@ -1731,8 +1731,14 @@ class PowerBiAPI:
                 exc=e,
             )
             return
-        if host:
-            workspace.fabric_sql_endpoint_hosts.add(host.strip().lower())
+        if not host:
+            self.reporter.warning(
+                title="Fabric Endpoint Host Unknown",
+                message="Warehouse properties named no SQL endpoint host, so Sql.Database queries that name an item by display name are matched without checking the endpoint host; a query on another workspace's endpoint naming a same-named item may link to this workspace's item.",
+                context=f"workspace={workspace.name}, warehouse={warehouse.display_name} id={warehouse.id}",
+            )
+            return
+        workspace.fabric_sql_endpoint_hosts.add(host.strip().lower())
 
     def _lakehouse_sql_endpoint(
         self, workspace: Workspace, item: FabricItem

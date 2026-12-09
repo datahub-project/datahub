@@ -339,7 +339,12 @@ def workspace_apis_mock_data(fixtures: Path) -> Dict[str, Dict[str, Any]]:
                 "id": LAKEHOUSE_ID,
                 "type": "Lakehouse",
                 "displayName": "Claims_Lakehouse",
-                "properties": {"sqlEndpointProperties": {"id": SQL_ENDPOINT_ID}},
+                "properties": {
+                    "sqlEndpointProperties": {
+                        "id": SQL_ENDPOINT_ID,
+                        "connectionString": "my-fabric-endpoint.datawarehouse.fabric.microsoft.com",
+                    }
+                },
             },
         },
         f"{FABRIC}/workspaces/{WORKSPACE_ID}/semanticModels/{IMPORT_MODEL_ID}/getDefinition": {

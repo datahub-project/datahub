@@ -62,6 +62,9 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Table,
     is_calculated_column,
 )
+from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
+    is_fabric_sql_endpoint_host,
+)
 from datahub.metadata.schema_classes import SchemaFieldDataTypeClass
 from datahub.metadata.urns import DatasetUrn
 from datahub.sql_parsing.sqlglot_lineage import (
@@ -79,20 +82,9 @@ _BIGQUERY_PLATFORM_NAME = (
     SupportedDataPlatform.GOOGLE_BIGQUERY.value.datahub_data_platform_name
 )
 
-# Host suffix of every Fabric SQL analytics endpoint (lakehouse, warehouse);
-# the ``Sql.Database`` server argument of a query over one ends with it.
-FABRIC_SQL_ENDPOINT_HOST_SUFFIX = ".datawarehouse.fabric.microsoft.com"
 # Record keys of the ``Source{[Schema=..., Item=...]}`` navigation step.
 _ACCESSOR_KEY_SCHEMA = "Schema"
 _ACCESSOR_KEY_ITEM = "Item"
-
-
-def is_fabric_sql_endpoint_host(server: Optional[str]) -> bool:
-    """False for an unresolved server parameter (None / empty), so such a
-    query falls through to the generic MSSQL handling unannounced."""
-    if not server:
-        return False
-    return server.strip().lower().endswith(FABRIC_SQL_ENDPOINT_HOST_SUFFIX)
 
 
 # Segments of the mssql dataset name a native query resolves to; any platform
