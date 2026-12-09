@@ -245,11 +245,16 @@ def _git_url_may_hide_credentials(url: str) -> bool:
 
 def _masked_url(url: str) -> str:
     """A URL for reports: everything before its last `@` masked, and nothing
-    after the host and path, where tokens live."""
+    after the host and path, where tokens live. With a `?` or `#` before that
+    `@`, it may sit in the query or fragment rather than the userinfo, so
+    nothing after the scheme is shown."""
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url
-    match = re.match(r"[\w.~%/:-]*", rest.rpartition("@")[2])
+    before, _, after = rest.rpartition("@")
+    if "?" in before or "#" in before:
+        return f"{scheme}://<redacted>"
+    match = re.match(r"[\w.~%/:-]*", after)
     return f"{scheme}://<redacted>@{match.group() if match else ''}"
 
 
@@ -257,9 +262,15 @@ def _reportable_url(url: str) -> str:
     """A URL for reports and `files_skipped`: without credentials or query.
     With any `@` it is masked up to the last one, since a raw `/` or `@` in a
     password moves part of it past where a parser ends the userinfo."""
-    if "@" not in url.partition("://")[2]:
+    scheme, _, rest = url.partition("://")
+    if "@" in rest:
+        return _masked_url(url)
+    try:
         return _public_url(url)
-    return _masked_url(url)
+    except ValueError:
+        # Unparseable, e.g. an unclosed IPv6 bracket: where its host ends
+        # can't be told, so nothing after the scheme is shown.
+        return f"{scheme}://<redacted>"
 
 
 def _read_failure(
@@ -267,11 +278,12 @@ def _read_failure(
 ) -> Tuple[str, Optional[BaseException]]:
     """The context and exception to report for a failed read of `uri`. A
     library's error repeats the URL, so for one with credentials or a query,
-    which can't be scrubbed from that text reliably, only the error's type and
-    HTTP status are reported."""
-    context = _reportable_url(uri) + detail
+    which can't be scrubbed from that text reliably, or one that can't be
+    parsed, only the error's type and HTTP status are reported."""
+    reportable = _reportable_url(uri)
+    context = reportable + detail
     rest = uri.partition("://")[2]
-    if not any(c in rest for c in "@?#"):
+    if not any(c in rest for c in "@?#") and "<redacted>" not in reportable:
         return context, error
     status = getattr(getattr(error, "response", None), "status_code", None)
     kind = type(error).__name__ + (f" status={status}" if status else "")
