@@ -222,6 +222,10 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
                     dropdownRender={() => (
                         <DropdownContainer
                             ref={dropdownRef}
+                            // The popup copies the field's on-screen width when it opens, which is too
+                            // narrow if that happens mid-animation (a modal zooming in, say). offsetWidth
+                            // is the field's layout width, unaffected by transforms.
+                            style={{ minWidth: selectRef.current?.offsetWidth }}
                             ignoreMaxHeight={ignoreMaxHeight}
                             data-testid={dataTestId ? `${dataTestId}-dropdown` : undefined}
                         >
