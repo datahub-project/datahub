@@ -25,6 +25,7 @@ from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.data_lake_common.unstructured.verdict import (
     SAMPLING_WARNING,
     UNSTRUCTURED_CONTAINER_WARNING,
+    is_named_file,
     unstructured_file_reason,
     unstructured_folder_reason,
 )
@@ -106,7 +107,7 @@ def _dataset_reason(
     """None: this spec includes uri. "": it does not reach uri. Else the field."""
     if spec.unstructured.enabled:
         reason = unstructured_file_reason(spec, uri)
-        if reason is None:
+        if reason is None and not is_named_file(spec, uri):
             warn(SAMPLING_WARNING)
         return reason
     if spec.emit_folders_only:
