@@ -9,6 +9,8 @@ from datahub.metadata.schema_classes import (
 )
 
 SQLMESH_PLATFORM = "sqlmesh"
+# Built-in variable SQLMesh adds for every model (sqlmesh.core.constants.GATEWAY).
+SQLMESH_GATEWAY_VARIABLE = "gateway"
 
 # Platform registration / branding.
 SQLMESH_DISPLAY_NAME = "SQLMesh"
