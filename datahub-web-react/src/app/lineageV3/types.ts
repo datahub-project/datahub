@@ -79,6 +79,8 @@ export interface FetchedEntityV2 {
     fineGrainedLineages?: FineGrainedLineage[];
     /** Schema fields this entity reads as a whole, having no columns of its own, e.g. a metric. */
     upstreamSchemaFieldUrns?: string[];
+    /** Columns of this entity computed from a whole entity with no columns of its own, e.g. a metric. */
+    fieldMetricUpstreams?: FieldMetricUpstream[];
     schemaMetadata?: SchemaMetadata;
     inputFields?: InputFields;
     canEditLineage?: boolean;
@@ -91,6 +93,11 @@ export interface FetchedEntityV2 {
     structuredProperties?: StructuredProperties;
     deprecation?: Deprecation;
     genericEntityProperties?: GenericEntityProperties;
+}
+
+export interface FieldMetricUpstream {
+    fieldPath: string;
+    metricUrn: string;
 }
 
 export type FetchedEntity = {
