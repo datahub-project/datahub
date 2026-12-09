@@ -128,9 +128,13 @@ Then publish:
 ctx deploy
 ```
 
+Your repository isn't on GitHub yet, so `ctx` names the documents after its folder and says so. Once the repository is on GitHub, `ctx deploy` names them after it instead.
+
 ## Step 7: See it in DataHub
 
-Open `http://localhost:9002` and search for **Churn by segment**. The page is a [Context Document](context-documents.md) in the `revenue` domain. Agents that read from DataHub, such as those using the DataHub MCP server, now find it.
+Open `http://localhost:9002` and search for **Churn by segment**. The page is a [Context Document](context-documents.md). Agents that read from DataHub, such as those using the DataHub MCP server, now find it.
+
+The page isn't in a DataHub domain yet: a new DataHub has none, and `ctx` never creates one. To put your pages in one, create a domain named **Revenue** in DataHub, then run `ctx reconcile --write`. It links the `revenue` folder to that domain in `.ctx/datahub.yaml`. Commit that file and run `ctx deploy` again.
 
 The page doesn't link to `db.s.accounts`, because that table isn't in your local DataHub. With real tables, deploy links each page to the tables it covers once `ctx.yaml` names their platform: run `ctx init` with `--table-platform <platform>`, such as `snowflake`, or see [Step 2](context-as-code.md#step-2-create-the-repository) of the full guide.
 

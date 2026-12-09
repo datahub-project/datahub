@@ -202,9 +202,9 @@ A context repository is organized by **domain**: one folder per domain, such as 
 
 **Your DataHub Domains already describe how your organization thinks about its data.** Start from them. `ctx init --from-datahub` creates one folder per top-level DataHub Domain and records each Domain's URN, so every page you publish lands in the Domain where its tables already live.
 
-**They don't, or you have none yet.** Agree on the list of domains first. Ask a DataHub admin to create the matching Domains in DataHub, then name your domains with `--domain` when you create the repository (Step 2). `ctx reconcile --write` links each folder to the DataHub Domain with the same name.
+**They don't, or you have none yet.** Agree on the list of domains first. Ask a DataHub admin to create the matching Domains in DataHub, then name your domains with `--domain` when you create the repository (Step 2). `ctx reconcile --write` links each folder to the DataHub Domain with the same name, ignoring case and punctuation, and records the link in `.ctx/datahub.yaml`. Commit that file: `ctx deploy` reads it from git.
 
-A domain with no DataHub Domain still works: its pages publish, without a Domain, and `ctx deploy` lists it as unresolved until an admin creates the Domain and you run `ctx reconcile --write`. `--from-datahub` reads top-level Domains only.
+A domain with no DataHub Domain still works: its pages publish, without a Domain, and `ctx deploy` lists it as unresolved until an admin creates the Domain and you run `ctx reconcile --write` and commit `.ctx/datahub.yaml`. `--from-datahub` reads top-level Domains only.
 
 ## Step 2: Create the repository
 
@@ -402,7 +402,7 @@ Ask in plain language, for example: "Add a rule to the MAU guide: bots now send 
 
 | You see                                               | What it means                                                                                                                                                                                                                                               |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `domain:<d> (no DataHub domain ...)` under unresolved | The repository domain is not linked to a DataHub Domain. Create the Domain in DataHub (an admin), then run `ctx reconcile --write`.                                                                                                                         |
+| `domain:<d> (no DataHub domain ...)` under unresolved | The repository domain is not linked to a DataHub Domain. Create the Domain in DataHub (an admin), then run `ctx reconcile --write` and commit `.ctx/datahub.yaml`.                                                                                          |
 | `table reference(s) not linked to their datasets`     | `ctx.yaml` has no `sync.table_dataset_urn`. Pages publish, but agents looking at a table do not see them. Add it (see Step 2).                                                                                                                              |
 | `linked table(s) are not in DataHub`                  | The template names datasets DataHub doesn't have. Compare the URN shown with the dataset's URN in DataHub: platform, environment and case must match.                                                                                                       |
 | `this DataHub has no okfProperties aspect`            | Your DataHub is older than 1.10 (open source) or 2.4.4 (DataHub Cloud). Upgrade it, or set `okf: false` on the `datahub` target in `ctx.yaml`.                                                                                                              |
