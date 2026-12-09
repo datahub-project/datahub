@@ -56,6 +56,8 @@ public class VersionPropertiesValidatorTest {
       UrnUtils.getUrn("urn:li:versionSet:(managed,mlModel)");
   private static final Urn TEST_ENTITY_URN =
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,SampleHiveDataset,PROD)");
+  private static final Urn SNAPSHOT_VERSION_SET_URN =
+      UrnUtils.getUrn("urn:li:versionSet:(snapshots,dataset)");
 
   private SearchRetriever mockSearchRetriever;
   private MockAspectRetriever mockAspectRetriever;
@@ -98,6 +100,13 @@ public class VersionPropertiesValidatorTest {
         Arrays.asList(
             new VersionSetKey().setEntityType(ML_MODEL_ENTITY_NAME),
             new VersionSetProperties().setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)));
+    data.put(
+        SNAPSHOT_VERSION_SET_URN,
+        Arrays.asList(
+            new VersionSetKey().setEntityType(DATASET_ENTITY_NAME),
+            new VersionSetProperties()
+                .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+                .setHead(TEST_ENTITY_URN)));
     VersionSetProperties newerScheme = new VersionSetProperties();
     newerScheme.data().put("versioningScheme", "SCHEME_FROM_NEWER_BUILD");
     data.put(
@@ -305,8 +314,12 @@ public class VersionPropertiesValidatorTest {
   }
 
   private static VersionProperties labelled(String label) {
+    return labelledIn(SNAPSHOT_VERSION_SET_URN, label);
+  }
+
+  private static VersionProperties labelledIn(Urn versionSet, String label) {
     return new VersionProperties()
-        .setVersionSet(MANAGED_VERSION_SET_URN)
+        .setVersionSet(versionSet)
         .setSortId("ABCDEFGH")
         .setVersion(new VersionTag().setVersionTag(label));
   }
@@ -322,9 +335,10 @@ public class VersionPropertiesValidatorTest {
     return item;
   }
 
-  private static boolean rejected(
+  private boolean rejected(
       OperationFingerprint ctx, VersionProperties stored, VersionProperties proposed) {
-    return VersionPropertiesValidator.validateReservedFields(ctx, List.of(change(stored, proposed)))
+    return VersionPropertiesValidator.validateReservedFields(
+            ctx, List.of(change(stored, proposed)), retrieverContext)
         .findAny()
         .isPresent();
   }
@@ -336,6 +350,25 @@ public class VersionPropertiesValidatorTest {
       Assert.assertTrue(
           rejected(OperationFingerprint.EMPTY, labelled("1"), labelled(label)), label);
     }
+  }
+
+  @Test
+  public void testSetWithoutHeadKeepsFreeTextLabels() {
+    for (String label : List.of("HEAD", "latest")) {
+      Assert.assertFalse(
+          rejected(
+              OperationFingerprint.EMPTY,
+              labelledIn(MANAGED_VERSION_SET_URN, "1"),
+              labelledIn(MANAGED_VERSION_SET_URN, label)),
+          label);
+    }
+    // A version labelled HEAD before snapshots existed is an ordinary version and can be
+    // relabelled.
+    Assert.assertFalse(
+        rejected(
+            OperationFingerprint.EMPTY,
+            labelledIn(MANAGED_VERSION_SET_URN, "HEAD"),
+            labelledIn(MANAGED_VERSION_SET_URN, "1")));
   }
 
   @Test

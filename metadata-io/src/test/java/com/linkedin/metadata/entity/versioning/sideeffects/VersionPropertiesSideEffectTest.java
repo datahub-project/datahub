@@ -28,6 +28,7 @@ import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.key.VersionSetKey;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.AuditStampUtils;
@@ -37,6 +38,7 @@ import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
 import io.datahubproject.metadata.context.RetrieverContext;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -693,6 +695,13 @@ public class VersionPropertiesSideEffectTest {
 
   private List<MCPItem> applyTo(
       Map<Urn, List<RecordTemplate>> data, List<ChangeItemImpl> triggers) {
+    return applyTo(mockOpContext, data, triggers);
+  }
+
+  private List<MCPItem> applyTo(
+      OperationFingerprint fingerprint,
+      Map<Urn, List<RecordTemplate>> data,
+      List<ChangeItemImpl> triggers) {
     final MockAspectRetriever aspectRetriever = new MockAspectRetriever(data);
     aspectRetriever.setEntityRegistry(TEST_REGISTRY);
     final RetrieverContext context =
@@ -702,7 +711,7 @@ public class VersionPropertiesSideEffectTest {
             .graphRetriever(mock(GraphRetriever.class))
             .build();
     return sideEffect
-        .applyMCPSideEffect(mockOpContext, List.copyOf(triggers), context)
+        .applyMCPSideEffect(fingerprint, List.copyOf(triggers), context)
         .collect(Collectors.toList());
   }
 
@@ -741,6 +750,33 @@ public class VersionPropertiesSideEffectTest {
 
     assertEquals(
         applyTo(data, List.of(versionPropertiesItem(HEAD_URN, headProperties(), null))).size(), 0);
+  }
+
+  @Test
+  public void testHeadInTheFirstSnapshotBatchCreatesNoSet() {
+    // The set doesn't exist yet: the snapshot service's own HEAD-labelled item is HEAD.
+    final OperationFingerprint snapshotService =
+        VersionSnapshotWriters.markExempt(
+            TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
+
+    assertEquals(
+        applyTo(
+                snapshotService,
+                new HashMap<>(),
+                List.of(versionPropertiesItem(HEAD_URN, headProperties(), null)))
+            .size(),
+        0);
+  }
+
+  @Test
+  public void testVersionLabelledHeadByACallerIsAnOrdinaryVersion() {
+    // Outside the snapshot service a HEAD label means nothing: the version creates its set.
+    final List<MCPItem> results =
+        applyTo(new HashMap<>(), List.of(versionPropertiesItem(HEAD_URN, headProperties(), null)));
+
+    assertTrue(
+        results.stream()
+            .anyMatch(i -> VERSION_SET_PROPERTIES_ASPECT_NAME.equals(i.getAspectName())));
   }
 
   @Test

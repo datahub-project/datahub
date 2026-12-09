@@ -15,21 +15,6 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Version labels `HEAD` and `latest` are reserved ([#21854](https://github.com/datahub-project/datahub/pull/21854))
-
-Linking an entity to a version set (`linkAssetVersion`, or writing `versionProperties` directly)
-with the version label `HEAD` or `latest`, in any letter case, is now rejected. DataHub uses these
-labels for version snapshots: `HEAD` marks the live entity of a snapshot set, and `latest` looks up
-its newest snapshot. **Action:** if you label versions `HEAD` or `latest`, choose another label.
-Versions already stored with these labels are not changed.
-
-A version already stored with the label `HEAD` is now treated as the live entity of its version
-set. It never becomes the set's latest version, and lifecycle changes to it no longer move the
-set's latest. If such a version is currently its set's latest, the next version linked to the set
-becomes latest whatever its sort order, and both are then marked latest. Its label can no longer
-be changed in place. **Action:** before upgrading, unlink any version labelled `HEAD` and link it
-again with another label.
-
 ### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
 
 Search templates can define named word lists (`lists`) that query synonyms

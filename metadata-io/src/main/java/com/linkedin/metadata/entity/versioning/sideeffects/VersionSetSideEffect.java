@@ -96,7 +96,7 @@ public class VersionSetSideEffect extends MCPSideEffect {
         // snapshot left.
         if (!newLatest.equals(previousLatest)
             && previousLatestProperties != null
-            && !VersionSnapshotMarker.isHead(previousLatestProperties)) {
+            && !VersionSnapshotMarker.isHead(previousLatest, previousVersionSetProperties)) {
           EntitySpec entitySpec =
               retrieverContext
                   .getAspectRetriever()
@@ -145,7 +145,7 @@ public class VersionSetSideEffect extends MCPSideEffect {
           RecordUtils.toRecordTemplate(VersionProperties.class, newLatestEntity.data());
       // Latest names HEAD once every snapshot is gone. HEAD carries no isLatest, so there is
       // nothing to promote.
-      if (VersionSnapshotMarker.isHead(newLatestProperties)) {
+      if (VersionSnapshotMarker.isHead(newLatest, versionSetProperties)) {
         return mcpItems.stream();
       }
 

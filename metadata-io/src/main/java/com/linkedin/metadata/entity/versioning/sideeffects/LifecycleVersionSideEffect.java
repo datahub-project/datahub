@@ -152,15 +152,15 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
     VersionProperties vp = new VersionProperties(vpAspect.data());
+    // One read of the stored set serves the HEAD check, the sibling walk and the set update.
+    final SystemAspect storedSet =
+        fetchVersionSet(operationContext, vp.getVersionSet(), retrieverContext);
     // HEAD is never latest: a stage change on it must not demote or promote anything. Snapshot
     // sets are otherwise handled like any other set: a user-driven soft delete (stage change) of
     // the latest snapshot promotes the next visible snapshot.
-    if (VersionSnapshotMarker.isHead(vp)) {
+    if (VersionSnapshotMarker.isHead(item.getUrn(), setPropertiesOrNull(storedSet))) {
       return Stream.empty();
     }
-    // One read of the stored set serves the sibling walk and the set update.
-    final SystemAspect storedSet =
-        fetchVersionSet(operationContext, vp.getVersionSet(), retrieverContext);
 
     boolean newIsHidden = isHiddenStage(operationContext, newStageUrn, retrieverContext);
     boolean prevIsHidden = isHiddenStage(operationContext, prevStageUrn, retrieverContext);
@@ -224,7 +224,9 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
         final VersionProperties candidateVp =
             candidateVpAspect == null ? null : new VersionProperties(candidateVpAspect.data());
         // HEAD is never latest.
-        if (candidateVp != null && !VersionSnapshotMarker.isHead(candidateVp)) {
+        final boolean candidateIsHead =
+            VersionSnapshotMarker.isHead(siblingUrn, setPropertiesOrNull(storedSet));
+        if (candidateVp != null && !candidateIsHead) {
           bestCandidateUrn = siblingUrn;
           bestCandidateVp = candidateVp;
           break;
@@ -400,7 +402,7 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
     }
     byUrn.putIfAbsent(entityUrn, new VersionedSibling(entityUrn, entityVp));
     return byUrn.values().stream()
-        .filter(s -> !VersionSnapshotMarker.isHead(s.versionProperties()))
+        .filter(s -> !VersionSnapshotMarker.isHead(s.urn(), storedSet))
         .sorted(
             Comparator.comparing(
                     (VersionedSibling s) -> s.versionProperties().getSortId(),
@@ -425,6 +427,11 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
   @Nonnull
   private static VersionSetProperties versionSetPropertiesOf(@Nonnull SystemAspect storedSet) {
     return new VersionSetProperties(storedSet.getRecordTemplate().data());
+  }
+
+  @Nullable
+  private static VersionSetProperties setPropertiesOrNull(@Nullable SystemAspect storedSet) {
+    return storedSet == null ? null : versionSetPropertiesOf(storedSet);
   }
 
   private List<SearchEntity> fetchAllVersionsSortedDesc(
