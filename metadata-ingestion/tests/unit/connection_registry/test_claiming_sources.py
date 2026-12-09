@@ -7,7 +7,9 @@ from datahub.ingestion.source.sql.sql_common import SQLAlchemySource
 
 # Sources that claim their connections outside SQLAlchemySource. Add a source here when
 # it starts claiming.
-_OTHER_CLAIMING_SOURCES = frozenset({"snowflake"})
+_OTHER_CLAIMING_SOURCES = frozenset(
+    {"glue", "kafka", "redshift", "snowflake", "unity-catalog"}
+)
 
 
 def test_only_sources_that_claim_offer_the_option() -> None:
