@@ -66,6 +66,8 @@ class DatasetSubTypes(StrEnum):
     THOUGHTSPOT_WORKSHEET = "Worksheet"
     METRIC_VIEW = "Metric View"
     CUBE = "Cube"
+    # A single unstructured file (PDF, image, email...) cataloged from an object store.
+    FILE = "File"
     # Langfuse
     LANGFUSE_PROMPT = "Langfuse Prompt"
 
