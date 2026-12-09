@@ -155,18 +155,59 @@ def test_second_pipeline_joins_claimed_by() -> None:
     assert graph.store[claim.key.urn][0].claimedBy == ["sf-prod", "sf-prod-usage"]
 
 
-def test_recipes_that_disagree_on_env_do_not_rewrite_each_other() -> None:
+def test_recipes_that_disagree_on_env_clear_it() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a", env="PROD"), pipeline="sf-prod")
 
     report = _run(graph, _claim("prod_a", env="DEV"), pipeline="sf-dev")
     again = _run(graph, _claim("prod_a", env="PROD"), pipeline="sf-prod")
 
-    assert graph.store[_claim("prod_a").key.urn][0].env == "PROD"
+    # Whichever ran first must not decide the env consumers apply: neither does.
+    assert graph.store[_claim("prod_a").key.urn][0].env is None
     assert len(report.claims_env_conflicts) == 1
-    # The second recipe joined the claim once; after that nothing changes on either run.
+    assert len(again.claims_env_conflicts) == 1
     assert again.claims_unchanged == 1
     assert len(graph.writes) == 2
+
+
+def test_without_an_instance_nothing_is_claimed() -> None:
+    graph = _FakeGraph()
+
+    report = _run(graph, _claim(None))
+
+    assert graph.writes == []
+    assert list(report.addresses_without_instance) == ["snowflake://acme-prod"]
+
+
+def test_recipe_that_drops_its_instance_withdraws_its_claim() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"))
+
+    report = _run(graph, _claim(None))
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    # Consumers stop resolving the old instance, and another recipe may now claim it.
+    assert stored.instance is None
+    assert stored.state == DataPlatformConnectionClaimStateClass.RETIRED
+    assert list(report.claims_retired) == ["snowflake://acme-prod"]
+    assert _run(graph, _claim(None)).claims_retired == []
+    taken = _run(graph, _claim("prod_b"), pipeline="other")
+    assert list(taken.claims_rejected) == []
+    assert graph.store[_claim("prod_b").key.urn][0].state == (
+        DataPlatformConnectionClaimStateClass.ACTIVE
+    )
+
+
+def test_recipe_without_an_instance_leaves_a_shared_claim() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim("prod_a"), pipeline="sf-prod-usage")
+
+    _run(graph, _claim(None), pipeline="sf-prod")
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.instance is not None and stored.instance.endswith(",prod_a)")
+    assert stored.claimedBy == ["sf-prod-usage"]
 
 
 def test_only_claimant_can_change_the_env() -> None:
@@ -274,10 +315,10 @@ def test_version_conflict_is_retried() -> None:
     graph = _FakeGraph()
     graph.conflict_once = True
 
-    report = _run(graph, _claim(None))
+    report = _run(graph, _claim("prod_a"))
 
     assert len(report.claims_written) == 1
-    assert graph.store[_claim(None).key.urn][0].instance is None
+    assert graph.store[_claim("prod_a").key.urn][0].instance is not None
 
 
 def test_without_graph_nothing_is_claimed() -> None:

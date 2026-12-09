@@ -6,11 +6,15 @@ import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_INFO_ASPE
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.ListResult;
 import com.linkedin.metadata.query.ExtraInfo;
 import io.datahubproject.metadata.context.OperationContext;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -32,6 +36,10 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <p>Refreshed on a fixed interval, like the policy cache. A stale copy is safe: a claim made since
  * the last refresh resolves on a later read, and an edge that misses it is emitted as before.
+ *
+ * <p>A RETIRED claim is left out once its last write, the one that retired it, is older than the
+ * retired-claim TTL: a host name or IP that a new server reuses must not keep resolving to a
+ * decommissioned instance. A retired claim is rewritten only when it is taken over or rejoined.
  */
 @Slf4j
 public class PlatformInstanceRegistryCache implements AutoCloseable {
@@ -41,21 +49,36 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   private final EntityService<?> entityService;
   private final OperationContext systemOperationContext;
   private final int refreshIntervalSeconds;
+  @Nullable private final Duration retiredClaimTtl;
+  @Nonnull private final Clock clock;
   @Nullable private final ScheduledExecutorService refreshExecutor;
 
   @Nullable private volatile List<Claim> claims;
 
-  /**
-   * @param refreshIntervalSeconds how often to reload; 0 or less reads primary storage on every
-   *     call instead of caching.
-   */
   public PlatformInstanceRegistryCache(
       @Nonnull EntityService<?> entityService,
       @Nonnull OperationContext systemOperationContext,
       int refreshIntervalSeconds) {
+    this(entityService, systemOperationContext, refreshIntervalSeconds, 0, Clock.systemUTC());
+  }
+
+  /**
+   * @param refreshIntervalSeconds how often to reload; 0 or less reads primary storage on every
+   *     call instead of caching.
+   * @param retiredClaimTtlDays days a RETIRED claim keeps resolving after its last write; 0 or less
+   *     keeps it forever.
+   */
+  public PlatformInstanceRegistryCache(
+      @Nonnull EntityService<?> entityService,
+      @Nonnull OperationContext systemOperationContext,
+      int refreshIntervalSeconds,
+      int retiredClaimTtlDays,
+      @Nonnull Clock clock) {
     this.entityService = entityService;
     this.systemOperationContext = systemOperationContext;
     this.refreshIntervalSeconds = refreshIntervalSeconds;
+    this.retiredClaimTtl = retiredClaimTtlDays > 0 ? Duration.ofDays(retiredClaimTtlDays) : null;
+    this.clock = clock;
     if (refreshIntervalSeconds > 0) {
       refreshExecutor =
           Executors.newSingleThreadScheduledExecutor(
@@ -126,6 +149,13 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
           page.getMetadata().getExtraInfos().stream()
               .map(ExtraInfo::getUrn)
               .collect(Collectors.toCollection(LinkedHashSet::new));
+      // The latest row's audit time; a write mid-refresh can list a connection twice.
+      Map<Urn, Long> lastWritten = new HashMap<>();
+      for (ExtraInfo extraInfo : page.getMetadata().getExtraInfos()) {
+        if (extraInfo.hasAudit() && extraInfo.getAudit().hasTime()) {
+          lastWritten.merge(extraInfo.getUrn(), extraInfo.getAudit().getTime(), Math::max);
+        }
+      }
       // listLatestAspects reads rows as stored; a connection an operator soft-deleted must stop
       // resolving. RETIRED claims stay: a retired alias still resolves by design.
       Set<Urn> live = entityService.exists(systemOperationContext, urns, false);
@@ -137,7 +167,8 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
               false);
       for (Urn urn : urns) {
         for (RecordTemplate value : aspects.getOrDefault(urn, List.of())) {
-          if (value instanceof DataPlatformConnectionInfo info) {
+          if (value instanceof DataPlatformConnectionInfo info
+              && !expired(info, lastWritten.get(urn))) {
             loaded.put(urn, toClaim(urn, info));
           }
         }
@@ -148,6 +179,13 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
       start = page.getNextStart();
     }
     return List.copyOf(loaded.values());
+  }
+
+  private boolean expired(@Nonnull DataPlatformConnectionInfo info, @Nullable Long lastWritten) {
+    return retiredClaimTtl != null
+        && lastWritten != null
+        && info.getState() == DataPlatformConnectionClaimState.RETIRED
+        && clock.millis() - lastWritten > retiredClaimTtl.toMillis();
   }
 
   @VisibleForTesting
@@ -186,7 +224,10 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
 
     @Nullable String env;
 
-    /** ACTIVE, or RETIRED: no pipeline presents it, but it still resolves until replaced. */
+    /**
+     * ACTIVE, or RETIRED: no pipeline presents it, but it still resolves until replaced or until
+     * the retired-claim TTL passes.
+     */
     String state;
 
     /** Pipelines that presented this connection on their last run. */

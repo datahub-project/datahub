@@ -108,10 +108,13 @@ class ConnectionClaimReport(Report):
     claims_written: LossyList[str] = field(default_factory=LossyList)
     claims_unchanged: int = 0
     claims_rejected: LossyList[str] = field(default_factory=LossyList)
-    # Claims for the right instance whose stored env differs from this recipe's. The
-    # stored env stays, so two recipes that disagree do not overwrite each other on
-    # every run.
+    # Claims for the right instance whose recipes disagree on env. The claim's env is
+    # cleared, so consumers keep their own env instead of whichever recipe ran first.
     claims_env_conflicts: LossyList[str] = field(default_factory=LossyList)
+    # Addresses this recipe reaches without a platform_instance. A connector never holds
+    # a claim with no instance: it resolves like no claim, but would block a recipe that
+    # names one. A claim this pipeline alone held is withdrawn (retired, no instance).
+    addresses_without_instance: LossyList[str] = field(default_factory=LossyList)
     # Connections an operator soft-deleted. They no longer resolve, and the connector
     # does not claim them again: undoing an operator's removal is the operator's call.
     claims_deleted: LossyList[str] = field(default_factory=LossyList)
@@ -214,7 +217,7 @@ def _desired_claim(
     env: Optional[Union[str, FabricTypeClass]] = claim.env
     if existing is not None and same_instance:
         if env != existing.env and not _may_replace(existing, pipeline_name, origin):
-            env = existing.env
+            env = None
         # Re-confirming a claim never lowers its precedence: a manual claim that a
         # connector agrees with stays a manual claim.
         if _precedence(existing.origin) > _precedence(origin):
@@ -263,7 +266,15 @@ def claim_connections(
         return
     for claim in unique:
         try:
-            _claim_one(graph, claim, report, pipeline_name, origin)
+            if (
+                claim.instance is None
+                and origin != DataPlatformConnectionClaimOriginClass.MANUAL
+            ):
+                report.addresses_without_instance.append(claim.key.namespace)
+                if pipeline_name:
+                    _withdraw_instance(graph, claim, report, pipeline_name)
+            else:
+                _claim_one(graph, claim, report, pipeline_name, origin)
         except Exception as e:
             logger.warning(f"Failed to claim {claim.key.namespace}: {e}")
             report.claims_failed.append(f"{claim.key.namespace}: {e}")
@@ -341,6 +352,13 @@ def _claim_and_report(
             "claimed what it could and retired nothing.",
             context=claims_report.claims_incomplete,
         )
+    if claims_report.addresses_without_instance:
+        report.info(
+            title="Platform instance not claimed without an instance",
+            message=f"This recipe sets no platform_instance, so its {platform_name} "
+            "connections were not claimed: consumers keep building URNs without one.",
+            context=str(list(claims_report.addresses_without_instance)),
+        )
     if claims_report.claims_skipped:
         report.info(
             title="Platform instance claims skipped",
@@ -359,8 +377,8 @@ def _claim_and_report(
         report.warning(
             title="Platform instance claim env differs",
             message=f"This {platform_name} connection is claimed for the same platform "
-            "instance with a different env, by another recipe or by hand. The claimed "
-            "env stays, and consumers use it.",
+            "instance by recipes with different envs, so the claim carries no env and "
+            "consumers keep their own.",
             context=str(list(claims_report.claims_env_conflicts)),
         )
     if claims_report.claims_deleted:
@@ -542,8 +560,7 @@ def _claim_one(
             return None
         if desired.env != claim.env:
             report.claims_env_conflicts.append(
-                f"{claim.key.namespace}: claimed with env {desired.env}; this recipe "
-                f"uses {claim.env}"
+                f"{claim.key.namespace}: env cleared; this recipe uses {claim.env}"
             )
         if existing == desired:
             report.claims_unchanged += 1
@@ -561,6 +578,52 @@ def _claim_one(
         # This pipeline no longer presents the stored instance, so it stops holding
         # the claim in place. When the recipes sharing a server all change instance,
         # the last one still listed is the only claimant and moves the claim.
+        _release_one(
+            graph, claim.key.urn, {claim.key.platform_urn}, report, pipeline_name
+        )
+
+
+def _withdraw_instance(
+    graph: ClaimsGraph,
+    claim: ConnectionClaim,
+    report: ConnectionClaimReport,
+    pipeline_name: str,
+) -> None:
+    """For an address this run reaches without a platform instance. A claim this
+    pipeline alone presents is retired with no instance: consumers stop resolving the
+    old instance, and any recipe may claim the address. From a shared claim the
+    pipeline only drops out; nothing is created."""
+    drop_out = False
+
+    def build(
+        existing: Optional[DataPlatformConnectionInfoClass],
+    ) -> Optional[DataPlatformConnectionInfoClass]:
+        nonlocal drop_out
+        drop_out = False
+        if existing is None or pipeline_name not in existing.claimedBy:
+            return None
+        if existing.instance is None and (
+            existing.state == DataPlatformConnectionClaimStateClass.RETIRED
+        ):
+            return None
+        if not _is_only_claimant(existing, pipeline_name) or _precedence(
+            existing.origin
+        ) > _precedence(DataPlatformConnectionClaimOriginClass.CONNECTOR):
+            drop_out = True
+            return None
+        withdrawn = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
+        withdrawn.instance = None
+        withdrawn.env = None
+        withdrawn.state = DataPlatformConnectionClaimStateClass.RETIRED
+        return withdrawn
+
+    written, error = _write_versioned(graph, claim.key.urn, build)
+    if error is not None:
+        report.claims_failed.append(f"{claim.key.namespace}: {error}")
+    elif written is not None:
+        report.claims_retired.append(claim.key.namespace)
+    elif drop_out:
+        # Shared or manual: this pipeline stops holding it, the claim stays.
         _release_one(
             graph, claim.key.urn, {claim.key.platform_urn}, report, pipeline_name
         )

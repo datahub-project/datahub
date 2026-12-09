@@ -20,6 +20,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
 import com.linkedin.metadata.entity.EntityService;
@@ -28,9 +29,13 @@ import com.linkedin.metadata.query.ExtraInfo;
 import com.linkedin.metadata.query.ExtraInfoArray;
 import com.linkedin.metadata.query.ListResultMetadata;
 import io.datahubproject.metadata.context.OperationContext;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.testng.annotations.Test;
 
 public class PlatformInstanceRegistryCacheTest {
@@ -109,6 +114,54 @@ public class PlatformInstanceRegistryCacheTest {
 
     assertNull(claim.getInstance());
     assertNull(claim.getEnv());
+  }
+
+  @Test
+  public void testRetiredClaimExpiresAfterTheTtl() {
+    OperationContext opContext = mock(OperationContext.class);
+    long now = 1_000L * 86_400_000L;
+    Urn activeOld = UrnUtils.getUrn("urn:li:dataPlatformConnection:" + "2".repeat(64));
+    ExtraInfoArray extraInfos = new ExtraInfoArray();
+    extraInfos.add(writtenDaysAgo(LIVE, now, 10));
+    extraInfos.add(writtenDaysAgo(OTHER, now, 100));
+    extraInfos.add(writtenDaysAgo(activeOld, now, 200));
+    EntityService<?> entityService = mock(EntityService.class);
+    when(entityService.listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt()))
+        .thenReturn(
+            ListResult.<RecordTemplate>builder()
+                .values(List.of(info(), info(), info()))
+                .metadata(new ListResultMetadata().setExtraInfos(extraInfos))
+                .hasNext(false)
+                .nextStart(0)
+                .build());
+    Set<Urn> all = Set.of(LIVE, OTHER, activeOld);
+    when(entityService.exists(eq(opContext), eq(all), eq(false))).thenReturn(all);
+    when(entityService.getLatestAspects(eq(opContext), eq(all), eq(Set.of(ASPECT)), eq(false)))
+        .thenReturn(
+            Map.of(
+                LIVE, List.of(info().setState(DataPlatformConnectionClaimState.RETIRED)),
+                OTHER, List.of(info().setState(DataPlatformConnectionClaimState.RETIRED)),
+                activeOld, List.of(info().setState(DataPlatformConnectionClaimState.ACTIVE))));
+
+    try (PlatformInstanceRegistryCache cache =
+        new PlatformInstanceRegistryCache(
+            entityService,
+            opContext,
+            0,
+            90,
+            Clock.fixed(Instant.ofEpochMilli(now), ZoneOffset.UTC))) {
+      // Retired 100 days ago: gone. Retired 10 days ago, or active however old: kept.
+      assertEquals(
+          cache.getClaims().stream().map(Claim::getUrn).collect(Collectors.toSet()),
+          Set.of(LIVE, activeOld));
+    }
+  }
+
+  private static ExtraInfo writtenDaysAgo(Urn urn, long now, int days) {
+    return new ExtraInfo()
+        .setUrn(urn)
+        .setVersion(0)
+        .setAudit(new AuditStamp().setTime(now - days * 86_400_000L));
   }
 
   @Test

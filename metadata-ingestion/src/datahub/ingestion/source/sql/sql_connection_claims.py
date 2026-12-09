@@ -11,7 +11,11 @@ from datahub.ingestion.connection_registry.claims import (
     ConnectionClaimReport,
     drop_local_addresses,
 )
-from datahub.ingestion.connection_registry.namespace import make_connection_key
+from datahub.ingestion.connection_registry.namespace import (
+    ConnectionKey,
+    make_connection_key,
+    redshift_openlineage_namespace,
+)
 from datahub.ingestion.source.sql.sql_config import BasicSQLAlchemyConfig
 
 logger = logging.getLogger(__name__)
@@ -60,18 +64,25 @@ def build_sql_connection_claims(
 ) -> List[ConnectionClaim]:
     """One claim for the whole server, whichever databases the recipe reads: a platform
     instance is the server, and dataset names already tell its databases apart. A
-    local address is not claimed (see ``is_local_address``)."""
+    local address is not claimed (see ``is_local_address``). A Redshift endpoint also
+    claims its OpenLineage spelling, which jobs report instead of the endpoint."""
     key = make_connection_key(connection_address(config), platform=platform)
     if key is None:
         return []
+    keys: List[ConnectionKey] = [key]
+    alias = redshift_openlineage_namespace(key.namespace)
+    alias_key = make_connection_key(alias) if alias else None
+    if alias_key is not None:
+        keys.append(alias_key)
     return drop_local_addresses(
         [
             ConnectionClaim(
-                key=key,
+                key=k,
                 instance=config.platform_instance,
                 env=config.env,
                 fingerprints=tuple(fingerprints),
             )
+            for k in keys
         ],
         report,
     )

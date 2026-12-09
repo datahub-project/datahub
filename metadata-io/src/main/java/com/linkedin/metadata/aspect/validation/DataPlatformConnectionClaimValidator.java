@@ -34,8 +34,9 @@ import lombok.extern.slf4j.Slf4j;
  *       being taken over by an active claim, or when it comes from the only pipelines that present
  *       the stored claim (a recipe whose platform instance changed). Two connectors of equal
  *       precedence that disagree are rejected, so the first claim keeps resolving and the losing
- *       run reports it. A different env is a change of what the claim says, under the same rule.
- *   <li>A write that keeps the instance and env never lowers the claim's precedence, so a connector
+ *       run reports it. A different env is a change of what the claim says, under the same rule;
+ *       clearing the env is not, since recipes that disagree on it leave it unset.
+ *   <li>A write that keeps the instance never lowers the claim's precedence, so a connector
  *       confirming a manual claim cannot turn it into one connectors may move.
  * </ul>
  */
@@ -89,7 +90,8 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
     if (previous == null) {
       return null;
     }
-    if (sameInstance(previous, proposed) && Objects.equals(previous.getEnv(), proposed.getEnv())) {
+    if (sameInstance(previous, proposed)
+        && (proposed.getEnv() == null || Objects.equals(previous.getEnv(), proposed.getEnv()))) {
       if (precedence(proposed.getOrigin()) < precedence(previous.getOrigin())) {
         return AspectValidationException.forItem(
             item,

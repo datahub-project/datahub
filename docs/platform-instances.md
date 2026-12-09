@@ -109,15 +109,17 @@ the other sources look it up.
 ### How it works
 
 When a producer connector runs, it **claims** its connection. A claim says "this server belongs to
-platform instance `X` in env `Y`", or that it belongs to no instance. Claims are stored in DataHub
+platform instance `X` in env `Y`". A recipe without a `platform_instance` claims nothing. Claims are stored in DataHub
 as `dataPlatformConnection` entities. When a consumer meets a connection that its own recipe maps
 to no instance, it looks the connection up in the claims and builds dataset URNs with the claimed
 instance.
 
 A claim is keyed on the platform and the server's address, written as a connection namespace such
 as `postgres://pg.internal:5432`. The address is normalized the same way on both sides: the host
-is lowercased, the platform's default port is filled in, and credentials, the database name and
-URL parameters are dropped. So these forms all resolve to the same claim:
+is lowercased, a trailing dot is dropped, an IPv6 address is written in its short form, the
+platform's default port is filled in, the hosts of a multi-host address are sorted, and
+credentials, the database name and URL parameters are dropped. So these forms all resolve to the
+same claim:
 
 ```text
 pg.internal
@@ -128,6 +130,10 @@ postgres://pg.internal:5432/billing
 
 A platform instance is the whole server, so one claim covers every database on it. Dataset names
 already tell the databases apart.
+
+A Redshift cluster is keyed on its full endpoint, which includes the AWS account, so two accounts
+with a cluster of the same name in the same region do not collide. Redshift also claims the shorter
+`redshift://<cluster>.<region>:<port>` form that OpenLineage uses.
 
 Consumers fetch the claims from `GET /openapi/v3/platform-instances/snapshot`, where each
 connection appears as a SHA-256 of its platform and namespace. The hash is a lookup key, not a
@@ -178,8 +184,8 @@ before.
 
 - **Two recipes, same server, same instance.** The second recipe joins the claim. Splitting one
   server's tables across several recipes for horizontal scaling works this way.
-- **Two recipes, same server, same instance, different env.** The first env stays, and the second
-  run reports `Platform instance claim env differs`.
+- **Two recipes, same server, same instance, different env.** The claim drops its env, so each
+  consumer keeps the env of its own recipe, and the runs report `Platform instance claim env differs`.
 - **Two recipes, same server, different instances.** The first claim stays. The second run reports
   `Platform instance claim rejected`, and consumers keep resolving to the first.
 - **A recipe changes its `platform_instance` or `env`.** When that recipe is the only one on the
@@ -188,7 +194,12 @@ before.
   it and the others join on their next run.
 - **A recipe stops ingesting a server**, or turns claiming off. Its claim is released. When no
   recipe presents it any more, the claim is retired. A retired claim still resolves, so consumers that still see the old
-  address keep matching, and a later active claim replaces it.
+  address keep matching, and a later active claim replaces it. A retired claim that has not been
+  written for 90 days stops resolving; set `PLATFORM_INSTANCE_REGISTRY_RETIRED_CLAIM_TTL_DAYS` on
+  GMS to change that, or `0` to keep them.
+- **A recipe drops its `platform_instance`.** When it is the only recipe on the claim, the claim is
+  retired without an instance, so consumers stop resolving the old one and another recipe may claim
+  the server. When other recipes share the claim, the recipe leaves it.
 - **An operator soft-deletes a claim.** Consumers stop resolving it and connectors do not claim it
   again. Hard-delete it to let the next run claim the address anew.
 

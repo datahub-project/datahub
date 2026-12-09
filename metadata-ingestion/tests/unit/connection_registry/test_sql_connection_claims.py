@@ -79,9 +79,13 @@ def test_redshift_claims_the_cluster() -> None:
         database="dev",
     )
 
-    [claim] = build_sql_connection_claims(config, "redshift", ConnectionClaimReport())
+    claims = build_sql_connection_claims(config, "redshift", ConnectionClaimReport())
 
-    assert claim.key.namespace == "redshift://main.us-east-1:5439"
+    # The endpoint, unique per account, and the OpenLineage spelling jobs report.
+    assert [c.key.namespace for c in claims] == [
+        "redshift://main.abc123xyz.us-east-1.redshift.amazonaws.com:5439",
+        "redshift://main.us-east-1:5439",
+    ]
 
 
 def test_source_run_claims_its_connection() -> None:
@@ -174,7 +178,7 @@ def test_failed_claim_write_is_a_warning() -> None:
     graph = _FakeGraph()
     graph.fail_writes = True
     source = MySQLSource(
-        MySQLConfig(host_port="db.internal:3306"),
+        MySQLConfig(host_port="db.internal:3306", platform_instance="core"),
         PipelineContext(run_id="t", pipeline_name="mysql-core"),
     )
     source.ctx.graph = graph  # type: ignore[assignment]
