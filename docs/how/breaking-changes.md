@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Glue: job scripts and job node arguments mask more inline credentials
+### Glue: job scripts and job node arguments mask more inline credentials ([#22099](https://github.com/datahub-project/datahub/pull/22099))
 
 **Affected:** Glue ingestion with `extract_transforms` on (the default), for jobs whose scripts or
 node arguments contain credentials written inline.
