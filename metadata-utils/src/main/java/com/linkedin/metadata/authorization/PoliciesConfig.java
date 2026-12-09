@@ -1466,6 +1466,34 @@ public class PoliciesConfig {
                                   .collect(Collectors.toList())))
                       .build())
               .put(
+                  // Every snapshot copies what the policy allows, so only admins change it.
+                  Constants.VERSION_SNAPSHOT_POLICY_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(ApiOperation.CREATE, Disjunctive.disjoint(MANAGE_GLOBAL_SETTINGS))
+                      .put(
+                          ApiOperation.READ,
+                          new Disjunctive<>(
+                              Stream.concat(
+                                      API_PRIVILEGE_MAP
+                                          .get(ApiGroup.ENTITY)
+                                          .get(ApiOperation.READ)
+                                          .stream(),
+                                      Stream.of(Conjunctive.of(MANAGE_GLOBAL_SETTINGS)))
+                                  .collect(Collectors.toList())))
+                      .put(ApiOperation.UPDATE, Disjunctive.disjoint(MANAGE_GLOBAL_SETTINGS))
+                      .put(ApiOperation.DELETE, Disjunctive.disjoint(MANAGE_GLOBAL_SETTINGS))
+                      .put(
+                          ApiOperation.EXISTS,
+                          new Disjunctive<>(
+                              Stream.concat(
+                                      API_PRIVILEGE_MAP
+                                          .get(ApiGroup.ENTITY)
+                                          .get(ApiOperation.EXISTS)
+                                          .stream(),
+                                      Stream.of(Conjunctive.of(MANAGE_GLOBAL_SETTINGS)))
+                                  .collect(Collectors.toList())))
+                      .build())
+              .put(
                   // regular entity level permissions + MANAGE_ACCESS_TOKENS
                   Constants.ACCESS_TOKEN_ENTITY_NAME,
                   ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()

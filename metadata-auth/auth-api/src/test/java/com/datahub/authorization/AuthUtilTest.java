@@ -66,6 +66,8 @@ public class AuthUtilTest {
   private static final Urn TEST_ENTITY_3 =
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,3,PROD)");
   private static final Urn TEST_GLOBAL_SETTINGS_URN = UrnUtils.getUrn("urn:li:globalSettings:0");
+  private static final Urn TEST_SNAPSHOT_POLICY_URN =
+      UrnUtils.getUrn("urn:li:versionSnapshotPolicy:dataset");
   private static final Urn TEST_DOCUMENT_URN = UrnUtils.getUrn("urn:li:document:new-document");
   private static final Urn TEST_INVITE_TOKEN_URN = UrnUtils.getUrn("urn:li:inviteToken:test-token");
 
@@ -341,6 +343,37 @@ public class AuthUtilTest {
             READ,
             List.of(TEST_GLOBAL_SETTINGS_URN)),
         "MANAGE_GLOBAL_SETTINGS should authorize globalSettings read as an alternative");
+  }
+
+  @Test
+  public void testVersionSnapshotPolicyRestApiAuthorization() {
+    Authorizer mockAuthorizer =
+        mockAuthorizer(
+            Map.of(
+                "urn:li:corpuser:policyEdit",
+                Map.of("EDIT_ENTITY", Set.of(TEST_SNAPSHOT_POLICY_URN)),
+                "urn:li:corpuser:policyManage",
+                Map.of(
+                    PoliciesConfig.MANAGE_GLOBAL_SETTINGS.getType(),
+                    Set.of(TEST_SNAPSHOT_POLICY_URN))));
+    Authentication authEditOnly = new Authentication(new Actor(ActorType.USER, "policyEdit"), "");
+    Authentication authManage = new Authentication(new Actor(ActorType.USER, "policyManage"), "");
+    List<Pair<ChangeType, Urn>> writes =
+        List.of(
+            Pair.of(ChangeType.UPSERT, TEST_SNAPSHOT_POLICY_URN),
+            Pair.of(ChangeType.CREATE_ENTITY, TEST_SNAPSHOT_POLICY_URN),
+            Pair.of(ChangeType.DELETE, TEST_SNAPSHOT_POLICY_URN));
+
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(authEditOnly, mockAuthorizer), ENTITY, writes),
+        Map.of(writes.get(0), 403, writes.get(1), 403, writes.get(2), 403),
+        "EDIT_ENTITY alone must not change a version snapshot policy");
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(authManage, mockAuthorizer), ENTITY, writes),
+        Map.of(writes.get(0), 200, writes.get(1), 200, writes.get(2), 200),
+        "MANAGE_GLOBAL_SETTINGS changes version snapshot policies");
   }
 
   @Test

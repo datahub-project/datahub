@@ -1,0 +1,65 @@
+# Default version snapshot policies, read by GMS at startup. Nothing here is written to storage.
+#
+# One entry per snapshottable type, keyed by entity type; a type with no policy can't be
+# snapshotted. An admin overrides a type by writing its versionSnapshotPolicyInfo aspect
+# (urn:li:versionSnapshotPolicy:<type>) with a complete policy: a stored policy replaces that type's
+# entry here entirely, and deleting it goes back to this default. So a change here reaches every
+# type nobody overrode on the next deploy. Entries in boot/version_snapshot_policies_overlay.yaml
+# (classpath) and in files under the plugin path (entityVersioning.snapshotPolicy.pluginPath) are
+# read after this file and replace entries by id.
+#
+# Implicit rules, not listed here: versionProperties and status are never copied, status is always
+# writable on a snapshot, and key and timeseries aspects are never copied.
+#
+# Each type excludes the aspects that describe HEAD rather than its content (forms, siblings, data
+# product membership, test results and computed features) that it actually has.
+global:
+  settings: {}
+entities:
+  dataset:
+    urnKeyField: name
+    excludedAspects:
+      - forms
+      - dataProducts
+      - siblings
+      - testResults
+      - usageFeatures
+      - storageFeatures
+    # A dataset snapshot also copies each schemaField entity its schemaMetadata names.
+    columns:
+      excludedAspects:
+        - forms
+        - testResults
+  dataProduct:
+    urnKeyField: id
+    excludedAspects:
+      - forms
+      - testResults
+  glossaryTerm:
+    urnKeyField: name
+    excludedAspects:
+      - forms
+      - testResults
+  mlModel:
+    urnKeyField: name
+    excludedAspects:
+      - forms
+      - dataProducts
+      - testResults
+  aiAgent:
+    urnKeyField: id
+    excludedAspects:
+      - dataProducts
+      - semanticContent
+  api:
+    urnKeyField: id
+    excludedAspects:
+      - dataProducts
+      - semanticContent
+  agentSkill:
+    urnKeyField: id
+    excludedAspects:
+      - dataProducts
+      - semanticContent
+  assertion:
+    urnKeyField: assertionId
