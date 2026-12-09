@@ -691,3 +691,23 @@ def test_abs_path_without_azure_config_reports_warning() -> None:
 
     assert work_units == []
     assert report_of(profiler).warnings.total_elements > 0
+
+
+def test_iter_table_paths_matches_compressed_files_on_their_format(
+    tmp_path: Path,
+) -> None:
+    table_dir = tmp_path / "events"
+    table_dir.mkdir()
+    for name in ("a.json.gz", "b.json.gz", "orders.csv.gz"):
+        (table_dir / name).write_bytes(b"x")
+    table_data = StubTableData(
+        display_name="events",
+        full_path=str(table_dir / "a.json.gz"),
+        table_path=str(table_dir),
+        partitions=["year=2023"],
+    )
+    path_spec = PathSpec(include=f"{tmp_path}/{{table}}/*.gz")
+
+    paths = make_profiler()._iter_table_paths(table_data, path_spec)
+
+    assert sorted(Path(p).name for p in paths) == ["a.json.gz", "b.json.gz"]

@@ -212,7 +212,8 @@ class PathSpec(ConfigModel):
         "Container and creates no dataset entities. Folder depth is set by the number of "
         "wildcard levels in `include` (e.g. `.../*/` one level deep, `.../*/*/` two levels). "
         "`exclude` and `include_hidden_folders` still apply to the folder walk; file/dataset "
-        "fields (`file_types`, `default_extension`, `table_name`, `tables_filter_pattern`) are "
+        "fields (`file_types`, `default_extension`, `table_name`, `tables_filter_pattern`, "
+        "`extension_map`) are "
         "rejected since no datasets are produced. `include` must end at a folder and must not "
         "contain `{table}` or `**`.",
     )
@@ -533,6 +534,10 @@ class PathSpec(ConfigModel):
                 raise ValueError(
                     "path_spec.file_types is not applicable when emit_folders_only is set"
                 )
+            if self.extension_map:
+                raise ValueError(
+                    "path_spec.extension_map is not applicable when emit_folders_only is set"
+                )
             if not self.tables_filter_pattern.is_allow_all():
                 raise ValueError(
                     "path_spec.tables_filter_pattern is not applicable when "
@@ -592,6 +597,12 @@ class PathSpec(ConfigModel):
             raise ValueError(
                 f"file type specified ({include_ext}) in path_spec.include is not in specified file "
                 f'types. Please select one from {self.file_types} or specify ".*" to allow all types'
+            )
+        mapped_ext = self.extension_map.get(include_ext.lower())
+        if mapped_ext is not None and mapped_ext not in self.file_types:
+            raise ValueError(
+                f"path_spec.include ends in .{include_ext}, which extension_map reads as "
+                f"{mapped_ext}, but {mapped_ext} is not in file_types {self.file_types}"
             )
 
         return self
