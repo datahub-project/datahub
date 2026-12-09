@@ -257,6 +257,11 @@ class ODCSSourceConfig(
             raise ValueError("each retention_glossary_terms min_days must be unique")
         return v
 
+    @property
+    def path_entries(self) -> List[str]:
+        """`path` as a list, whether one value or several were configured."""
+        return self.path if isinstance(self.path, list) else [self.path]
+
     @field_validator("owner_email_domain")
     @classmethod
     def owner_email_domain_without_at(cls, v: Optional[str]) -> Optional[str]:
@@ -271,9 +276,8 @@ class ODCSSourceConfig(
         # never sees credentials in them. Registered by hand so they are masked
         # wherever they surface, such as an HTTP library's error while a
         # contract is read. Defined first so it runs first.
-        raw_paths = self.path if isinstance(self.path, list) else [self.path]
         secrets: Dict[str, str] = {}
-        for index, value in enumerate(raw_paths):
+        for index, value in enumerate(self.path_entries):
             secrets.update(http_url_secrets(f"path.{index}", value))
         if self.git_info is not None:
             secrets.update(http_url_secrets("git_info.repo", self.git_info.repo))
@@ -289,12 +293,14 @@ class ODCSSourceConfig(
 
     @model_validator(mode="after")
     def object_store_connection_required_for_uris(self) -> "ODCSSourceConfig":
-        raw_paths = self.path if isinstance(self.path, list) else [self.path]
-        if any(is_s3_uri(p) for p in raw_paths) and self.aws_connection is None:
+        if any(is_s3_uri(p) for p in self.path_entries) and self.aws_connection is None:
             raise ValueError(
                 "aws_connection is required because path contains one or more s3:// URIs."
             )
-        if any(is_gcs_uri(p) for p in raw_paths) and self.gcs_connection is None:
+        if (
+            any(is_gcs_uri(p) for p in self.path_entries)
+            and self.gcs_connection is None
+        ):
             raise ValueError(
                 "gcs_connection is required because path contains one or more gs:// URIs."
             )

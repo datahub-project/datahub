@@ -260,8 +260,8 @@ Each contract links to its file, so people can open it from DataHub:
 The link is the `externalUrl` of what the source owns: the contract's assertions (unless a
 rule's `authoritativeDefinitions` already set one), its logical datasets, and its data
 contract. The data contract's `externalUrl` needs a DataHub server that has the field, which the
-source checks over GraphQL (introspection isn't needed); on an older server, or without a connection, it is left out and
-reported. With physical binding, the assertions and data contract on a table link to the file
+source checks over GraphQL (introspection isn't needed); on an older server, without a connection, or when the check
+fails, it is left out and reported. With physical binding, the assertions and data contract on a table link to the file
 too, but the table's own `datasetProperties` belongs to its source and gets no link.
 
 Glossary-term and description attributions carry the same details in their `sourceDetail`:
@@ -744,6 +744,15 @@ Contract owners and top-level tags are rewritten each run. Set
 
 The value matched no existing domain by id or name, so ODCS created it. Set `domain` to the
 existing domain's id, or `verify_domain_exists: true` to report instead.
+
+#### A remote contract was skipped and the report hides its error
+
+A remote contract that can't be read or processed is skipped, and the report and
+`files_skipped` name it with its URL's credentials and query masked. When the URL has either,
+the error's own text is left out too, since it repeats the URL: the report gives the error's
+type, the HTTP status when there is one, and for an error while processing the contract, where
+in the code it was raised. To see the whole error, give the credentials in `http_connection`,
+where you can, rather than in the URL.
 
 ---
 
