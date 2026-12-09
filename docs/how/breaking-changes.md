@@ -15,6 +15,44 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Glue: jobs and database containers follow the platform instance, and job S3 nodes match storage lineage ([#22096](https://github.com/datahub-project/datahub/pull/22096))
+
+**Affected:** Glue ingestion with `extract_transforms` (the default) and a `platform_instance` set;
+Glue job DAGs that read or write S3 paths whose last segment has a dot (for example a Spark
+`events.parquet` directory); and recipes whose `catalog_to_platform_instance` maps the catalog being
+ingested (the recipe's `catalog_id`, or the calling account's own catalog).
+
+**Before:** Glue job (DataFlow) and DataJob URNs ignored `platform_instance`, so jobs with the same
+name in two accounts became one entity. Job S3 nodes turned `s3://my-bucket/exports/events.parquet`
+into `my-bucket/exports/events_parquet`, while storage lineage and the S3 source use
+`my-bucket/exports/events.parquet`. Job inputs and outputs that named no `catalog_id` used the
+recipe's `platform_instance` even when the tables they read were stamped with a mapped instance. A
+table's `dataPlatformInstance` aspect and its database container always used the recipe's instance.
+
+**Now:** DataFlow URNs include the recipe's `platform_instance` (for example
+`urn:li:dataFlow:(glue,my_instance.my_job,PROD)`), and DataJob URNs follow. Job S3 nodes use the same
+S3 URN as storage lineage. A job node with no `catalog_id` resolves against the catalog being
+ingested, the same way the tables do. Database containers and each table's `dataPlatformInstance`
+aspect use the instance in the table's URN, so a mapped catalog's containers get new URNs.
+
+When `catalog_to_platform_instance` is set and `catalog_id` is not, the source takes the ingested
+catalog from the `CatalogId` that `glue:GetDatabases` returns. If no database is listed, for example
+because none exist, it calls `sts:GetCallerIdentity` once per run. That call needs no IAM permission,
+but it needs network access to STS. If both fail, job nodes without a `catalog_id` use the recipe's
+`platform_instance` and the run reports a warning; set `catalog_id` to avoid the lookup.
+
+**What to do:** old job and container URNs are not replaced automatically in every case:
+
+- With stateful ingestion and stale-metadata removal on, the next run soft-deletes them. If the
+  share of changed URNs exceeds `stateful_ingestion.fail_safe_threshold` (75% by default), for
+  example when jobs are most of what the recipe emits, the run reports a failure and skips removal.
+  Raise the threshold for one run, or delete the old URNs by hand.
+- Without stateful ingestion, the old URNs stay next to the new ones as duplicates. Delete them with
+  `datahub delete`.
+
+Anything added by hand to the old jobs or containers (docs, owners, tags) has to be added to the new
+ones.
+
 ### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 
 **Affected:** deployments that upgrade GMS to v1.10.0 without setting `MCP_SERVER_ENABLED`.

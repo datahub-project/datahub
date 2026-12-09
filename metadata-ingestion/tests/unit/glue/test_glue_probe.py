@@ -436,16 +436,30 @@ _JOB: Dict[str, object] = {
 }
 
 
-def test_jobs_are_listed_with_the_flow_urn_ingestion_emits(glue: Stubber) -> None:
+@pytest.mark.parametrize(
+    "platform_instance, flow_urn",
+    [
+        (None, "urn:li:dataFlow:(glue,nightly_load,DEV)"),
+        ("acct_a", "urn:li:dataFlow:(glue,acct_a.nightly_load,DEV)"),
+    ],
+)
+def test_jobs_are_listed_with_the_flow_urn_ingestion_emits(
+    glue: Stubber, platform_instance: Optional[str], flow_urn: str
+) -> None:
     glue.add_response("get_jobs", {"Jobs": [_JOB]}, {})
 
-    result = run_probe_method("glue", {**_RECIPE, "env": "DEV"}, "jobs", {})
+    result = run_probe_method(
+        "glue",
+        {**_RECIPE, "env": "DEV", "platform_instance": platform_instance},
+        "jobs",
+        {},
+    )
 
     assert result.kind == "Job"
     assert result.result == [
         {
             "name": "nightly_load",
-            "flow_urn": "urn:li:dataFlow:(glue,nightly_load,DEV)",
+            "flow_urn": flow_urn,
             "command": "glueetl",
             "script_location": "s3://scripts-bucket/nightly_load.py",
             "role": "arn:aws:iam::123456789012:role/glue-job-role",
@@ -566,13 +580,16 @@ def test_exit_closes_the_memoized_s3_client(
     assert closed == [config]
 
 
+@pytest.mark.parametrize(
+    "recipe", [_RECIPE, {**_RECIPE, "platform_instance": "acct_a"}]
+)
 def test_job_nodes_match_the_datajobs_ingestion_emits(
-    glue: Stubber, s3: Stubber
+    glue: Stubber, s3: Stubber, recipe: Dict[str, object]
 ) -> None:
     # Ingestion's own path, on the same stubs: _transform_extraction over a
     # source whose clients are the stubbed ones.
     _stub_one_job(glue, s3)
-    config = GlueSourceConfig.model_validate(_RECIPE)
+    config = GlueSourceConfig.model_validate(recipe)
     # Both getters are patched to return the stubbed clients.
     source = glue_source_for_probe(
         config, glue_client=config.get_glue_client(), s3_client=config.get_s3_client()
@@ -584,7 +601,7 @@ def test_job_nodes_match_the_datajobs_ingestion_emits(
     }
 
     _stub_one_job(glue, s3)
-    result = run_probe_method("glue", _RECIPE, "job_nodes", {"job": _JOB_ONE_NAME})
+    result = run_probe_method("glue", recipe, "job_nodes", {"job": _JOB_ONE_NAME})
 
     assert isinstance(result.result, list)
     probed = {r["urn"] for r in result.result if r["emitted_as_datajob"]}

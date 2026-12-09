@@ -96,7 +96,6 @@ from datahub.ingestion.source.aws.platform_resource_repository import (
 )
 from datahub.ingestion.source.aws.s3_util import (
     is_s3_uri,
-    make_s3_urn,
     make_s3_urn_for_lineage,
 )
 from datahub.ingestion.source.aws.tag_entities import (
@@ -702,6 +701,17 @@ class GlueSourceConfig(
         return self
 
 
+def glue_flow_urn(config: GlueSourceConfig, job_name: str) -> str:
+    """The DataFlow URN a Glue job is emitted as. Shared with the probe so
+    `probe run` reports the URN ingestion emits."""
+    return mce_builder.make_data_flow_urn(
+        orchestrator=config.platform,
+        flow_id=job_name,
+        cluster=config.env,
+        platform_instance=config.platform_instance,
+    )
+
+
 def simplify_glue_field_path(field_path: str) -> str:
     if not field_path.startswith(FIELD_PATH_V2_PREFIX) or any(
         marker in field_path for marker in FIELD_PATH_V2_UNSIMPLIFIED_TYPES
@@ -879,6 +889,8 @@ class GlueSource(StatefulIngestionSourceBase):
         self._presto_view_decode_failures_reported: Set[str] = set()
         self._aws_account_id: Optional[str] = None
         self._aws_account_id_loaded: bool = False
+        # CatalogId of the first database GetDatabases returned: the catalog being ingested.
+        self._listed_catalog_id: Optional[str] = None
 
         self.platform_resource_repository: Optional[
             "GluePlatformResourceRepository"
@@ -1057,19 +1069,46 @@ class GlueSource(StatefulIngestionSourceBase):
         its ARN authority ``arn:{partition}:glue:{region}:{account}`` (account + region; account
         alone is not unique across regions), the same key the Spark/OpenLineage ``connections`` map
         uses. Falls back to the source's own ``platform_instance``/``env`` when there is no mapping.
+
+        Every emitter that stamps a Glue dataset URN resolves it here. A missing ``catalog_id``
+        means the catalog being ingested, so a job node naming no catalog resolves to the same
+        instance as the tables that catalog's listing returns.
         """
         instance = self.source_config.platform_instance
         env = self.env
-        if catalog_id and self.source_config.catalog_to_platform_instance:
+        mapping = self.source_config.catalog_to_platform_instance
+        # Without a mapping every catalog resolves to the recipe's values, so the
+        # ingesting catalog (an STS call when catalog_id is unset) is only looked up with one.
+        if mapping:
+            catalog_id = catalog_id or self._ingesting_catalog_id()
+        if mapping and catalog_id:
             region = self.source_config.aws_region or ""
             arn = f"arn:{_aws_partition_for_region(region)}:glue:{region}:{catalog_id}"
-            detail = self.source_config.catalog_to_platform_instance.get(arn)
+            detail = mapping.get(arn)
             if detail is not None:
                 if detail.platform_instance is not None:
                     instance = detail.platform_instance
                 if detail.env is not None:
                     env = detail.env
         return ResolvedTarget(platform_instance=instance, env=env)
+
+    def _ingesting_catalog_id(self) -> Optional[str]:
+        """The catalog the listings read: the recipe's catalog_id, else the CatalogId GetDatabases
+        returned, else the caller's account from STS.
+
+        The listed CatalogId comes first because every table this run emits comes from that
+        listing, so job nodes then resolve to the same catalog as those tables even when STS
+        is unreachable.
+        """
+        return (
+            self.source_config.catalog_id
+            or self._listed_catalog_id
+            or self._get_aws_account_id()
+        )
+
+    def _make_s3_urn(self, s3_uri: str) -> str:
+        """The S3 dataset URN for a location, the same for job nodes and storage lineage."""
+        return make_s3_urn_for_lineage(s3_uri, self.env)
 
     def _resource_link_owner_urn(self, target: Dict) -> Optional[str]:
         """URN of the table a resource link points at, stamped with the owning catalog's instance."""
@@ -1631,7 +1670,8 @@ class GlueSource(StatefulIngestionSourceBase):
         return None
 
     def _get_aws_account_id(self) -> Optional[str]:
-        """Caller account id for DynamoDB URN platform_instance when the DAG node has no ARN."""
+        """Caller account id: the DynamoDB URN platform_instance when the DAG node has no ARN,
+        and the ingesting catalog for catalog_to_platform_instance when catalog_id is unset."""
         if self._aws_account_id_loaded:
             return self._aws_account_id
         try:
@@ -1647,10 +1687,15 @@ class GlueSource(StatefulIngestionSourceBase):
                 title="Could not resolve AWS account id via STS",
                 message=(
                     "sts:GetCallerIdentity did not return the AWS account id used as the "
-                    "DynamoDB platform_instance. The call needs no IAM permission, so check "
-                    "network access to STS and the credentials. DynamoDB DAG nodes without a "
-                    "table ARN or cross-account role ARN will be skipped (no lineage emitted) "
-                    "rather than emitting a URN with a guessed account."
+                    "DynamoDB platform_instance and, when catalog_id is not set, to look up "
+                    "the ingesting account in catalog_to_platform_instance. The call needs no "
+                    "IAM permission, so check network access to STS and the credentials. "
+                    "DynamoDB DAG nodes without a table ARN or cross-account role ARN will be "
+                    "skipped (no lineage emitted) rather than emitting a URN with a guessed "
+                    "account, and job nodes without a catalog id use the recipe's "
+                    "platform_instance, which may not match tables stamped through "
+                    "catalog_to_platform_instance. Set catalog_id to the account being "
+                    "ingested to resolve catalog_to_platform_instance without STS."
                 ),
                 exc=exc,
             )
@@ -1793,13 +1838,9 @@ class GlueSource(StatefulIngestionSourceBase):
             if "database" in node_args and "table_name" in node_args:
                 full_table_name = f"{node_args['database']}.{node_args['table_name']}"
 
-                # Stamp the owning catalog's instance/env so this URN matches the dataset entity
-                # emitted when ingesting Glue tables. A cross-account job reading via
-                # from_catalog(catalog_id=...) carries that catalog id in the node args; fall back
-                # to the source's own catalog_id, then to no mapping (the source's own instance).
-                resolved = self._resolve_platform_instance(
-                    node_args.get("catalog_id") or self.source_config.catalog_id
-                )
+                # A cross-account job reading via from_catalog(catalog_id=...) carries that
+                # catalog id in the node args; without one it reads the ingesting catalog.
+                resolved = self._resolve_platform_instance(node_args.get("catalog_id"))
                 node_urn = make_dataset_urn_with_platform_instance(
                     platform=self.platform,
                     name=full_table_name,
@@ -1819,7 +1860,7 @@ class GlueSource(StatefulIngestionSourceBase):
                     )
                     return None
 
-                node_urn = make_s3_urn(s3_uri, self.env)
+                node_urn = self._make_s3_urn(s3_uri)
 
             # if data object references a named Glue connection (visual editor style)
             elif (node_args.get("connection_options") or {}).get("connectionName"):
@@ -2069,6 +2110,8 @@ class GlueSource(StatefulIngestionSourceBase):
         )
 
         for database in paginator_response.search("DatabaseList"):
+            if self._listed_catalog_id is None and database.get("CatalogId"):
+                self._listed_catalog_id = database["CatalogId"]
             verdict = database_verdict(
                 self.source_config,
                 name=database["Name"],
@@ -2187,9 +2230,7 @@ class GlueSource(StatefulIngestionSourceBase):
             elif "Location" in dataset_properties.customProperties:
                 location = dataset_properties.customProperties["Location"]
                 if is_s3_uri(location):
-                    table_storage_urn = make_s3_urn_for_lineage(
-                        location, self.source_config.env
-                    )
+                    table_storage_urn = self._make_s3_urn(location)
 
             if table_storage_urn:
                 if self.source_config.glue_storage_lineage_direction == "upstream":
@@ -2453,12 +2494,15 @@ class GlueSource(StatefulIngestionSourceBase):
                 if profile_mcp:
                     yield profile_mcp.as_workunit()
 
-    def gen_database_key(self, database: str) -> DatabaseKey:
+    def gen_database_key(
+        self, database: str, catalog_id: Optional[str] = None
+    ) -> DatabaseKey:
+        resolved = self._resolve_platform_instance(catalog_id)
         return DatabaseKey(
             database=database,
             platform=self.platform,
-            instance=self.source_config.platform_instance,
-            env=self.source_config.env,
+            instance=resolved.platform_instance,
+            env=resolved.env,
             backcompat_env_as_instance=True,
         )
 
@@ -2530,7 +2574,7 @@ class GlueSource(StatefulIngestionSourceBase):
         # GetDatabases returns CatalogId in practice; don't let a database without one abort
         # the run over its container ARN.
         catalog_id = database.get("CatalogId") or self.source_config.catalog_id
-        database_container_key = self.gen_database_key(database["Name"])
+        database_container_key = self.gen_database_key(database["Name"], catalog_id)
         parameters = database.get("Parameters", {})
         if database.get("LocationUri") is not None:
             parameters["LocationUri"] = database["LocationUri"]
@@ -2564,9 +2608,9 @@ class GlueSource(StatefulIngestionSourceBase):
                 ).as_workunit()
 
     def add_table_to_database_container(
-        self, dataset_urn: str, db_name: str
+        self, dataset_urn: str, db_name: str, catalog_id: Optional[str] = None
     ) -> Iterable[MetadataWorkUnit]:
-        database_container_key = self.gen_database_key(db_name)
+        database_container_key = self.gen_database_key(db_name, catalog_id)
         yield from add_dataset_to_container(
             container_key=database_container_key,
             dataset_urn=dataset_urn,
@@ -2644,7 +2688,9 @@ class GlueSource(StatefulIngestionSourceBase):
             platform_instance=resolved.platform_instance,
         )
 
-        yield from self._extract_record(dataset_urn, table, full_table_name)
+        yield from self._extract_record(
+            dataset_urn, table, full_table_name, resolved.platform_instance
+        )
 
         is_view = table.get("TableType") == self._VIRTUAL_VIEW_TABLE_TYPE
 
@@ -2684,7 +2730,9 @@ class GlueSource(StatefulIngestionSourceBase):
             entity_urn=dataset_urn,
         )
         yield from self.add_table_to_database_container(
-            dataset_urn=dataset_urn, db_name=database_name
+            dataset_urn=dataset_urn,
+            db_name=database_name,
+            catalog_id=table.get("CatalogId"),
         )
 
     @staticmethod
@@ -2746,9 +2794,7 @@ class GlueSource(StatefulIngestionSourceBase):
 
     def _transform_extraction(self) -> Iterable[MetadataWorkUnit]:
         for job in self.get_all_jobs():
-            flow_urn = mce_builder.make_data_flow_urn(
-                self.platform, job["Name"], self.env
-            )
+            flow_urn = glue_flow_urn(self.source_config, job["Name"])
 
             yield from self.get_dataflow_wus(flow_urn, job)
 
@@ -2786,7 +2832,11 @@ class GlueSource(StatefulIngestionSourceBase):
                     self.report.num_dataset_to_dataset_edges_in_job += 1
 
     def _extract_record(
-        self, dataset_urn: str, table: Dict, table_name: str
+        self,
+        dataset_urn: str,
+        table: Dict,
+        table_name: str,
+        platform_instance: Optional[str],
     ) -> Iterable[MetadataWorkUnit]:
         """Extract and yield metadata work units for a Glue table."""
         logger.debug(
@@ -2867,7 +2917,7 @@ class GlueSource(StatefulIngestionSourceBase):
                 self.aggregator.register_schema(dataset_urn, schema_metadata)
 
         # Add platform instance
-        aspects.append(self._get_data_platform_instance())
+        aspects.append(self._get_data_platform_instance(platform_instance))
 
         # Add ownership if enabled
         if self.extract_owners:
@@ -2884,7 +2934,9 @@ class GlueSource(StatefulIngestionSourceBase):
         if table_lf_tags is not None:
             # Tags inherited from the database are marked as propagated, with the
             # database container as their origin.
-            db_container_urn = self.gen_database_key(table["DatabaseName"]).as_urn()
+            db_container_urn = self.gen_database_key(
+                table["DatabaseName"], table.get("CatalogId")
+            ).as_urn()
             global_tags = self._build_lf_global_tags(
                 resolved_table_tags.direct,
                 resolved_table_tags.propagated,
@@ -3291,15 +3343,14 @@ class GlueSource(StatefulIngestionSourceBase):
             self.report.num_dataset_invalid_delta_schema += 1
             return None
 
-    def _get_data_platform_instance(self) -> DataPlatformInstanceClass:
-        """Get data platform instance aspect."""
+    def _get_data_platform_instance(
+        self, platform_instance: Optional[str]
+    ) -> DataPlatformInstanceClass:
         return DataPlatformInstanceClass(
             platform=make_data_platform_urn(self.platform),
             instance=(
-                make_dataplatform_instance_urn(
-                    self.platform, self.source_config.platform_instance
-                )
-                if self.source_config.platform_instance
+                make_dataplatform_instance_urn(self.platform, platform_instance)
+                if platform_instance
                 else None
             ),
         )

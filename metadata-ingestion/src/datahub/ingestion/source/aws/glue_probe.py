@@ -47,6 +47,7 @@ from datahub.ingestion.source.aws.glue import (
     GlueSourceConfig,
     GlueSourceReport,
     glue_catalog_kwargs,
+    glue_flow_urn,
 )
 from datahub.ingestion.source.aws.glue_selection import (
     CATALOG_ID_FACT,
@@ -248,10 +249,7 @@ def _job_record(job: Mapping[str, Any], config: GlueSourceConfig) -> Dict[str, o
     modified = job.get("LastModifiedOn")
     return {
         "name": job["Name"],
-        # The URN _transform_extraction builds for this job's DataFlow.
-        "flow_urn": mce_builder.make_data_flow_urn(
-            orchestrator=config.platform, flow_id=job["Name"], cluster=config.env
-        ),
+        "flow_urn": glue_flow_urn(config, job["Name"]),
         "command": command.get("Name"),
         "script_location": command.get("ScriptLocation"),
         "role": job.get("Role"),
@@ -666,9 +664,7 @@ class GlueMetadataProbe(ProbeProviderBase):
         record = self._find_job(job)
         name = record["Name"]
         source = self._ingestion_source()
-        flow_urn = mce_builder.make_data_flow_urn(
-            orchestrator=source.platform, flow_id=name, cluster=source.env
-        )
+        flow_urn = glue_flow_urn(source.source_config, name)
         script_location = (record.get("Command") or {}).get("ScriptLocation")
         nodes: Optional[Dict[str, Dict[str, Any]]] = None
         if script_location is None:

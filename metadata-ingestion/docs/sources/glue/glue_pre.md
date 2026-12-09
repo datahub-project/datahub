@@ -149,7 +149,7 @@ This is useful when Account A has shared its Glue catalog with Account B. If you
 **Platform instance considerations:**
 
 - **Without platform instance**: If you ingest the same Glue catalog from different accounts without setting `platform_instance`, DataHub recognizes them as the same entities and creates a single dataset.
-- **With platform instance**: Using different `platform_instance` values creates separate dataset entities with distinct URNs, useful for tracking the same data through different access paths.
+- **With platform instance**: Using different `platform_instance` values creates separate dataset entities with distinct URNs, useful for tracking the same data through different access paths. Glue jobs (DataFlow and DataJob URNs) carry the same `platform_instance`, so jobs with the same name in two accounts stay separate.
 
 **Mapping catalogs to platform instances:**
 
@@ -171,7 +171,7 @@ source:
         platform_instance: domain_b
 ```
 
-A table whose catalog is not listed falls back to the source's own `platform_instance`/`env`. For Lake Formation resource links, the connector also emits a table-level upstream lineage edge to the owning table's URN (resolved through this same map), so the shared table stitches back to its source instead of looking like a duplicate. With `include_column_lineage` enabled (the default), it also emits column-level lineage from each of the link's columns to the same-named column of the owning table; a link that has no schema gets only the table-level edge.
+A table whose catalog is not listed falls back to the source's own `platform_instance`/`env`. Glue job inputs and outputs resolve through the same map: a node that names a `catalog_id` uses that catalog, and one that names none uses the catalog being ingested, so job lineage points at the table URNs this run emits. That catalog is `catalog_id`, or else the `CatalogId` that `glue:GetDatabases` returns, or else the caller's account from `sts:GetCallerIdentity` (one call per run, made only when `catalog_to_platform_instance` is set). If none of them resolves, those job nodes use the source's own `platform_instance` and the run reports a warning; set `catalog_id` to avoid the lookup. Database containers use the same instance as the tables in them. For Lake Formation resource links, the connector also emits a table-level upstream lineage edge to the owning table's URN (resolved through this same map), so the shared table stitches back to its source instead of looking like a duplicate. With `include_column_lineage` enabled (the default), it also emits column-level lineage from each of the link's columns to the same-named column of the owning table; a link that has no schema gets only the table-level edge.
 
 This covers both kinds of resource link:
 
