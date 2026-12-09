@@ -205,6 +205,7 @@ def unstructured_workunits(
     emitter: FileObjectEmitter,
     report: UnstructuredSourceReport,
     keeper: CatalogedFileKeeper,
+    max_workers: int,
 ) -> Iterable[MetadataWorkUnit]:
     """Catalog the files under each folder (or the one file) `include` names.
 
@@ -213,7 +214,6 @@ def unstructured_workunits(
     order from this thread. A missing or unreadable path is a failure for that
     path only.
     """
-    config = path_spec.unstructured
     try:
         paths = list(resolve_corpus_paths(include, lister))
     except StoreAccessError as e:
@@ -241,7 +241,7 @@ def unstructured_workunits(
 
     # A separate pool for per-file details: corpus workers wait on it, and
     # sharing their pool could leave every thread waiting.
-    with ThreadPoolExecutor(max_workers=config.max_workers) as detail_pool:
+    with ThreadPoolExecutor(max_workers=max_workers) as detail_pool:
         ctx = _ScanContext(
             path_spec=path_spec,
             lister=lister,
@@ -249,7 +249,7 @@ def unstructured_workunits(
             cataloged_urn=cataloged_urn,
         )
         for result in ordered_parallel_map(
-            partial(_scan_path, ctx=ctx), paths, config.max_workers
+            partial(_scan_path, ctx=ctx), paths, max_workers
         ):
             _report_result(result, report)
             yield from _result_workunits(result, emitter, keeper)

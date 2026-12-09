@@ -30,6 +30,9 @@ from datahub.ingestion.source.common.subtypes import (
 )
 from datahub.ingestion.source.data_lake_common.config import PathSpecsConfigMixin
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
+from datahub.ingestion.source.data_lake_common.unstructured.config import (
+    UnstructuredWorkersConfigMixin,
+)
 from datahub.ingestion.source.s3.datalake_profiler_config import DataLakeProfilerConfig
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
@@ -82,6 +85,7 @@ class DataLakeSourceConfig(
     DatasetSourceConfigMixin,
     PathSpecsConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
+    UnstructuredWorkersConfigMixin,
 ):
     # Redeclared from PathSpecsConfigMixin to mark it: path_specs, not an
     # AllowDenyPattern, decide every level this source emits, and the bucket

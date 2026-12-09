@@ -50,6 +50,9 @@ from datahub.ingestion.source.data_lake_common.object_store import (
     create_object_store_adapter,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec, is_gcs_uri
+from datahub.ingestion.source.data_lake_common.unstructured.config import (
+    UnstructuredWorkersConfigMixin,
+)
 from datahub.ingestion.source.gcs.gcs_utils import GCS_ENDPOINT_URL, HMACKey
 from datahub.ingestion.source.s3.config import DataLakeSourceConfig
 from datahub.ingestion.source.s3.datalake_profiler_config import DataLakeProfilerConfig
@@ -173,6 +176,7 @@ class GCSSourceConfig(
     GCPWIFConfig,
     PathSpecsConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
+    UnstructuredWorkersConfigMixin,
 ):
     # Redeclared from PathSpecsConfigMixin to mark it: path_specs, not an
     # AllowDenyPattern, decide every level this source emits, and the bucket
@@ -465,6 +469,7 @@ class GCSSource(StatefulIngestionSourceBase):
             convert_urns_to_lowercase=self.config.convert_urns_to_lowercase,
             max_rows=self.config.max_rows,
             number_of_files_to_sample=self.config.number_of_files_to_sample,
+            max_workers=self.config.max_workers,
             enable_schema_inference=self.config.enable_schema_inference,
             platform=PLATFORM_GCS,
             platform_instance=self.config.platform_instance,

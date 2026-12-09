@@ -18,8 +18,7 @@
           "stats_patterns": [
             "*.csv",
             "*.parquet"
-          ],
-          "max_workers": 4
+          ]
         },
         "exclude": [
           "s3://my-test-bucket/folder_a/folder_aa/folder_aaa/food_parquet.parquet"
@@ -33,6 +32,7 @@
     },
     "profiling": {
       "enabled": false
-    }
+    },
+    "max_workers": 4
   }
 }

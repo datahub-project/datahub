@@ -317,7 +317,6 @@ def test_abs_unstructured(abs_emulator, pytestconfig, tmp_path, mock_time):
                     "max_depth": 2,
                     "max_objects": 6,
                     "stats_patterns": ["*10-*"],
-                    "max_workers": 4,
                 },
             },
             {
@@ -326,6 +325,7 @@ def test_abs_unstructured(abs_emulator, pytestconfig, tmp_path, mock_time):
             },
         ],
         "azure_config": _azure_config(container_name=DOCS_CONTAINER),
+        "max_workers": 4,
     }
     _check(
         pytestconfig,
