@@ -29,7 +29,7 @@ does not change a Helm install.
 `MCP_SERVER_ENABLED=false` on GMS, so the UI doesn't offer an MCP address that nothing serves. Admins
 can also turn MCP off without a restart in Settings.
 
-### Looker: dashboards and charts are associated with the recipe's platform instance
+### Looker: dashboards and charts are associated with the recipe's platform instance ([#22094](https://github.com/datahub-project/datahub/pull/22094))
 
 **Affected:** `looker` recipes that set `platform_instance` and leave `include_platform_instance_in_urns`
 at its default, `false`.
