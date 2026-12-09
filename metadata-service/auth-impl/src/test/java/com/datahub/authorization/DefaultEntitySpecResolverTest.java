@@ -48,6 +48,7 @@ public class DefaultEntitySpecResolverTest {
   private static final Urn VERSION_SET = UrnUtils.getUrn("urn:li:versionSet:(abc,dataset)");
   private static final String HEAD_OWNER = "urn:li:corpuser:head_owner";
   private static final String SNAPSHOT_OWNER = "urn:li:corpuser:snapshot_owner";
+  private static final String SET_OWNER = "urn:li:corpuser:set_owner";
 
   private OperationContext opContext;
   private AspectRetriever aspectRetriever;
@@ -130,8 +131,7 @@ public class DefaultEntitySpecResolverTest {
         Set.of(SNAPSHOT_COLUMN.toString(), HEAD_COLUMN.toString()));
   }
 
-  @Test
-  public void testVersionSetResolvesAgainstHead() throws Exception {
+  private void stubVersionSetHead(boolean headExists) throws Exception {
     final VersionSetProperties props = new VersionSetProperties().setHead(HEAD).setLatest(SNAPSHOT);
     final EntityResponse response =
         new EntityResponse()
@@ -146,6 +146,12 @@ public class DefaultEntitySpecResolverTest {
             eq(VERSION_SET),
             eq(Set.of(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME))))
         .thenReturn(response);
+    when(entityClient.exists(any(), eq(HEAD), eq(true))).thenReturn(headExists);
+  }
+
+  @Test
+  public void testVersionSetResolvesAgainstHead() throws Exception {
+    stubVersionSetHead(true);
 
     final ResolvedEntitySpec resolved = resolve(VERSION_SET);
 
@@ -154,6 +160,17 @@ public class DefaultEntitySpecResolverTest {
     assertEquals(
         resolved.getFieldValues(EntityFieldType.URN),
         Set.of(VERSION_SET.toString(), HEAD.toString()));
+  }
+
+  @Test
+  public void testVersionSetWithDeletedHeadResolvesAsItself() throws Exception {
+    stubVersionSetHead(false);
+    stubOwner(VERSION_SET, SET_OWNER);
+
+    final ResolvedEntitySpec resolved = resolve(VERSION_SET);
+
+    assertEquals(resolved.getOwners(), Set.of(SET_OWNER));
+    assertEquals(resolved.getFieldValues(EntityFieldType.URN), Set.of(VERSION_SET.toString()));
   }
 
   @Test
