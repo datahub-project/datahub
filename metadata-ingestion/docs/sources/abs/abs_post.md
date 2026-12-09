@@ -223,7 +223,6 @@ path_specs:
       sampling:
         strategy: most_recent # first_n (default), pattern or most_recent
       stats_patterns: ["*10-K*"] # count files whose names match
-      max_workers: 8 # folders listed at the same time (default 8)
 ```
 
 - `include` names a folder (ending in `/`) or a single file. A `*` stands for a folder name, and each matching folder is cataloged separately. `{table}` and `**` are not used.
@@ -234,7 +233,7 @@ path_specs:
 - `exclude` and hidden-path rules apply. `file_types`, `default_extension`, `table_name`, `tables_filter_pattern`, `extension_map` and `emit_folders_only` cannot be combined with `unstructured`.
 - A missing or unreadable path is reported as a failure and the other paths still run. An empty folder is reported as a warning. A file whose details cannot be read is still cataloged, with a warning.
 - With stateful ingestion, a file that sampling leaves out stays in DataHub if an earlier run cataloged it, until it is deleted from storage. A file that is deleted, moves below `max_depth`, or matches an `exclude` is removed on the next run.
-- **Scale**: each folder is listed once, page by page, and only the files to catalog are kept in memory, so a folder with millions of files needs memory for `max_objects` files. Listing time grows with the number of files under the folder, including files below `max_depth`, so point `include` at the folders you mean to catalog. Folders matched by one `include` are listed in parallel, `max_workers` at a time.
+- **Scale**: each folder is listed once, page by page, and only the files to catalog are kept in memory, so a folder with millions of files needs memory for `max_objects` files. Listing time grows with the number of files under the folder, including files below `max_depth`, so point `include` at the folders you mean to catalog. Folders matched by one `include` are listed in parallel, up to the source-level `max_workers` (default 8) at a time.
 - Content type, content language and creation time come from the blob listing. On ADLS Gen2 accounts, directories are counted as folders.
 
 #### File type detection
