@@ -30,6 +30,10 @@ class BlobLocation(BaseModel):
         return self.container_uri + self.path
 
 
+def is_blob_location(uri: str) -> bool:
+    return bool(_BLOB_HTTPS.match(uri) or _ABFSS.match(uri))
+
+
 def parse_blob_location(uri: str) -> BlobLocation:
     """A blob https:// or abfss:// URI whose path is the stored blob name."""
     match = _BLOB_HTTPS.match(uri) or _ABFSS.match(uri)
@@ -43,6 +47,9 @@ def parse_blob_location(uri: str) -> BlobLocation:
 def decoded_blob_https_uri(uri: str) -> str:
     """A path spec's include or exclude as the blob https:// URI the lister
     reports files under. Its path is decoded once, so a path copied from the
-    portal (`my%20docs/`) names the stored blobs; `?` and `#` are kept."""
+    portal (`my%20docs/`) names the stored blobs; `?` and `#` are kept. A
+    relative exclude such as `**/*.tmp` is returned as given."""
+    if not is_blob_location(uri):
+        return uri
     location = parse_blob_location(uri)
     return location.model_copy(update={"path": unquote(location.path)}).uri
