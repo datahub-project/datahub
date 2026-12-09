@@ -15,6 +15,17 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Kafka: profiling separates fields with the same name at different paths
+
+**Affected:** Kafka topics with profiling enabled and fields such as `id` and `order.id`.
+
+**Now:** each field gets its own statistics in new dataset profiles. Previously, values
+from both paths could be combined into one field's statistics. Dataset URNs and schemas
+are unchanged.
+Array-element field profiles now use their schema paths instead of per-index sample paths.
+
+**What to do:** run Kafka ingestion with profiling enabled to refresh affected profiles.
+
 ### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 
 **Affected:** deployments that upgrade GMS to v1.10.0 without setting `MCP_SERVER_ENABLED`.

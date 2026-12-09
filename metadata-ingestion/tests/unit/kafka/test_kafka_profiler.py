@@ -1,10 +1,20 @@
+import io
 import json
 from typing import Any, Dict, List, Optional, Set, Union, cast
 from unittest.mock import patch
 
+import avro.io
+import avro.schema
 import pytest
+from confluent_kafka.schema_registry import Schema
 
-from datahub.ingestion.source.kafka.kafka_config import ProfilerConfig
+from datahub.emitter.mce_builder import make_data_platform_urn
+from datahub.ingestion.extractor.schema_util import avro_schema_to_mce_fields
+from datahub.ingestion.source.confluent_schema_registry import ConfluentSchemaRegistry
+from datahub.ingestion.source.kafka.kafka_config import (
+    KafkaSourceConfig,
+    ProfilerConfig,
+)
 from datahub.ingestion.source.kafka.kafka_profiler import (
     KafkaProfiler,
     clean_field_path,
@@ -15,6 +25,7 @@ from datahub.ingestion.source.kafka.kafka_profiler_utils import (
     filter_numeric_values,
 )
 from datahub.ingestion.source.kafka.kafka_report import KafkaSourceReport
+from datahub.ingestion.source.kafka.kafka_utils import MessageValue
 from datahub.metadata.schema_classes import (
     ArrayTypeClass,
     BooleanTypeClass,
@@ -26,6 +37,7 @@ from datahub.metadata.schema_classes import (
     SchemaMetadataClass,
     StringTypeClass,
 )
+from tests.unit.kafka.conftest import FakeConsumer, FakeMessage, SourceFactory
 
 
 @pytest.fixture
@@ -110,10 +122,10 @@ def schema_metadata():
 
 
 def test_clean_field_path():
-    path = "user.profile.name[type=string][version=1]"
+    path = "[version=2.0].[type=User].user.profile.[type=string].name"
     cleaned = clean_field_path(path)
     assert path != cleaned
-    assert "name" in cleaned
+    assert cleaned == "user.profile.name"
 
     assert clean_field_path("id[key=True]") == "id"
     assert clean_field_path("[version=2.0].[type=Order].[type=long].id") == "id"
@@ -363,6 +375,273 @@ def _paths(profile: DatasetProfileClass) -> Set[str]:
     return {f.fieldPath for f in profile.fieldProfiles or []}
 
 
+def _profile_nested_messages(
+    make_kafka_source: SourceFactory, nested_name: str
+) -> DatasetProfileClass:
+    schema_json = json.dumps(
+        {
+            "type": "record",
+            "name": "MyRecord",
+            "fields": [
+                {"name": "col_a", "type": "long"},
+                {
+                    "name": "nested",
+                    "type": {
+                        "type": "record",
+                        "name": "MyNested",
+                        "fields": [{"name": nested_name, "type": "long"}],
+                    },
+                },
+            ],
+        }
+    )
+    samples, metadata, config = _sample_profile_messages(
+        make_kafka_source,
+        Schema(schema_str=schema_json, schema_type="AVRO"),
+        [{"col_a": i, "nested": {nested_name: 1000 + i}} for i in range(1, 4)],
+    )
+    assert len(metadata.fields) == 3
+    assert {
+        (sample["col_a"], sample[f"nested.{nested_name}"]) for sample in samples
+    } == {("1", "1001"), ("2", "1002"), ("3", "1003")}
+    profile = KafkaProfiler.profile_topic(
+        metadata.schemaName, samples, metadata, config
+    )
+    assert profile is not None
+    return profile
+
+
+def _sample_profile_messages(
+    make_kafka_source: SourceFactory, schema: Schema, messages: List[Dict[str, Any]]
+) -> tuple[List[Dict[str, MessageValue]], SchemaMetadataClass, ProfilerConfig]:
+    topic = "my_topic"
+    source = make_kafka_source(
+        {"profiling": {"enabled": True, "sample_size": 10, "batch_size": 10}}
+    )
+    registry = source.schema_registry_client
+    assert isinstance(registry, ConfluentSchemaRegistry)
+    fields = registry._get_schema_fields(topic, schema, is_key_schema=False)
+    metadata = registry.build_schema_metadata_with_key(
+        topic, make_data_platform_urn("kafka"), schema, fields, None, []
+    )
+    assert metadata is not None
+    writer = None
+    if schema.schema_type == "AVRO":
+        assert schema.schema_str is not None
+        writer = avro.io.DatumWriter(avro.schema.parse(schema.schema_str))
+    wire_messages = []
+    for i, message in enumerate(messages):
+        if writer is not None:
+            buffer = io.BytesIO()
+            writer.write(message, avro.io.BinaryEncoder(buffer))
+            payload = b"\x00\x00\x00\x00\x01" + buffer.getvalue()
+        else:
+            payload = json.dumps(message).encode()
+        wire_messages.append(FakeMessage(payload, offset=i))
+
+    consumer = FakeConsumer([wire_messages], partitions={0: (0, len(messages))})
+    samples = source.get_sample_messages(
+        topic,
+        consumer=consumer,  # type: ignore[arg-type]
+        schema_metadata=metadata,
+    )
+    assert samples is not None and len(samples) == len(messages)
+    return samples, metadata, source.source_config.profiling
+
+
+@pytest.mark.parametrize("nested_name", ["col_a", "col_b"])
+def test_nested_fields_have_separate_profiles(
+    make_kafka_source: SourceFactory, nested_name: str
+) -> None:
+    profile = _profile_nested_messages(make_kafka_source, nested_name)
+    prefix = "[version=2.0].[type=MyRecord]"
+    top_path = f"{prefix}.[type=long].col_a"
+    nested_path = f"{prefix}.[type=MyNested].nested.[type=long].{nested_name}"
+    assert _paths(profile) == {top_path, nested_path}
+    assert profile.columnCount == 2
+    by_path = {f.fieldPath: f for f in profile.fieldProfiles or []}
+    assert (by_path[nested_path].min, by_path[nested_path].max) == ("1001.0", "1003.0")
+
+
+def test_nested_values_do_not_change_top_level_statistics(
+    make_kafka_source: SourceFactory,
+) -> None:
+    profile = _profile_nested_messages(make_kafka_source, "col_a")
+    by_path = {f.fieldPath: f for f in profile.fieldProfiles or []}
+    top_field = by_path["[version=2.0].[type=MyRecord].[type=long].col_a"]
+    assert (top_field.min, top_field.max) == ("1.0", "3.0")
+    assert top_field.uniqueCount == 3
+    assert sorted(top_field.sampleValues or []) == ["1", "2", "3"]
+
+
+@pytest.mark.parametrize("schema_type", ["AVRO", "JSON"])
+def test_array_records_profile_their_schema_fields(
+    make_kafka_source: SourceFactory, schema_type: str
+) -> None:
+    schema: Dict[str, object]
+    if schema_type == "AVRO":
+        schema = {
+            "name": "Order",
+            "type": "record",
+            "fields": [
+                {
+                    "name": "items",
+                    "type": {
+                        "type": "array",
+                        "items": {
+                            "name": "Item",
+                            "type": "record",
+                            "fields": [
+                                {"name": "qty", "type": "long"},
+                                {"name": "item", "type": "long"},
+                            ],
+                        },
+                    },
+                },
+            ],
+        }
+        prefix = "[version=2.0].[type=Order].[type=array].[type=Item].items.[type=long]"
+    else:
+        schema = {
+            "title": "Order",
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "title": "Entry",
+                        "type": "object",
+                        "properties": {
+                            "qty": {"type": "integer"},
+                            "item": {"type": "integer"},
+                        },
+                    },
+                },
+            },
+        }
+        prefix = "[version=2.0].[type=Order].[type=array].items.[type=Entry].Entry.[type=integer]"
+    samples, metadata, config = _sample_profile_messages(
+        make_kafka_source,
+        Schema(schema_str=json.dumps(schema), schema_type=schema_type),
+        [
+            {"items": [{"qty": 10, "item": 100}, {"qty": 20, "item": 200}]},
+            {"items": [{"qty": 12, "item": 120}, {"qty": 22, "item": 220}]},
+        ],
+    )
+    assert samples[0]["items[0].item.item"] == "100"
+    profile = KafkaProfiler.profile_topic(
+        metadata.schemaName, samples, metadata, config
+    )
+    assert profile is not None
+    assert {f.fieldPath: (f.min, f.max) for f in profile.fieldProfiles or []} == {
+        f"{prefix}.qty": ("10.0", "22.0"),
+        f"{prefix}.item": ("100.0", "220.0"),
+    }
+
+
+@pytest.mark.parametrize("schema_type", ["AVRO", "JSON"])
+def test_primitive_and_nested_arrays_profile_their_schema_fields(
+    make_kafka_source: SourceFactory, schema_type: str
+) -> None:
+    schema: Dict[str, object]
+    counts: Dict[str, object]
+    if schema_type == "AVRO":
+        counts = {"type": "array", "items": "long"}
+        schema = {
+            "name": "Order",
+            "type": "record",
+            "fields": [
+                {"name": "counts", "type": counts},
+                {"name": "matrix", "type": {"type": "array", "items": counts}},
+            ],
+        }
+        counts_path = "[type=array].[type=long].counts"
+        matrix_path = "[type=array].[type=array].[type=long].matrix"
+    else:
+        counts = {"type": "array", "items": {"type": "integer"}}
+        schema = {
+            "title": "Order",
+            "type": "object",
+            "properties": {
+                "counts": counts,
+                "matrix": {"type": "array", "items": counts},
+            },
+        }
+        counts_path = "[type=array].counts.[type=integer].integer"
+        matrix_path = "[type=array].matrix.[type=array].array.[type=integer].integer"
+    samples, metadata, config = _sample_profile_messages(
+        make_kafka_source,
+        Schema(schema_str=json.dumps(schema), schema_type=schema_type),
+        [{"counts": [1, 3], "matrix": [[10, 20], [30]]}],
+    )
+    assert samples[0]["counts[0]"] == "1"
+    assert samples[0]["matrix[0].item[0]"] == "10"
+    profile = KafkaProfiler.profile_topic(
+        metadata.schemaName, samples, metadata, config
+    )
+    assert profile is not None
+    prefix = "[version=2.0].[type=Order]"
+    by_path = {f.fieldPath: f for f in profile.fieldProfiles or []}
+    assert by_path.keys() == {f"{prefix}.{counts_path}", f"{prefix}.{matrix_path}"}
+    assert {
+        path: sorted(field.sampleValues or []) for path, field in by_path.items()
+    } == {
+        f"{prefix}.{counts_path}": ["1", "3"],
+        f"{prefix}.{matrix_path}": ["10", "20", "30"],
+    }
+
+
+@pytest.mark.parametrize("num_fields", [10, 150])
+def test_normalizes_schema_paths_once_per_topic(
+    num_fields: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schema = json.dumps(
+        {
+            "type": "record",
+            "name": "MyRecord",
+            "fields": [
+                {"name": f"col_{i}", "type": ["null", "string"]}
+                for i in range(num_fields)
+            ],
+        }
+    )
+    metadata = SchemaMetadataClass(
+        schemaName="my_topic",
+        platform=make_data_platform_urn("kafka"),
+        version=0,
+        hash="",
+        platformSchema=KafkaSchemaClass(documentSchema=schema),
+        fields=avro_schema_to_mce_fields(schema),
+    )
+    config = KafkaSourceConfig.model_validate(
+        {"connection": {"bootstrap": "localhost:9092"}, "profiling": {"enabled": True}}
+    ).profiling
+    samples: List[Dict[str, MessageValue]] = [
+        {"offset": row, **{f"col_{i}": f"value_{row}" for i in range(num_fields)}}
+        for row in range(config.sample_size)
+    ]
+    clean_calls = 0
+
+    def counting_clean_field_path(path: str) -> str:
+        nonlocal clean_calls
+        clean_calls += 1
+        return clean_field_path(path)
+
+    monkeypatch.setattr(
+        "datahub.ingestion.source.kafka.kafka_profiler.clean_field_path",
+        counting_clean_field_path,
+    )
+    profile = KafkaProfiler.profile_topic("my_topic", samples, metadata, config)
+
+    assert profile is not None
+    assert _paths(profile) == {field.fieldPath for field in metadata.fields}
+    assert profile.columnCount == num_fields
+    assert all(
+        field.uniqueCount == config.sample_size for field in profile.fieldProfiles or []
+    )
+    assert clean_calls <= num_fields
+
+
 def test_sampled_fields_map_onto_registry_field_paths():
     """Samples look like what the source's sampler produces: Kafka metadata plus
     "key."-prefixed key fields. Key and value both have an "id" field, which
@@ -398,6 +677,29 @@ def test_scalar_key_maps_onto_the_single_key_field():
     )
 
     assert _paths(profile) == {KEY_ID, VALUE_NAME}
+
+
+def test_nested_key_fields_have_separate_profiles() -> None:
+    metadata = _registry_schema()
+    nested_key_id = "[version=2.0].[key=True].[type=OrderKey].nested.[type=long].id"
+    metadata.fields.append(
+        SchemaFieldClass(
+            fieldPath=nested_key_id,
+            type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
+            nativeDataType="long",
+        )
+    )
+    profile = KafkaProfiler(ProfilerConfig()).generate_dataset_profile(
+        [{"key.id": 1, "key.nested.id": 2, "id": 3, "unlisted.id": 4}], metadata
+    )
+
+    by_path = {f.fieldPath: f for f in profile.fieldProfiles or []}
+    assert {path: stats.max for path, stats in by_path.items()} == {
+        KEY_ID: "1.0",
+        nested_key_id: "2.0",
+        VALUE_ID: "3.0",
+        "unlisted.id": "4.0",
+    }
 
 
 def test_key_fields_without_schema_keep_their_prefix():

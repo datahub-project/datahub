@@ -5,16 +5,15 @@ import warnings
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Set, Union
 
-import avro.io
-import avro.schema
 from pydantic import BaseModel, ConfigDict, Field
 
 from datahub.ingestion.source.kafka.kafka_config import ProfilerConfig
 from datahub.ingestion.source.kafka.kafka_constants import (
     DEFAULT_HISTOGRAM_BUCKETS,
     DEFAULT_MAX_FIELDS_TO_PROFILE,
+    FLATTENED_ARRAY_INDEX,
     MAX_DISTINCT_VALUE_FREQUENCIES,
     MAX_SAMPLE_VALUE_STR_LENGTH,
     PROFILER_BOOLEAN_TYPES,
@@ -22,6 +21,7 @@ from datahub.ingestion.source.kafka.kafka_constants import (
     PROFILER_NUMERIC_TYPES,
     PROFILER_STRING_TYPES,
     PROFILER_UNKNOWN_TYPES,
+    SCHEMA_TYPE_JSON,
     ProfilerFieldType,
 )
 from datahub.ingestion.source.kafka.kafka_profiler_utils import (
@@ -51,6 +51,7 @@ from datahub.metadata.schema_classes import (
     PartitionTypeClass,
     QuantileClass,
     RecordTypeClass,
+    SchemaFieldClass,
     SchemaMetadataClass,
     StringTypeClass,
     TimeTypeClass,
@@ -58,7 +59,10 @@ from datahub.metadata.schema_classes import (
     UnionTypeClass,
     ValueFrequencyClass,
 )
-from datahub.utilities.urns.field_paths import KEY_FIELD_PATH_MARKER
+from datahub.utilities.urns.field_paths import (
+    KEY_FIELD_PATH_MARKER,
+    get_simple_field_path_from_v2_field_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +82,10 @@ NumericValue = Union[int, float]
 
 @dataclass
 class FieldMappings:
-    paths: Dict[str, str] = field(default_factory=dict)  # clean name -> full field path
+    path_by_sample_key: Dict[str, str] = field(default_factory=dict)
+    path_by_array_key: Dict[str, str] = field(default_factory=dict)
+    resolved_sample_paths: Dict[str, str] = field(default_factory=dict)
+    schema_field_by_path: Dict[str, SchemaFieldClass] = field(default_factory=dict)
     values: Dict[str, List[FieldValue]] = field(
         default_factory=dict
     )  # full field path -> collected values
@@ -114,18 +121,48 @@ def is_overflow_value(v: FieldValue) -> bool:
 
 
 def clean_field_path(field_path: str) -> str:
-    # Return the innermost field name, ignoring Avro path tokens like
-    # [version=...]/[type=...] and stripping any trailing [key=...] suffix.
-    # The version token itself contains a dot ("[version=2.0]"), so drop it
-    # before splitting or its tail ("0]") would be mistaken for a field name.
-    body = field_path
-    if body.startswith("[version=") and "]" in body:
-        body = body[body.index("]") + 1 :].lstrip(".")
-    for part in reversed(body.split(".")):
-        if part and not part.startswith("[type="):
-            return part.split("[key=")[0]
+    return (
+        get_simple_field_path_from_v2_field_path(
+            field_path.removesuffix(KEY_FIELD_PATH_MARKER)
+        )
+        or field_path
+    )
 
-    return field_path
+
+def _array_sample_key(
+    field_path: str, *, json_schema: bool, array_paths: Set[str]
+) -> str:
+    # Keep array positions in the lookup key, but not individual element indices.
+    # JSON Schema adds one synthetic name (the item title or type) per array.
+    key_parts: List[str] = []
+    array_depth = 0
+    skip_item_name = False
+    prefix = "[version=2.0]"
+    tokens = field_path.removeprefix(f"{prefix}.").split(".")
+    if not json_schema and tokens[0] == KEY_FIELD_PATH_MARKER:
+        tokens = tokens[1:]
+    if not json_schema and tokens[0] == "[type=array]":
+        # The decoder wraps a top-level list in {"item": decoded}.
+        key_parts.append("item")
+        while tokens and tokens[0] == "[type=array]":
+            key_parts[0] += "[]"
+            tokens = tokens[1:]
+    for token in tokens:
+        prefix += f".{token}"
+        if token.startswith("["):
+            if not json_schema and token == "[type=array]":
+                array_depth += 1
+        elif skip_item_name:
+            skip_item_name = False
+        else:
+            key_parts.append(token + "[]" * array_depth)
+            array_depth = 0
+        if json_schema and prefix in array_paths:
+            if not key_parts:
+                key_parts.append("item")
+            key_parts[-1] += "[]"
+            skip_item_name = True
+    return ".".join(key_parts)
 
 
 class KafkaProfiler:
@@ -260,108 +297,83 @@ class KafkaProfiler:
     ) -> FieldMappings:
         field_mappings = FieldMappings()
 
-        if not schema_metadata or not isinstance(
-            schema_metadata.platformSchema, KafkaSchemaClass
-        ):
+        if schema_metadata is None:
             return field_mappings
 
-        # Handle key schema if present
-        if schema_metadata.platformSchema.keySchema:
-            try:
-                key_schema = avro.schema.parse(
-                    schema_metadata.platformSchema.keySchema,
-                    validate_names=False,
-                )
-                if hasattr(key_schema, "fields"):
-                    for schema_field in key_schema.fields:
-                        clean_name = clean_field_path(schema_field.name)
-                        field_mappings.paths[clean_name] = schema_field.name
-                        field_mappings.values[schema_field.name] = []
-            except Exception as e:
-                logger.warning(f"Failed to parse key schema: {e}")
-
-        # Map all schema fields
+        platform_schema = schema_metadata.platformSchema
+        array_paths = {
+            f.fieldPath
+            for f in schema_metadata.fields or []
+            if isinstance(f.type.type, ArrayTypeClass)
+        }
+        scalar_key_path: Optional[str] = None
         for schema_field in schema_metadata.fields or []:
-            clean_name = clean_field_path(schema_field.fieldPath)
-            field_mappings.paths[clean_name] = schema_field.fieldPath
-            field_mappings.values[schema_field.fieldPath] = []
+            path = schema_field.fieldPath
+            sample_key = clean_field_path(path)
+            field_mappings.schema_field_by_path.setdefault(path, schema_field)
+            field_mappings.values[path] = []
 
+            is_key = KEY_FIELD_PATH_MARKER in path
+            key_prefix = "key." if is_key else ""
+            if is_key:
+                if scalar_key_path is None or (
+                    "[type=" not in scalar_key_path and "[type=" in path
+                ):
+                    scalar_key_path = path
+            elif sample_key == "key" or sample_key.startswith("key."):
+                continue
+
+            # Union branches sharing a sample path keep the first schema field.
+            field_mappings.path_by_sample_key.setdefault(
+                f"{key_prefix}{sample_key}", path
+            )
+            if "[type=array]" in path:
+                json_schema = (
+                    isinstance(platform_schema, KafkaSchemaClass)
+                    and (
+                        platform_schema.keySchemaType
+                        if is_key
+                        else platform_schema.documentSchemaType
+                    )
+                    == SCHEMA_TYPE_JSON
+                )
+                array_key = _array_sample_key(
+                    path, json_schema=json_schema, array_paths=array_paths
+                )
+                if "[]" in array_key and (not json_schema or path not in array_paths):
+                    field_mappings.path_by_array_key.setdefault(
+                        f"{key_prefix}{array_key}", path
+                    )
+            elif path in array_paths:
+                field_mappings.path_by_array_key.setdefault(
+                    f"{key_prefix}{sample_key}[]", path
+                )
+
+        if scalar_key_path is not None:
+            field_mappings.path_by_sample_key["key"] = scalar_key_path
         return field_mappings
-
-    def _get_field_path(
-        self,
-        field_name: str,
-        schema_metadata: Optional[SchemaMetadataClass],
-        field_paths: Dict[str, str],
-    ) -> Optional[str]:
-        if field_name in ("offset", "timestamp"):
-            return None
-
-        # Handle key prefix specially
-        if field_name.startswith("key."):
-            base_field_name = field_name[4:]  # Remove "key." prefix
-            if schema_metadata and schema_metadata.fields:
-                # Look for field with [key=True] annotation and the matching base name
-                for schema_field in schema_metadata.fields:
-                    if (
-                        KEY_FIELD_PATH_MARKER in schema_field.fieldPath
-                        and clean_field_path(schema_field.fieldPath) == base_field_name
-                    ):
-                        return schema_field.fieldPath
-
-            # If no match found in schema, keep the key prefix
-            return field_name
-
-        # Special case for simple key field (not a complex key)
-        if field_name == "key" and schema_metadata and schema_metadata.fields:
-            # Look for schema fields with [key=True] in fieldPath
-            # We should match on the complete field path, not just the field name
-            key_schema_fields = [
-                schema_field
-                for schema_field in schema_metadata.fields
-                if KEY_FIELD_PATH_MARKER in schema_field.fieldPath
-            ]
-
-            # If we found exactly one key field, use its full fieldPath
-            if len(key_schema_fields) == 1:
-                return key_schema_fields[0].fieldPath
-            # If we found multiple key fields, try to find the best match
-            elif len(key_schema_fields) > 1:
-                # Look for a simple type like long, string, etc.
-                for schema_field in key_schema_fields:
-                    if "[type=" in schema_field.fieldPath:
-                        return schema_field.fieldPath
-                # If no simple type found, just use the first one
-                return key_schema_fields[0].fieldPath
-
-            return field_name  # No match found, keep as-is
-
-        # Try to find matching schema field
-        clean_sample = clean_field_path(field_name)
-        if schema_metadata and schema_metadata.fields:
-            for schema_field in schema_metadata.fields:
-                # Skip key fields when looking for regular field matches
-                if KEY_FIELD_PATH_MARKER in schema_field.fieldPath:
-                    continue
-
-                if clean_field_path(schema_field.fieldPath) == clean_sample:
-                    return schema_field.fieldPath
-
-        return field_paths.get(clean_sample, field_name)
 
     def _process_sample(
         self,
         sample: Dict[str, MessageValue],
-        schema_metadata: Optional[SchemaMetadataClass],
         field_mappings: FieldMappings,
     ) -> None:
         for field_name, value in sample.items():
-            field_path = self._get_field_path(
-                field_name, schema_metadata, field_mappings.paths
-            )
-            if not field_path:
+            if not field_name or field_name in ("offset", "timestamp"):
                 continue
 
+            field_path = field_mappings.resolved_sample_paths.get(field_name)
+            if field_path is None:
+                field_path = field_mappings.path_by_sample_key.get(field_name)
+                if field_path is None:
+                    # flatten_json only inserts .item immediately after an index.
+                    array_key = FLATTENED_ARRAY_INDEX.sub("[]", field_name)
+                    field_path = (
+                        field_mappings.path_by_array_key.get(array_key, field_name)
+                        if array_key != field_name
+                        else field_name
+                    )
+                field_mappings.resolved_sample_paths[field_name] = field_path
             values = field_mappings.values.setdefault(field_path, [])
             # Skip only values that would overflow numeric aggregation.
             if not is_overflow_value(value):
@@ -369,17 +381,18 @@ class KafkaProfiler:
 
     def _calculate_field_stats(
         self,
-        field_values: Dict[str, List[FieldValue]],
-        schema_metadata: Optional[SchemaMetadataClass] = None,
+        field_mappings: FieldMappings,
     ) -> Dict[str, KafkaFieldStatistics]:
         field_stats = {}
-        for field_path, values in field_values.items():
+        for field_path, values in field_mappings.values.items():
             if values:  # Only process fields that have values
                 try:
                     field_stats[field_path] = self._process_field_statistics(
                         field_path=field_path,
                         values=values,
-                        schema_metadata=schema_metadata,
+                        schema_field=field_mappings.schema_field_by_path.get(
+                            field_path
+                        ),
                     )
                 except Exception as e:
                     logger.warning(
@@ -400,7 +413,7 @@ class KafkaProfiler:
             # Process all samples with error handling for each sample
             for i, sample in enumerate(samples):
                 try:
-                    self._process_sample(sample, schema_metadata, field_mappings)
+                    self._process_sample(sample, field_mappings)
                 except RecursionError as e:
                     error_msg = f"Skipping sample {i} due to recursion error (likely circular/deep JSON): {e}"
                     logger.warning(error_msg)
@@ -415,9 +428,7 @@ class KafkaProfiler:
                     continue
 
             # Calculate statistics for all fields
-            field_stats = self._calculate_field_stats(
-                field_mappings.values, schema_metadata
-            )
+            field_stats = self._calculate_field_stats(field_mappings)
 
             # Create and return profile
             return self.create_profile_data(field_stats, len(samples))
@@ -479,10 +490,10 @@ class KafkaProfiler:
         self,
         field_path: str,
         values: List[FieldValue],
-        schema_metadata: Optional[SchemaMetadataClass] = None,
+        schema_field: Optional[SchemaFieldClass] = None,
     ) -> KafkaFieldStatistics:
         # Determine data type and filter values
-        data_type = self._determine_field_data_type(field_path, values, schema_metadata)
+        data_type = self._determine_field_data_type(values, schema_field)
         non_null_values = self._filter_non_null_values(values)
 
         # Check field limits for expensive profiling
@@ -505,15 +516,14 @@ class KafkaProfiler:
 
     def _determine_field_data_type(
         self,
-        field_path: str,
         values: List[FieldValue],
-        schema_metadata: Optional[SchemaMetadataClass],
+        schema_field: Optional[SchemaFieldClass],
     ) -> ProfilerFieldType:
         data_type = ProfilerFieldType.STRING  # Default fallback
 
         # Try to determine type from schema metadata first
-        if schema_metadata and schema_metadata.fields:
-            data_type = self._get_data_type_from_schema(field_path, schema_metadata)
+        if schema_field is not None:
+            data_type = self._get_data_type_from_schema(schema_field)
             if data_type != ProfilerFieldType.STRING:
                 return data_type
 
@@ -530,24 +540,17 @@ class KafkaProfiler:
         ]
 
     def _get_data_type_from_schema(
-        self, field_path: str, schema_metadata: SchemaMetadataClass
+        self, schema_field: SchemaFieldClass
     ) -> ProfilerFieldType:
-        for schema_field in schema_metadata.fields:
-            if schema_field.fieldPath == field_path:
-                # Check the actual schema field type (more reliable than nativeDataType)
-                if schema_field.type and schema_field.type.type:
-                    data_type = self._get_data_type_from_schema_field_type(
-                        schema_field.type.type
-                    )
-                    if data_type != ProfilerFieldType.STRING:  # Found a specific type
-                        return data_type
+        if schema_field.type and schema_field.type.type:
+            data_type = self._get_data_type_from_schema_field_type(
+                schema_field.type.type
+            )
+            if data_type != ProfilerFieldType.STRING:
+                return data_type
 
-                # Fallback to native data type if type class is not available
-                native_type = getattr(schema_field, "nativeDataType", "").lower()
-                data_type = self._get_data_type_from_native_type(native_type)
-                if data_type != ProfilerFieldType.STRING:  # Found a specific type
-                    return data_type
-        return ProfilerFieldType.STRING
+        native_type = getattr(schema_field, "nativeDataType", "").lower()
+        return self._get_data_type_from_native_type(native_type)
 
     def _detect_data_type_from_values(
         self, values: List[FieldValue], default_type: ProfilerFieldType
