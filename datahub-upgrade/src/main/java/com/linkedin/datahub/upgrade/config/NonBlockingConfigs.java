@@ -20,6 +20,7 @@ import com.linkedin.datahub.upgrade.system.ingestion.BackfillIngestionSourceInfo
 import com.linkedin.datahub.upgrade.system.ingestion.BackfillIngestionSourceRunEvents;
 import com.linkedin.datahub.upgrade.system.ingestion.IngestEntityTypes;
 import com.linkedin.datahub.upgrade.system.kafka.KafkaNonBlockingSetup;
+import com.linkedin.datahub.upgrade.system.lifecycle.AddDataContractToLifecycleStages;
 import com.linkedin.datahub.upgrade.system.migrations.MigrateAspects;
 import com.linkedin.datahub.upgrade.system.policyfields.BackfillPolicyFields;
 import com.linkedin.datahub.upgrade.system.policyprivileges.BackfillViewAllQueriesPrivilege;
@@ -99,6 +100,17 @@ public class NonBlockingConfigs {
         enabled,
         reprocessEnabled,
         batchSize);
+  }
+
+  @Bean
+  public NonBlockingSystemUpgrade addDataContractToLifecycleStages(
+      final OperationContext opContext,
+      EntityService<?> entityService,
+      @Value("${systemUpdate.lifecycleStagesDataContracts.enabled}") final boolean enabled,
+      @Value("${systemUpdate.lifecycleStagesDataContracts.reprocess.enabled}")
+          final boolean reprocessEnabled) {
+    return new AddDataContractToLifecycleStages(
+        opContext, entityService, enabled, reprocessEnabled);
   }
 
   @Bean

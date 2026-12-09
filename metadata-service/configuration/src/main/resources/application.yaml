@@ -2013,6 +2013,14 @@ systemUpdate:
     reprocess:
       enabled: ${SYSTEM_UPDATE_DELETE_ORPHANED_DOCUMENT_CHILDREN_REPROCESS:false}
     batchSize: ${SYSTEM_UPDATE_DELETE_ORPHANED_DOCUMENT_CHILDREN_BATCH_SIZE:1000}
+  lifecycleStagesDataContracts:
+    # One-time: adds dataContract to the built-in Draft, In Review, Deprecated and Archived
+    # lifecycle stages on instances bootstrapped before data contracts used them. A stage that
+    # applies to all types or to none, is missing or is soft-deleted is skipped; any other list
+    # of entity types, including one an admin narrowed, gets dataContract appended.
+    enabled: ${SYSTEM_UPDATE_LIFECYCLE_STAGES_DATA_CONTRACTS_ENABLED:true}
+    reprocess:
+      enabled: ${SYSTEM_UPDATE_LIFECYCLE_STAGES_DATA_CONTRACTS_REPROCESS:false}
   viewEntityQueriesPrivilege:
     enabled: ${BOOTSTRAP_SYSTEM_UPDATE_VIEW_ENTITY_QUERIES_PRIVILEGE_ENABLED:true}
     batchSize: ${BOOTSTRAP_SYSTEM_UPDATE_VIEW_ENTITY_QUERIES_PRIVILEGE_BATCH_SIZE:5000}

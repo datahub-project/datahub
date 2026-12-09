@@ -733,9 +733,11 @@ def _soft_deleted_urns(workunits: List) -> List[Optional[str]]:
     ]
 
 
-def _graph_with_contracts(removed: Optional[bool]) -> MagicMock:
+def _graph_with_contracts(
+    removed: Optional[bool], stage: Optional[str] = None
+) -> MagicMock:
     """A graph where every data contract asked for exists, soft-deleted when
-    `removed`; with None, none exists."""
+    `removed` and in lifecycle `stage`; with None, none exists."""
     graph = MagicMock()
     graph.exists.return_value = True
     graph.get_aspect.return_value = None
@@ -748,7 +750,10 @@ def _graph_with_contracts(removed: Optional[bool]) -> MagicMock:
                     DataContractPropertiesClass(entity="urn:li:dataset:x"),
                     None,
                 ),
-                "status": (StatusClass(removed=removed), None),
+                "status": (
+                    StatusClass(removed=removed, lifecycleStage=stage),
+                    None,
+                ),
             }
             for urn in urns
         }
@@ -895,6 +900,294 @@ def test_retired_contract_urn_too_long_to_exist_is_not_looked_up(
         for i in src.report.infos
     )
     assert not src.report.warnings
+
+
+_IN_REVIEW = "urn:li:lifecycleStageType:IN_REVIEW"
+_DRAFT = "urn:li:lifecycleStageType:DRAFT"
+_DEPRECATED = "urn:li:lifecycleStageType:DEPRECATED"
+_ARCHIVED = "urn:li:lifecycleStageType:ARCHIVED"
+_FOR_CONTRACTS = ["document", "glossaryTerm", "dataContract"]
+_CONTRACT_STAGES: Dict[str, Optional[List[str]]] = {
+    _IN_REVIEW: _FOR_CONTRACTS,
+    _DRAFT: _FOR_CONTRACTS,
+    _DEPRECATED: _FOR_CONTRACTS,
+    _ARCHIVED: _FOR_CONTRACTS,
+    "urn:li:lifecycleStageType:PUBLISHED": ["document", "glossaryTerm"],
+}
+
+
+def _answer_lifecycle_stages(
+    graph: MagicMock, stages: Optional[Dict[str, Optional[List[str]]]]
+) -> MagicMock:
+    """Makes `graph` answer the lifecycle stage queries: `stages` maps each
+    stage urn to its entity types (None: every type); None is a server without
+    lifecycle stages."""
+
+    def answer(query: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        if "listLifecycleStages" in query:
+            return {
+                "listLifecycleStages": [
+                    {"urn": urn, "entityTypes": types}
+                    for urn, types in (stages or {}).items()
+                ]
+            }
+        if '"LifecycleStageType"' in query and stages is not None:
+            return {"__type": {"name": "LifecycleStageType"}}
+        return {"__type": None}
+
+    graph.execute_graphql.side_effect = answer
+    return graph
+
+
+def _contract_stages(workunits: List) -> List[Optional[str]]:
+    return [
+        aspect.lifecycleStage
+        for wu in workunits
+        if isinstance(aspect := _mcp(wu).aspect, StatusClass)
+        and guess_entity_type(_mcp(wu).entityUrn or "") == "dataContract"
+    ]
+
+
+@pytest.mark.parametrize(
+    "status, stage, state",
+    [
+        ("proposed", _IN_REVIEW, DataContractStateClass.PENDING),
+        ("draft", _DRAFT, DataContractStateClass.PENDING),
+        # Written whole, so an active contract clears an earlier stage.
+        ("active", None, DataContractStateClass.ACTIVE),
+        ("deprecated", _DEPRECATED, DataContractStateClass.ACTIVE),
+        ("production", None, DataContractStateClass.PENDING),
+    ],
+)
+def test_contract_status_maps_to_a_lifecycle_stage(
+    tmp_path: pathlib.Path, status: str, stage: Optional[str], state: str
+) -> None:
+    graph = _answer_lifecycle_stages(_graph_with_contracts(None), _CONTRACT_STAGES)
+    src, workunits = _status_run(tmp_path, status, graph=graph)
+
+    assert _contract_stages(workunits) == [stage]
+    [contract_status] = _aspects_of(workunits, DataContractStatusClass)
+    assert contract_status.state == state
+    assert src.report.data_contract_lifecycle_stages == ({stage: 1} if stage else {})
+    assert not src.report.warnings
+
+
+def test_a_stage_for_every_entity_type_applies_to_contracts(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _answer_lifecycle_stages(_graph_with_contracts(None), {_DEPRECATED: None})
+    _, workunits = _status_run(tmp_path, "deprecated", graph=graph)
+
+    assert _contract_stages(workunits) == [_DEPRECATED]
+
+
+@pytest.mark.parametrize(
+    "stages",
+    [
+        pytest.param(None, id="no-lifecycle-stages"),
+        pytest.param(
+            {_DEPRECATED: ["document", "glossaryTerm"]}, id="not-for-contracts"
+        ),
+        pytest.param({_DEPRECATED: []}, id="disabled"),
+        pytest.param({_DRAFT: _FOR_CONTRACTS}, id="not-listed"),
+    ],
+)
+def test_contract_gets_no_stage_the_server_does_not_accept(
+    tmp_path: pathlib.Path, stages: Optional[Dict[str, Optional[List[str]]]]
+) -> None:
+    """The server rejects a stage that doesn't apply to data contracts, so it
+    isn't sent; the contract keeps its state, and the run says why."""
+    graph = _answer_lifecycle_stages(_graph_with_contracts(None), stages)
+    src, workunits = _status_run(tmp_path, "deprecated", graph=graph)
+
+    assert _contract_stages(workunits) == [None]
+    [contract_status] = _aspects_of(workunits, DataContractStatusClass)
+    assert contract_status.state == DataContractStateClass.ACTIVE
+    [info] = [
+        i
+        for i in src.report.infos
+        if i.title == "ODCS contracts written without a lifecycle stage"
+    ]
+    assert _DEPRECATED in str(info.context)
+    assert not src.report.warnings
+
+
+_STAGES_LEFT = "ODCS contracts' lifecycle stages left as they are"
+
+
+@pytest.mark.parametrize(
+    "status, stages",
+    [
+        # The status aspect is left out, so a stage an earlier, connected run
+        # set isn't cleared by this one.
+        ("deprecated", []),
+        ("draft", []),
+        # No stage to keep: written whole, as with a connection.
+        ("active", [None]),
+    ],
+)
+def test_contract_stage_is_left_alone_without_a_datahub_connection(
+    tmp_path: pathlib.Path, status: str, stages: List[Optional[str]]
+) -> None:
+    src, workunits = _status_run(tmp_path, status)
+
+    assert _contract_stages(workunits) == stages
+    assert len(_aspects_of(workunits, DataContractStatusClass)) == 1
+    assert any(i.title == _STAGES_LEFT for i in src.report.infos) is (not stages)
+    assert not any(
+        i.title == "ODCS contracts written without a lifecycle stage"
+        for i in src.report.infos
+    )
+
+
+def test_unreadable_lifecycle_stages_are_a_warning(tmp_path: pathlib.Path) -> None:
+    graph = _graph_with_contracts(None)
+    graph.execute_graphql.side_effect = RuntimeError("gms hiccup")
+    src, workunits = _status_run(tmp_path, "deprecated", graph=graph)
+
+    assert _contract_stages(workunits) == []
+    assert any(
+        w.title == "Could not read DataHub's lifecycle stages"
+        for w in src.report.warnings
+    )
+    assert any(i.title == _STAGES_LEFT for i in src.report.infos)
+
+
+def test_retired_contract_is_kept_when_lifecycle_stages_are_unreadable(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Neither archived nor soft-deleted: either would clear what the other
+    set, so the outcome would flip with the stage read."""
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = _graph_with_contracts(False, stage=_ARCHIVED)
+    graph.execute_graphql.side_effect = RuntimeError("gms hiccup")
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        verify_physical_urns_exist=False,
+    )
+    with patch.object(
+        src.stale_entity_removal_handler, "add_entity_to_state"
+    ) as add_to_state:
+        workunits = list(src.get_workunits_internal())
+
+    urn = "urn:li:dataContract:test-contract-1/t"
+    assert not _soft_deleted_urns(workunits)
+    assert _contract_stages(workunits) == []
+    assert src.report.data_contracts_archived == 0
+    assert urn in [c.args[1] for c in add_to_state.call_args_list]
+    assert any(i.title == _STAGES_LEFT for i in src.report.infos)
+
+
+def test_lifecycle_stages_are_read_once_per_run(tmp_path: pathlib.Path) -> None:
+    for name in ("a", "b"):
+        _write(
+            tmp_path / f"{name}.odcs.yaml",
+            _VALID_CONTRACT_BODY.replace(
+                "status: active", "status: deprecated"
+            ).replace("id: test-contract-1", f"id: contract-{name}", 1),
+        )
+    graph = _answer_lifecycle_stages(_graph_with_contracts(None), _CONTRACT_STAGES)
+    src = _make_source(tmp_path, graph=graph, data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert _contract_stages(workunits) == [_DEPRECATED, _DEPRECATED]
+    stage_reads = [
+        c
+        for c in graph.execute_graphql.call_args_list
+        if "listLifecycleStages" in c.args[0]
+    ]
+    assert len(stage_reads) == 1
+
+
+def test_active_contract_reads_no_lifecycle_stages(tmp_path: pathlib.Path) -> None:
+    graph = _answer_lifecycle_stages(_graph_with_contracts(None), _CONTRACT_STAGES)
+    _, workunits = _status_run(tmp_path, "active", graph=graph)
+
+    assert _contract_stages(workunits) == [None]
+    assert not any(
+        "LifecycleStage" in str(c.args[0]) for c in graph.execute_graphql.call_args_list
+    )
+
+
+@pytest.mark.parametrize(
+    "removed, stage, archived",
+    [
+        (False, None, True),
+        (True, None, True),
+        (False, _ARCHIVED, False),
+        (None, None, False),
+    ],
+    ids=["live", "soft-deleted", "already-archived", "never-written"],
+)
+def test_retired_contract_is_archived_where_the_server_accepts_it(
+    tmp_path: pathlib.Path,
+    removed: Optional[bool],
+    stage: Optional[str],
+    archived: bool,
+) -> None:
+    """Archived instead of soft-deleted: hidden, but kept and reversible. One
+    already archived isn't sent again, and none is created to be archived."""
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = _answer_lifecycle_stages(
+        _graph_with_contracts(removed, stage=stage), _CONTRACT_STAGES
+    )
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        verify_physical_urns_exist=False,
+    )
+    with patch.object(
+        src.stale_entity_removal_handler, "add_entity_to_state"
+    ) as add_to_state:
+        workunits = list(src.get_workunits_internal())
+
+    urn = "urn:li:dataContract:test-contract-1/t"
+    assert not _soft_deleted_urns(workunits)
+    assert _contract_stages(workunits) == ([_ARCHIVED] if archived else [])
+    assert src.report.data_contracts_archived == (1 if archived else 0)
+    # Tracked while retired, so it goes with its file.
+    kept = [c.args[1] for c in add_to_state.call_args_list]
+    assert (urn in kept) is (removed is not None)
+    infos = [
+        i
+        for i in src.report.infos
+        if i.title == "Retired ODCS contract's data contract archived"
+    ]
+    assert len(infos) == (1 if archived else 0)
+    if archived:
+        assert ("was=soft-deleted" in str(infos[0].context)) is bool(removed)
+
+
+def test_retired_contract_is_soft_deleted_where_archived_is_not_accepted(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = _answer_lifecycle_stages(
+        _graph_with_contracts(False), {_DEPRECATED: _FOR_CONTRACTS}
+    )
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        verify_physical_urns_exist=False,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert _soft_deleted_urns(workunits) == ["urn:li:dataContract:test-contract-1/t"]
+    assert any(
+        i.title == "ODCS contracts written without a lifecycle stage"
+        and _ARCHIVED in str(i.context)
+        for i in src.report.infos
+    )
 
 
 def test_retired_version_does_not_delete_the_active_contract_sharing_its_urn(
@@ -1054,12 +1347,19 @@ def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
     assert not _aspects_of(workunits, AssertionInfoClass)
 
 
+@pytest.mark.parametrize(
+    "stage, reported",
+    [
+        pytest.param(None, True, id="live"),
+        pytest.param(_ARCHIVED, False, id="archived"),
+    ],
+)
 def test_retired_contract_keeps_a_shared_physical_contract_and_reports_it(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, stage: Optional[str], reported: bool
 ) -> None:
     body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
-    graph = _graph_with_contracts(removed=False)
+    graph = _graph_with_contracts(removed=False, stage=stage)
     src = _make_source(
         tmp_path,
         graph=graph,
@@ -1074,9 +1374,12 @@ def test_retired_contract_keeps_a_shared_physical_contract_and_reports_it(
             "urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)"
         )
     ]
-    assert any(
-        w.title == "Retired ODCS contract still has a data contract on its table"
-        for w in src.report.warnings
+    assert (
+        any(
+            w.title == "Retired ODCS contract still has a data contract on its table"
+            for w in src.report.warnings
+        )
+        is reported
     )
 
 
@@ -1624,10 +1927,12 @@ def _bound_with_graph(
     )
 
 
-def _live_contract(removed: bool = False) -> Dict[str, Any]:
+def _live_contract(
+    removed: bool = False, stage: Optional[str] = None
+) -> Dict[str, Any]:
     return {
         "dataContractProperties": DataContractPropertiesClass(entity=_PHYSICAL_URN),
-        "status": StatusClass(removed=removed),
+        "status": StatusClass(removed=removed, lifecycleStage=stage),
     }
 
 
@@ -1656,6 +1961,9 @@ def test_table_with_another_contract_gets_no_second_one(
         pytest.param(
             {_OTHER_CONTRACT_URN: _live_contract(removed=True)}, id="soft-deleted"
         ),
+        pytest.param(
+            {_OTHER_CONTRACT_URN: _live_contract(stage=_ARCHIVED)}, id="archived"
+        ),
         pytest.param({_OTHER_CONTRACT_URN: {}}, id="hard-deleted"),
         pytest.param({_OWN_CONTRACT_URN: _live_contract()}, id="its-own"),
     ],
@@ -1669,6 +1977,25 @@ def test_table_without_another_live_contract_gets_this_one(
     [props] = _aspects_of(workunits, DataContractPropertiesClass)
     assert props.entity == _PHYSICAL_URN
     assert src.report.data_contracts_skipped_existing_contract == 0
+
+
+def test_archived_contract_from_an_earlier_run_is_not_soft_deleted(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An archived contract the previous run wrote doesn't block the new one,
+    so it isn't soft-deleted as a blocker only to be archived again."""
+    graph = _graph_with_table_contracts(
+        {_OTHER_CONTRACT_URN: _live_contract(stage=_ARCHIVED)}
+    )
+    src = _bound_with_graph(tmp_path, graph)
+    with patch.object(
+        src, "_previous_run_contract_urns", return_value={_OTHER_CONTRACT_URN}
+    ):
+        workunits = list(src.get_workunits_internal())
+
+    [props] = _aspects_of(workunits, DataContractPropertiesClass)
+    assert props.entity == _PHYSICAL_URN
+    assert not [a for a in _aspects_of(workunits, StatusClass) if a.removed]
 
 
 @pytest.mark.parametrize(

@@ -87,7 +87,8 @@ The rest of this mapping:
   contract (hand-written, made in the UI, another source's, or another `schema[]` entry's,
   including one in the same contract or run), the data contract isn't written and a warning
   names both. The assertions still are, and a contract an earlier run wrote there is kept,
-  not stale-removed.
+  not stale-removed. A soft-deleted or archived contract doesn't count, since DataHub
+  doesn't show it.
 - When an entry gains or changes its `id`, the new contract replaces the one under its old
   key, soft-deleted and reported in the same run, if `remove_stale_metadata` is on, the
   previous run wrote it and no other live contract blocks the table. Otherwise the old one
@@ -158,14 +159,53 @@ With `id`:
 
 **Contract status**
 
-DataHub has no deprecated contract state, so ODCS `status` maps like this:
+ODCS `status` sets the contract's state and, where the DataHub server accepts it on data
+contracts, one of DataHub's built-in lifecycle stages:
 
-| ODCS `status`              | Contract state | Logical dataset | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| -------------------------- | -------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `active`                   | `ACTIVE`       | —               |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `deprecated`               | `ACTIVE`       | Deprecated      | Still in force until retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `retired`                  | Not emitted    | Deprecated      | No assertions either. With `emit_data_contract` on, the contract an earlier run emitted is soft-deleted and reported at the end of the run (with a DataHub connection, or by stale removal), unless another contract in this run emits the same data contract urn or part of the run couldn't be read. A contract already soft-deleted isn't sent again; restoring it in DataHub lasts until the next run, so set the status back to `active` to bring it back. A dataset-keyed contract on a physical table may be hand-written, so it's only reported. A retired contract adds nothing to its data product. |
-| `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ODCS `status` | Contract state | Lifecycle stage | Logical dataset | Notes                                                            |
+| ------------- | -------------- | --------------- | --------------- | ---------------------------------------------------------------- |
+| `active`      | `ACTIVE`       | None            | —               | Clears a stage an earlier run, or someone in DataHub, set.       |
+| `deprecated`  | `ACTIVE`       | Deprecated      | Deprecated      | Still in force until retired.                                    |
+| `retired`     | Not emitted    | Archived        | Deprecated      | No assertions, and nothing added to its data product. See below. |
+| `proposed`    | `PENDING`      | In Review       | —               |                                                                  |
+| `draft`       | `PENDING`      | Draft           | —               |                                                                  |
+| Anything else | `PENDING`      | None            | —               |                                                                  |
+
+A retired contract, with `emit_data_contract` on:
+
+- The data contract an earlier run emitted moves to the Archived stage, which hides it from
+  default search, browse and its dataset but keeps it. One that an earlier run soft-deleted is
+  archived too. Each move is reported; one already archived isn't sent again or reported.
+- It stays in the stale-removal state while its file says retired, so stale removal
+  soft-deletes it once the file is gone.
+- Where the server doesn't accept Archived on data contracts, it's soft-deleted instead: right
+  away with a DataHub connection, otherwise by stale removal. One already soft-deleted isn't
+  sent again.
+- Neither happens while another contract in this run emits the same data contract urn, part of
+  the run couldn't be read, or the data contract or the server's lifecycle stages couldn't be
+  read from DataHub. It stays as it is, and a later run tries again.
+- A dataset-keyed contract on a physical table may be hand-written, so it's only reported.
+- A change made in DataHub, such as clearing the Archived stage, lasts until the next run. To
+  bring a contract back, set its status back to `active`.
+
+How the stage is written:
+
+- The file decides the stage. ODCS writes the contract's `status` aspect whole on every run, so a
+  stage set in DataHub lasts until the next run. A run that can't read the server's lifecycle
+  stages (no DataHub connection, or the read failed) doesn't write the `status` aspect of a
+  contract whose status maps to a stage, so the stage an earlier run set stays; an info says so.
+- The stage needs a DataHub connection. ODCS reads the server's lifecycle stages once a run and
+  uses a stage only if its entity types include `dataContract`, or are unset. DataHub adds
+  `dataContract` to Draft, In Review, Deprecated and Archived on new instances, and with a
+  one-time system update on existing ones, unless the stage was set to apply to every entity
+  type or to none, or deleted. Where the server doesn't accept the stage, the contract gets only
+  its state, and a retired one is soft-deleted; an info names the stage.
+- ODCS doesn't set `lifecycleLastUpdated`. Stamping it on every run would add a version each
+  time; the contract's timeline records who changed the stage and when. A stamp set in DataHub
+  is cleared by the next run, with the rest of the aspect.
+- The built-in stages have no transition policy. Where an admin added one
+  (`allowedPreviousStages`) and it doesn't allow the move, DataHub keeps the stage as it was,
+  without an error.
 
 An active contract sharing the logical dataset with a deprecated or retired one in the same
 run wins without reading DataHub, unless its own schema entry sets `deprecated: true`. It
