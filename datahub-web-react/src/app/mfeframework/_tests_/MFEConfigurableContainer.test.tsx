@@ -130,7 +130,7 @@ describe('MFEBaseConfigurablePage', () => {
             styles: themeV2.styles,
             brandSeed: undefined,
         });
-        expect(props.slot === 'nav.page' && props.basePath).toBe('/mfe/example-mfe-item');
+        expect(props).toMatchObject({ slot: 'nav.page', basePath: '/mfe/example-mfe-item' });
         view.rerender(<MemoryRouter>{page({ ...themeV2, brandSeed: '#888888' })}</MemoryRouter>);
         expect(listener).toHaveBeenCalledWith(expect.objectContaining({ brandSeed: '#888888' }));
         expect(mount).toHaveBeenCalledTimes(1);
@@ -297,7 +297,12 @@ describe('MFEBaseConfigurablePage', () => {
             );
             await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
             const props = mount.mock.calls[0][1];
-            expect(props).toMatchObject({ slot: 'nav.page', area: 'settings', basePath: '/settings/data-agents' });
+            expect(props).toMatchObject({
+                contractVersion: 1,
+                slot: 'nav.page',
+                area: 'settings',
+                basePath: '/settings/data-agents',
+            });
             act(() => props.navigate('/datasets?tab=details#description'));
             expect(listener).toHaveBeenLastCalledWith(
                 expect.objectContaining({
