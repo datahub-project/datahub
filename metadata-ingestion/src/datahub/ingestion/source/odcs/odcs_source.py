@@ -530,6 +530,14 @@ def _contract_urn_owner_prefix(contract_urn: str) -> str:
     return contract_urn.rsplit("/", 1)[0] + "/"
 
 
+def _is_removed_or_archived(status: object) -> bool:
+    """Whether DataHub hides this data contract: soft-deleted, or in the
+    Archived lifecycle stage, which the server's contract selection skips."""
+    return isinstance(status, StatusClass) and (
+        bool(status.removed) or status.lifecycleStage == LIFECYCLE_STAGE_ARCHIVED
+    )
+
+
 @dataclass
 class _HeldContract:
     """A data contract kept off its table only by contracts this source wrote
@@ -3434,7 +3442,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 entityUrn=urn, aspect=StatusClass(removed=True)
             ).as_workunit(is_primary_source=False)
         for urn, context in shared.items():
-            if urn in stored and not stored[urn].removed:
+            if urn in stored and not _is_removed_or_archived(stored[urn]):
                 self.report.warning(
                     title="Retired ODCS contract still has a data contract on its table",
                     message="The contract on the physical table uses the urn a "
@@ -4323,10 +4331,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 entry = aspects.get(StatusClass.ASPECT_NAME)
                 status = entry[0] if entry is not None else None
                 # No properties: hard-deleted while the relationship index
-                # still links it.
+                # still links it. Archived counts as gone, as it does for the
+                # server's contract selection, which skips it.
                 self._contract_is_live[urn] = (
                     DataContractPropertiesClass.ASPECT_NAME in aspects
-                    and not (isinstance(status, StatusClass) and status.removed)
+                    and not _is_removed_or_archived(status)
                 )
         return [urn for urn in others if self._contract_is_live[urn]]
 
