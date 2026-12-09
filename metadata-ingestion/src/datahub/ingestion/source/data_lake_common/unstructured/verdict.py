@@ -5,6 +5,7 @@ from datahub.ingestion.source.data_lake_common.unstructured.constants import (
     WILDCARD,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
+    literal_except_wildcards,
     segment_matches,
 )
 
@@ -17,6 +18,19 @@ UNSTRUCTURED_CONTAINER_WARNING = (
     "the bucket and folders above an unstructured path_spec's folder are emitted "
     "only as the containers of files cataloged beneath them"
 )
+
+
+def with_literal_excludes(spec: PathSpec) -> PathSpec:
+    """The spec as the sources apply it: only * and ** are wildcards in its
+    excludes."""
+    if not spec.exclude:
+        return spec
+    return PathSpec.model_validate(
+        {
+            **spec.model_dump(),
+            "exclude": [literal_except_wildcards(e) for e in spec.exclude],
+        }
+    )
 
 
 def _parts(uri: str) -> List[str]:
@@ -43,7 +57,7 @@ def unstructured_file_reason(spec: PathSpec, uri: str) -> Optional[str]:
     glob_parts = _parts(spec.include)
     path_parts = _parts(uri)
     if not spec.include.endswith("/") and _segment_matches(path_parts, glob_parts):
-        return spec.folder_rejection_reason(uri)
+        return with_literal_excludes(spec).folder_rejection_reason(uri)
     if _names_one_file_per_folder(spec):
         return ""
     if len(path_parts) <= len(glob_parts) or not _segment_matches(
@@ -52,7 +66,7 @@ def unstructured_file_reason(spec: PathSpec, uri: str) -> Optional[str]:
         return ""
     if len(path_parts) - len(glob_parts) - 1 > spec.unstructured.max_depth:
         return "unstructured.max_depth"
-    return spec.folder_rejection_reason(uri)
+    return with_literal_excludes(spec).folder_rejection_reason(uri)
 
 
 def unstructured_folder_reason(spec: PathSpec, folder: str) -> Optional[str]:
@@ -77,4 +91,4 @@ def unstructured_folder_reason(spec: PathSpec, folder: str) -> Optional[str]:
         return ""
     if len(path_parts) - len(glob_parts) > spec.unstructured.max_depth:
         return "unstructured.max_depth"
-    return spec.folder_rejection_reason(folder)
+    return with_literal_excludes(spec).folder_rejection_reason(folder)

@@ -52,6 +52,9 @@ from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
     add_partition_columns_to_schema,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
+    literal_except_wildcards,
+)
 from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
     FileObjectEmitter,
 )
@@ -532,7 +535,10 @@ class ABSSource(StatefulIngestionSourceBase):
             path_spec = PathSpec.model_validate(
                 {
                     **path_spec.model_dump(),
-                    "exclude": [decoded_blob_https_uri(e) for e in path_spec.exclude],
+                    "exclude": [
+                        literal_except_wildcards(decoded_blob_https_uri(e))
+                        for e in path_spec.exclude
+                    ],
                 }
             )
         yield from unstructured_workunits(
