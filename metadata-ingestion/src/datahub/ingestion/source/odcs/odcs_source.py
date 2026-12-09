@@ -1767,6 +1767,19 @@ class ODCSSource(StatefulIngestionSourceBase):
                 log=False,
             )
 
+    def _clears_ai_context_without_state(self) -> bool:
+        """Whether AI context a contract stops giving is looked up to clear it,
+        since no run state says where an earlier run wrote it: without stateful
+        ingestion, or when its state couldn't be read. Only on a server this
+        run found stores AI context on datasets."""
+        self._term_state.previous_targets()  # Sets read_error when it fails.
+        if (
+            self._term_state.is_checkpointing_enabled()
+            and self._term_state.read_error is None
+        ):
+            return False
+        return bool(self._server_has_dataset_ai_context())
+
     def _context_kept_in_description(self, dataset_urn: str) -> None:
         self.report.ai_context_in_descriptions += 1
         self.report.info(
@@ -2676,6 +2689,14 @@ class ODCSSource(StatefulIngestionSourceBase):
                 reason="The contract has no context now, so the AI context an "
                 "earlier run wrote was cleared.",
             )
+        elif self._clears_ai_context_without_state():
+            yield from self._clear_ai_context(
+                target,
+                primary=True,
+                reason="The contract has no context now, so the AI context "
+                "attributed to it was cleared.",
+                attributed_only=True,
+            )
 
     def _emit_physical_ai_context(
         self,
@@ -2700,6 +2721,14 @@ class ODCSSource(StatefulIngestionSourceBase):
                     primary=False,
                     reason="The contract has no context now, so the AI context an "
                     "earlier run wrote was cleared.",
+                )
+            elif self._clears_ai_context_without_state():
+                yield from self._clear_ai_context(
+                    target,
+                    primary=False,
+                    reason="The contract has no context now, so the AI context "
+                    "attributed to it was cleared.",
+                    attributed_only=True,
                 )
             return False
         if not self._server_has_dataset_ai_context():
@@ -2788,11 +2817,18 @@ class ODCSSource(StatefulIngestionSourceBase):
         )
 
     def _clear_ai_context(
-        self, target: TermTarget, primary: bool, reason: str
+        self,
+        target: TermTarget,
+        primary: bool,
+        reason: str,
+        attributed_only: bool = False,
     ) -> Iterable[MetadataWorkUnit]:
         """Clears the contract's context from an entity's AI context, keeping
         what other sources wrote there (synonyms). A target whose AI context
-        can't be read stays in the state, so a later run clears it."""
+        can't be read stays in the state, so a later run clears it. With
+        `attributed_only`, when no run state says the contract wrote it, only
+        AI context attributed to the contract is cleared, and AI context that
+        isn't goes unreported: most entities have none of the contract's."""
         context = f"entity={target.entity_urn} attribution={target.attribution}"
         graph = self.ctx.graph
         if graph is None:
@@ -2812,8 +2848,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             self._term_state.record(target)
             self.report.warning(
                 title="Could not read AI context to clear it",
-                message="The context an earlier ODCS run wrote stays, and a later "
-                "run clears it.",
+                message="AI context an earlier ODCS run wrote there stays until a "
+                "later run can read and clear it.",
                 context=context,
                 exc=e,
             )
@@ -2822,6 +2858,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         if existing is None or not _has_contract_context(existing):
             return
         stated_by = _ai_context_stated_by(existing)
+        if attributed_only and stated_by != target.attribution:
+            return
         if stated_by is not None and stated_by != target.attribution:
             self.report.info(
                 title="ODCS AI context not cleared: another source states it now",
@@ -3056,11 +3094,10 @@ class ODCSSource(StatefulIngestionSourceBase):
                 self.report.info(
                     title="ODCS glossary terms and descriptions are only removed with "
                     "stateful ingestion",
-                    message="Terms and descriptions a contract stops giving are "
-                    "replaced on each run, but those on a column, table or contract "
-                    "the run no longer reads stay until stateful ingestion is enabled. "
-                    "AI context a contract stops giving is only cleared with "
-                    "stateful ingestion.",
+                    message="Terms, descriptions and AI context a contract stops "
+                    "giving are replaced or cleared on each run, but those on a "
+                    "column, table or contract the run no longer reads stay until "
+                    "stateful ingestion is enabled.",
                 )
             return
         previous = self._term_state.previous_targets()
@@ -3068,9 +3105,9 @@ class ODCSSource(StatefulIngestionSourceBase):
             # What an earlier run wrote is unknown, so none of it is removed.
             self.report.failure(
                 title="Could not read the previous ODCS run's glossary terms",
-                message="No glossary term or description an earlier run wrote was "
-                "cleaned up at the end of this run. A description the contract "
-                "cleared in this run was still removed.",
+                message="No glossary term, description or AI context an earlier run "
+                "wrote was cleaned up at the end of this run. A description or AI "
+                "context the contract cleared in this run was still removed.",
                 context=str(self._term_state.job_id),
                 exc=self._term_state.read_error,
             )

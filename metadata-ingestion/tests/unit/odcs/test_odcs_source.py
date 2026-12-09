@@ -6976,8 +6976,11 @@ def test_context_stays_in_the_description_without_dataset_ai_context(
 def test_context_without_dataset_ai_context_needs_no_probe_or_note(
     tmp_path: pathlib.Path,
 ) -> None:
+    # The run state says no earlier run wrote AI context, so none is looked up.
     graph = _ai_context_graph()
-    src, workunits = _context_run(tmp_path, graph, body=_NO_CONTEXT_BODY, bound=False)
+    src, workunits = _context_run(
+        tmp_path, graph, body=_NO_CONTEXT_BODY, bound=False, previous=[]
+    )
 
     assert not _dataset_ai_contexts(workunits)
     assert not any(
@@ -7207,11 +7210,123 @@ def test_the_logical_datasets_ai_context_is_cleared_with_the_context(
     assert written not in src._term_state.recorded_targets()
 
 
-@pytest.mark.parametrize(
+_WHERE_CONTEXT_GOES = pytest.mark.parametrize(
     "bound, entity",
     [(False, _CONTEXT_LOGICAL_URN), (True, _PHYSICAL_URN)],
     ids=["logical dataset", "bound table"],
 )
+
+
+@_WHERE_CONTEXT_GOES
+def test_without_state_removing_the_context_clears_what_the_contract_wrote(
+    tmp_path: pathlib.Path, bound: bool, entity: str
+) -> None:
+    # No run state says where the earlier run wrote it, so the attribution does.
+    _, workunits = _context_run(tmp_path, _ai_context_graph(), bound=bound)
+    [written] = _dataset_ai_contexts(workunits)[entity]
+
+    graph = _ai_context_graph(_ai_context_of(written))
+    src, workunits = _context_run(tmp_path, graph, body=_NO_CONTEXT_BODY, bound=bound)
+
+    [wu] = _dataset_ai_contexts(workunits)[entity]
+    assert _ai_context_of(wu) == AiContextClass()
+    assert wu.is_primary_source is not bound
+    [cleared] = [i for i in src.report.infos if i.title == "ODCS AI context cleared"]
+    assert list(cleared.context) == [
+        f"entity={entity} attribution={_CONTEXT_ATTRIBUTION}"
+    ]
+    assert src.report.ai_context_cleared == 1
+
+
+@_WHERE_CONTEXT_GOES
+def test_without_state_unreadable_state_still_clears_what_the_contract_wrote(
+    tmp_path: pathlib.Path, bound: bool, entity: str
+) -> None:
+    graph = _ai_context_graph(
+        _ai_context_stated_by(_CONTEXT_ATTRIBUTION, instructions="Old guidance.")
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", _NO_CONTEXT_BODY)
+    config: Dict[str, Any] = {
+        "path": str(contract_file),
+        "data_contract_urn": "id",
+        "bind_to_physical_dataset": bound,
+        "stateful_ingestion": {"enabled": True, "remove_stale_metadata": True},
+    }
+    ctx = PipelineContext(run_id="test", pipeline_name="odcs-test")
+    ctx.graph = graph
+    src = ODCSSource(config=ODCSSourceConfig.model_validate(config), ctx=ctx)
+    with patch.object(
+        src.state_provider,
+        "get_last_checkpoint",
+        side_effect=RuntimeError("gms hiccup"),
+    ):
+        workunits = list(src.get_workunits_internal())
+
+    [wu] = _dataset_ai_contexts(workunits)[entity]
+    assert _ai_context_of(wu) == AiContextClass()
+    assert src.report.ai_context_cleared == 1
+
+
+_NOT_THE_CONTRACTS = {
+    "no AI context": lambda: None,
+    "another source's synonyms": lambda: AiContextClass(synonyms=["revenue"]),
+    "unattributed": lambda: AiContextClass(instructions="Theirs."),
+    **_RESTATED,
+}
+
+
+@_WHERE_CONTEXT_GOES
+@pytest.mark.parametrize("existing", list(_NOT_THE_CONTRACTS))
+def test_without_state_ai_context_not_attributed_to_the_contract_stays(
+    tmp_path: pathlib.Path, bound: bool, entity: str, existing: str
+) -> None:
+    # Nothing shows the contract wrote it, so nothing is written, not even an
+    # empty aspect, and the many entities it never wrote to aren't reported.
+    graph = _ai_context_graph(_NOT_THE_CONTRACTS[existing]())
+    src, workunits = _context_run(tmp_path, graph, body=_NO_CONTEXT_BODY, bound=bound)
+
+    assert not _dataset_ai_contexts(workunits)
+    assert not [i for i in src.report.infos if "AI context" in (i.title or "")]
+    assert src.report.ai_context_cleared == 0
+
+
+@_WHERE_CONTEXT_GOES
+def test_without_state_ai_context_that_cannot_be_read_to_clear_is_reported(
+    tmp_path: pathlib.Path, bound: bool, entity: str
+) -> None:
+    graph = _ai_context_graph(read_error=True)
+    src, workunits = _context_run(tmp_path, graph, body=_NO_CONTEXT_BODY, bound=bound)
+
+    assert not _dataset_ai_contexts(workunits)
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Could not read AI context to clear it"
+    ]
+    [context] = warning.context
+    assert context.startswith(f"entity={entity} attribution={_CONTEXT_ATTRIBUTION}")
+
+
+@pytest.mark.parametrize("graph", ["older server", "no server", "failed probe"])
+def test_without_state_no_ai_context_is_read_where_the_server_has_none(
+    tmp_path: pathlib.Path, graph: str
+) -> None:
+    server = {
+        "older server": lambda: _ai_context_graph(supported=False),
+        "no server": lambda: None,
+        "failed probe": lambda: _ai_context_graph(probe_error=True),
+    }[graph]()
+    src, workunits = _context_run(tmp_path, server, body=_NO_CONTEXT_BODY)
+
+    assert not _dataset_ai_contexts(workunits)
+    if server is not None:
+        assert not [
+            c for c in server.get_aspect.mock_calls if c.args[1] is AiContextClass
+        ]
+    assert src.report.ai_context_cleared == 0
+
+
+@_WHERE_CONTEXT_GOES
 def test_ai_context_an_earlier_run_wrote_is_kept_when_the_server_cant_say(
     tmp_path: pathlib.Path, bound: bool, entity: str
 ) -> None:

@@ -63,8 +63,10 @@ description entry instead, and a warning names the table. That also happens when
 context can't be read, and on servers without AI context on datasets or runs without a connection.
 The context is cleared from the AI context when the contract drops it, and, with stateful ingestion,
 when the table is unbound or the contract is retired or deleted, unless another source has restated
-it since; one that can't be read is retried on the next run. A run that can't check whether the
-server has AI context on datasets leaves the AI context an earlier run wrote as it is.
+it since; one that can't be read is retried on the next run. Without stateful ingestion no run
+records where it wrote, so a contract without context has its table's AI context read, and cleared
+only when it is attributed to the contract. A run that can't check whether the server has AI
+context on datasets leaves the AI context an earlier run wrote as it is.
 
 The rest of this mapping:
 
@@ -442,7 +444,7 @@ DataHub are kept and shown instead.
   `verifiedStatements` as `Q: … A: …` examples. On a server without AI context on datasets, or a
   run without a connection, it goes into the description instead, as instructions, a
   `**Constraints:**` list and a `**Verified Q&A:**` list, and the run reports it once. `${VAR}` in
-  it is kept as written.
+  it is kept as written. It is cleared when the contract drops it, as on a bound table (above).
 - `enum` values show in JSON spelling (`true`, `null`, `1.5`), dates as `2024-01-01`, each with
   its `label` and `description`. A value one line can't show exactly (empty, extra blanks, a
   line break) is quoted as JSON, e.g. `""`. An entry with no `value` is dropped and reported.
