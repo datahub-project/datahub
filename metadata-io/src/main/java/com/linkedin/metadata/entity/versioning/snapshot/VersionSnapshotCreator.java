@@ -255,12 +255,8 @@ final class VersionSnapshotCreator {
     if (VersioningSideEffectSupport.isSnapshot(vp)) {
       throw new VersionSnapshotException(Code.NOT_LIVE, liveUrn + " is a version snapshot");
     }
-    if (!VersionSnapshotMarker.isHead(vp)) {
-      throw new VersionSnapshotException(
-          Code.NOT_SNAPSHOTTABLE,
-          String.format(
-              "%s is version %s of %s, a version set without snapshots",
-              liveUrn, vp.getVersion().getVersionTag(), vp.getVersionSet()));
+    if (!VersionSnapshotMarker.hasHeadLabel(vp)) {
+      throw notSnapshottable(liveUrn, vp);
     }
     final VersionSetProperties set = support.versionSetProperties(primary, vp.getVersionSet());
     if (set == null) {
@@ -272,7 +268,21 @@ final class VersionSnapshotCreator {
               "%s is labelled HEAD but its version set %s no longer exists",
               liveUrn, vp.getVersionSet()));
     }
+    // A HEAD label in a set without snapshots is an ordinary version's free-text label.
+    if (!VersionSnapshotMarker.isHead(liveUrn, set)) {
+      throw notSnapshottable(liveUrn, vp);
+    }
     return new LiveState(vp, set);
+  }
+
+  @Nonnull
+  private static VersionSnapshotException notSnapshottable(
+      @Nonnull Urn liveUrn, @Nonnull VersionProperties vp) {
+    return new VersionSnapshotException(
+        Code.NOT_SNAPSHOTTABLE,
+        String.format(
+            "%s is version %s of %s, a version set without snapshots",
+            liveUrn, vp.getVersion().getVersionTag(), vp.getVersionSet()));
   }
 
   /**
@@ -299,12 +309,6 @@ final class VersionSnapshotCreator {
           callerMode
               ? "This version set takes caller-supplied labels; pass a label and sortId"
               : "This version set takes server-assigned labels; omit the label and sortId");
-    }
-    // Server labels aren't idempotent: only the caller knows which latest a retry was based on.
-    if (!callerMode && request.expectedLatest() == null) {
-      throw new VersionSnapshotException(
-          Code.EXPECTED_LATEST_REQUIRED,
-          "Server-assigned labels need expectedLatest (HEAD before the first snapshot)");
     }
     if (callerMode) {
       validateCallerLabel(request.label(), request.sortId());

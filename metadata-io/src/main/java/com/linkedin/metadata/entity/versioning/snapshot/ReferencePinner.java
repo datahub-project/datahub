@@ -176,7 +176,7 @@ final class ReferencePinner {
       final VersionProperties vp = aspect == null ? null : new VersionProperties(aspect.data());
       if (vp == null) {
         live.add(urn);
-      } else if (VersionSnapshotMarker.isHead(vp)) {
+      } else if (VersionSnapshotMarker.hasHeadLabel(vp)) {
         setOfHead.put(urn, vp.getVersionSet());
       }
     }
@@ -195,8 +195,15 @@ final class ReferencePinner {
         (head, set) -> {
           final Aspect aspect =
               sets.getOrDefault(set, Map.of()).get(VERSION_SET_PROPERTIES_ASPECT_NAME);
-          final Urn latest =
-              aspect == null ? null : new VersionSetProperties(aspect.data()).getLatest();
+          final VersionSetProperties setProperties =
+              aspect == null ? null : new VersionSetProperties(aspect.data());
+          // A HEAD label in a set without snapshots is an ordinary member: neither pinned nor live.
+          final boolean ordinaryMember =
+              setProperties != null && !VersionSnapshotMarker.isHead(head, setProperties);
+          if (ordinaryMember) {
+            return;
+          }
+          final Urn latest = setProperties == null ? null : setProperties.getLatest();
           if (latest != null && !latest.equals(head)) {
             latestOfHead.put(head, latest);
           } else {
