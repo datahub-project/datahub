@@ -12,7 +12,6 @@ from datahub.ingestion.source.data_lake_common.object_store import (
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.data_lake_common.unstructured.corpus import scan_corpus
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
-    literal_except_wildcards,
     resolve_corpus_paths,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
@@ -214,20 +213,16 @@ def _same_uri(uri: str) -> str:
     return uri
 
 
-def with_literal_excludes(
+def with_exclude_uris(
     spec: PathSpec, to_uri: Callable[[str], str] = _same_uri
 ) -> PathSpec:
-    """The spec as unstructured ingestion applies it: each exclude rewritten by
-    `to_uri` into the form files are listed under, with only `*` and `**` as
-    wildcards."""
+    """The spec with each exclude rewritten by `to_uri` into the form files are
+    listed under."""
     if not spec.exclude:
         return spec
     # Revalidated rather than copied: PathSpec caches derived values.
     return PathSpec.model_validate(
-        {
-            **spec.model_dump(),
-            "exclude": [literal_except_wildcards(to_uri(e)) for e in spec.exclude],
-        }
+        {**spec.model_dump(), "exclude": [to_uri(e) for e in spec.exclude]}
     )
 
 
@@ -249,7 +244,7 @@ def unstructured_workunits(
     for that path only.
     """
     include = to_uri(path_spec.unstructured_include)
-    path_spec = with_literal_excludes(path_spec, to_uri)
+    path_spec = with_exclude_uris(path_spec, to_uri)
     resolution_errors: List[StoreAccessError] = []
 
     def resolution_failed(e: StoreAccessError) -> None:
