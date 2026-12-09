@@ -41,9 +41,68 @@ def test_folder_and_file_includes_are_accepted(include: str) -> None:
         {"tables_filter_pattern": {"deny": ["x"]}},
     ],
 )
-def test_table_fields_are_rejected(fields: Dict[str, Any]) -> None:
-    with pytest.raises(ValueError, match="not applicable when unstructured"):
+def test_table_fields_are_rejected_without_tables(fields: Dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
         _spec(ABS_FOLDER, **fields)
+
+
+@pytest.mark.parametrize(
+    "include, documents",
+    [
+        ("s3://bucket/finance/", "s3://bucket/finance/"),
+        ("s3://bucket/finance/report.pdf", "s3://bucket/finance/report.pdf"),
+        ("s3://bucket/finance/{table}/*.*", "s3://bucket/finance/"),
+        ("s3://bucket/finance/*/data/*.parquet", "s3://bucket/finance/*/data/"),
+        ("s3://bucket/finance/**/*.csv", "s3://bucket/finance/"),
+        ("s3://bucket/year={year}/{table}/*.*", "s3://bucket/"),
+    ],
+)
+def test_documents_are_listed_under_the_folder_before_the_tables(
+    include: str, documents: str
+) -> None:
+    spec = _spec(include, allow_double_stars=True)
+
+    assert spec.unstructured_include == documents
+    assert spec.ingests_tables is (documents != include)
+
+
+def test_a_table_include_keeps_its_table_fields() -> None:
+    spec = _spec(
+        "s3://bucket/finance/{table}/*.*",
+        file_types=["parquet"],
+        tables_filter_pattern={"deny": ["tmp"]},
+    )
+
+    assert spec.table_name == "{table}"
+    assert spec.file_types == ["parquet"]
+
+
+@pytest.mark.parametrize(
+    "include, path, is_table",
+    [
+        ("s3://bucket/finance/{table}/*.*", "s3://bucket/finance/t/1.parquet", True),
+        ("s3://bucket/finance/{table}/*.*", "s3://bucket/finance/t/1.csv.gz", True),
+        ("s3://bucket/finance/{table}/*.*", "s3://bucket/finance/t/memo.pdf", False),
+        ("s3://bucket/finance/{table}/*.*", "s3://bucket/finance/t/notes", False),
+        ("s3://bucket/finance/", "s3://bucket/finance/t/1.parquet", False),
+    ],
+)
+def test_file_type_decides_between_table_and_document(
+    include: str, path: str, is_table: bool
+) -> None:
+    assert _spec(include, enable_compression=True).is_table_file(path) is is_table
+
+
+@pytest.mark.parametrize(
+    "include, fields",
+    [
+        ("s3://bucket/finance/{table}/*.*", {"emit_folders_only": True}),
+        ("s3://*/finance/{table}/*.*", {}),
+    ],
+)
+def test_invalid_table_and_document_specs(include: str, fields: Dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        _spec(include, **fields)
 
 
 def test_disabled_path_specs_validate_as_before() -> None:
