@@ -309,7 +309,7 @@ describe('MFEBaseConfigurablePage', () => {
                     detail: { pathname: '/datasets', search: '?tab=details', hash: '#description' },
                 }),
             );
-            act(() => history.goBack());
+            act(() => history.go(-1));
             expect(listener).toHaveBeenLastCalledWith(
                 expect.objectContaining({ detail: { pathname: '/settings/data-agents', search: '', hash: '' } }),
             );
