@@ -80,7 +80,8 @@ def _starts_with(text: Value, prefix: Value) -> bool:
 
 _FUNCTIONS: dict[str, Callable[..., Value]] = {
     "startsWith": _starts_with,
-    "hashFiles": lambda *_patterns: "",  # no file matches: nothing was written in this test
+    # Only the fork repo's release-only upload calls it; no test here writes its file.
+    "hashFiles": lambda *_patterns: "",
 }
 
 
@@ -188,13 +189,6 @@ def _deploy_job() -> dict[str, Any]:
     return yaml.safe_load(WORKFLOW.read_text())["jobs"]["deploy"]
 
 
-def _default_ref() -> str:
-    # The same file runs in a repo whose push-only A/B runs on acryl-main instead of master.
-    if "refs/heads/acryl-main" in WORKFLOW.read_text():
-        return "refs/heads/acryl-main"
-    return "refs/heads/master"
-
-
 def _context(event: str, ref: str, fork: bool | None, token: bool = True) -> dict[str, Value]:
     return {
         "github.event_name": event,
@@ -206,12 +200,18 @@ def _context(event: str, ref: str, fork: bool | None, token: bool = True) -> dic
     }
 
 
-def _steps_that_run(context: Mapping[str, Value]) -> set[str]:
+def _steps_that_run(context: Mapping[str, Value], *, without_guard: bool = False) -> set[str]:
     job = _deploy_job()
     assert _evaluate(job["if"], context), "the deploy job itself must run"
     names = set()
     for step in job["steps"]:
-        if "if" not in step or _evaluate(step["if"], context):
+        condition = step.get("if")
+        if condition is not None and without_guard:
+            # The guard is one clause appended to the step's own condition, so dropping it
+            # gives the condition as it was before. Any other use of the field fails here.
+            condition = condition.replace(f" && !{FORK} }}}}", " }}")
+            assert "head.repo.fork" not in condition, step["name"]
+        if condition is None or _evaluate(condition, context):
             names.add(step.get("name") or step.get("uses", "?"))
     return names
 
@@ -241,8 +241,28 @@ def test_same_repo_pull_request_runs_the_comment_and_ab_steps() -> None:
 
 
 def test_default_branch_push_keeps_its_boot_measurement() -> None:
-    ran = _steps_that_run(_context("push", _default_ref(), fork=None))
+    # The branch whose pushes measure the head build: master here, acryl-main in the fork repo.
+    steps = {step["name"]: step for step in _deploy_job()["steps"] if "name" in step}
+    match = re.search(r"refs/heads/[\w.-]+", steps["Report boot web vitals"]["if"])
+    assert match is not None
+    ran = _steps_that_run(_context("push", match.group(0), fork=None))
     assert SKIPPED_ON_FORKS - {"Report initial JS bundle size"} <= ran
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        SAME_REPO_PR,
+        _context("push", "refs/heads/master", fork=None),
+        _context("push", "refs/heads/acryl-main", fork=None),
+        _context("release", "refs/tags/v1.0.0", fork=None),
+        _context("workflow_dispatch", "refs/tags/v1.0.0", fork=None),
+        _context("workflow_dispatch", "refs/heads/acryl-main", fork=None),
+    ],
+    ids=lambda context: f"{context['github.event_name']}:{context['github.ref']}",
+)
+def test_guard_changes_nothing_outside_fork_pull_requests(context: Mapping[str, Value]) -> None:
+    assert _steps_that_run(context) == _steps_that_run(context, without_guard=True)
 
 
 def test_every_step_that_writes_a_pr_comment_skips_on_forks() -> None:
