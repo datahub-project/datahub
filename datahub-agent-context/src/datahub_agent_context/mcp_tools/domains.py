@@ -249,20 +249,17 @@ def remove_domains(
         raise RuntimeError(f"Error removing domain: {str(e)}") from e
 
 
-# Bounds the ancestor walk in case stored parents are malformed.
 _MAX_DOMAIN_DEPTH = 100
 
 
 def _get_domain(
     graph: DataHubGraph, domain_urn: str
 ) -> Optional[DomainPropertiesClass]:
-    """Read from the aspect: GraphQL parentDomains drops parents the caller
-    cannot view, so its first entry is not always the direct parent."""
+    # Not GraphQL parentDomains: it drops parents the caller cannot view.
     return graph.get_aspect(domain_urn, DomainPropertiesClass)
 
 
 def _is_soft_deleted(graph: DataHubGraph, urn: str) -> bool:
-    """A soft-deleted entity keeps its other aspects, so they alone look live."""
     status = graph.get_aspect(urn, StatusClass)
     return bool(status is not None and status.removed)
 
@@ -333,7 +330,6 @@ def _find_domain_by_name(
     for domain in (result.get("listDomains") or {}).get("domains") or []:
         if (domain.get("properties") or {}).get("name") != name:
             continue
-        # The search index can lag behind a move or delete.
         properties = _get_domain(graph, domain["urn"])
         if (
             properties is not None
@@ -351,11 +347,7 @@ _DOMAIN_ID_SLOTS = 10
 
 
 def _domain_urn_for(name: str, parent_domain_urn: Optional[str], slot: int) -> str:
-    """Derived, not random, so a retried create finds the domain it already made.
-
-    Matches the scheme DataHub Core's MCP tools use, so either finds domains the
-    other created. Slots exist because a renamed or moved domain keeps its id.
-    """
+    # Must match DataHub Core's MCP tools so each finds domains the other made.
     key = f"{parent_domain_urn or ''}/{name}" + (f"#{slot}" if slot else "")
     return f"urn:li:domain:{uuid.uuid5(_DOMAIN_ID_NAMESPACE, key)}"
 
@@ -370,14 +362,12 @@ def _existing_domain_note(name: str, parent_domain_urn: Optional[str]) -> str:
 def _walk_domain_slots(
     graph: DataHubGraph, name: str, parent_domain_urn: Optional[str]
 ) -> Tuple[Optional[str], Optional[str]]:
-    """Return (existing_urn, None) or (None, first_free_urn)."""
     for slot in range(_DOMAIN_ID_SLOTS):
         urn = _domain_urn_for(name, parent_domain_urn, slot)
         properties = _get_domain(graph, urn)
         if properties is None:
             return None, urn
-        # Creating into a soft-deleted id rewrites its properties but leaves it
-        # deleted, so the slot counts as taken.
+        # Never create into a soft-deleted id: the domain would stay deleted.
         if _is_soft_deleted(graph, urn):
             continue
         if properties.name == name and properties.parentDomain == parent_domain_urn:
@@ -430,7 +420,6 @@ def create_domain(
     try:
         existing_urn, free_urn = _walk_domain_slots(graph, name, parent_domain_urn)
         if existing_urn is None:
-            # Domains made elsewhere, e.g. in the UI, have random ids.
             existing_urn = _find_domain_by_name(graph, name, parent_domain_urn)
     except ValueError:
         raise
@@ -467,7 +456,6 @@ def create_domain(
             operation_name="createDomain",
         )
     except Exception as e:
-        # GMS rejects the id if a concurrent call created the domain after the lookup.
         try:
             existing_urn, _ = _walk_domain_slots(graph, name, parent_domain_urn)
             if existing_urn is None:

@@ -70,7 +70,6 @@ class TestGenerateAllUdfs:
         """Test that all UDFs are generated when mutations are enabled."""
         udfs = generate_all_udfs(include_mutations=True)
 
-        # Should have all 26 tools
         assert len(udfs) == 26
 
         # Read-only tools (10)
@@ -85,7 +84,6 @@ class TestGenerateAllUdfs:
         assert "GREP_DOCUMENTS" in udfs
         assert "GET_ME" in udfs
 
-        # Write tools (16)
         assert "ADD_TAGS" in udfs
         assert "REMOVE_TAGS" in udfs
         assert "UPDATE_DESCRIPTION" in udfs
@@ -164,7 +162,6 @@ class TestGenerateDatahubUdfsSql:
         assert "Step 2: DataHub API UDFs for Cortex Agent" in sql
         assert "using datahub-agent-context" in sql
 
-        # Should mention total count (26 UDFs)
         assert "26 Python UDFs" in sql
 
         # Should contain USE statements

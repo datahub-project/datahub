@@ -29,8 +29,6 @@ class _DataProductState:
 def _get_data_product(
     graph: DataHubGraph, data_product_urn: str
 ) -> Optional[_DataProductState]:
-    """Read from aspects: GraphQL returns null for a parent or domain the caller
-    cannot view."""
     properties = graph.get_aspect(data_product_urn, DataProductPropertiesClass)
     if properties is None:
         return None
@@ -100,7 +98,6 @@ def _find_data_product_by_name(
         entity = item.get("entity") or {}
         if (entity.get("properties") or {}).get("name") != name:
             continue
-        # The search index can lag, and GraphQL hides parents the caller cannot view.
         if _matches(
             _get_data_product(graph, entity["urn"]),
             domain_urn,
@@ -119,11 +116,7 @@ _DATA_PRODUCT_ID_SLOTS = 10
 def _data_product_urn_for(
     domain_urn: str, name: str, parent_data_product_urn: Optional[str], slot: int
 ) -> str:
-    """Derived, not random, so a retried create finds the data product it made.
-
-    Matches the scheme DataHub Core's MCP tools use, so either finds data products
-    the other created. Slots exist because a renamed or moved one keeps its id.
-    """
+    # Must match DataHub Core's MCP tools so each finds data products the other made.
     key = f"{domain_urn}/{parent_data_product_urn or ''}/{name}" + (
         f"#{slot}" if slot else ""
     )
@@ -136,11 +129,6 @@ def _find_existing_data_product(
     name: str,
     parent_data_product_urn: Optional[str],
 ) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
-    """Return (existing, None) or (None, first_free_urn).
-
-    Derived ids are checked before search because search may not have indexed a
-    data product created moments ago by a retried call.
-    """
     note = (
         f"Data product '{name}' already exists in domain {domain_urn}"
         + (
@@ -157,8 +145,7 @@ def _find_existing_data_product(
         if state is None:
             free_urn = urn
             break
-        # Creating into a soft-deleted id leaves the data product deleted, so the
-        # slot counts as taken.
+        # Never create into a soft-deleted slot: the data product would stay deleted.
         if _matches(state, domain_urn, name, parent_data_product_urn):
             return {"data_product_urn": urn, "note": note}, None
     else:
@@ -269,7 +256,6 @@ def create_data_product(
             operation_name="createDataProduct",
         )
     except Exception as e:
-        # GMS rejects the id if a concurrent call created it after the lookup.
         try:
             existing, _ = _find_existing_data_product(
                 graph, domain_urn, name, parent_data_product_urn
@@ -303,7 +289,6 @@ def _validate_entity_urns(entity_urns: List[str]) -> List[str]:
 
 
 def _get_data_product_assets(graph: DataHubGraph, data_product_urn: str) -> List[str]:
-    """Read from the aspect, not search or graph edges, which can lag."""
     try:
         parsed = Urn.from_string(data_product_urn)
     except Exception as e:
@@ -332,7 +317,6 @@ def _get_data_product_assets(graph: DataHubGraph, data_product_urn: str) -> List
 
 
 def _multiple_data_products_per_asset(graph: DataHubGraph) -> bool:
-    """Older servers do not report the flag and allow one data product per asset."""
     query = """
         query appConfigDataProducts {
             appConfig {
@@ -454,7 +438,6 @@ def add_assets_to_data_product(
 def _refuse_if_in_other_data_products(
     graph: DataHubGraph, data_product_urn: str, asset_urns: List[str]
 ) -> None:
-    """Unsetting removes an asset from every data product its graph edges name."""
     conflicts: Dict[str, List[str]] = {}
     for asset_urn in asset_urns:
         try:
@@ -538,9 +521,8 @@ def remove_assets_from_data_product(
             "input": {"dataProductUrns": [data_product_urn], "resourceUrns": to_remove}
         }
     else:
-        # GMS rejects batchRemoveFromDataProducts in this mode. The unset walks the
-        # asset's graph edges, which can lag or name other data products, and
-        # returns true even when there are none.
+        # The unset follows graph edges, which can lag or name other data products,
+        # and returns true even with none: hence the check before and read-back after.
         _refuse_if_in_other_data_products(graph, data_product_urn, to_remove)
         mutation = """
             mutation batchSetDataProduct($input: BatchSetDataProductInput!) {

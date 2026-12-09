@@ -291,12 +291,8 @@ def test_set_domains_validation_exception(mock_client):
             set_domains(domain_urn=domain_urn, entity_urns=entity_urns)
 
 
-# Create domain tests
-
 PARENT_URN = "urn:li:domain:marketing"
 
-# Pinned so the id scheme cannot drift from the one DataHub Core's MCP tools use:
-# uuid5(uuid5(NAMESPACE_URL, "urn:li:domain"), f"{parent or ''}/{name}[#slot]").
 MARKETING_URN = "urn:li:domain:6951cef0-4b26-59f4-9f86-9422039c1b87"
 MARKETING_SLOT_1_URN = "urn:li:domain:bf3bb55b-a05f-5031-a1b3-b4f46ebd5286"
 CAMPAIGNS_UNDER_PARENT_URN = "urn:li:domain:305c73e9-f194-531c-9fef-92562c4358c2"
@@ -309,9 +305,7 @@ class FakeDomainServer:
         self.create_error = None
         self.move_error = None
         self.created_ids = []
-        # GraphQL parentDomains leaves out domains the caller cannot view.
         self.hidden = set()
-        # Soft-deleted domains keep their domainProperties aspect.
         self.deleted = set()
         mock_client._graph.get_aspect.side_effect = self.get_aspect
         mock_client._graph.execute_graphql.side_effect = self.execute_graphql
@@ -618,8 +612,6 @@ def test_create_domain_missing_parent(mock_client, server):
             create_domain(name="Campaigns", parent_domain_urn=PARENT_URN)
     assert _calls(mock_client, "createDomain") == []
 
-
-# Move domain tests
 
 CHILD_URN = "urn:li:domain:campaigns"
 GRANDCHILD_URN = "urn:li:domain:campaigns-emea"

@@ -1,5 +1,3 @@
-"""Tests for data product management tools."""
-
 from unittest.mock import Mock
 
 import pytest
@@ -27,8 +25,6 @@ OTHER_DP_URN = "urn:li:dataProduct:retention"
 ASSET_A = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.table_a,PROD)"
 ASSET_B = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.table_b,PROD)"
 
-# Pinned so the id scheme cannot drift from the one DataHub Core's MCP tools use:
-# uuid5(uuid5(NAMESPACE_URL, "urn:li:dataProduct"), f"{domain}/{parent or ''}/{name}[#slot]").
 CAMPAIGNS_DP_URN = "urn:li:dataProduct:643be578-b85c-50a1-a80d-d70fbebce208"
 CAMPAIGNS_UNDER_PARENT_DP_URN = (
     "urn:li:dataProduct:bfdd3d5d-abf0-58a0-a16a-25058c8d5ff5"
@@ -36,13 +32,6 @@ CAMPAIGNS_UNDER_PARENT_DP_URN = (
 
 
 class FakeDataProductServer:
-    """Data products as aspects plus a separate graph index of their edges.
-
-    ``edges`` stands in for the graph index of DataProductContains edges, which
-    GMS uses to unset an asset's data product in single-membership mode. It is
-    kept separate from the aspects so tests can make it lag or disagree.
-    """
-
     def __init__(self, mock_client):
         self.domains = {DOMAIN_URN, OTHER_DOMAIN_URN}
         self.products = {}
@@ -51,7 +40,6 @@ class FakeDataProductServer:
         self.listed = []
         self.multiple = True
         self.hidden = set()
-        # Soft-deleted entities keep their other aspects.
         self.deleted = set()
         mock_client._graph.get_aspect.side_effect = self.get_aspect
         mock_client._graph.execute_graphql.side_effect = self.execute_graphql
@@ -163,8 +151,6 @@ class FakeDataProductServer:
             if dp_urn is not None:
                 self._set_assets(dp_urn, self.assets(dp_urn) + resources)
                 return {op: True}
-            # Like GMS: unset from every data product the graph edges name, and
-            # report success even when there are none.
             for asset in resources:
                 for dp in self.edges.pop(asset, set()):
                     self._set_assets(dp, [a for a in self.assets(dp) if a != asset])

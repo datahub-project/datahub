@@ -175,7 +175,6 @@ def generate_all_udfs(
                 "REMOVE_DOMAINS": generate_remove_domains_udf(),
                 "CREATE_DOMAIN": generate_create_domain_udf(),
                 "MOVE_DOMAIN": generate_move_domain_udf(),
-                # Data product management tools
                 "CREATE_DATA_PRODUCT": generate_create_data_product_udf(),
                 "ADD_ASSETS_TO_DATA_PRODUCT": generate_add_assets_to_data_product_udf(),
                 "REMOVE_ASSETS_FROM_DATA_PRODUCT": generate_remove_assets_from_data_product_udf(),
