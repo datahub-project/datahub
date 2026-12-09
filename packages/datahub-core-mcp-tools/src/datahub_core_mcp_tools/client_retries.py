@@ -6,6 +6,7 @@ could apply a write twice. Clients that serve MCP tools instead retry only what
 GMS never ran: refused connections and 429s.
 """
 
+from datahub.emitter.rest_emitter import _KeepAliveHTTPAdapter
 from datahub.sdk.main_client import DataHubClient
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -43,14 +44,15 @@ NO_REPLAY_RETRIES = _ThrottleOnlyRetry(
 def use_no_replay_retries(client: DataHubClient) -> None:
     """Make ``client`` retry only requests GMS never ran (see NO_REPLAY_RETRIES)."""
     # The SDK exposes no setting for which failures to retry, so swap the retry
-    # policy on the adapters it mounted, keeping their pool sizes, TCP keepalive
-    # and reconnect handling.
-    session = getattr(client._graph, "_session", None)
-    if session is None:
-        return
+    # policy on the adapters it mounted, keeping their pool sizes and TCP keepalive.
+    session = client._graph.session
     for prefix in ("http://", "https://"):
         adapter = session.adapters.get(prefix)
         if isinstance(adapter, HTTPAdapter):
             adapter.max_retries = NO_REPLAY_RETRIES
+            if isinstance(adapter, _KeepAliveHTTPAdapter):
+                # Its send() resends the request once after an SSLError, outside
+                # the retry policy, and the error can arrive after GMS ran it.
+                adapter.send = super(_KeepAliveHTTPAdapter, adapter).send  # type: ignore[method-assign]
         else:
             session.mount(prefix, HTTPAdapter(max_retries=NO_REPLAY_RETRIES))

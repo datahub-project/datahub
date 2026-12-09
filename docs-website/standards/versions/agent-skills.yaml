@@ -1,0 +1,104 @@
+standard: agent-skills
+checker: agent_skills
+last_checked: '2026-12-07'
+upstream_commit: 83021e2be457a9b6679148719c1f6074f0ad975e
+repository: https://github.com/agentskills/agentskills
+other_repositories:
+- https://github.com/anthropics/skills
+page: docs/standards/agent-skills.md
+catalog:
+  name: Agent Skills
+  current_version: Current text
+  context: Task instructions, scripts, and resources loaded when needed
+  group: format
+  steward: Agentic AI Foundation (AAIF), Linux Foundation
+  status: Unversioned; no release.
+snapshots: []
+versions:
+- label: Original 1.0 label
+  period: '2025-10-16'
+  summary: Anthropic launch text; superseded.
+  source: https://github.com/anthropics/skills/blob/10e0fbe1a47b1706686db4195eb49ef515c3484b/agent_skills_spec.md
+  commits:
+  - 10e0fbe1a47b1706686db4195eb49ef515c3484b
+  changes:
+  - commit: 10e0fbe1a47b1706686db4195eb49ef515c3484b
+    summary: Original text labels the public launch 1.0 (2025-10-16); this is not a current spec version.
+- label: Open-standard publication
+  period: '2025-12-18'
+  summary: Added length limits, compatibility, and loading guidance.
+  source: https://github.com/agentskills/agentskills/blob/fb08d608bcb81be582770fdb79d7d2f56ab13ec4/docs/specification.mdx
+  commits:
+  - fb08d608bcb81be582770fdb79d7d2f56ab13ec4
+  changes:
+  - commit: fb08d608bcb81be582770fdb79d7d2f56ab13ec4
+    summary: Added name/description limits, compatibility, single internal hyphens, and progressive-disclosure recommendations.
+- label: Current text
+  period: '2026-08-03'
+  summary: Clarified metadata as a string map; no version bump.
+  source: https://github.com/agentskills/agentskills/commit/3f3bbec8133ce7fcde5aa9fc42556cd15cab8646
+  sources:
+  - https://github.com/agentskills/agentskills/commit/3f3bbec8133ce7fcde5aa9fc42556cd15cab8646
+  commits:
+  - 6f92fcdb78af119d41544ce667e16eb20e94de8e
+  - 6868401b64f791e9ff565f29beb6338826b73a2b
+  - 3f3bbec8133ce7fcde5aa9fc42556cd15cab8646
+  changes:
+  - commit: 6f92fcdb78af119d41544ce667e16eb20e94de8e
+    summary: Clarified allowed-tools as a space-separated string on March 30.
+  - commit: 6868401b64f791e9ff565f29beb6338826b73a2b
+    summary: Clarified that the name character range includes digits on May 16.
+  - commit: 3f3bbec8133ce7fcde5aa9fc42556cd15cab8646
+    summary: Clarified metadata in the overview; last non-merge text edit.
+- label: AAIF donation
+  period: '2026-10-22'
+  summary: Moved stewardship to the Linux Foundation project.
+  source: https://www.anthropic.com/news/donating-agent-skills-to-the-agentic-ai-foundation
+  commits: []
+  changes: []
+rulesets:
+- id: '2026-08-03'
+  commit: 83021e2be457a9b6679148719c1f6074f0ad975e
+  source: https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx
+examples:
+- file: examples/agent-skills/review-sql
+  rules: '2026-08-03'
+  marker: minimal
+checks:
+- rule: SKILL.md filename and parsed YAML frontmatter mapping
+  source: https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L8-L32
+- rule: Required name and description; name length, pattern, and directory match
+  source: https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L60-L65
+- rule: Description is a non-empty string of at most 1024 characters
+  source: https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L93-L96
+- rule: Optional license string and compatibility string of 1-500 characters
+  source: https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L110-L128
+- rule: Metadata maps string keys to string values
+  source: https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L147-L152
+- rule: Experimental allowed-tools is a string
+  source: https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L163-L174
+- rule: 'Docs portability policy: allow only the six documented keys; spec does not explicitly forbid unknown keys'
+  sources:
+  - https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L25-L32
+  - https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/skills-ref/src/skills_ref/validator.py#L104-L115
+- rule: 'Docs portability policy: use the table''s a-z/0-9 spelling; name prose also says unicode'
+  source: https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L27-L65
+commit_metadata:
+  10e0fbe1a47b1706686db4195eb49ef515c3484b:
+    date: '2025-10-16'
+    subject: Add initial Agent Skills Spec (#2)
+  fb08d608bcb81be582770fdb79d7d2f56ab13ec4:
+    date: '2025-12-18'
+    subject: Add documentation
+  6f92fcdb78af119d41544ce667e16eb20e94de8e:
+    date: '2026-03-30'
+    subject: Use precise type name for `allowed-tools` field
+  6868401b64f791e9ff565f29beb6338826b73a2b:
+    date: '2026-05-16'
+    subject: 'docs: fix name field character range to include digits'
+  3f3bbec8133ce7fcde5aa9fc42556cd15cab8646:
+    date: '2026-08-03'
+    subject: Clarify `metadata` in the frontmatter overview
+  83021e2be457a9b6679148719c1f6074f0ad975e:
+    date: '2026-11-04'
+    subject: 'AAIF Donation: Add governance and maintainers (#648)'

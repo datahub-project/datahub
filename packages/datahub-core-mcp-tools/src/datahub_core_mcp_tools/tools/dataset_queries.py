@@ -32,8 +32,12 @@ def get_dataset_queries(
     urn: Annotated[str, Field(validation_alias=arg_validation.URN_ALIASES)],
     column: Optional[str] = None,
     source: Optional[Literal["MANUAL", "SYSTEM"]] = None,
-    start: Annotated[int, Field(validation_alias=arg_validation.OFFSET_ALIASES)] = 0,
-    count: Annotated[int, Field(validation_alias=arg_validation.SIZE_ALIASES)] = 10,
+    start: Annotated[
+        int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)
+    ] = 0,
+    count: Annotated[
+        int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=1)
+    ] = 10,
 ) -> dict:
     """Get SQL queries associated with a dataset or column to understand usage patterns.
 

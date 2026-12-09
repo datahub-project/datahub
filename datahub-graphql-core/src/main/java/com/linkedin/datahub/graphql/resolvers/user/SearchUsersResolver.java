@@ -57,6 +57,7 @@ public class SearchUsersResolver implements DataFetcher<CompletableFuture<Search
 
     final SearchAcrossEntitiesInput input =
         bindArgument(environment.getArgument("input"), SearchAcrossEntitiesInput.class);
+    SearchUtils.rejectEntityTypeNames(input.getEntityTypeNames());
 
     // Force entity types to CORP_USER only
     final List<String> entityNames = Collections.singletonList(CORP_USER_ENTITY_NAME);
