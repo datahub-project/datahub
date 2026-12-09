@@ -6,21 +6,21 @@ The DataHub integration for Microsoft Power BI covers BI entities such as dashbo
 
 ## Concept Mapping
 
-| PowerBI           | Datahub                                                                                                                    |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `Dashboard`       | `Dashboard`                                                                                                                |
-| `Dataset's Table` | `Dataset` (SubType `Table`)                                                                                                |
-| `Tile`            | `Chart` (SubType `PowerBI Tile`)                                                                                           |
-| `Report.webUrl`   | `Chart.externalUrl`                                                                                                        |
-| `Workspace`       | `Container` (SubType is the workspace type: `Workspace`, `PersonalGroup`, `Personal`, `AdminWorkspace` or `AdminInsights`) |
-| `Report`          | `Dashboard` (SubType `Report`)                                                                                             |
-| `PaginatedReport` | `Dashboard` (SubType `PaginatedReport`)                                                                                    |
-| `Page`            | `Chart` (SubType `PowerBI Page`)                                                                                           |
-| `App`             | `Dashboard` (SubType `App`)                                                                                                |
-| `Dataset`         | `Container` (SubType `Semantic Model`)                                                                                     |
-| `User`            | `CorpUser`                                                                                                                 |
-| `Endorsement`     | `Tag`                                                                                                                      |
-| `Column lineage`  | `FineGrainedLineage`                                                                                                       |
+| Source Concept    | DataHub Concept                                                                                                                             | Notes                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| `Dashboard`       | [Dashboard](../../metamodel/entities/dashboard.md) (subtype: —)                                                                             |                                    |
+| `Dataset's Table` | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Table`)                                                                           |                                    |
+| `Tile`            | [Chart](../../metamodel/entities/chart.md) (subtype: `PowerBI Tile`)                                                                        |                                    |
+| `Report.webUrl`   | `Chart.externalUrl`                                                                                                                         |                                    |
+| `Workspace`       | [Container](../../metamodel/entities/container.md) (subtype: `Workspace`, `PersonalGroup`, `Personal`, `AdminWorkspace` or `AdminInsights`) | The subtype is the workspace type. |
+| `Report`          | [Dashboard](../../metamodel/entities/dashboard.md) (subtype: `Report`)                                                                      |                                    |
+| `PaginatedReport` | [Dashboard](../../metamodel/entities/dashboard.md) (subtype: `PaginatedReport`)                                                             |                                    |
+| `Page`            | [Chart](../../metamodel/entities/chart.md) (subtype: `PowerBI Page`)                                                                        |                                    |
+| `App`             | [Dashboard](../../metamodel/entities/dashboard.md) (subtype: `App`)                                                                         |                                    |
+| `Dataset`         | [Container](../../metamodel/entities/container.md) (subtype: `Semantic Model`)                                                              |                                    |
+| `User`            | [Corp User](../../metamodel/entities/corpuser.md) (subtype: —)                                                                              |                                    |
+| `Endorsement`     | [Tag](../../metamodel/entities/tag.md) (subtype: —)                                                                                         |                                    |
+| `Column lineage`  | Column-level lineage (`FineGrainedLineage`)                                                                                                 |                                    |
 
 - If `Tile` is created from report then `Chart.externalUrl` is set to Report.webUrl.
 - The `Page` is unavailable for PowerBI PaginatedReport, and is not extracted when `admin_apis_only` is enabled.

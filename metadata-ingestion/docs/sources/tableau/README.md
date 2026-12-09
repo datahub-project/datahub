@@ -34,20 +34,20 @@ The following video shows you how to get started with ingesting Tableau metadata
 
 ## Concept Mapping
 
-| Source Concept              | DataHub Concept                                               | Notes                                                                                                                             |
-| --------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `"Tableau"`                 | [Data Platform](../../metamodel/entities/dataPlatform.md)     |
-| Project                     | [Container](../../metamodel/entities/container.md)            | SubType `"Project"`                                                                                                               |
-| Embedded DataSource         | [Dataset](../../metamodel/entities/dataset.md)                | SubType `"Embedded Data Source"`                                                                                                  |
-| Published DataSource        | [Dataset](../../metamodel/entities/dataset.md)                | SubType `"Published Data Source"`                                                                                                 |
-| Custom SQL Table            | [Dataset](../../metamodel/entities/dataset.md)                | SubTypes `"View"`, `"Custom SQL"`                                                                                                 |
-| Embedded or External Tables | [Dataset](../../metamodel/entities/dataset.md)                | Only with `ingest_tables_external`; otherwise referenced as lineage upstreams only                                                |
-| Sheet                       | [Chart](../../metamodel/entities/chart.md)                    |                                                                                                                                   |
-| Dashboard                   | [Dashboard](../../metamodel/entities/dashboard.md)            |                                                                                                                                   |
-| User                        | [User (a.k.a CorpUser)](../../metamodel/entities/corpuser.md) | Optionally Extracted as owners, with `ingest_owner` (default `false`)                                                             |
-| Workbook                    | [Container](../../metamodel/entities/container.md)            | SubType `"Workbook"`                                                                                                              |
-| Tag                         | [Tag](../../metamodel/entities/tag.md)                        | Optionally Extracted, with `ingest_tags` (default `false`)                                                                        |
-| Site                        | [Container](../../metamodel/entities/container.md)            | SubType `"Site"`; parent of root Projects. Optional via `add_site_container`                                                      |
-| Virtual Connection          | [Container](../../metamodel/entities/container.md)            | SubType `"Virtual Connection"`; nested under its Project. Requires `ingest_virtual_connections` (default `true`)                  |
-| Virtual Connection Table    | [Dataset](../../metamodel/entities/dataset.md)                | SubType `"Virtual Connection Table"`; in its Virtual Connection container. Requires `ingest_virtual_connections` (default `true`) |
-| Field lineage               | Column-level lineage (`fineGrainedLineages`)                  | Data source and Custom SQL fields to upstream columns                                                                             |
+| Source Concept              | DataHub Concept                                                                      | Notes                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `"Tableau"`                 | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)               |                                                                                             |
+| Project                     | [Container](../../metamodel/entities/container.md) (subtype: `Project`)              |                                                                                             |
+| Embedded DataSource         | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Embedded Data Source`)     |                                                                                             |
+| Published DataSource        | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Published Data Source`)    |                                                                                             |
+| Custom SQL Table            | [Dataset](../../metamodel/entities/dataset.md) (subtypes: `View`, `Custom SQL`)      |                                                                                             |
+| Embedded or External Tables | [Dataset](../../metamodel/entities/dataset.md) (subtype: —)                          | Only with `ingest_tables_external`; otherwise referenced as lineage upstreams only          |
+| Sheet                       | [Chart](../../metamodel/entities/chart.md) (subtype: —)                              |                                                                                             |
+| Dashboard                   | [Dashboard](../../metamodel/entities/dashboard.md) (subtype: —)                      |                                                                                             |
+| User                        | [Corp User](../../metamodel/entities/corpuser.md) (subtype: —)                       | Optionally Extracted as owners, with `ingest_owner` (default `false`)                       |
+| Workbook                    | [Container](../../metamodel/entities/container.md) (subtype: `Workbook`)             |                                                                                             |
+| Tag                         | [Tag](../../metamodel/entities/tag.md) (subtype: —)                                  | Optionally Extracted, with `ingest_tags` (default `false`)                                  |
+| Site                        | [Container](../../metamodel/entities/container.md) (subtype: `Site`)                 | Parent of root Projects. Optional via `add_site_container`                                  |
+| Virtual Connection          | [Container](../../metamodel/entities/container.md) (subtype: `Virtual Connection`)   | Nested under its Project. Requires `ingest_virtual_connections` (default `true`)            |
+| Virtual Connection Table    | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Virtual Connection Table`) | In its Virtual Connection container. Requires `ingest_virtual_connections` (default `true`) |
+| Field lineage               | Column-level lineage (`fineGrainedLineages`)                                         | Data source and Custom SQL fields to upstream columns                                       |
