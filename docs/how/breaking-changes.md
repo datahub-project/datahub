@@ -15,6 +15,25 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Glue: job scripts and job node arguments mask more inline credentials
+
+**Affected:** Glue ingestion with `extract_transforms` on (the default), for jobs whose scripts or
+node arguments contain credentials written inline.
+
+**Now:** the job script published as a DataJob's transform logic, and the DataJob properties built
+from job node arguments, mask string values under names containing `password`, `passwd`,
+`passphrase`, `pwd`, `secret`, `token`, `api_key`, `private_key` or `account_key`, in any quote
+style (including triple quotes) and as keyword arguments, assignments, Spark `.option(...)` or
+`spark.conf.set(...)` calls or Scala `->` maps. Passwords in URL query parameters, URL userinfo and
+Oracle thin URLs, and `Bearer` tokens, are masked too. Masked values show as `*****`. Before, only
+double-quoted `password` or `secret` keys in the script were masked, and node arguments were not
+masked at all. Some non-secret values are masked too, for example a Secrets Manager `secret_name`
+or `SecretId`, or the word after `Bearer` in a log message. The ingestion report's
+"Unrecognized node in Glue flow" entry now lists a node's argument names instead of their values.
+
+**What to do:** nothing. The next run overwrites the affected aspects. Credentials published by
+earlier runs stay in older aspect versions; rotate any that were exposed.
+
 ### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 
 **Affected:** deployments that upgrade GMS to v1.10.0 without setting `MCP_SERVER_ENABLED`.
