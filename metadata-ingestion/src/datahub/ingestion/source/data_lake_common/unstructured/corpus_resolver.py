@@ -1,11 +1,12 @@
-import fnmatch
 from typing import Callable, Iterator, List
+
+from wcmatch import glob
 
 from datahub.ingestion.source.data_lake_common.object_store import (
     get_object_store_for_uri,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.constants import (
-    WILDCARD,
+    GLOB_CHARACTERS,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     ObjectLister,
@@ -17,15 +18,14 @@ from datahub.ingestion.source.data_lake_common.unstructured.models import (
 )
 
 
-def _has_glob(segment: str) -> bool:
-    return WILDCARD in segment
+def has_glob(text: str) -> bool:
+    return any(char in text for char in GLOB_CHARACTERS)
 
 
 def segment_matches(name: str, segment: str) -> bool:
-    """Whether a folder or file name matches one path segment, where only `*` is
-    a wildcard."""
-    literal = segment.replace("[", "[[]").replace("?", "[?]")
-    return fnmatch.fnmatchcase(name, literal)
+    """Whether a folder or file name matches one path segment, by the glob rules
+    every path_spec include and exclude follows."""
+    return glob.globmatch(name, segment)
 
 
 def _folder_name(folder_uri: str) -> str:
@@ -42,7 +42,7 @@ def names_tables(include: str) -> bool:
     if include.endswith("/"):
         return False
     segments = include.split("/")
-    return any(_is_table_segment(s) for s in segments) or _has_glob(segments[-1])
+    return any(_is_table_segment(s) for s in segments) or has_glob(segments[-1])
 
 
 def documents_include(include: str) -> str:
@@ -70,23 +70,17 @@ def validate_corpus_include(include: str) -> None:
     object_store = get_object_store_for_uri(include)
     if object_store is None:
         raise ValueError(f"Not an object store URI: {include}")
-    if _has_glob(object_store.get_bucket_name(include)):
+    if has_glob(object_store.get_bucket_name(include)):
         raise ValueError(
             "unstructured path_specs name one bucket or container; wildcards are "
             f"only allowed in folder names: {include}"
         )
     key = object_store.get_object_key(include)
-    if _has_glob(key.rstrip("/").rsplit("/", 1)[-1]) and not include.endswith("/"):
+    if has_glob(key.rstrip("/").rsplit("/", 1)[-1]) and not include.endswith("/"):
         raise ValueError(
             "A wildcard in the last segment must name folders, so end the path "
             f"with /: {include}"
         )
-
-
-def literal_except_wildcards(pattern: str) -> str:
-    """An exclude glob in which only `*` and `**` are wildcards, matching how
-    unstructured includes read: `[`, `]` and `?` in names match literally."""
-    return "".join(f"\\{char}" if char in "[]?" else char for char in pattern)
 
 
 def _child_folders(
@@ -118,7 +112,7 @@ def resolve_corpus_paths(
         base += "/"
     segments = [segment for segment in key.split("/") if segment]
     first_glob = next(
-        (index for index, segment in enumerate(segments) if _has_glob(segment)),
+        (index for index, segment in enumerate(segments) if has_glob(segment)),
         None,
     )
     if first_glob is None:

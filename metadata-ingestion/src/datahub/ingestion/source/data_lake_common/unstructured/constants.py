@@ -110,4 +110,4 @@ EXTENSION_TYPES: Dict[str, FileType] = {
 
 # Only `*` is a wildcard in unstructured paths, so `?`, `[` and `]` in real
 # folder and file names are matched literally.
-WILDCARD = "*"
+GLOB_CHARACTERS = "*?["
