@@ -180,8 +180,26 @@ Then include the file in the ConfigMap following Kubernetes best practices.
 
 Set `format: esm` and `from: vite` on the YAML entry for a Vite remote. Its
 Path-relative entries resolve from the deployment base, including on trailing-slash routes. The
-remoteEntry must resolve to a same-origin HTTP(S) URL. Existing entries default
-to `var` and `webpack`. External webpack entries retain their existing behavior. Supporting separately hosted ESM entries remains an open design decision, including who can authorize trusted origins and how the host enforces that policy.
+remoteEntry can use a same-origin HTTP(S) URL or a path relative to the deployment base.
+To load an ESM remote from another origin, the deployment operator must list its exact HTTPS origin in the
+top-level server-managed MFE YAML and use an absolute HTTPS remoteEntry URL:
+
+```yaml
+trustedEsmOrigins:
+  - https://ui.example.org:8443
+# On an existing microFrontends entry:
+  # format: esm
+  # from: vite
+  # remoteEntry: https://ui.example.org:8443/assets/remoteEntry.js
+```
+
+The scheme, hostname and port must match. Wildcards, credentials, paths, queries and fragments are invalid
+in the allowlist. A malformed list disables external ESM entries. An absent or empty list allows same-origin
+entries only. Legacy webpack entries retain their existing behavior.
+
+Trusting an origin lets its JavaScript run with the host page's privileges. Authorize only origins whose code,
+assets, redirects and release process you control. The remote must serve its entry and imported chunks with CORS
+headers permitting the host origin. Host Content Security Policy must also allow the remote assets.
 
 The remote bundles its own UI dependencies and mounts an independent root. Copy
 the v1 interface from [contract.ts](./contract.ts) into the remote:

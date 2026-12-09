@@ -13,7 +13,7 @@ import { UsersThree } from '@phosphor-icons/react/dist/csr/UsersThree';
 import { Wrench } from '@phosphor-icons/react/dist/csr/Wrench';
 import React, { Suspense, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Redirect, Route, Switch, useLocation, useRouteMatch } from 'react-router';
+import { Redirect, Route, Switch, matchPath, useLocation, useRouteMatch } from 'react-router';
 import styled from 'styled-components';
 
 import useGetLogoutHandler from '@app/auth/useGetLogoutHandler';
@@ -350,9 +350,9 @@ const SettingsPageContent = () => {
                     <NavBarMenu
                         isCollapsed={isCollapsed}
                         selectedKey={
-                            extensionItems.find(
-                                (item) => item.link && (pathname === item.link || pathname.startsWith(`${item.link}/`)),
-                            )?.key ?? activePath
+                            extensionItems
+                                .filter((item) => item.link && matchPath(pathname, { path: item.link }))
+                                .sort((a, b) => (b.link?.length ?? 0) - (a.link?.length ?? 0))[0]?.key ?? activePath
                         }
                         menu={menuItems}
                         iconSize={16}

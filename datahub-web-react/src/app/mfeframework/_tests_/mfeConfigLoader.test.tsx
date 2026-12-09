@@ -127,6 +127,54 @@ describe('mfeConfigLoader', () => {
         ]);
     });
 
+    it('loads an external ESM URL only from the configured HTTPS origin and port', async () => {
+        const origin = 'https://ui.example.org:8443';
+        const urls = [
+            origin + '/remote.js',
+            'https://ui.example.org/remote.js',
+            'https://ui.example.org.evil.test:8443/remote.js',
+            'http://ui.example.org:8443/remote.js',
+            '//ui.example.org:8443/remote.js',
+            'https://user@ui.example.org:8443/remote.js',
+        ];
+        mockYamlLoad({
+            trustedEsmOrigins: [origin],
+            microFrontends: urls.map((remoteEntry, i) => ({
+                ...validParsedYaml.microFrontends[0],
+                path: '/app-' + i,
+                format: 'esm',
+                remoteEntry,
+            })),
+        });
+        const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
+        expect(loadMFEConfigFromYAML('').microFrontends.map((entry) => entry.remoteEntry)).toEqual([urls[0]]);
+    });
+
+    it.each(
+        [
+            'https://ui.example.org',
+            ['https://ui.example.org', 'https://*.example.org'],
+            ['http://ui.example.org'],
+            ['https://ui.example.org/path'],
+            ['https://ui.example.org?'],
+            ['https://ui.example.org#fragment'],
+            ['https://user@ui.example.org'],
+            [null],
+        ].map((value) => ({ value })),
+    )('keeps local ESM and legacy webpack entries with malformed trust configuration %#', async ({ value }) => {
+        const base = validParsedYaml.microFrontends[0];
+        mockYamlLoad({
+            trustedEsmOrigins: value,
+            microFrontends: [
+                { ...base, path: '/local', format: 'esm', remoteEntry: '/entry.js' },
+                { ...base, path: '/external', format: 'esm', remoteEntry: 'https://ui.example.org/entry.js' },
+                { ...base, path: '/legacy', remoteEntry: 'https://old.example.org/entry.js' },
+            ],
+        });
+        const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');
+        expect(loadMFEConfigFromYAML('').microFrontends.map((entry) => entry.path)).toEqual(['/local', '/legacy']);
+    });
+
     it('normalizes page placement and rejects unsupported slots', async () => {
         const common = {
             id: 'example',

@@ -127,3 +127,47 @@ test(
     });
   },
 );
+
+for (const parentFirst of [true, false]) {
+  test(
+    `fills the Settings pane and selects the nested extension (parentFirst=${parentFirst})`,
+    { tag: [DomainTag.Catalog, TestTag.P0] },
+    async ({ page }) => {
+      const mfePage = new MFEFrameworkPage(page);
+      const extensions = [
+        { id: 'parent', label: 'Custom settings', path: '/settings/custom' },
+        { id: 'child', label: 'Custom details', path: '/settings/custom/details' },
+      ];
+      await mfePage.mockFetchForMFEConfig(
+        JSON.stringify({
+          microFrontends: (parentFirst ? extensions : extensions.reverse()).map((entry) => ({
+            ...entry,
+            slot: 'settings',
+            remoteEntry: 'http://localhost:3002/remoteEntry.js',
+            module: 'helloWorldMFE/mount',
+            flags: { enabled: true, showInNav: true },
+            navIcon: 'Gear',
+          })),
+        }),
+      );
+      await mfePage.mockRemoteEntry(200, REMOTE_ENTRY_SUCCESS);
+      await page.goto('/settings/custom/details/runs');
+      await expect(page.getByRole('heading', { name: MFE_CONTENT })).toHaveAttribute(
+        'data-contract',
+        '1:nav.page:/settings/custom/details',
+      );
+      await expect(page.getByRole('menuitem', { name: 'Custom details', exact: true })).toHaveAttribute(
+        'aria-current',
+        'page',
+      );
+      await expect(page.getByRole('menuitem', { name: 'Custom settings', exact: true })).not.toHaveAttribute(
+        'aria-current',
+        'page',
+      );
+      const remainingWidth = await mfePage
+        .mfeContainer()
+        .evaluate((root) => root.parentElement!.clientWidth - root.getBoundingClientRect().width);
+      expect(Math.abs(remainingWidth)).toBeLessThanOrEqual(1);
+    },
+  );
+}

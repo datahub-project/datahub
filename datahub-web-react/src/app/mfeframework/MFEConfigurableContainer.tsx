@@ -19,9 +19,10 @@ import { useCustomTheme } from '@src/customThemeContext';
 // Used when the MFE config yaml specifies no loadTimeoutMs.
 export const DEFAULT_LOAD_TIMEOUT_MS = 10000;
 
-const MFEConfigurableContainer = styled.div<{ $isShowNavBarRedesign?: boolean }>`
+const MFEConfigurableContainer = styled.div<{ $isShowNavBarRedesign?: boolean; $settingsPage: boolean }>`
     background-color: ${(props) => props.theme.colors.bg};
     padding: 16px;
+    ${({ $settingsPage }) => $settingsPage && 'flex: 1; min-width: 0;'}
     ${(props) =>
         props.$isShowNavBarRedesign &&
         `
@@ -32,7 +33,7 @@ const MFEConfigurableContainer = styled.div<{ $isShowNavBarRedesign?: boolean }>
     ${(props) =>
         !props.$isShowNavBarRedesign &&
         `
-        margin-right: 24px;
+        margin-right: ${props.$settingsPage ? '0' : '24px'};
         margin-bottom: 24px;
     `}
     border-radius: ${(props) => {
@@ -304,7 +305,11 @@ const MountedRemote = (props: ContainerProps) => {
     }
 
     return (
-        <MFEConfigurableContainer $isShowNavBarRedesign={isShowNavBarRedesign} data-testid="mfe-configurable-container">
+        <MFEConfigurableContainer
+            $settingsPage={context.area === 'settings'}
+            $isShowNavBarRedesign={isShowNavBarRedesign}
+            data-testid="mfe-configurable-container"
+        >
             <div ref={box} style={{ minHeight: 480 }} />
         </MFEConfigurableContainer>
     );

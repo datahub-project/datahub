@@ -6,6 +6,8 @@ import { DEFAULT_LOAD_TIMEOUT_MS, MFEBaseConfigurablePage } from '@app/mfeframew
 import { NoPageFound } from '@app/sharedV2/NoPageFound';
 import { resolveRuntimePath } from '@utils/runtimeBasePath';
 
+import { parseTrustedEsmOrigins, resolveEsmRemoteEntry } from './esmRemoteEntry';
+
 interface MFEFlags {
     enabled: boolean;
     showInNav: boolean;
@@ -31,6 +33,7 @@ export interface MFESchema {
     topLevelMenuTitle: string;
     subNavigationMode: boolean;
     microFrontends: MFEConfig[];
+    trustedEsmOrigins?: string[];
     // Optional remote-module load timeout, applied to every MFE. Falls back to DEFAULT_LOAD_TIMEOUT_MS.
     loadTimeoutMs?: number;
 }
@@ -64,7 +67,7 @@ function parseLoadTimeoutMs(value: unknown, context: string): number | undefined
  * - Collects all validation errors for the entry.
  * - Returns the valid MFEConfig if no errors, otherwise returns null and logs all errors.
  */
-function validateMFEConfig(entry: any): MFEConfig | null {
+function validateMFEConfig(entry: any, trustedOrigins: Set<string>): MFEConfig | null {
     let config = entry;
     if (!config || typeof config !== 'object') return null;
     const errors: string[] = [];
@@ -114,17 +117,7 @@ function validateMFEConfig(entry: any): MFEConfig | null {
     if (config.format === 'esm') {
         try {
             const deploymentBase = new URL(resolveRuntimePath('/'), window.location.origin);
-            const url = new URL(remoteEntry, deploymentBase);
-            if (
-                !remoteEntry?.trim() ||
-                !['http:', 'https:'].includes(url.protocol) ||
-                url.origin !== window.location.origin ||
-                url.username ||
-                url.password
-            ) {
-                errors.push('Expected a same-origin ESM entry');
-            }
-            remoteEntry = url.href;
+            remoteEntry = resolveEsmRemoteEntry(remoteEntry, deploymentBase, trustedOrigins);
         } catch {
             errors.push('Invalid ESM entry URL');
         }
@@ -157,7 +150,8 @@ export function loadMFEConfigFromYAML(yamlString: string): MFESchema {
         }
         // Validate each entry, filtering out invalid ones
         const routes = new Set<string>();
-        const entries = parsed.microFrontends.map(validateMFEConfig);
+        const trustedOrigins = parseTrustedEsmOrigins(parsed.trustedEsmOrigins);
+        const entries = parsed.microFrontends.map((entry) => validateMFEConfig(entry, trustedOrigins));
         parsed.microFrontends = entries
             .filter((config): config is MFEConfig => config !== null)
             .filter(({ path, slot }) => {

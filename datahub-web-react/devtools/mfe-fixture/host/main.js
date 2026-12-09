@@ -4,8 +4,16 @@ import {
     __federation_method_setRemote as setRemote,
 } from 'virtual:__federation__';
 
+import { parseTrustedEsmOrigins, resolveEsmRemoteEntry } from '../../../src/app/mfeframework/esmRemoteEntry';
+
 async function verify() {
-    setRemote('fixture', { format: 'esm', from: 'vite', url: '/remote/assets/remoteEntry.js' });
+    const config = await fetch('/fixture-config.json').then((response) => response.json());
+    const url = resolveEsmRemoteEntry(
+        config.remoteEntry,
+        new URL(window.location.origin),
+        parseTrustedEsmOrigins(config.trustedEsmOrigins),
+    );
+    setRemote('fixture', { format: 'esm', from: 'vite', url });
     const remote = await getRemote('fixture', './mount');
     if (!React.version.startsWith('17.') || !remote.reactVersion.startsWith('19.')) {
         throw Error('Expected a React 17 host and an independent React 19 remote');
