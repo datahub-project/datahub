@@ -100,14 +100,10 @@ public class RelationshipExtensionMergeTest {
       throws Exception, EntityRegistryException {
     String datasetMetadata =
         pluginYaml(
-            "datasetMetadata",
-            "      - dataProducts\n",
-            "dataProduct",
-            "dataProductProperties",
-            ASSETS_PATH);
+            "datasetMetadata", "      - dataProducts\n", "dataProductProperties", ASSETS_PATH);
     PatchEntityRegistry patch = patchRegistry(datasetMetadata);
     assertEquals(patch.getRelationshipExtensions().size(), 1);
-    assertEquals(patch.getRelationshipExtensions().get(0).getSourceEntity(), "datasetMetadata");
+    assertEquals(patch.getRelationshipExtensions().get(0).getEntityName(), "datasetMetadata");
 
     MergedEntityRegistry merged = newMerged();
     merged.apply(patch);
@@ -136,7 +132,6 @@ public class RelationshipExtensionMergeTest {
             pluginYaml(
                 "reportCollection",
                 "      - dataProducts\n",
-                "dataProduct",
                 "dataProductProperties",
                 ASSETS_PATH)));
     List<String> both =
@@ -160,7 +155,6 @@ public class RelationshipExtensionMergeTest {
             pluginYaml(
                 "datasetMetadata",
                 "      - dataProducts\n",
-                "dataProduct",
                 "dataProductProperties",
                 ASSETS_PATH)));
 
@@ -185,7 +179,6 @@ public class RelationshipExtensionMergeTest {
                         pluginYaml(
                             "datasetMetadata",
                             "      - dataProducts\n",
-                            "dataset",
                             "domains",
                             DOMAINS_PATH))));
     assertTrue(thrown.getMessage().contains("not extensible"));
@@ -205,7 +198,6 @@ public class RelationshipExtensionMergeTest {
                         pluginYaml(
                             "datasetMetadata",
                             "      - dataProducts\n",
-                            "dataset",
                             "upstreamLineage",
                             LINEAGE_PATH))));
     assertTrue(thrown.getMessage().contains("Lineage"));
@@ -224,8 +216,7 @@ public class RelationshipExtensionMergeTest {
             + "    keyAspect: datasetKey\n"
             + "    aspects: []\n"
             + "    extendsRelationships:\n"
-            + "      - entity: dataProduct\n"
-            + "        aspect: dataProductProperties\n"
+            + "      - aspect: dataProductProperties\n"
             + "        path: "
             + ASSETS_PATH
             + "\n";
@@ -247,15 +238,60 @@ public class RelationshipExtensionMergeTest {
             () ->
                 merged.apply(
                     configRegistry(
-                        pluginYaml(
-                            "datasetMetadata",
-                            "",
-                            "dataProduct",
-                            "dataProductProperties",
-                            ASSETS_PATH))));
+                        pluginYaml("datasetMetadata", "", "dataProductProperties", ASSETS_PATH))));
     assertTrue(thrown.getMessage().contains("dataProducts"));
     assertTrue(thrown.getMessage().contains("datasetMetadata"));
     assertAssetsUnchanged(merged);
+  }
+
+  @Test
+  public void testExtensionAppliesToEveryEntityCarryingSharedAspect()
+      throws Exception, EntityRegistryException {
+    RelationshipFieldSpec sharedField =
+        relationshipField("items", "LinksTo", List.of("dataset"), true);
+    AspectSpec sharedAspect = aspect("sharedLinks", sharedField);
+    EntitySpec holderA =
+        new ConfigEntitySpec(
+            "holderA", "holderAKey", List.of(keyAspect("holderAKey"), sharedAspect), null);
+    EntitySpec holderB =
+        new ConfigEntitySpec(
+            "holderB", "holderBKey", List.of(keyAspect("holderBKey"), sharedAspect), null);
+    EntitySpec widget =
+        new ConfigEntitySpec("widget", "widgetKey", List.of(keyAspect("widgetKey")), null);
+    DeclaredRelationshipExtension extension =
+        new DeclaredRelationshipExtension(
+            "widget", "sharedLinks", sharedField.getPath().toString());
+
+    MergedEntityRegistry merged =
+        new MergedEntityRegistry(registryOf(List.of(holderA, holderB), List.of()))
+            .sealCoreEntities();
+    merged.apply(registryOf(List.of(widget), List.of(extension)));
+
+    List<String> onA =
+        merged
+            .getEntitySpec("holderA")
+            .getAspectSpec("sharedLinks")
+            .getRelationshipFieldSpecs()
+            .get(0)
+            .getValidDestinationTypes();
+    List<String> onB =
+        merged
+            .getEntitySpec("holderB")
+            .getAspectSpec("sharedLinks")
+            .getRelationshipFieldSpecs()
+            .get(0)
+            .getValidDestinationTypes();
+    List<String> global =
+        merged
+            .getAspectSpecs()
+            .get("sharedLinks")
+            .getRelationshipFieldSpecs()
+            .get(0)
+            .getValidDestinationTypes();
+
+    assertEquals(onA, List.of("dataset", "widget"));
+    assertEquals(onB, List.of("dataset", "widget"));
+    assertEquals(global, List.of("dataset", "widget"));
   }
 
   @Test
@@ -272,15 +308,14 @@ public class RelationshipExtensionMergeTest {
     EntitySpec widget =
         new ConfigEntitySpec("widget", "widgetKey", List.of(keyAspect("widgetKey")), null);
     DeclaredRelationshipExtension extension =
-        new DeclaredRelationshipExtension(
-            "widget", "holder", "assets", assets.getPath().toString());
+        new DeclaredRelationshipExtension("widget", "assets", assets.getPath().toString());
 
     MergedEntityRegistry merged =
-        new MergedEntityRegistry(registryOf(holder, List.of())).sealCoreEntities();
+        new MergedEntityRegistry(registryOf(List.of(holder), List.of())).sealCoreEntities();
     RelationshipEdgeUniquenessException thrown =
         expectThrows(
             RelationshipEdgeUniquenessException.class,
-            () -> merged.apply(registryOf(widget, List.of(extension))));
+            () -> merged.apply(registryOf(List.of(widget), List.of(extension))));
     assertTrue(thrown.getMessage().contains("Contains"));
     assertTrue(thrown.getMessage().contains("widget"));
     assertEquals(
@@ -373,7 +408,7 @@ public class RelationshipExtensionMergeTest {
   }
 
   private static String pluginYaml(
-      String entityName, String aspectLines, String targetEntity, String aspect, String path) {
+      String entityName, String aspectLines, String aspect, String path) {
     return ""
         + "id: plugin\n"
         + "entities:\n"
@@ -383,10 +418,7 @@ public class RelationshipExtensionMergeTest {
         + "    keyAspect: dataProductKey\n"
         + (aspectLines.isEmpty() ? "    aspects: []\n" : "    aspects:\n" + aspectLines)
         + "    extendsRelationships:\n"
-        + "      - entity: "
-        + targetEntity
-        + "\n"
-        + "        aspect: "
+        + "      - aspect: "
         + aspect
         + "\n"
         + "        path: "
@@ -453,9 +485,15 @@ public class RelationshipExtensionMergeTest {
   }
 
   private static EntityRegistry registryOf(
-      EntitySpec entitySpec, List<DeclaredRelationshipExtension> extensions) {
+      List<EntitySpec> entities, List<DeclaredRelationshipExtension> extensions) {
     Map<String, EntitySpec> entitySpecs = new HashMap<>();
-    entitySpecs.put(entitySpec.getName().toLowerCase(), entitySpec);
+    Map<String, AspectSpec> aspectSpecs = new HashMap<>();
+    for (EntitySpec entitySpec : entities) {
+      entitySpecs.put(entitySpec.getName().toLowerCase(), entitySpec);
+      for (AspectSpec aspectSpec : entitySpec.getAspectSpecs()) {
+        aspectSpecs.put(aspectSpec.getName(), aspectSpec);
+      }
+    }
     return new EntityRegistry() {
       @Nonnull
       @Override
@@ -488,7 +526,7 @@ public class RelationshipExtensionMergeTest {
       @Nonnull
       @Override
       public Map<String, AspectSpec> getAspectSpecs() {
-        return new HashMap<>();
+        return aspectSpecs;
       }
 
       @Nonnull

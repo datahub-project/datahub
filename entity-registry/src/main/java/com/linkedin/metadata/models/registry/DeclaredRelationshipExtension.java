@@ -12,12 +12,9 @@ import lombok.Value;
 @Value
 public class DeclaredRelationshipExtension {
   /** Plugin entity type to add. This is the entity that declared the extension. */
-  @Nonnull String sourceEntity;
+  @Nonnull String entityName;
 
-  /** Core entity that owns the relationship field. */
-  @Nonnull String targetEntity;
-
-  /** Aspect on the target entity. */
+  /** Aspect that carries the relationship field. */
   @Nonnull String aspect;
 
   /** Schema path of the relationship field. */
@@ -36,19 +33,15 @@ public class DeclaredRelationshipExtension {
       for (RelationshipExtension extension : entity.getExtendsRelationships()) {
         if (extension == null
             || isBlank(entity.getName())
-            || isBlank(extension.getEntity())
             || isBlank(extension.getAspect())
             || isBlank(extension.getPath())) {
           throw new IllegalArgumentException(
-              "extendsRelationships entries require entity, aspect, and path, and must be"
-                  + " declared on a named entity");
+              "extendsRelationships entries require aspect and path, and must be declared on a"
+                  + " named entity");
         }
         extensions.add(
             new DeclaredRelationshipExtension(
-                entity.getName(),
-                extension.getEntity(),
-                extension.getAspect(),
-                extension.getPath()));
+                entity.getName(), extension.getAspect(), extension.getPath()));
       }
     }
     return List.copyOf(extensions);

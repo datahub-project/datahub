@@ -100,8 +100,7 @@ public class ExtensibleRelationshipIntegrationTest {
             + "    aspects:\n"
             + "      - dataProducts\n"
             + "    extendsRelationships:\n"
-            + "      - entity: dataProduct\n"
-            + "        aspect: dataProductProperties\n"
+            + "      - aspect: dataProductProperties\n"
             + "        path: /assets/*/destinationUrn\n"
             + "  - name: "
             + UNEXTENDED_PLUGIN_ENTITY

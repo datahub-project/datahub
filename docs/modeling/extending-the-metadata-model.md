@@ -749,22 +749,21 @@ It takes the following parameters:
   the asset.
 
 A plugin opts in from its `entity-registry.yml`. The entity type added is the name of the entity that declares the
-extension:
+extension, and it applies to every entity carrying that aspect:
 
 ```yaml
 entities:
-  - name: datasetMetadata
-    keyAspect: datasetMetadataKey
+  - name: sampleAsset
+    keyAspect: sampleAssetKey
     aspects:
-      - datasetMetadataKey
+      - sampleAssetKey
       - dataProducts
     extendsRelationships:
-      - entity: dataProduct
-        aspect: dataProductProperties
+      - aspect: dataProductProperties
         path: /assets/*/destinationUrn
 ```
 
-That allows `urn:li:datasetMetadata:...` inside `dataProductProperties.assets` and nowhere else. `OwnedBy`, domains, and
+That allows `urn:li:sampleAsset:...` inside `dataProductProperties.assets` and nowhere else. `OwnedBy`, domains, and
 lineage stay limited to the `entityTypes` written in core PDL.
 
 ##### Example

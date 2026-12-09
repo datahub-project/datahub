@@ -130,12 +130,13 @@ public class MergedEntityRegistry implements EntityRegistry {
       pendingEntitySpecs.put(e2Entry.getKey(), candidate);
     }
 
-    Map<String, EntitySpec> extendedEntitySpecs =
+    RelationshipExtensionApplier.Result extensionResult =
         RelationshipExtensionApplier.apply(
             patchEntityRegistry.getRelationshipExtensions(),
             entityNameToSpec,
             pendingEntitySpecs,
             coreEntityNames);
+    Map<String, EntitySpec> extendedEntitySpecs = extensionResult.getEntities();
 
     Map<String, EntitySpec> mergedEntitySpecs = new HashMap<>(entityNameToSpec);
     mergedEntitySpecs.putAll(pendingEntitySpecs);
@@ -148,17 +149,7 @@ public class MergedEntityRegistry implements EntityRegistry {
     if (!patchEntityRegistry.getAspectSpecs().isEmpty()) {
       _aspectNameToSpec.putAll(patchEntityRegistry.getAspectSpecs());
     }
-    for (Map.Entry<String, EntitySpec> extended : extendedEntitySpecs.entrySet()) {
-      EntitySpec previous = entityNameToSpec.get(extended.getKey());
-      if (previous == null) {
-        continue;
-      }
-      for (AspectSpec aspectSpec : extended.getValue().getAspectSpecs()) {
-        if (previous.getAspectSpec(aspectSpec.getName()) != aspectSpec) {
-          _aspectNameToSpec.put(aspectSpec.getName(), aspectSpec);
-        }
-      }
-    }
+    _aspectNameToSpec.putAll(extensionResult.getAspects());
 
     entityNameToSpec.putAll(pendingEntitySpecs);
     entityNameToSpec.putAll(extendedEntitySpecs);

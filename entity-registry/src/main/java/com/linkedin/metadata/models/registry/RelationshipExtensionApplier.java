@@ -12,88 +12,77 @@ import com.linkedin.metadata.models.annotation.RelationshipAnnotation;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nonnull;
+import lombok.Value;
 
 /**
  * Applies plugin {@code extendsRelationships} declarations onto extensible {@code @Relationship}
- * fields. Does not mutate the maps it is given. A failure leaves the caller free to keep the
- * previous registry.
+ * fields across every entity that carries the aspect. Does not mutate the maps it is given. A
+ * failure leaves the caller free to keep the previous registry.
  */
 final class RelationshipExtensionApplier {
+
+  @Value
+  static class Result {
+    static final Result EMPTY = new Result(Map.of(), Map.of());
+
+    @Nonnull Map<String, EntitySpec> entities;
+    @Nonnull Map<String, AspectSpec> aspects;
+  }
 
   private RelationshipExtensionApplier() {}
 
   @Nonnull
-  static Map<String, EntitySpec> apply(
+  static Result apply(
       @Nonnull final List<DeclaredRelationshipExtension> extensions,
       @Nonnull final Map<String, EntitySpec> baseEntities,
       @Nonnull final Map<String, EntitySpec> pendingEntities,
       @Nonnull final Set<String> coreEntityNames)
       throws EntityRegistryException {
     if (extensions.isEmpty()) {
-      return Map.of();
+      return Result.EMPTY;
     }
-    Map<String, EntitySpec> rewritten = new HashMap<>();
+    Map<String, EntitySpec> rewrittenEntities = new HashMap<>();
+    Map<String, AspectSpec> rewrittenAspects = new HashMap<>();
+    Set<String> allEntityKeys = new LinkedHashSet<>(baseEntities.keySet());
+    allEntityKeys.addAll(pendingEntities.keySet());
+
     for (DeclaredRelationshipExtension extension : extensions) {
-      String sourceKey = extension.getSourceEntity().toLowerCase(Locale.ROOT);
-      if (coreEntityNames.contains(sourceKey)) {
+      String pluginKey = extension.getEntityName().toLowerCase(Locale.ROOT);
+      if (coreEntityNames.contains(pluginKey)) {
         throw new RelationshipExtensionException(
             "Relationship extensions can only add entity types defined by the plugin. '"
-                + extension.getSourceEntity()
+                + extension.getEntityName()
                 + "' is a core entity type");
       }
-      EntitySpec sourceSpec = pendingEntities.get(sourceKey);
-      if (sourceSpec == null) {
+      EntitySpec pluginSpec = pendingEntities.get(pluginKey);
+      if (pluginSpec == null) {
         throw new RelationshipExtensionException(
             "Relationship extension for '"
-                + extension.getSourceEntity()
+                + extension.getEntityName()
                 + "' is not an entity defined by the plugin registry");
       }
 
-      String targetKey = extension.getTargetEntity().toLowerCase(Locale.ROOT);
-      EntitySpec target = rewritten.get(targetKey);
-      if (target == null) {
-        target = pendingEntities.get(targetKey);
-      }
-      if (target == null) {
-        target = baseEntities.get(targetKey);
-      }
-      if (target == null) {
-        throw new RelationshipExtensionException(
-            "Cannot extend a relationship on unknown entity '" + extension.getTargetEntity() + "'");
-      }
-
-      AspectSpec aspectSpec = target.getAspectSpec(extension.getAspect());
-      if (aspectSpec == null) {
-        throw new RelationshipExtensionException(
-            "Entity '" + target.getName() + "' has no aspect '" + extension.getAspect() + "'");
-      }
-
-      String expectedPath = DeclaredRelationshipExtension.normalizePath(extension.getPath());
-      RelationshipFieldSpec fieldSpec = null;
-      List<String> knownPaths = new ArrayList<>();
-      for (RelationshipFieldSpec candidate : aspectSpec.getRelationshipFieldSpecs()) {
-        String candidatePath =
-            DeclaredRelationshipExtension.normalizePath(candidate.getPath().toString());
-        knownPaths.add(candidatePath);
-        if (candidatePath.equals(expectedPath)) {
-          fieldSpec = candidate;
-          break;
+      List<Map.Entry<String, EntitySpec>> carriers = new ArrayList<>();
+      for (String key : allEntityKeys) {
+        EntitySpec entity = currentSpec(key, rewrittenEntities, pendingEntities, baseEntities);
+        if (entity != null && entity.getAspectSpec(extension.getAspect()) != null) {
+          carriers.add(Map.entry(key, entity));
         }
       }
-      if (fieldSpec == null) {
+      if (carriers.isEmpty()) {
         throw new RelationshipExtensionException(
-            "Aspect '"
-                + aspectSpec.getName()
-                + "' has no @Relationship at '"
-                + expectedPath
-                + "'. Known paths: "
-                + knownPaths);
+            "Cannot extend a relationship on unknown aspect '" + extension.getAspect() + "'");
       }
+
+      AspectSpec aspectSpec = carriers.get(0).getValue().getAspectSpec(extension.getAspect());
+      String expectedPath = DeclaredRelationshipExtension.normalizePath(extension.getPath());
+      RelationshipFieldSpec fieldSpec = findRelationshipField(aspectSpec, expectedPath);
       if (fieldSpec.isLineageRelationship()) {
         throw new RelationshipExtensionException(
             "Lineage relationship '"
@@ -101,8 +90,6 @@ final class RelationshipExtensionApplier {
                 + "' at "
                 + expectedPath
                 + " on "
-                + target.getName()
-                + "."
                 + aspectSpec.getName()
                 + " cannot be extended");
       }
@@ -113,19 +100,15 @@ final class RelationshipExtensionApplier {
                 + "' at "
                 + expectedPath
                 + " on "
-                + target.getName()
-                + "."
                 + aspectSpec.getName()
                 + " is not extensible");
       }
       for (String requiredAspect : fieldSpec.getRelationshipAnnotation().getRequiresAspects()) {
-        if (!Boolean.TRUE.equals(sourceSpec.hasAspect(requiredAspect))) {
+        if (!Boolean.TRUE.equals(pluginSpec.hasAspect(requiredAspect))) {
           throw new RelationshipExtensionException(
               "Entity '"
-                  + sourceSpec.getName()
+                  + pluginSpec.getName()
                   + "' cannot extend "
-                  + target.getName()
-                  + "."
                   + aspectSpec.getName()
                   + " "
                   + expectedPath
@@ -136,22 +119,64 @@ final class RelationshipExtensionApplier {
       }
 
       RelationshipAnnotation updated =
-          fieldSpec.getRelationshipAnnotation().withAdditionalDestinationType(sourceSpec.getName());
+          fieldSpec.getRelationshipAnnotation().withAdditionalDestinationType(pluginSpec.getName());
       if (updated == fieldSpec.getRelationshipAnnotation()) {
         continue;
       }
       RelationshipFieldSpec newField =
           new RelationshipFieldSpec(fieldSpec.getPath(), updated, fieldSpec.getPegasusSchema());
       AspectSpec newAspect = aspectSpec.withRelationshipField(newField);
-      EntitySpec newTarget = replaceAspect(target, newAspect);
-      try {
-        RelationshipEdgeUniquenessValidator.validate(newTarget);
-      } catch (ModelValidationException e) {
-        throw new RelationshipEdgeUniquenessException(e.getMessage());
+
+      for (Map.Entry<String, EntitySpec> carrier : carriers) {
+        EntitySpec newCarrier = replaceAspect(carrier.getValue(), newAspect);
+        try {
+          RelationshipEdgeUniquenessValidator.validate(newCarrier);
+        } catch (ModelValidationException e) {
+          throw new RelationshipEdgeUniquenessException(e.getMessage());
+        }
+        rewrittenEntities.put(carrier.getKey(), newCarrier);
       }
-      rewritten.put(targetKey, newTarget);
+      rewrittenAspects.put(newAspect.getName(), newAspect);
     }
-    return rewritten;
+    return new Result(rewrittenEntities, rewrittenAspects);
+  }
+
+  private static EntitySpec currentSpec(
+      @Nonnull final String key,
+      @Nonnull final Map<String, EntitySpec> rewritten,
+      @Nonnull final Map<String, EntitySpec> pending,
+      @Nonnull final Map<String, EntitySpec> base) {
+    EntitySpec spec = rewritten.get(key);
+    if (spec != null) {
+      return spec;
+    }
+    spec = pending.get(key);
+    if (spec != null) {
+      return spec;
+    }
+    return base.get(key);
+  }
+
+  @Nonnull
+  private static RelationshipFieldSpec findRelationshipField(
+      @Nonnull final AspectSpec aspectSpec, @Nonnull final String expectedPath)
+      throws RelationshipExtensionException {
+    List<String> knownPaths = new ArrayList<>();
+    for (RelationshipFieldSpec candidate : aspectSpec.getRelationshipFieldSpecs()) {
+      String candidatePath =
+          DeclaredRelationshipExtension.normalizePath(candidate.getPath().toString());
+      knownPaths.add(candidatePath);
+      if (candidatePath.equals(expectedPath)) {
+        return candidate;
+      }
+    }
+    throw new RelationshipExtensionException(
+        "Aspect '"
+            + aspectSpec.getName()
+            + "' has no @Relationship at '"
+            + expectedPath
+            + "'. Known paths: "
+            + knownPaths);
   }
 
   @Nonnull
