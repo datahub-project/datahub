@@ -579,15 +579,15 @@ DataHub Core serves MCP itself, at `/mcp` on the same address as the UI: `http:/
 
 `datahub-ai-service` works with GMS v1.7.0 and later, and hides the tools an older GMS can't run. Still running the standalone `mcp-server-datahub`? See [Migrating from `mcp-server-datahub`](#migrating-from-mcp-server-datahub).
 
-### Turn It On {#turn-it-on}
+### Set Up MCP {#set-up-mcp}
 
-The MCP server is off by default. While it is off, `/mcp` returns 404 and the UI hides the MCP settings page and the Connect AI Tools home page module.
+Starting with v1.10.0, MCP is on by default in GMS. Serving `/mcp` also requires `datahub-ai-service` and the frontend proxy.
 
-- **Quickstart:** `MCP_SERVER_ENABLED=true datahub docker quickstart`. Quickstart runs with [Metadata Service Authentication](../../authentication/introducing-metadata-service-authentication.md) off, so clients need no token, for example `claude mcp add --transport http datahub http://localhost:9002/mcp`.
-- **Helm:** with DataHub v1.10.0 images, set `global.datahub.ai.enabled: true` (deploys `datahub-ai-service`) and `global.datahub.ai.mcpServer.enabled: true`. The chart turns authentication on, so each client sends its own [personal access token](../../authentication/personal-access-tokens.md). A tool call can stream for minutes, so raise load balancer and ingress idle timeouts for `/mcp`; the [chart's README](https://github.com/acryldata/datahub-helm) covers ingress-nginx, AWS ALB, GKE and Gateway API.
-- **Other deployments:** set `MCP_SERVER_ENABLED=true` on GMS, and run `acryldata/datahub-ai-service` (same version tag as your other images) with `DATAHUB_GMS_URL` pointing at GMS and `DATAHUB_AI_TRUSTED_PROXIES` at the frontend. Set `DATAHUB_AI_SERVICE_URL` on the frontend to the service, for example `http://datahub-ai-service:9005`.
+- **Quickstart:** `datahub docker quickstart` starts the AI service and serves `/mcp` on port 9002. [Metadata Service Authentication](../../authentication/introducing-metadata-service-authentication.md) is off, so you can connect with `claude mcp add --transport http datahub http://localhost:9002/mcp`.
+- **Helm:** with DataHub v1.10.0 images, set `global.datahub.ai.enabled: true` (deploys `datahub-ai-service`) and `global.datahub.ai.mcpServer.enabled: true`. The chart sets the GMS flag from these values. The chart turns authentication on, so each client sends its own [personal access token](../../authentication/personal-access-tokens.md). A tool call can stream for minutes, so raise load balancer and ingress idle timeouts for `/mcp`; the [chart's README](https://github.com/acryldata/datahub-helm) covers ingress-nginx, AWS ALB, GKE and Gateway API.
+- **Other deployments:** run `acryldata/datahub-ai-service` (same version tag as your other images) with `DATAHUB_GMS_URL` pointing at GMS and `DATAHUB_AI_TRUSTED_PROXIES` at the frontend. Set `DATAHUB_AI_SERVICE_URL` on the frontend to the service, for example `http://datahub-ai-service:9005`.
 
-After changing `MCP_SERVER_ENABLED`, restart GMS; the service notices within a minute.
+To disable MCP for the deployment, set `MCP_SERVER_ENABLED=false` on GMS and restart it. The AI service picks up the change within a minute. `/mcp` returns 404, and the UI hides the MCP settings page and the Connect AI Tools home page module. An administrator can also turn off `/mcp` from [the settings page](#mcp-settings-page) without restarting GMS.
 
 :::caution
 While GMS authentication is off, every MCP call runs as DataHub's system user, with the write tools on, so anyone who can reach port 9002 can read and change your metadata. Keep a quickstart's MCP server on your own machine; for remote access, deploy DataHub for production as [Move To Production](../../quickstart.md#mcp-server) describes.
@@ -595,14 +595,14 @@ While GMS authentication is off, every MCP call runs as DataHub's system user, w
 
 ### Connect a Client {#connect-a-client}
 
-The settings page (**Settings > Platform > AI > MCP Server**, **Connect a client**) shows these setups filled in with your URL. Below, replace `<your-datahub-url>` with the address you open DataHub at and `<your-access-token>` with a [personal access token](../../authentication/personal-access-tokens.md). The shell examples read the token into `DATAHUB_TOKEN` with `read -rs`, so it never appears on a command line or in your shell history. Without GMS authentication, leave the token out.
+The settings page (**Settings > Platform > AI > MCP Server**, **Connect a client**) shows these setups filled in with your URL. Below, replace `<your-datahub-url>` with the address you open DataHub at and `<your-access-token>` with a [personal access token](../../authentication/personal-access-tokens.md). `read -rs DATAHUB_TOKEN` takes the token without echoing it or saving it in shell history. A double-quoted argument containing `$DATAHUB_TOKEN` still passes the expanded value to the client. With GMS authentication off, omit the authentication header or token setting.
 
 <details>
   <summary>Claude Code</summary>
 
 ```bash
-read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
-claude mcp add --transport http datahub <your-datahub-url>/mcp \
+read -rs DATAHUB_TOKEN
+claude mcp add --transport http datahub "<your-datahub-url>/mcp" \
   --header "Authorization: Bearer $DATAHUB_TOKEN"
 ```
 
@@ -697,14 +697,15 @@ Add to `.vscode/mcp.json`:
   <summary>Gemini CLI</summary>
 
 ```bash
-read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
-gemini mcp add --transport http \
-  --header "Authorization: Bearer $DATAHUB_TOKEN" \
+read -rs DATAHUB_TOKEN
+gemini mcp add --scope user --transport http \
+  --header 'Authorization: Bearer ${DATAHUB_TOKEN}' \
   datahub \
   "<your-datahub-url>/mcp"
+export DATAHUB_TOKEN
 ```
 
-See also the [Gemini CLI integration guide](../../dev-guides/agent-context/gemini-cli.md).
+Start Gemini CLI from the same shell. The single quotes keep the variable reference in the saved configuration. See the [Gemini CLI integration guide](../../dev-guides/agent-context/gemini-cli.md).
 
 </details>
 
@@ -735,7 +736,7 @@ Custom connectors in claude.ai and Claude Desktop, and the Claude API's MCP conn
 - **Tokens go in the header.** A `token` query parameter gets a 400, since URLs end up in logs.
 - **Revocation takes up to 5 minutes.** A verified token is trusted for `DATAHUB_MCP_TOKEN_CACHE_TTL_SECONDS` (300 by default) before GMS checks it again.
 - **Require authentication.** `DATAHUB_AI_AUTH_MODE=required` makes `/mcp` answer 503 instead of serving it token-free.
-- **Host checks while authentication is off.** `/mcp` answers only requests addressed to an allowed host (`DATAHUB_AI_ALLOWED_HOSTS`, localhost by default) and from an allowed origin (`DATAHUB_AI_ALLOWED_ORIGINS`), and others get a 403. This blocks DNS rebinding from a web page; it is not authentication.
+- **Host checks while authentication is off.** `/mcp` answers only requests addressed to an allowed host (`DATAHUB_AI_ALLOWED_HOSTS`, localhost by default) and, when they include an `Origin` header, from an allowed origin (`DATAHUB_AI_ALLOWED_ORIGINS`). Other requests get a 403. This blocks DNS rebinding from a web page; it is not authentication.
 
 ### Manage MCP from the Settings Page {#mcp-settings-page}
 
@@ -854,11 +855,11 @@ Every call runs as that one client's user, so serve such a server to one person 
 
 The standalone [`mcp-server-datahub`](https://github.com/acryldata/mcp-server-datahub) is deprecated; its tools now ship with DataHub. Either:
 
-- **Point the client at `<your-datahub-url>/mcp`**, as in [Connect a Client](#connect-a-client), and remove the local server. A shared `mcp-server-datahub-http` deployment is replaced the same way: clients change only their URL.
+- **Point the client at `<your-datahub-url>/mcp`**, as in [Connect a Client](#connect-a-client), and remove the local server. When replacing a shared `mcp-server-datahub-http` deployment, verify Metadata Service Authentication is enabled and set `DATAHUB_AI_AUTH_MODE=required` on `datahub-ai-service` before switching client URLs. This preserves the shared server's authentication requirement. Clients continue to send their own tokens.
 - **Keep a local server:** in the client's config, replace `mcp-server-datahub@latest` with `--from datahub-core-mcp-tools datahub-mcp-stdio`. The same `DATAHUB_GMS_URL`, `DATAHUB_GMS_TOKEN` or `~/.datahubenv` apply. For example, with Claude Code:
 
   ```bash
-  read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
+  read -rs DATAHUB_TOKEN
   claude mcp remove datahub
   claude mcp add datahub \
     -e DATAHUB_GMS_URL="<your-gms-url>" \
@@ -872,11 +873,11 @@ Write tools are now on by default (`TOOLS_IS_MUTATION_ENABLED=false` keeps the o
 
 | Symptom                                  | Cause and fix                                                                                                                                                                                                                                              |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/mcp` returns 404                       | MCP is off: `MCP_SERVER_ENABLED` isn't `true` on GMS (it is off by default), **Enable MCP Server** is off on the settings page, `DATAHUB_AI_MCP_ENABLED` is `false`, or the frontend has no `DATAHUB_AI_SERVICE_URL`.                                      |
+| `/mcp` returns 404                       | Check whether `MCP_SERVER_ENABLED=false` on GMS, **Enable MCP Server** is off in settings, `DATAHUB_AI_MCP_ENABLED=false` on the AI service, or `DATAHUB_AI_SERVICE_URL` is unset on the frontend.                                                         |
 | `/mcp` returns 503                       | `datahub-ai-service` is down or still starting, it can't reach GMS, it can't read the MCP settings, or `DATAHUB_AI_AUTH_MODE=required` while GMS authentication is off. Check the service's logs and `GET /health` on port 9005.                           |
 | 401                                      | GMS authentication is on and the request has no token, or GMS rejected it. Send a valid personal access token in the `Authorization` header.                                                                                                               |
 | 403 `forbidden_host`                     | GMS authentication is off and DataHub was reached at a host name other than `localhost`. Use `localhost`, or add the host to `DATAHUB_AI_ALLOWED_HOSTS` (and its origin to `DATAHUB_AI_ALLOWED_ORIGINS` for browser-based clients) on a network you trust. |
 | 400 on every request                     | The token is in the URL (`?token=`). Send it in the `Authorization` header.                                                                                                                                                                                |
 | A tool is missing                        | It was deselected on the settings page, turned off by a [tool switch](#tool-switches), or needs a newer GMS. After a settings change, refresh or reconnect the client.                                                                                     |
-| Responses cut off after 60 seconds or so | A load balancer or ingress timeout. Raise it for `/mcp` (see [Turn It On](#turn-it-on)).                                                                                                                                                                   |
+| Responses cut off after 60 seconds or so | A load balancer or ingress timeout. Raise it for `/mcp` (see [Set Up MCP](#set-up-mcp)).                                                                                                                                                                   |
 | `spawn uvx ENOENT` (stdio server)        | The client can't find `uvx`. Replace `uvx` in the command with the full path from `which uvx`.                                                                                                                                                             |

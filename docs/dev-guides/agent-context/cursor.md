@@ -57,7 +57,7 @@ If your MCP config is checked into version control, reference an environment var
 
 ## DataHub Core
 
-DataHub Core v1.10.0+ serves MCP at `/mcp` on the same address as the UI, once the MCP server is [turned on](../../features/feature-guides/mcp.md#turn-it-on) (`MCP_SERVER_ENABLED=true`). Add a new MCP server in Cursor settings (or `~/.cursor/mcp.json`), replacing `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart):
+DataHub Core v1.10.0+ enables MCP by default and serves `/mcp` on the same address as the UI when the [AI service and frontend proxy](../../features/feature-guides/mcp.md#set-up-mcp) are configured. Add a new MCP server in Cursor settings (or `~/.cursor/mcp.json`), replacing `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart):
 
 ```json
 {

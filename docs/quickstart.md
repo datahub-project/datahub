@@ -334,11 +334,11 @@ This makes it useful for development but is not recommended in a production envi
 
 ### MCP Server
 
-With DataHub's [MCP server](./features/feature-guides/mcp.md#self-hosted-mcp-server-usage) turned on
-(`MCP_SERVER_ENABLED=true`), quickstart serves it at `http://localhost:9002/mcp`. Quickstart runs with
-[Metadata Service Authentication](./authentication/introducing-metadata-service-authentication.md) off, so `/mcp`
-needs no token, every call runs as DataHub's system user, and the write tools are on: anyone who can reach port 9002
-can read and change all of your metadata.
+Starting with v1.10.0, Quickstart enables the [MCP server](./features/feature-guides/mcp.md#self-hosted-mcp-server-usage)
+by default at `http://localhost:9002/mcp`. Quickstart runs with
+[Metadata Service Authentication](./authentication/introducing-metadata-service-authentication.md) off. Requests
+allowed by the MCP host and origin checks run without a token as DataHub's system user, with write tools enabled.
+Start Quickstart with `MCP_SERVER_ENABLED=false datahub docker quickstart` to disable MCP.
 
 - Keep quickstart's MCP server on your own machine: don't expose port 9002, even through a tunnel or port forward.
   Turning on authentication alone isn't enough, since quickstart also keeps its

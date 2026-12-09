@@ -27,10 +27,10 @@ Prefer your tenant URL directly? Swap the URL for `https://<tenant>.acryl.io/mcp
 
 ### DataHub Cloud — Personal Access Token (Legacy)
 
-For service accounts or DataHub Cloud versions prior to v1.0.2, use a [personal access token](../../authentication/personal-access-tokens.md):
+For service accounts or DataHub Cloud versions prior to v1.0.2, use a [personal access token](../../authentication/personal-access-tokens.md). Paste your token when `read -rs` waits for input. The terminal keeps it hidden and out of shell history.
 
 ```bash
-read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
+read -rs DATAHUB_TOKEN
 claude mcp add --transport http \
   --header "Authorization: Bearer $DATAHUB_TOKEN" \
   datahub-cloud \
@@ -39,15 +39,15 @@ claude mcp add --transport http \
 
 ### DataHub Core
 
-DataHub Core v1.10.0+ serves MCP at `/mcp` on the same address as the UI, once the MCP server is [turned on](../../features/feature-guides/mcp.md#turn-it-on) (`MCP_SERVER_ENABLED=true`). Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart). `read -rs` takes your token without showing it, so it stays out of your shell history:
+DataHub Core v1.10.0+ enables MCP by default and serves `/mcp` on the same address as the UI when the [AI service and frontend proxy](../../features/feature-guides/mcp.md#set-up-mcp) are configured. Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart). `read -rs` takes your token without showing it, so it stays out of your shell history:
 
 ```bash
-read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
-claude mcp add --transport http datahub <your-datahub-url>/mcp \
+read -rs DATAHUB_TOKEN
+claude mcp add --transport http datahub "<your-datahub-url>/mcp" \
   --header "Authorization: Bearer $DATAHUB_TOKEN"
 ```
 
-Leave out the `--header` line when Metadata Service Authentication is off, as on a quickstart. To run the tools locally over stdio instead, see [Run Locally over stdio](../../features/feature-guides/mcp.md#run-locally-over-stdio).
+When Metadata Service Authentication is off, as on a quickstart, connect with `claude mcp add --transport http datahub "<your-datahub-url>/mcp"`. To run the tools locally over stdio instead, see [Run Locally over stdio](../../features/feature-guides/mcp.md#run-locally-over-stdio).
 
 ### Verify
 
