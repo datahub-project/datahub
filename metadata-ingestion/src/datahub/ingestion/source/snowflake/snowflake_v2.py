@@ -987,14 +987,13 @@ class SnowflakeV2Source(
         )
 
     def _claim_platform_instance_connections(self) -> None:
-        with self.report.new_stage("*: PLATFORM_INSTANCE_CLAIMS"):
-            claim_platform_instance_connections(
-                self.ctx,
-                self.report,
-                lambda: build_snowflake_connection_claims(self.config, self.connection),
-                "Snowflake account",
-                enabled=self.config.claim_platform_instance_connections,
-            )
+        claim_platform_instance_connections(
+            self.ctx,
+            self.report,
+            lambda: build_snowflake_connection_claims(self.config, self.connection),
+            "Snowflake account",
+            enabled=self.config.claim_platform_instance_connections,
+        )
 
     def inspect_session_metadata(self, connection: SnowflakeConnection) -> None:
         try:

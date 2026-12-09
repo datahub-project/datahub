@@ -8,6 +8,7 @@ from datahub.ingestion.source.sql.postgres.source import PostgresConfig
 from datahub.ingestion.source.sql.sql_connection_claims import (
     build_sql_connection_claims,
 )
+from datahub.ingestion.source_report.ingestion_stage import PLATFORM_INSTANCE_CLAIMS
 from tests.unit.connection_registry.test_claims import _FakeGraph
 
 
@@ -99,6 +100,10 @@ def test_source_run_claims_its_connection() -> None:
     assert info.connectionNamespace == "mysql://db.internal:3306"
     assert info.claimedBy == ["mysql-core"]
     assert len(source.report.platform_instance_claims.claims_written) == 1
+    assert any(
+        PLATFORM_INSTANCE_CLAIMS in stage
+        for stage in source.report.ingestion_stage_durations
+    )
 
 
 def test_source_run_without_datahub_connection_skips_claims() -> None:

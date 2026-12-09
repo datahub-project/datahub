@@ -35,6 +35,11 @@ from datahub.ingestion.api.report import Report
 from datahub.ingestion.connection_registry.namespace import (
     ConnectionKey,
 )
+from datahub.ingestion.source_report.ingestion_stage import (
+    PLATFORM_INSTANCE_CLAIMS,
+    IngestionHighStage,
+    IngestionStageContext,
+)
 from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
@@ -142,6 +147,10 @@ class _ClaimingSourceReport(Protocol):
         context: Optional[str] = None,
         title: Optional[LiteralString] = None,
     ) -> None: ...
+
+    def new_stage(
+        self, stage: str, high_stage: IngestionHighStage = ...
+    ) -> IngestionStageContext: ...
 
 
 def _precedence(origin: ClaimOrigin) -> int:
@@ -261,6 +270,16 @@ def claim_platform_instance_connections(
     connection, and a claim it cannot build is reported, never raised."""
     if not enabled:
         return
+    with report.new_stage(PLATFORM_INSTANCE_CLAIMS):
+        _claim_and_report(ctx, report, build_claims, platform_name)
+
+
+def _claim_and_report(
+    ctx: PipelineContext,
+    report: _ClaimingSourceReport,
+    build_claims: Callable[[], Sequence[ConnectionClaim]],
+    platform_name: str,
+) -> None:
     claims_report = report.platform_instance_claims
     claims: Sequence[ConnectionClaim] = []
     if ctx.graph is not None:
