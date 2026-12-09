@@ -9,10 +9,12 @@ import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
+import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.util.Pair;
 import com.linkedin.versionset.VersionSetProperties;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
+import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -100,7 +102,8 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
    * and denied rather than authorized as itself.
    *
    * <p>A version set is authorized as its current head. Changing the head requires edit access on
-   * the set itself.
+   * the set itself. A set whose recorded head no longer exists (hard-deleted) is authorized as
+   * itself, so a dead head can never widen access to the set.
    */
   private VersionLookup lookupVersion(@Nonnull OperationContext opContext, @Nonnull String raw) {
     if (raw.isEmpty()) {
@@ -119,24 +122,7 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
     }
     try {
       if (isVersionSet) {
-        final EntityResponse response =
-            entityClient.getV2(
-                opContext.withReadPreference(ReadPreference.PRIMARY),
-                urn.getEntityType(),
-                urn,
-                Set.of(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME));
-        if (response == null
-            || !response.getAspects().containsKey(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME)) {
-          return VersionLookup.NOT_VERSIONED;
-        }
-        final VersionSetProperties props =
-            new VersionSetProperties(
-                response
-                    .getAspects()
-                    .get(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME)
-                    .getValue()
-                    .data());
-        return props.hasHead() ? new VersionLookup(props.getHead()) : VersionLookup.NOT_VERSIONED;
+        return lookupVersionSetHead(opContext, urn);
       }
       if (!VersionSnapshotMarkers.isSnapshot(opContext, urn)) {
         return VersionLookup.NOT_VERSIONED;
@@ -148,6 +134,46 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
       log.warn("Failed to resolve HEAD for {}, denying: {}", raw, e.toString());
       return VersionLookup.UNRESOLVABLE;
     }
+  }
+
+  private VersionLookup lookupVersionSetHead(
+      @Nonnull OperationContext opContext, @Nonnull Urn versionSetUrn)
+      throws RemoteInvocationException, URISyntaxException {
+    final OperationContext primaryContext = opContext.withReadPreference(ReadPreference.PRIMARY);
+    final EntityResponse response =
+        entityClient.getV2(
+            primaryContext,
+            versionSetUrn.getEntityType(),
+            versionSetUrn,
+            Set.of(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME));
+    if (response == null
+        || !response.getAspects().containsKey(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME)) {
+      return VersionLookup.NOT_VERSIONED;
+    }
+    final VersionSetProperties props =
+        new VersionSetProperties(
+            response
+                .getAspects()
+                .get(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME)
+                .getValue()
+                .data());
+    if (!props.hasHead()) {
+      return VersionLookup.NOT_VERSIONED;
+    }
+    final Urn head = props.getHead();
+    final boolean headExists = headRowExists(primaryContext, head);
+    return headExists ? new VersionLookup(head) : VersionLookup.NOT_VERSIONED;
+  }
+
+  /**
+   * Whether HEAD's rows are still in primary storage. Soft-deleted rows count as existing: a
+   * soft-deleted HEAD still carries the owners and domain the set is authorized against, and only a
+   * hard delete leaves the set with nothing to authorize as.
+   */
+  private boolean headRowExists(@Nonnull OperationContext primaryContext, @Nonnull Urn head)
+      throws RemoteInvocationException {
+    final boolean includeSoftDeleted = true;
+    return entityClient.exists(primaryContext, head, includeSoftDeleted);
   }
 
   private Map<EntityFieldType, FieldResolver> getFieldResolvers(
