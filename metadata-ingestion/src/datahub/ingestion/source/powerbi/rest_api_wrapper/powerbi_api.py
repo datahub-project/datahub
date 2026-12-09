@@ -1709,6 +1709,12 @@ class PowerBiAPI:
             return
         warehouse = next((i for i in items if i.type == FABRIC_ITEM_WAREHOUSE), None)
         if warehouse is None:
+            if any(i.type == FABRIC_ITEM_LAKEHOUSE for i in items):
+                self.reporter.warning(
+                    title="Fabric Endpoint Host Unknown",
+                    message="No lakehouse reported a SQL endpoint host, so Sql.Database queries that name an item by display name are matched without checking the endpoint host; a query on another workspace's endpoint naming a same-named item may link to this workspace's item.",
+                    context=f"workspace={workspace.name} id={workspace.id}",
+                )
             return
         try:
             host = self._require_fabric_resolver().get_warehouse_connection_string(

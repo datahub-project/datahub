@@ -573,6 +573,25 @@ def test_lakehouse_endpoint_host_is_recorded() -> None:
     assert workspace.fabric_sql_endpoint_hosts == {ENDPOINT_HOST}
 
 
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        pytest.param(LakehouseSqlEndpoint(id=SQL_ENDPOINT_ID), id="no_host"),
+        pytest.param(None, id="no_endpoint"),
+    ],
+)
+def test_lakehouse_only_workspace_without_host_is_warned(
+    endpoint: Optional[LakehouseSqlEndpoint],
+) -> None:
+    api = _api(items=[FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID)])
+    api._PowerBiAPI__fabric_resolver.get_lakehouse_sql_endpoint.return_value = endpoint  # type: ignore[attr-defined]
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+
+    assert workspace.fabric_sql_endpoint_hosts == set()
+    assert "Fabric Endpoint Host Unknown" in {w.title for w in api.reporter.warnings}
+
+
 def test_lakehouse_without_sql_endpoint_is_counted_and_warned() -> None:
     items = [FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID)]
     api = _api(items=items)
