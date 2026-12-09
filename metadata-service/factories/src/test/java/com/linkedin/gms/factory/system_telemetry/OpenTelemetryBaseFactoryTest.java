@@ -10,11 +10,17 @@ import com.linkedin.metadata.config.kafka.KafkaConfiguration;
 import com.linkedin.metadata.config.kafka.TopicsConfiguration;
 import com.linkedin.metadata.event.GenericProducer;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
+import io.datahubproject.metadata.context.IngressLinkSampler;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
+import io.datahubproject.metadata.context.TraceIdGenerator;
 import io.datahubproject.metadata.context.kafka.SpanProducerRecordResolver;
 import io.datahubproject.metadata.context.telemetry.EnrichingSpanProcessor;
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.trace.ReadableSpan;
@@ -502,6 +508,41 @@ public class OpenTelemetryBaseFactoryTest {
       } else {
         System.clearProperty(propKey);
       }
+    }
+  }
+
+  @Test
+  public void testIngressLinkSamplerPreservesUnsampledFlagAndGeneratesDataHubTraceId()
+      throws Exception {
+    when(mockEnrichingSpanProcessor.shutdown())
+        .thenReturn(io.opentelemetry.sdk.common.CompletableResultCode.ofSuccess());
+
+    TestOpenTelemetryFactory f = new TestOpenTelemetryFactory("datahub-gms");
+    OpenTelemetrySdk sdk = f.testOpenTelemetry(mockMetricUtils, null);
+    try {
+      SpanContext unsampledCaller =
+          SpanContext.createFromRemoteParent(
+              "4bf92f3577b34da6a3ce929d0e0e4736",
+              "00f067aa0ba902b7",
+              TraceFlags.getDefault(),
+              TraceState.getDefault());
+      Span span =
+          sdk.getTracer("test")
+              .spanBuilder("POST /openapi/v3/entity")
+              .setNoParent()
+              .addLink(
+                  unsampledCaller, Attributes.of(IngressLinkSampler.INGRESS_LINK_ATTRIBUTE, true))
+              .startSpan();
+      try {
+        assertTrue(span.getSpanContext().isValid());
+        assertFalse(span.getSpanContext().isSampled());
+        assertNotEquals(span.getSpanContext().getTraceId(), unsampledCaller.getTraceId());
+        assertNotNull(TraceIdGenerator.getTimestampMillis(span.getSpanContext().getTraceId()));
+      } finally {
+        span.end();
+      }
+    } finally {
+      sdk.close();
     }
   }
 }

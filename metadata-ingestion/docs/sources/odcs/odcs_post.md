@@ -41,10 +41,20 @@ source:
 
 With physical binding, a bound `schema[]` entry whose table is in DataHub gets its quality,
 freshness and schema assertions and its data contract on the physical table, so results
-posted to them build one history on the table people use. Nothing else is written onto the
-physical dataset: its schema, description, owners and tags stay as its own source ingested
-them, and the declared schema lives in the schema assertion and `rawContract`. Glossary terms
-are the one addition (see [Glossary terms](#glossary-terms)).
+posted to them build one history on the table people use. Its schema, description, owners
+and tags stay as its own source ingested them, and the declared schema lives in the schema
+assertion and `rawContract`. Two additions are attributed to the contract, so each run
+replaces only what the contract gave and other sources' entries stay:
+
+- the contract's description (table description, grain, contract description and context) as
+  an entry in the table's `documentation`. It is removed when the contract has none, and, with
+  stateful ingestion, when the table is unbound or the contract is retired or deleted, with the
+  same exceptions and table check as glossary terms. The entity page shows it only when the
+  table has no description of its own (edited or ingested) and no other source's
+  `documentation` entry; it is always searchable;
+- glossary terms (see [Glossary terms](#glossary-terms)).
+
+The rest of this mapping:
 
 - Entries that are unbound, or whose table isn't in DataHub, keep the logical mapping. The
   table is only checked with a DataHub connection and `verify_physical_urns_exist` on; without
@@ -62,9 +72,12 @@ are the one addition (see [Glossary terms](#glossary-terms)).
   entry keeps one: an unbound entry, a table not found or whose lookup failed, and the entries
   of a contract with no servers or several. When an entry stops having one, a `logicalParent`
   link an earlier run wrote from the table to it is cleared.
-- Give every quality rule an `id`. Rules without one are reported, because their assertion
-  history only survives while the rule's name (or, without one, its position), kind and column
-  stay the same.
+- A rule without an `id` is keyed on the table and what it checks (its schema entry, column
+  and check, without its name, description or annotations), so renaming or reordering it keeps
+  its history, but changing the check starts a new one. A text rule's description is its check.
+  Rules in one schema entry that check the same thing are numbered in order, so each keeps its
+  own assertion, and a warning names them.
+  These rules are reported; give each an `id` to keep one history through any edit.
 - `bind_to_physical_dataset` requires `data_contract_urn: id`, so the contract can't replace a
   hand-written one on the table, and `emit_logical_parent`, the switch for writing onto
   physical datasets.
@@ -165,6 +178,42 @@ a deprecation set by hand in DataHub, or an ODCS note with text added, stays. A
 one-server contract bound to its table has no logical dataset to deprecate, so its status is
 only reported, never written onto the table. The status itself is kept in `odcs.status`.
 
+#### Where a contract came from
+
+Each contract links to its file, so people can open it from DataHub:
+
+- **Files from the git checkout** (`git_info`) link to the file on the git host, built from
+  `git_info`'s `repo`, `branch` and `url_template` (inferred for GitHub and GitLab). The link
+  carries no credentials and none of the repo URL's own query or fragment; a query the
+  `url_template` adds is kept. It follows the branch, not a commit, so a new commit leaves the
+  link unchanged.
+- **`http(s)://` contracts** link to their URL, without credentials, query or fragment.
+- **A raw `#`, `?` or `/` in a URL's password** can make part of the password read as the host,
+  so such URLs are never trusted. A `repo` or `url_template` with one gives no links, and an
+  `http(s)://` contract with a raw `#` or `?` in its password is skipped without being fetched.
+  Both are reported, with the credentials and query masked. Percent-encode those characters to
+  fix it.
+- **Local files outside a checkout, and `s3://` and `gs://` files**, have no link.
+
+The link is the `externalUrl` of what the source owns: the contract's assertions (unless a
+rule's `authoritativeDefinitions` already set one), its logical datasets, and its data
+contract. The data contract's `externalUrl` needs a DataHub server that has the field, which the
+source checks over GraphQL; on an older server, or without a connection, it is left out and
+reported. With physical binding, the assertions and data contract on a table link to the file
+too, but the table's own `datasetProperties` belongs to its source and gets no link.
+
+Glossary-term and description attributions carry the same details in their `sourceDetail`:
+
+| Key            | Value                                                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `odcs.id`      | The contract's `id`                                                                                                                                                |
+| `odcs.file`    | The file, relative to the git repository or to the configured `path` it was found under, or the URL without credentials, query or fragment. Never an absolute path |
+| `odcs.version` | The contract's `version`, when set                                                                                                                                 |
+| `odcs.url`     | The link above, when there is one                                                                                                                                  |
+
+None of these change with a commit, so re-ingesting an unchanged contract rewrites nothing on
+the tables it touches.
+
 #### Physical table resolution
 
 Each `schema[]` entry is resolved to a physical table in this order:
@@ -258,7 +307,8 @@ whether or not a physical table resolves.
 - Assertion urns come from the contract id, the rule's `id` and the target dataset, so
   renaming or reordering rules keeps them. A rule without an `id` is keyed on its name, kind
   and column instead (on its position when it has no name), so renaming it, or reordering
-  unnamed rules, gives it a new urn.
+  unnamed rules, gives it a new urn; with physical binding it is keyed on what it checks (see
+  [Choosing a mapping](#choosing-a-mapping)).
 - Uniqueness is only checked through a rule (`metric: duplicateValues` with `mustBe: 0`);
   property `unique: true` isn't mapped.
 

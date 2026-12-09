@@ -591,7 +591,7 @@ task generateQuickstartComposeConfig {
         configOutput = configOutput.replace('__SCHEMA_FIELD_HASH_ID__', '${ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED:-true}')
         configOutput = configOutput.replace(System.getenv('HOME'), '${HOME}')
         configOutput = configOutput.replace('__AI_MCP_ENABLED__', '${DATAHUB_AI_MCP_ENABLED:-true}')
-        configOutput = configOutput.replace('__MCP_SERVER_ENABLED__', '${MCP_SERVER_ENABLED:-false}')
+        configOutput = configOutput.replace('__MCP_SERVER_ENABLED__', '${MCP_SERVER_ENABLED:-true}')
         configOutput = configOutput.replace('__AI_IMAGE__', '${DATAHUB_AI_IMAGE:-acryldata/datahub-ai-service}')
         // No release before v1.10.0 published acryldata/datahub-ai-service, and the default
         // quickstart still runs v1.9.0 images, so the AI service is pinned to the v1.10.0 RC
@@ -624,7 +624,14 @@ task generateQuickstartComposeConfig {
         dumpOptions.setIndent(2)
         dumpOptions.setWidth(120)
         yaml = new Yaml(dumpOptions)
-        configOutput = yaml.dump(config)
+        // `docker compose config` key order differs between Compose versions; sort map keys
+        // (not lists) so the committed file is identical whatever Compose version generated it.
+        def sortKeys
+        sortKeys = { node ->
+            node instanceof Map ? new TreeMap(node.collectEntries { k, v -> [(k): sortKeys(v)] })
+                    : node instanceof List ? node.collect { sortKeys(it) } : node
+        }
+        configOutput = yaml.dump(sortKeys(config))
 
         // Replace port placeholders with environment variable syntax (after YAML processing)
         configOutput = configOutput.replace("published: '58080'", 'published: ${DATAHUB_MAPPED_GMS_PORT:-8080}')
@@ -806,6 +813,13 @@ quickstart_configs.each { taskName, config ->
                 tasks.getByName("buildImages${taskName}")
         )
     }
+}
+
+// The spark smoke CI runs these suites and integrationTest in one Gradle call; keep the
+// quickstart stack from starting while their Spark JVMs and testcontainers are still up.
+tasks.named('quickstartSparkComposeUp') {
+    mustRunAfter ':metadata-integration:java:acryl-spark-lineage:sparkRealSmokeTest',
+            ':metadata-integration:java:acryl-spark-lineage:sparkSmoke4Test'
 }
 
 // quickstartDebugBuiltinEmbedding auto-downloads the ONNX model if not present, and builds the

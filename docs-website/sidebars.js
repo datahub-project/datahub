@@ -366,6 +366,22 @@ module.exports = {
               className: "saasOnly",
             },
             {
+              label: "Open Standards",
+              type: "category",
+              collapsed: true,
+              link: { type: "doc", id: "docs/standards/overview" },
+              items: [
+                "docs/standards/apache-ossie",
+                "docs/standards/okf",
+                "docs/standards/agent-skills",
+                "docs/standards/rdf",
+                "docs/standards/odcs",
+                "docs/standards/okf-vs-apache-ossie",
+                "docs/standards/agent-skills-vs-agents-md-vs-mcp",
+                "docs/standards/apache-ossie-vs-metricflow-lookml-cube",
+              ],
+            },
+            {
               label: "Ontology",
               type: "category",
               collapsed: true,
@@ -1071,6 +1087,7 @@ module.exports = {
     },
     {
       "DataHub Cloud Release History": [
+        "docs/managed-datahub/release-notes/v_2_5_0",
         "docs/managed-datahub/release-notes/v_2_4_0",
         "docs/managed-datahub/release-notes/v_2_3_0",
         "docs/managed-datahub/release-notes/v_2_2_0",

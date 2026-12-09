@@ -6,6 +6,7 @@ import static org.testng.Assert.assertNull;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datacontract.DataContractProperties;
@@ -57,6 +58,8 @@ public class DataContractMapperTest {
             ImmutableList.of(new SchemaContract().setAssertion(schemaAssertionUrn))));
 
     dataContractProperties.setEntity(datasetUrn);
+    dataContractProperties.setExternalUrl(
+        new Url("https://github.com/example-org/contracts/blob/main/orders.odcs.yaml"));
 
     envelopedDataContractProperties.setValue(new Aspect(dataContractProperties.data()));
 
@@ -102,6 +105,9 @@ public class DataContractMapperTest {
     assertEquals(
         dataContract.getProperties().getSchema().get(0).getAssertion().getUrn(),
         schemaAssertionUrn.toString());
+    assertEquals(
+        dataContract.getProperties().getExternalUrl(),
+        "https://github.com/example-org/contracts/blob/main/orders.odcs.yaml");
   }
 
   @Test
@@ -147,6 +153,7 @@ public class DataContractMapperTest {
     assertNull(dataContract.getProperties().getDataQuality());
     assertNull(dataContract.getProperties().getSchema());
     assertNull(dataContract.getProperties().getFreshness());
+    assertNull(dataContract.getProperties().getExternalUrl());
   }
 
   @Test

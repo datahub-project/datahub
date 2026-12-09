@@ -1,0 +1,17 @@
+version: "0.1.1"
+name: sales
+datasets:
+  - name: orders
+    source: analytics.public.orders
+    fields:
+      - name: order_id
+        expression:
+          dialects:
+            - dialect: SNOWFLAKE
+              expression: order_id
+metrics:
+  - name: order_count
+    expression:
+      dialects:
+        - dialect: SNOWFLAKE
+          expression: COUNT(order_id)
