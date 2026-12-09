@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Kafka: profiling separates fields with the same name at different paths
+### Kafka: profiling separates fields with the same name at different paths ([#22095](https://github.com/datahub-project/datahub/pull/22095))
 
 **Affected:** Kafka topics with profiling enabled and fields such as `id` and `order.id`.
 
