@@ -68,17 +68,22 @@ def _run(
     detail_failures: Optional[Set[str]] = None,
     previous: FrozenSet[str] = frozenset(),
     max_workers: int = 4,
+    exclude: Optional[List[str]] = None,
     **unstructured: Any,
 ) -> RunResult:
     path_spec = PathSpec.model_validate(
-        {"include": include, "unstructured": {"enabled": True, **unstructured}}
+        {
+            "include": include,
+            "exclude": exclude,
+            "unstructured": {"enabled": True, **unstructured},
+        }
     )
     lister = FakeLister(keys, denied, detail_failures)
     report = UnstructuredSourceReport()
     keeper = FakeKeeper(previous)
     workunits = list(
         unstructured_workunits(
-            path_spec, include, lister, _emitter(), report, keeper, max_workers
+            path_spec, lister, _emitter(), report, keeper, max_workers
         )
     )
     return RunResult(workunits=workunits, report=report, lister=lister, keeper=keeper)
@@ -90,6 +95,16 @@ def test_one_unreadable_folder_does_not_stop_the_others() -> None:
     assert run.files == ["1.pdf", "3.pdf"]
     assert len(run.report.failures) == 1
     assert run.report.unstructured_corpora_scanned == 3
+
+
+def test_excludes_match_brackets_and_question_marks_literally() -> None:
+    run = _run(
+        "s3://bucket/docs/",
+        ["docs/file[1].pdf", "docs/file1.pdf", "docs/why?.pdf", "docs/whyx.pdf"],
+        exclude=["s3://bucket/docs/file[1].pdf", "s3://bucket/docs/why?.pdf"],
+    )
+
+    assert run.files == ["file1.pdf", "whyx.pdf"]
 
 
 def test_a_detail_failure_keeps_the_file() -> None:
