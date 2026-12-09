@@ -21,6 +21,7 @@ constraints = [
     { name = "anyio", specifier = ">=4.14.2,<5.0.0" },
     { name = "authlib", specifier = ">=1.9.0,<2.0.0" },
     { name = "click", specifier = ">=8.3.3,<9.0.0" },
+    { name = "filelock", specifier = ">=4.3.0,<5.0.0" },
     { name = "fsspec", specifier = ">=2026.6.0" },
     { name = "idna", specifier = ">=3.15,<4.0.0" },
     { name = "jaraco-context", specifier = ">=6.1.0,<7" },
@@ -32,7 +33,7 @@ constraints = [
     { name = "pip", specifier = ">=26.2.2" },
     { name = "pyasn1", specifier = ">=0.6.5,<0.7.0" },
     { name = "pyjwt", specifier = ">=2.15.0,<3.0.0" },
-    { name = "pypdf", specifier = ">=6.19.0,<7.0.0" },
+    { name = "pypdf", specifier = ">=7.0.0,<8.0.0" },
     { name = "setuptools", specifier = ">=84.1.0" },
     { name = "soupsieve", specifier = ">=2.9.0" },
     { name = "soupsieve", marker = "python_full_version >= '3.11.5'", specifier = ">=4.0.0" },
@@ -2826,56 +2827,56 @@ requires-dist = [
     { name = "sqlglot", extras = ["c"], marker = "extra == 'trino'", specifier = "==30.22.0" },
     { name = "sqlglot", extras = ["c"], marker = "extra == 'unity-catalog'", specifier = "==30.22.0" },
     { name = "sqlglot", extras = ["c"], marker = "extra == 'vertica'", specifier = "==30.22.0" },
-    { name = "sqlparse", marker = "extra == 'all'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'athena'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'bigquery'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'bigquery-queries'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'clickhouse'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'clickhouse-usage'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'cockroachdb'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'databricks'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'datahub'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'db2'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'dev'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'docs'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'doris'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'dremio'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'druid'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'fabric-onelake'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'glue'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'hana'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'hightouch'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'hive'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'hive-metastore'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'integration-tests'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'kafka-connect'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'mariadb'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'matillion-dpc'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'microstrategy'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'mssql'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'mssql-odbc'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'mysql'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'oracle'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'postgres'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'powerbi'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'presto'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'presto-on-hive'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'redshift'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'redshift-slim'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'sigma'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'snowflake'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'snowflake-queries'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'snowflake-summary'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'sql-queries'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'sqlalchemy'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'starburst-trino-usage'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'starrocks'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'teradata'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'tidb'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'timescaledb'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'trino'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'unity-catalog'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'vertica'", specifier = ">=0.6.0,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'all'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'athena'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'bigquery'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'bigquery-queries'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'clickhouse'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'clickhouse-usage'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'cockroachdb'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'databricks'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'datahub'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'db2'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'dev'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'docs'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'doris'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'dremio'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'druid'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'fabric-onelake'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'glue'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'hana'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'hightouch'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'hive'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'hive-metastore'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'integration-tests'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'kafka-connect'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'mariadb'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'matillion-dpc'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'microstrategy'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'mssql'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'mssql-odbc'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'mysql'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'oracle'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'postgres'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'powerbi'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'presto'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'presto-on-hive'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'redshift'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'redshift-slim'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'sigma'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'snowflake'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'snowflake-queries'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'snowflake-summary'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'sql-queries'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'sqlalchemy'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'starburst-trino-usage'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'starrocks'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'teradata'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'tidb'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'timescaledb'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'trino'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'unity-catalog'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'vertica'", specifier = ">=0.6.1,<1.0.0" },
     { name = "starlette", marker = "extra == 'datahub-lite'", specifier = ">=1.3.1,<2.0.0" },
     { name = "starlette", marker = "extra == 'dev'", specifier = ">=1.3.1,<2.0.0" },
     { name = "starlette", marker = "extra == 'docs'", specifier = ">=1.3.1,<2.0.0" },
@@ -5573,11 +5574,11 @@ wheels = [
 
 [[package]]
 name = "filelock"
-version = "4.2.10"
+version = "4.3.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a1/cf/05bcdacabdc0aec7dc8e19d76281bd82325df62dae3b6430e9ba57397689/filelock-4.2.10.tar.gz", hash = "sha256:fcc3c0cb8bfe7f4b3bb0e231c04b15dbad068cb3c2515f343d8fde4dce93bd5d", size = 670595, upload-time = "2026-11-09T18:58:00.54Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/40/b8/a74f3f881abc18a1c5a79db682eeaef2913703dc9c1b7abb39b880285f5b/filelock-4.3.3.tar.gz", hash = "sha256:91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f", size = 746439, upload-time = "2026-12-04T18:20:48.789Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl", hash = "sha256:9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857", size = 218040, upload-time = "2026-11-09T18:57:59.088Z" },
+    { url = "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl", hash = "sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3", size = 245561, upload-time = "2026-12-04T18:20:47.249Z" },
 ]
 
 [[package]]
@@ -10164,11 +10165,11 @@ wheels = [
 
 [[package]]
 name = "pypdf"
-version = "6.19.0"
+version = "7.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/1f/ac/63d71aaedb59acbcdef491e6ca6469165e3771c9c74358204818fd9bc5a6/pypdf-6.19.0.tar.gz", hash = "sha256:bbc43aca292369ccc6cbc8a921991ecf2538a3587ab5a116eff06c321d647155", size = 7033266, upload-time = "2026-09-16T09:32:05.946Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/7b/5dff016bef001c3556c5fdd7645ec80251b78bb496b049d2ab9ec497b087/pypdf-7.2.0.tar.gz", hash = "sha256:b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110", size = 7253070, upload-time = "2026-11-26T15:38:53.825Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3c/2c/c43c03eaf630435f023f1dc61ec4a4a78951ad5530a62c71cc89bde307b7/pypdf-6.19.0-py3-none-any.whl", hash = "sha256:7e5d6e730e7dae87d560a2cee218b852f6498c8be61966f3cd02ead971e48d14", size = 395480, upload-time = "2026-09-16T09:32:04.087Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/b5/36b52010264f40f35fcd469f62586c0d88753c16682f2e156c42347f884b/pypdf-7.2.0-py3-none-any.whl", hash = "sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1", size = 428449, upload-time = "2026-11-26T15:38:52.262Z" },
 ]
 
 [[package]]
@@ -11917,11 +11918,11 @@ wheels = [
 
 [[package]]
 name = "sqlparse"
-version = "0.6.0"
+version = "0.6.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/5f/d3/3f06a1006f2261d1342aefb3c71eed02f5d4ca5bdbecd86ebc12ad38306e/sqlparse-0.6.0.tar.gz", hash = "sha256:113c35c75365ab9cc9c7231d68c6428fb11c085fc8e9eb1ad659b7ddbf6cd2b9", size = 178477, upload-time = "2026-08-13T19:16:06.396Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7e/e0/361c764ea58cc1a75f7b4b424a74b08449db8bfa5e9199c7275999fdd1b9/sqlparse-0.6.1.tar.gz", hash = "sha256:ca722573f848ff2d30e40ea30f53a104b7dea7635ea9285891263eb2c58fb6e7", size = 182236, upload-time = "2026-11-01T18:06:45.951Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/50/f00935da0ec7cbf325f8dc4f772ae46fbc7b672dd62876e73f0a94adda57/sqlparse-0.6.0-py3-none-any.whl", hash = "sha256:b861c0288ce2fa56209a9a6412d2e066ac664b3873b89c26c9d8415e8e32996f", size = 50070, upload-time = "2026-08-13T19:16:04.062Z" },
+    { url = "https://files.pythonhosted.org/packages/df/ff/2fee788e82e75be8f210c65c5d103bf44c880e3769c884652a4cd911b8ba/sqlparse-0.6.1-py3-none-any.whl", hash = "sha256:3be5a72d04c873d690d7c6dedd33d6fae2ef82759881ceec02fc2efd0cba564f", size = 51200, upload-time = "2026-11-01T18:06:47.434Z" },
 ]
 
 [[package]]
