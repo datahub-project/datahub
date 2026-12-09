@@ -11,6 +11,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.versionset.VersionSetProperties;
 import java.util.Map;
 import org.testng.annotations.Test;
 
@@ -82,11 +83,23 @@ public class VersionSnapshotMarkerTest {
   }
 
   @Test
-  public void testIsHeadReadsTheLabel() {
-    assertTrue(VersionSnapshotMarker.isHead(labelled("HEAD")));
-    assertFalse(VersionSnapshotMarker.isHead(labelled("2")));
-    assertFalse(VersionSnapshotMarker.isHead(new VersionProperties()));
-    assertFalse(VersionSnapshotMarker.isHead(null));
+  public void testHasHeadLabelReadsTheLabel() {
+    assertTrue(VersionSnapshotMarker.hasHeadLabel(labelled("HEAD")));
+    assertFalse(VersionSnapshotMarker.hasHeadLabel(labelled("2")));
+    assertFalse(VersionSnapshotMarker.hasHeadLabel(new VersionProperties()));
+    assertFalse(VersionSnapshotMarker.hasHeadLabel(null));
+  }
+
+  @Test
+  public void testIsHeadReadsTheSet() {
+    Urn head = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.orders,PROD)");
+    Urn other = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.other,PROD)");
+    VersionSetProperties set = new VersionSetProperties().setHead(head);
+
+    assertTrue(VersionSnapshotMarker.isHead(head, set));
+    assertFalse(VersionSnapshotMarker.isHead(other, set));
+    assertFalse(VersionSnapshotMarker.isHead(head, new VersionSetProperties()));
+    assertFalse(VersionSnapshotMarker.isHead(head, null));
   }
 
   @Test
