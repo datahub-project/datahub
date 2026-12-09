@@ -9,7 +9,6 @@ import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
-import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.versioning.BatchResolveItem;
 import com.linkedin.metadata.entity.versioning.BatchResolveResult;
 import com.linkedin.metadata.entity.versioning.ResolvedVersion;
@@ -20,8 +19,6 @@ import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.query.filter.Condition;
-import com.linkedin.metadata.query.filter.SortCriterion;
-import com.linkedin.metadata.query.filter.SortOrder;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.utils.QueryUtils;
 import com.linkedin.metadata.utils.CriterionUtils;
@@ -41,7 +38,7 @@ import javax.annotation.Nullable;
  * in at most four calls whatever the number of items: the live entities' key and versionProperties,
  * the existence of unversioned ones, the version sets, then the versions to compare against (latest
  * members and labelled snapshot candidates). Only a label in an append-only set needs a search per
- * item.
+ * item; it runs as the caller, so the caller's view restrictions apply.
  */
 final class VersionResolver {
 
@@ -139,34 +136,41 @@ final class VersionResolver {
    * Each item's entity at its version, in order. A versioning-rule failure (an unknown type, a
    * snapshot URN, a broken naming rule) belongs to its item; any other failure fails the call.
    *
+   * @param callerContext the caller's context, for the searches a label lookup needs
    * @param items live URNs with {@code HEAD}, {@code latest} (any case) or a label
    * @return one result per item
    */
   @Nonnull
-  List<BatchResolveResult> resolveVersions(@Nonnull List<BatchResolveItem> items) {
-    return resolveAll(items).stream().map(Resolve::toResult).toList();
+  List<BatchResolveResult> resolveVersions(
+      @Nonnull OperationContext callerContext, @Nonnull List<BatchResolveItem> items) {
+    return resolveAll(callerContext, items).stream().map(Resolve::toResult).toList();
   }
 
   /**
    * The entity at a version: a batch of one.
    *
+   * @param callerContext the caller's context, for the search a label lookup needs
    * @param liveUrn the entity as callers know it (HEAD, or a member of an append-only set)
    * @param version {@code HEAD}, {@code latest} (any case) or a label
    * @return the resolved label and URN; a null URN when the version doesn't exist
    * @throws VersionSnapshotException for a versioning-rule failure, e.g. NOT_LIVE for a snapshot
    */
   @Nonnull
-  ResolvedVersion resolveVersion(@Nonnull Urn liveUrn, @Nonnull String version) {
-    return resolveAll(List.of(new BatchResolveItem(liveUrn, version))).get(0).orThrow();
+  ResolvedVersion resolveVersion(
+      @Nonnull OperationContext callerContext, @Nonnull Urn liveUrn, @Nonnull String version) {
+    return resolveAll(callerContext, List.of(new BatchResolveItem(liveUrn, version)))
+        .get(0)
+        .orThrow();
   }
 
   @Nonnull
-  private List<Resolve> resolveAll(@Nonnull List<BatchResolveItem> items) {
+  private List<Resolve> resolveAll(
+      @Nonnull OperationContext callerContext, @Nonnull List<BatchResolveItem> items) {
     final OperationContext primary = support.primary();
     final List<Resolve> resolves = items.stream().map(this::start).toList();
     readLiveEntities(primary, open(resolves));
     resolveUnversioned(primary, open(resolves));
-    readSetsAndPlan(primary, open(resolves));
+    readSetsAndPlan(callerContext, primary, open(resolves));
     compareVersions(primary, open(resolves));
     return resolves;
   }
@@ -188,28 +192,31 @@ final class VersionResolver {
   }
 
   /**
-   * Round 1: key and versionProperties of every live entity whose type is versioned. A missing key
-   * means the entity doesn't exist; a key with the snapshot marker is NOT_LIVE.
+   * Round 1: the key of every live entity, with its versionProperties when the type is versioned. A
+   * missing key means the entity doesn't exist; a key with the snapshot marker is NOT_LIVE. Every
+   * type's key is read: a snapshot's column copies are schemaField entities, which carry the marker
+   * but have no versionProperties.
    */
   private void readLiveEntities(@Nonnull OperationContext primary, @Nonnull List<Resolve> open) {
+    if (open.isEmpty()) {
+      return;
+    }
     final Map<Urn, Set<String>> request = new HashMap<>();
     for (Resolve resolve : open) {
-      if (resolve.spec.hasAspect(VERSION_PROPERTIES_ASPECT_NAME)) {
-        request.put(
-            resolve.liveUrn(),
-            Set.of(resolve.spec.getKeyAspectName(), VERSION_PROPERTIES_ASPECT_NAME));
-      }
-    }
-    if (request.isEmpty()) {
-      return;
+      request.put(resolve.liveUrn(), aspectsToRead(resolve.spec));
     }
     final Map<Urn, Map<String, SystemAspect>> read =
         primary.getAspectRetriever().getLatestSystemAspects(primary, request);
     for (Resolve resolve : open) {
-      if (request.containsKey(resolve.liveUrn())) {
-        applyLiveEntity(resolve, read.getOrDefault(resolve.liveUrn(), Map.of()));
-      }
+      applyLiveEntity(resolve, read.getOrDefault(resolve.liveUrn(), Map.of()));
     }
+  }
+
+  @Nonnull
+  private static Set<String> aspectsToRead(@Nonnull EntitySpec spec) {
+    return spec.hasAspect(VERSION_PROPERTIES_ASPECT_NAME)
+        ? Set.of(spec.getKeyAspectName(), VERSION_PROPERTIES_ASPECT_NAME)
+        : Set.of(spec.getKeyAspectName());
   }
 
   private static void applyLiveEntity(
@@ -253,7 +260,10 @@ final class VersionResolver {
    * entity always needs its set to tell HEAD of a snapshot set from an ordinary version; a member
    * of an append-only set needs it only for latest.
    */
-  private void readSetsAndPlan(@Nonnull OperationContext primary, @Nonnull List<Resolve> open) {
+  private void readSetsAndPlan(
+      @Nonnull OperationContext callerContext,
+      @Nonnull OperationContext primary,
+      @Nonnull List<Resolve> open) {
     final List<Urn> setUrns =
         open.stream()
             .filter(VersionResolver::needsSet)
@@ -272,7 +282,7 @@ final class VersionResolver {
         if (resolve.inSnapshotSet) {
           planInSnapshotSet(resolve);
         } else {
-          planInAppendOnlySet(resolve);
+          planInAppendOnlySet(callerContext, resolve);
         }
       } catch (VersionSnapshotException e) {
         resolve.fail(e);
@@ -340,7 +350,8 @@ final class VersionResolver {
    * A member of an append-only set (no HEAD): HEAD doesn't exist, latest comes from the set, and a
    * label is looked up through search.
    */
-  private void planInAppendOnlySet(@Nonnull Resolve resolve) {
+  private void planInAppendOnlySet(
+      @Nonnull OperationContext callerContext, @Nonnull Resolve resolve) {
     switch (resolve.requested) {
       case HEAD -> resolve.settle(VersionSnapshotMarker.HEAD_LABEL, null);
       case LATEST -> {
@@ -354,30 +365,33 @@ final class VersionResolver {
           resolve.settle(
               resolve.item.version(),
               searchLabel(
-                  resolve.spec, resolve.properties.getVersionSet(), resolve.item.version()));
+                  callerContext,
+                  resolve.spec,
+                  resolve.properties.getVersionSet(),
+                  resolve.item.version()));
     }
   }
 
-  /** Label lookup in an append-only set; goes through search, so it lags the index. */
+  /**
+   * Label lookup in an append-only set; goes through search, so it lags the index. It runs as the
+   * caller, so a version the caller's view restrictions hide is not found.
+   */
   @Nullable
   private Urn searchLabel(
-      @Nonnull EntitySpec spec, @Nonnull Urn versionSetUrn, @Nonnull String label) {
+      @Nonnull OperationContext callerContext,
+      @Nonnull EntitySpec spec,
+      @Nonnull Urn versionSetUrn,
+      @Nonnull String label) {
     final ScrollResult result =
-        support
-            .system()
-            .getRetrieverContext()
-            .getSearchRetriever()
-            .scroll(
-                List.of(spec.getName()),
-                QueryUtils.newConjunctiveFilter(
-                    CriterionUtils.buildCriterion(
-                        VERSION_SET_FIELD_NAME, Condition.EQUAL, versionSetUrn.toString()),
-                    CriterionUtils.buildCriterion(
-                        VERSION_LABEL_FIELD_NAME, Condition.EQUAL, label)),
-                null,
-                1,
-                List.of(new SortCriterion().setField("urn").setOrder(SortOrder.ASCENDING)),
-                SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS);
+        support.scrollAsCaller(
+            callerContext,
+            spec.getName(),
+            QueryUtils.newConjunctiveFilter(
+                CriterionUtils.buildCriterion(
+                    VERSION_SET_FIELD_NAME, Condition.EQUAL, versionSetUrn.toString()),
+                CriterionUtils.buildCriterion(VERSION_LABEL_FIELD_NAME, Condition.EQUAL, label)),
+            null,
+            1);
     return result.getEntities().isEmpty() ? null : result.getEntities().get(0).getEntity();
   }
 

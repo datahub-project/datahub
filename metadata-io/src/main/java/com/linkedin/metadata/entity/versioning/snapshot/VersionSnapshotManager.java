@@ -63,25 +63,29 @@ public class VersionSnapshotManager {
   /**
    * The entity at a version.
    *
+   * @param callerContext the caller's context, so view restrictions apply to label lookups
    * @param liveUrn the entity as callers know it
    * @param version {@code HEAD}, {@code latest} or a label
    * @return the resolved label and URN; a null URN when the version doesn't exist
    */
   @Nonnull
-  public ResolvedVersion resolveVersion(@Nonnull Urn liveUrn, @Nonnull String version) {
-    return resolver.resolveVersion(liveUrn, version);
+  public ResolvedVersion resolveVersion(
+      @Nonnull OperationContext callerContext, @Nonnull Urn liveUrn, @Nonnull String version) {
+    return resolver.resolveVersion(callerContext, liveUrn, version);
   }
 
   /**
    * The entity at a version for each item, reading primary storage in a fixed number of calls
    * rather than per item.
    *
+   * @param callerContext the caller's context, so view restrictions apply to label lookups
    * @param items live URNs with {@code HEAD}, {@code latest} or a label
    * @return one result per item, in order; a versioning-rule failure is the item's error
    */
   @Nonnull
-  public List<BatchResolveResult> resolveVersions(@Nonnull List<BatchResolveItem> items) {
-    return resolver.resolveVersions(items);
+  public List<BatchResolveResult> resolveVersions(
+      @Nonnull OperationContext callerContext, @Nonnull List<BatchResolveItem> items) {
+    return resolver.resolveVersions(callerContext, items);
   }
 
   /**

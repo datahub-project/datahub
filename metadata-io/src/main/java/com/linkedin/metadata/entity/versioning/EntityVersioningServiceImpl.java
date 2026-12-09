@@ -108,7 +108,7 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
   public ResolvedVersion resolveVersion(
       @Nonnull OperationContext opContext, @Nonnull Urn liveUrn, @Nonnull String version) {
     requireSnapshotting();
-    return versionSnapshotManager.resolveVersion(liveUrn, version);
+    return versionSnapshotManager.resolveVersion(opContext, liveUrn, version);
   }
 
   @Override
@@ -131,7 +131,7 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
       throw new IllegalArgumentException(
           "At most " + MAX_BATCH_RESOLVE_ITEMS + " items per batchResolveVersions call");
     }
-    return versionSnapshotManager.resolveVersions(items);
+    return versionSnapshotManager.resolveVersions(opContext, items);
   }
 
   @Override
