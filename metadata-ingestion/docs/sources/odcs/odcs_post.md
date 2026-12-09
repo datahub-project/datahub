@@ -46,11 +46,21 @@ and tags stay as its own source ingested them, and the declared schema lives in 
 assertion and `rawContract`. Two additions are attributed to the contract, so each run
 replaces only what the contract gave and other sources' entries stay:
 
-- the contract's description (table description, grain, contract description and context) as
-  an entry in the table's `documentation`. It is removed when the contract has none, and, with
-  stateful ingestion, when the table is unbound or the contract is retired or deleted, with the
-  same exceptions and table check as glossary terms;
+- the contract's description (table description, grain and contract description) as an entry
+  in the table's `documentation`. It is removed when the contract has none, and, with stateful
+  ingestion, when the table is unbound or the contract is retired or deleted, with the same
+  exceptions and table check as glossary terms;
 - glossary terms (see [Glossary terms](#glossary-terms)).
+
+The contract's v3.2 `context` becomes the table's AI context (instructions, custom instructions,
+examples; synonyms other sources set are kept) when the table has none, or has only what this
+contract wrote. If another source or another contract set it, it stays, the context goes into the
+contract's description entry instead, and a warning names the table. That also happens when the
+table's AI context can't be read, and on servers without AI context on datasets or runs without a
+connection. Telling this contract's earlier context apart from another source's needs stateful
+ingestion, unless it is unchanged. The context is cleared from the AI context when the contract
+drops it, and, with stateful ingestion, when the table is unbound or the contract is retired or
+deleted; one that can't be read is retried on the next run.
 
 The rest of this mapping:
 
@@ -414,14 +424,17 @@ The source rebuilds the descriptions of the logical dataset and its fields from 
 on every run, so text never duplicates and removed fields lose theirs. Descriptions edited in
 DataHub are kept and shown instead.
 
-| Description | Built from, in order                                                                                                                                                                                                                                 |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dataset     | The table's `description`; `**Grain:**` from `dataGranularityDescription`; the contract `description` (purpose, usage, limitations), repeated on each table; v3.2 `context`, contract-level then table-level, as `**Guidance for AI and analysts:**` |
-| Field       | The property's `description`; `**Derivation:**` from `transformDescription` with `transformLogic` as a SQL block; `**Allowed values:**` from the v3.2 `enum`; `**Business name:**`                                                                   |
+| Description | Built from, in order                                                                                                                                                                                                                                              |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dataset     | The table's `description`; `**Grain:**` from `dataGranularityDescription`; the contract `description` (purpose, usage, limitations), repeated on each table; v3.2 `context` only where it can't be the AI context (below), as `**Guidance for AI and analysts:**` |
+| Field       | The property's `description`; `**Derivation:**` from `transformDescription` with `transformLogic` as a SQL block; `**Allowed values:**` from the v3.2 `enum`; `**Business name:**`                                                                                |
 
-- `context` contributes its instructions (or string form), a `**Constraints:**` list and a
-  `**Verified Q&A:**` list from `verifiedStatements`. Datasets have no AI context aspect, so
-  the description is where people and Ask DataHub read it. `${VAR}` in it is kept as written.
+- `context`, contract level then table level, becomes the dataset's AI context: its instructions
+  (or string form) as instructions, `constraints` as custom instructions, and
+  `verifiedStatements` as `Q: … A: …` examples. On a server without AI context on datasets, or a
+  run without a connection, it goes into the description instead, as instructions, a
+  `**Constraints:**` list and a `**Verified Q&A:**` list, and the run reports it once. `${VAR}` in
+  it is kept as written.
 - `enum` values show in JSON spelling (`true`, `null`, `1.5`), dates as `2024-01-01`, each with
   its `label` and `description`. A value one line can't show exactly (empty, extra blanks, a
   line break) is quoted as JSON, e.g. `""`. An entry with no `value` is dropped and reported.

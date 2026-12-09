@@ -60,6 +60,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     RefusalKind,
     contract_lifecycle_stage,
     contract_urn_part,
+    dataset_ai_context,
     dataset_deprecation,
     dataset_description,
     duplicate_latency_slas,
@@ -291,6 +292,34 @@ _CONTRACT_URL_PROBE = (
     '{ entity(urn: "urn:li:dataContract:probe") @skip(if: true) '
     "{ ... on DataContract { properties { externalUrl } } } }"
 )
+
+_DATASET_AI_CONTEXT_PROBE = (
+    '{ entity(urn: "urn:li:dataset:probe") @skip(if: true) '
+    "{ ... on Dataset { aiContext { instructions } } } }"
+)
+
+_AI_CONTEXT = AiContextClass.ASPECT_NAME
+
+
+def _contract_context_fields(
+    ai: AiContextClass,
+) -> Tuple[Optional[str], Optional[str], Tuple[str, ...]]:
+    """The AI context fields a contract's `context` writes; synonyms are not
+    among them, so other sources' synonyms are kept."""
+    return (ai.instructions, ai.customInstructions, tuple(ai.examples or ()))
+
+
+def _has_contract_context(ai: AiContextClass) -> bool:
+    instructions, custom, examples = _contract_context_fields(ai)
+    return bool(instructions or custom or examples)
+
+
+def _target_what(target: TermTarget) -> str:
+    if target.aspect == DocumentationClass.ASPECT_NAME:
+        return "description"
+    if target.aspect == _AI_CONTEXT:
+        return "AI context"
+    return "glossary terms"
 
 
 def _is_unknown_field(error: Exception) -> bool:
@@ -609,6 +638,11 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     unresolved_variable_bindings: int = 0
     invalid_physical_urn_overrides: int = 0
     ai_context_merge_skipped: int = 0
+    # Dataset-level AI context from v3.2 `context`.
+    ai_context_written: int = 0
+    ai_context_cleared: int = 0
+    ai_context_conflicts: int = 0
+    ai_context_in_descriptions: int = 0
     physical_urns_verified: int = 0
     physical_urns_unverified: int = 0
     physical_urns_link_conflicts: int = 0
@@ -724,7 +758,11 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Lifecycle stage urns the server accepts on a data contract, read once.
         self._contract_stages: Optional[Set[str]] = None
         self._unusable_stages_reported: Set[str] = set()
-        self._descriptions_cleared: Set[TermTarget] = set()
+        # Descriptions and AI context this run cleared from an entity itself.
+        self._cleared_targets: Set[TermTarget] = set()
+        self._dataset_ai_context_supported: Optional[bool] = None
+        # Physical table -> the attribution whose context it got this run.
+        self._ai_context_writers: Dict[str, str] = {}
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
         self._existing_contracts_unchecked_reported = False
@@ -1655,6 +1693,39 @@ class ODCSSource(StatefulIngestionSourceBase):
             self._contract_url_supported = supported
         return self._contract_url_supported
 
+    def _server_has_dataset_ai_context(self) -> bool:
+        """Whether the DataHub server stores AI context on datasets. Older
+        servers reject the aspect there, so v3.2 `context` stays in the
+        descriptions until the server's schema lists it. As for contract links,
+        a run without a server counts as one without it: the file may be
+        loaded into an older server."""
+        if self._dataset_ai_context_supported is None:
+            supported = False
+            graph = self.ctx.graph
+            if graph is not None:
+                try:
+                    supported = _schema_has(graph, _DATASET_AI_CONTEXT_PROBE)
+                except Exception as e:
+                    self.report.warning(
+                        title="Could not read DataHub's dataset fields",
+                        message="ODCS context is written into dataset "
+                        "descriptions this run instead of their AI context.",
+                        exc=e,
+                    )
+            self._dataset_ai_context_supported = supported
+        return self._dataset_ai_context_supported
+
+    def _context_kept_in_description(self, dataset_urn: str) -> None:
+        self.report.ai_context_in_descriptions += 1
+        self.report.info(
+            title="ODCS context kept in descriptions",
+            message="The DataHub server (or a run without one) has no AI context "
+            "on datasets, so the contract's v3.2 `context` is written into the "
+            "dataset's description.",
+            context=dataset_urn,
+            log=False,
+        )
+
     def _usable_contract_stages(self) -> Set[str]:
         """The lifecycle stage urns the DataHub server accepts on a data
         contract: those it lists whose entity types are unset (every type) or
@@ -1997,6 +2068,12 @@ class ODCSSource(StatefulIngestionSourceBase):
             )
         self._seen_logical_urns.add(logical_urn)
 
+        ai_context = dataset_ai_context(contract, schema_entry)
+        use_ai_context = (
+            ai_context is not None and self._server_has_dataset_ai_context()
+        )
+        if ai_context is not None and not use_ai_context:
+            self._context_kept_in_description(logical_urn)
         logical_mcps, unmapped_types = odcs_to_logical_dataset_mcps(
             contract=contract,
             schema_entry=schema_entry,
@@ -2007,6 +2084,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             strip_owner_email_domain=self.config.strip_owner_email_domain,
             owner_email_domain=self.config.owner_email_domain,
             classification_terms=self.config.classification_glossary_term_mapping,
+            context_in_description=not use_ai_context,
         )
         self._check_owner_resolution(logical_mcps, source_uri)
         self._check_term_resolution(logical_mcps, source_uri)
@@ -2034,6 +2112,9 @@ class ODCSSource(StatefulIngestionSourceBase):
             # primary-source: a schemaField URN in the checkpoint would be
             # soft-deleted once a later contract drops the flag.
             yield mcp.as_workunit(is_primary_source=not is_field)
+        yield from self._emit_logical_ai_context(
+            contract, binding, ai_context, use_ai_context
+        )
         for unmapped in unmapped_types:
             self.report.schema_type_fallbacks.append(
                 f"{contract.id}/{schema_entry.name}: {unmapped}"
@@ -2353,7 +2434,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         attributed to the contract in `documentation`: descriptions from people
         or other sources, and the table's own, stay as they are."""
         attribution = self._terms_attribution_urn(contract, binding)
-        description = dataset_description(contract, binding.schema_entry)
+        context_in_description = yield from self._emit_physical_ai_context(
+            contract, binding, physical_urn, attribution
+        )
+        description = dataset_description(
+            contract, binding.schema_entry, include_context=context_in_description
+        )
         patch = HasDocumentationPatch(physical_urn)
         if description:
             patch.add_documentation(
@@ -2385,7 +2471,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             )
             if written in self._term_state.previous_targets():
                 # Removed here, so the end of the run doesn't remove it again.
-                self._descriptions_cleared.add(written)
+                self._cleared_targets.add(written)
                 self.report.info(
                     title="ODCS description removed",
                     message="The contract has no description now, so the one an "
@@ -2394,6 +2480,173 @@ class ODCSSource(StatefulIngestionSourceBase):
                     log=False,
                 )
         yield from self._patch_workunits(patch)
+
+    def _emit_logical_ai_context(
+        self,
+        contract: ODCSContract,
+        binding: PhysicalBinding,
+        ai_context: Optional[AiContextClass],
+        supported: bool,
+    ) -> Iterable[MetadataWorkUnit]:
+        """The contract's context as the logical dataset's AI context. ODCS owns
+        that dataset, so the aspect is written whole; context an earlier run
+        wrote is cleared once the contract has none."""
+        target = TermTarget(
+            entity_urn=binding.logical_urn,
+            attribution=self._terms_attribution_urn(contract, binding),
+            aspect=_AI_CONTEXT,
+        )
+        if ai_context is not None:
+            if supported:
+                self._term_state.record(target)
+                self.report.ai_context_written += 1
+                yield MetadataChangeProposalWrapper(
+                    entityUrn=binding.logical_urn, aspect=ai_context
+                ).as_workunit()
+        elif target in self._term_state.previous_targets():
+            yield from self._clear_ai_context(
+                target,
+                primary=True,
+                reason="The contract has no context now, so the AI context an "
+                "earlier run wrote was cleared.",
+            )
+
+    def _emit_physical_ai_context(
+        self,
+        contract: ODCSContract,
+        binding: PhysicalBinding,
+        physical_urn: str,
+        attribution: str,
+    ) -> Generator[MetadataWorkUnit, None, bool]:
+        """Writes the contract's context as the bound table's AI context, when
+        the table has none, or only what this contract wrote. Returns whether
+        the context goes into the contract's description entry instead: it is
+        attributed to the contract there, so nothing is lost or unattributed."""
+        ai_context = dataset_ai_context(contract, binding.schema_entry)
+        target = TermTarget(
+            entity_urn=physical_urn, attribution=attribution, aspect=_AI_CONTEXT
+        )
+        written_before = target in self._term_state.previous_targets()
+        if ai_context is None:
+            if written_before:
+                yield from self._clear_ai_context(
+                    target,
+                    primary=False,
+                    reason="The contract has no context now, so the AI context an "
+                    "earlier run wrote was cleared.",
+                )
+            return False
+        if not self._server_has_dataset_ai_context():
+            self._context_kept_in_description(physical_urn)
+            return True
+        context = f"entity={physical_urn} attribution={attribution}"
+        writer = self._ai_context_writers.get(physical_urn)
+        if writer is not None and writer != attribution:
+            # Another contract wrote it this run, before the server has it.
+            self._report_ai_context_conflict(physical_urn, context)
+            return True
+        graph = self.ctx.graph
+        assert graph is not None  # The server was probed through it.
+        try:
+            existing = graph.get_aspect(physical_urn, AiContextClass)
+        except Exception as e:
+            self.report.ai_context_merge_skipped += 1
+            self.report.ai_context_in_descriptions += 1
+            self.report.warning(
+                title="Could not read a table's AI context; ODCS context kept in "
+                "its description",
+                message="The contract's context was written into its description "
+                "entry instead, so AI context from other sources is not "
+                "overwritten.",
+                context=context,
+                exc=e,
+            )
+            if written_before:
+                # The earlier context stays on the table until a run can read it.
+                self._term_state.record(target)
+            return True
+        if (
+            writer is None
+            and existing is not None
+            and _has_contract_context(existing)
+            and not written_before
+            and _contract_context_fields(existing)
+            != _contract_context_fields(ai_context)
+        ):
+            self._report_ai_context_conflict(physical_urn, context)
+            return True
+        merged = existing if existing is not None else AiContextClass()
+        merged.instructions = ai_context.instructions
+        merged.customInstructions = ai_context.customInstructions
+        merged.examples = ai_context.examples
+        self._term_state.record(target)
+        self._ai_context_writers[physical_urn] = attribution
+        self.report.ai_context_written += 1
+        yield MetadataChangeProposalWrapper(
+            entityUrn=physical_urn, aspect=merged
+        ).as_workunit(is_primary_source=False)
+        return False
+
+    def _report_ai_context_conflict(self, physical_urn: str, context: str) -> None:
+        self.report.ai_context_conflicts += 1
+        self.report.ai_context_in_descriptions += 1
+        self.report.warning(
+            title="Table already has AI context from another source",
+            message="The contract's context was written into its description entry "
+            "instead of the table's AI context, which another source (or another "
+            "contract) set. Remove that AI context to let the contract's take its "
+            "place; if an earlier run of this contract wrote it, stateful "
+            "ingestion lets the source tell.",
+            context=context,
+        )
+
+    def _clear_ai_context(
+        self, target: TermTarget, primary: bool, reason: str
+    ) -> Iterable[MetadataWorkUnit]:
+        """Clears the contract's context from an entity's AI context, keeping
+        what other sources wrote there (synonyms). A target whose AI context
+        can't be read stays in the state, so a later run clears it."""
+        context = f"entity={target.entity_urn} attribution={target.attribution}"
+        graph = self.ctx.graph
+        if graph is None:
+            self._term_state.record(target)
+            self.report.info(
+                title="ODCS AI context not cleared: no DataHub connection",
+                message="The entity's AI context can't be read without one, so the "
+                "context an earlier run wrote stays until a run with a connection "
+                "clears it.",
+                context=context,
+                log=False,
+            )
+            return
+        try:
+            existing = graph.get_aspect(target.entity_urn, AiContextClass)
+        except Exception as e:
+            self._term_state.record(target)
+            self.report.warning(
+                title="Could not read AI context to clear it",
+                message="The context an earlier ODCS run wrote stays, and a later "
+                "run clears it.",
+                context=context,
+                exc=e,
+            )
+            return
+        self._cleared_targets.add(target)
+        if existing is None or not _has_contract_context(existing):
+            return
+        existing.instructions = None
+        existing.customInstructions = None
+        existing.examples = None
+        self.report.ai_context_cleared += 1
+        self.report.info(
+            title="ODCS AI context cleared",
+            message=reason,
+            context=context,
+            log=False,
+        )
+        yield MetadataChangeProposalWrapper(
+            entityUrn=target.entity_urn, aspect=existing
+        ).as_workunit(is_primary_source=primary)
 
     @staticmethod
     def _patch_workunits(patch: MetadataPatchProposal) -> Iterable[MetadataWorkUnit]:
@@ -2592,19 +2845,22 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract, or a table no longer bound."""
         # A description this run cleared is gone already, so no keep of the
         # table it was on (a check that failed, a skipped file) records it again.
-        for target in self._descriptions_cleared:
+        for target in self._cleared_targets:
             self._term_state.forget(target)
         if not self._term_state.is_checkpointing_enabled():
             if (
                 self.report.governance_terms_entities_patched
                 or self.report.physical_descriptions_written
+                or self.report.ai_context_written
             ):
                 self.report.info(
                     title="ODCS glossary terms and descriptions are only removed with "
                     "stateful ingestion",
                     message="Terms and descriptions a contract stops giving are "
                     "replaced on each run, but those on a column, table or contract "
-                    "the run no longer reads stay until stateful ingestion is enabled.",
+                    "the run no longer reads stay until stateful ingestion is enabled. "
+                    "AI context a contract stops giving is only cleared with "
+                    "stateful ingestion.",
                 )
             return
         previous = self._term_state.previous_targets()
@@ -2623,6 +2879,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not previous and not (
             self.report.governance_terms_entities_patched
             or self.report.physical_descriptions_written
+            or self.report.ai_context_written
         ):
             # Nothing to track, so no checkpoint is written for this job.
             return
@@ -2632,7 +2889,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         dropped = [
             target
             for target in previous
-            if target not in current and target not in self._descriptions_cleared
+            if target not in current and target not in self._cleared_targets
         ]
         if not dropped:
             return
@@ -2699,11 +2956,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 if dataset_urn not in self._seen_logical_urns:
                     # A patch would keep stale removal from soft-deleting it.
                     self.report.info(
-                        title="ODCS glossary terms left on a logical dataset this "
-                        "run no longer writes",
-                        message="Stale removal soft-deletes the dataset, terms "
-                        "included, so no patch was written and the target is no "
-                        "longer tracked.",
+                        title=f"ODCS {_target_what(target)} left on a logical "
+                        "dataset this run no longer writes",
+                        message="Stale removal soft-deletes the dataset with "
+                        "everything on it, so nothing was written and the target "
+                        "is no longer tracked.",
                         context=context,
                         log=False,
                     )
@@ -2715,6 +2972,31 @@ class ODCSSource(StatefulIngestionSourceBase):
                 continue
             else:
                 primary = False
+            if target.aspect == _AI_CONTEXT:
+                writer = self._ai_context_writers.get(target.entity_urn)
+                if writer is not None and writer != target.attribution:
+                    # Clearing would erase the context another contract wrote
+                    # this run; that contract tracks the table now.
+                    self.report.info(
+                        title="ODCS AI context left to the contract that wrote it "
+                        "this run",
+                        message="Another contract wrote this table's AI context "
+                        "this run, so the earlier contract's context was not "
+                        "cleared and the target is no longer tracked.",
+                        context=f"{context} writer={writer}",
+                        log=False,
+                    )
+                    continue
+                yield from self._clear_ai_context(
+                    target,
+                    primary=primary,
+                    reason="This run no longer writes the contract's context to "
+                    "this entity under this attribution (a dropped contract, a "
+                    "retired contract, a table no longer bound, or a changed "
+                    "contract urn), so the AI context an earlier run wrote was "
+                    "cleared.",
+                )
+                continue
             if is_description:
                 # Descriptions are only written to bound tables, never to a
                 # logical dataset, so the patch is never primary.
@@ -2784,11 +3066,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         """Whether a removal patch may be written to a target on this table: a
         patch would bring a missing table back as a bare entity. Read from the
         per-run cache; without a connection the patch is written."""
-        what = (
-            "description"
-            if target.aspect == DocumentationClass.ASPECT_NAME
-            else "glossary terms"
-        )
+        what = _target_what(target)
         exists = self._urn_exists_in_graph(dataset_urn)
         if dataset_urn in self._urn_verify_failed:
             # Unchecked, so kept for a run that can check it.

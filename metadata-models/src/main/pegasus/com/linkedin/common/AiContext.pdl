@@ -1,8 +1,9 @@
 namespace com.linkedin.common
 
 /**
- * AI-specific context attached to a metric, semantic model, or schema field to
- * improve disambiguation, retrieval, and generation quality (OSI ai_context shape).
+ * AI-specific context attached to a dataset, metric, semantic model, or schema
+ * field to improve disambiguation, retrieval, and generation quality (OSI
+ * ai_context shape).
  */
 @Aspect = {
   "name": "aiContext",

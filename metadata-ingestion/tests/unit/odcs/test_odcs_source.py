@@ -6491,3 +6491,468 @@ def test_checkpoint_from_before_descriptions_reads_as_term_targets() -> None:
     )
 
     assert [target.aspect for target in state.targets] == ["glossaryTerms"]
+
+
+# ---------------------------------------------------------------------------
+# v3.2 `context` as the dataset's AI context
+# ---------------------------------------------------------------------------
+
+_CONTEXT_BODY = """\
+apiVersion: v3.2.0
+kind: DataContract
+id: test-contract-1
+version: 1.0.0
+status: active
+context:
+  instructions: Use for revenue analysis.
+  constraints:
+    - constraint: Do not join without tenant_id.
+  verifiedStatements:
+    - question: How is revenue defined?
+      answer: SUM(amount) of shipped orders.
+servers:
+  - server: prod-postgres
+    type: postgres
+    host: postgres.example.internal
+    port: 5432
+    database: appdb
+    schema: public
+schema:
+  - name: t
+    physicalName: t
+    description: One row per order.
+    context: Prefer the daily view.
+    properties:
+      - name: id
+        logicalType: number
+"""
+
+_NO_CONTEXT_BODY = "\n".join(
+    line
+    for line in _CONTEXT_BODY.splitlines()
+    if not line.startswith(("context:", "  instructions:", "    context:"))
+    and "constraint" not in line
+    and "verifiedStatements" not in line
+    and "question:" not in line
+    and "answer:" not in line
+)
+
+_CONTRACT_AI_CONTEXT = AiContextClass(
+    instructions="Use for revenue analysis.\n\nPrefer the daily view.",
+    customInstructions="- Do not join without tenant_id.",
+    examples=["Q: How is revenue defined? A: SUM(amount) of shipped orders."],
+)
+_CONTEXT_ATTRIBUTION = "urn:li:dataContract:test-contract-1/t"
+_CONTEXT_LOGICAL_URN = (
+    "urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)"
+)
+_PHYSICAL_AI_TARGET = TermTarget(
+    entity_urn=_PHYSICAL_URN, attribution=_CONTEXT_ATTRIBUTION, aspect="aiContext"
+)
+_GUIDANCE = "**Guidance for AI and analysts:**"
+
+
+def _ai_context_graph(
+    existing: Optional[AiContextClass] = None,
+    supported: bool = True,
+    read_error: bool = False,
+) -> MagicMock:
+    """A graph whose tables exist, holding `existing` as every dataset's AI
+    context, on a server that does or doesn't store AI context on datasets."""
+    graph = _graph_with_table_contracts({})
+
+    def answer(query: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        if "aiContext" in query and not supported:
+            raise _field_undefined(query)
+        return {}
+
+    def get_aspect(urn: str, cls: type) -> Any:
+        if cls is not AiContextClass:
+            return None
+        if read_error:
+            raise RuntimeError("gms hiccup")
+        return AiContextClass.from_obj(existing.to_obj()) if existing else None
+
+    def get_entities(entity_name: str, urns: List[str], aspects: List[str]) -> Any:
+        if aspects == ["datasetKey"]:
+            return {u: {"datasetKey": (None, None)} for u in urns}
+        return {}
+
+    graph.execute_graphql.side_effect = answer
+    graph.get_aspect.side_effect = get_aspect
+    graph.get_entities.side_effect = get_entities
+    return graph
+
+
+def _context_run(
+    tmp_path: pathlib.Path,
+    graph: Optional[Any],
+    body: str = _CONTEXT_BODY,
+    bound: bool = True,
+    previous: Optional[List[TermTarget]] = None,
+) -> Tuple[ODCSSource, List]:
+    """One run over `body`; stateful when `previous` (the earlier run's
+    targets) is given."""
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    config: Dict[str, Any] = {"path": str(contract_file), "data_contract_urn": "id"}
+    if bound:
+        config["bind_to_physical_dataset"] = True
+    if previous is not None:
+        config["stateful_ingestion"] = {
+            "enabled": True,
+            "remove_stale_metadata": True,
+        }
+    ctx = PipelineContext(run_id="test", pipeline_name="odcs-test")
+    if graph is not None:
+        ctx.graph = graph
+    src = ODCSSource(config=ODCSSourceConfig.model_validate(config), ctx=ctx)
+    if previous is None:
+        return src, list(src.get_workunits_internal())
+
+    def last_checkpoint(job_id: Any, state_class: Any) -> Any:
+        if state_class is not ODCSTermCheckpointState:
+            return None
+        return Checkpoint(
+            job_name=job_id,
+            pipeline_name="odcs-test",
+            run_id="earlier",
+            state=ODCSTermCheckpointState(targets=previous),
+        )
+
+    with patch.object(
+        src.state_provider, "get_last_checkpoint", side_effect=last_checkpoint
+    ):
+        workunits = list(src.get_workunits_internal())
+    return src, workunits
+
+
+def _dataset_ai_contexts(workunits: List) -> Dict[str, List[MetadataWorkUnit]]:
+    found: Dict[str, List[MetadataWorkUnit]] = {}
+    for wu in workunits:
+        meta = wu.metadata
+        if (
+            isinstance(meta, MetadataChangeProposalWrapper)
+            and isinstance(meta.aspect, AiContextClass)
+            and guess_entity_type(meta.entityUrn or "") == "dataset"
+        ):
+            found.setdefault(meta.entityUrn or "", []).append(wu)
+    return found
+
+
+def _ai_context_of(wu: MetadataWorkUnit) -> AiContextClass:
+    assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
+    assert isinstance(wu.metadata.aspect, AiContextClass)
+    return wu.metadata.aspect
+
+
+def _added_documentation(workunits: List) -> str:
+    [op] = [op for op in _documentation_ops(workunits) if op["op"] == "add"]
+    return op["value"]["documentation"]
+
+
+def test_context_is_the_logical_datasets_ai_context(tmp_path: pathlib.Path) -> None:
+    src, workunits = _context_run(tmp_path, _ai_context_graph(), bound=False)
+
+    [wu] = _dataset_ai_contexts(workunits)[_CONTEXT_LOGICAL_URN]
+    assert _ai_context_of(wu) == _CONTRACT_AI_CONTEXT
+    assert wu.is_primary_source
+    [props] = _aspects_of(workunits, DatasetPropertiesClass)
+    assert props.description == "One row per order."
+    assert src.report.ai_context_written == 1
+    assert src.report.ai_context_in_descriptions == 0
+
+
+@pytest.mark.parametrize("graph", ["older server", "no server"])
+def test_context_stays_in_the_description_without_dataset_ai_context(
+    tmp_path: pathlib.Path, graph: str
+) -> None:
+    src, workunits = _context_run(
+        tmp_path,
+        _ai_context_graph(supported=False) if graph == "older server" else None,
+        bound=False,
+    )
+
+    assert not _dataset_ai_contexts(workunits)
+    [props] = _aspects_of(workunits, DatasetPropertiesClass)
+    assert props.description is not None
+    assert props.description.startswith("One row per order.\n\n" + _GUIDANCE)
+    [note] = [
+        i for i in src.report.infos if i.title == "ODCS context kept in descriptions"
+    ]
+    assert list(note.context) == [_CONTEXT_LOGICAL_URN]
+    assert src.report.ai_context_in_descriptions == 1
+
+
+def test_context_without_dataset_ai_context_needs_no_probe_or_note(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph()
+    src, workunits = _context_run(tmp_path, graph, body=_NO_CONTEXT_BODY, bound=False)
+
+    assert not _dataset_ai_contexts(workunits)
+    assert not any(
+        "aiContext" in str(call.args[0]) for call in graph.execute_graphql.mock_calls
+    )
+    assert not any(
+        i.title == "ODCS context kept in descriptions" for i in src.report.infos
+    )
+
+
+def test_a_tables_free_ai_context_takes_the_contract_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    src, workunits = _context_run(tmp_path, _ai_context_graph(), previous=[])
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    assert _ai_context_of(wu) == _CONTRACT_AI_CONTEXT
+    # The table belongs to its own source, so stale removal must never touch it.
+    assert not wu.is_primary_source
+    assert _added_documentation(workunits) == "One row per order."
+    assert _PHYSICAL_AI_TARGET in src._term_state.recorded_targets()
+    assert src.report.ai_context_written == 1
+
+
+def test_a_tables_synonyms_are_kept_under_the_contract_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(AiContextClass(synonyms=["revenue"]))
+    _, workunits = _context_run(tmp_path, graph)
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    ai = _ai_context_of(wu)
+    assert ai.synonyms == ["revenue"]
+    assert ai.instructions == _CONTRACT_AI_CONTEXT.instructions
+
+
+def test_another_sources_ai_context_is_kept_and_the_context_goes_in_the_description(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(AiContextClass(instructions="Hand-written."))
+    src, workunits = _context_run(tmp_path, graph, previous=[])
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert _added_documentation(workunits).startswith(
+        "One row per order.\n\n" + _GUIDANCE
+    )
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Table already has AI context from another source"
+    ]
+    assert list(warning.context) == [
+        f"entity={_PHYSICAL_URN} attribution={_CONTEXT_ATTRIBUTION}"
+    ]
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
+    assert src.report.ai_context_conflicts == 1
+
+
+def test_the_contracts_earlier_ai_context_is_replaced(tmp_path: pathlib.Path) -> None:
+    graph = _ai_context_graph(
+        AiContextClass(instructions="Old guidance.", synonyms=["revenue"])
+    )
+    src, workunits = _context_run(tmp_path, graph, previous=[_PHYSICAL_AI_TARGET])
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    ai = _ai_context_of(wu)
+    assert ai.instructions == _CONTRACT_AI_CONTEXT.instructions
+    assert ai.synonyms == ["revenue"]
+    assert not src.report.ai_context_conflicts
+
+
+def test_ai_context_matching_the_contract_is_its_own_without_state(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(_CONTRACT_AI_CONTEXT)
+    src, workunits = _context_run(tmp_path, graph)
+
+    assert _PHYSICAL_URN in _dataset_ai_contexts(workunits)
+    assert not src.report.ai_context_conflicts
+
+
+def test_unreadable_ai_context_keeps_the_context_in_the_description(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(read_error=True)
+    src, workunits = _context_run(tmp_path, graph, previous=[_PHYSICAL_AI_TARGET])
+
+    assert not _dataset_ai_contexts(workunits)
+    assert _GUIDANCE in _added_documentation(workunits)
+    assert any(
+        w.title == "Could not read a table's AI context; ODCS context kept in "
+        "its description"
+        for w in src.report.warnings
+    )
+    # Still on the table, so a later run can replace or clear it.
+    assert _PHYSICAL_AI_TARGET in src._term_state.recorded_targets()
+    assert src.report.ai_context_merge_skipped == 1
+
+
+def test_a_bound_table_without_a_server_keeps_the_context_in_the_description(
+    tmp_path: pathlib.Path,
+) -> None:
+    src, workunits = _context_run(tmp_path, None)
+
+    assert not _dataset_ai_contexts(workunits)
+    assert _GUIDANCE in _added_documentation(workunits)
+    assert src.report.ai_context_in_descriptions == 1
+
+
+def test_removing_the_context_clears_what_the_contract_wrote(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(
+        AiContextClass(instructions="Old guidance.", synonyms=["revenue"])
+    )
+    src, workunits = _context_run(
+        tmp_path, graph, body=_NO_CONTEXT_BODY, previous=[_PHYSICAL_AI_TARGET]
+    )
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    assert _ai_context_of(wu) == AiContextClass(synonyms=["revenue"])
+    assert not wu.is_primary_source
+    assert any(i.title == "ODCS AI context cleared" for i in src.report.infos)
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
+    assert src.report.ai_context_cleared == 1
+
+
+def test_unbinding_a_table_clears_the_contracts_ai_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(AiContextClass(instructions="Old guidance."))
+    src, workunits = _context_run(
+        tmp_path, graph, bound=False, previous=[_PHYSICAL_AI_TARGET]
+    )
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    assert _ai_context_of(wu) == AiContextClass()
+    assert not wu.is_primary_source
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
+    assert src.report.ai_context_cleared == 1
+
+
+def test_ai_context_that_cannot_be_read_to_clear_is_retried(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(read_error=True)
+    src, workunits = _context_run(
+        tmp_path, graph, bound=False, previous=[_PHYSICAL_AI_TARGET]
+    )
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert any(
+        w.title == "Could not read AI context to clear it" for w in src.report.warnings
+    )
+    assert _PHYSICAL_AI_TARGET in src._term_state.recorded_targets()
+
+
+def test_the_logical_datasets_ai_context_is_cleared_with_the_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph()
+    src, _ = _context_run(tmp_path, graph, bound=False, previous=[])
+    [written] = [
+        t for t in src._term_state.recorded_targets() if t.aspect == "aiContext"
+    ]
+    assert written.entity_urn == _CONTEXT_LOGICAL_URN
+
+    graph = _ai_context_graph(_CONTRACT_AI_CONTEXT)
+    src, workunits = _context_run(
+        tmp_path, graph, body=_NO_CONTEXT_BODY, bound=False, previous=[written]
+    )
+
+    [wu] = _dataset_ai_contexts(workunits)[_CONTEXT_LOGICAL_URN]
+    assert _ai_context_of(wu) == AiContextClass()
+    assert wu.is_primary_source
+    assert written not in src._term_state.recorded_targets()
+
+
+def test_a_contract_that_lost_the_table_does_not_clear_the_new_writers_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Contract 2 wrote the table's AI context in an earlier run; the table now
+    # has none, so contract 1 (read first) takes it. Contract 2 must not clear it.
+    contracts = tmp_path / "contracts"
+    _write(contracts / "a.odcs.yaml", _CONTEXT_BODY)
+    _write(
+        contracts / "b.odcs.yaml",
+        _CONTEXT_BODY.replace("id: test-contract-1", "id: test-contract-2"),
+    )
+    second = TermTarget(
+        entity_urn=_PHYSICAL_URN,
+        attribution="urn:li:dataContract:test-contract-2/t",
+        aspect="aiContext",
+    )
+    ctx = PipelineContext(run_id="test", pipeline_name="odcs-test")
+    ctx.graph = _ai_context_graph()
+    config = ODCSSourceConfig.model_validate(
+        {
+            "path": str(contracts),
+            "data_contract_urn": "id",
+            "bind_to_physical_dataset": True,
+            "stateful_ingestion": {"enabled": True, "remove_stale_metadata": True},
+        }
+    )
+    src = ODCSSource(config=config, ctx=ctx)
+
+    def last_checkpoint(job_id: Any, state_class: Any) -> Any:
+        if state_class is not ODCSTermCheckpointState:
+            return None
+        return Checkpoint(
+            job_name=job_id,
+            pipeline_name="odcs-test",
+            run_id="earlier",
+            state=ODCSTermCheckpointState(targets=[second]),
+        )
+
+    with patch.object(
+        src.state_provider, "get_last_checkpoint", side_effect=last_checkpoint
+    ):
+        workunits = list(src.get_workunits_internal())
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    assert _ai_context_of(wu) == _CONTRACT_AI_CONTEXT
+    assert src.report.ai_context_cleared == 0
+    assert any(
+        i.title == "ODCS AI context left to the contract that wrote it this run"
+        for i in src.report.infos
+    )
+    assert second not in src._term_state.recorded_targets()
+    assert _PHYSICAL_AI_TARGET in src._term_state.recorded_targets()
+
+
+def test_a_second_contract_on_a_table_keeps_its_context_in_its_description(
+    tmp_path: pathlib.Path,
+) -> None:
+    contracts = tmp_path / "contracts"
+    _write(contracts / "a.odcs.yaml", _CONTEXT_BODY)
+    _write(
+        contracts / "b.odcs.yaml",
+        _CONTEXT_BODY.replace("id: test-contract-1", "id: test-contract-2"),
+    )
+    ctx = PipelineContext(run_id="test")
+    ctx.graph = _ai_context_graph()
+    config = ODCSSourceConfig.model_validate(
+        {
+            "path": str(contracts),
+            "data_contract_urn": "id",
+            "bind_to_physical_dataset": True,
+        }
+    )
+    src = ODCSSource(config=config, ctx=ctx)
+    workunits = list(src.get_workunits_internal())
+
+    assert len(_dataset_ai_contexts(workunits)[_PHYSICAL_URN]) == 1
+    descriptions = [
+        op["value"]["documentation"]
+        for op in _documentation_ops(workunits)
+        if op["op"] == "add"
+    ]
+    assert sorted(_GUIDANCE in d for d in descriptions) == [False, True]
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Table already has AI context from another source"
+    ]
+    assert list(warning.context) == [
+        f"entity={_PHYSICAL_URN} attribution=urn:li:dataContract:test-contract-2/t"
+    ]

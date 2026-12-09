@@ -323,6 +323,38 @@ public class DatasetMapperTest {
   }
 
   @Test
+  public void testDatasetMapperWithAiContext() {
+    final com.linkedin.common.AiContext input =
+        new com.linkedin.common.AiContext()
+            .setInstructions("Filter to active accounts unless asked otherwise.")
+            .setExamples(new StringArray(List.of("Q: How many accounts? A: Count distinct id.")))
+            .setCustomInstructions("- Never join on email.");
+
+    final Map<String, com.linkedin.entity.EnvelopedAspect> aspects = new HashMap<>();
+    aspects.put(
+        Constants.AI_CONTEXT_ASPECT_NAME,
+        new com.linkedin.entity.EnvelopedAspect().setValue(new Aspect(input.data())));
+
+    final EntityResponse response =
+        new EntityResponse()
+            .setEntityName(Constants.DATASET_ENTITY_NAME)
+            .setUrn(TEST_DATASET_URN)
+            .setAspects(new EnvelopedAspectMap(aspects));
+
+    final Dataset actual = DatasetMapper.map(null, response);
+
+    Assert.assertNotNull(actual.getAiContext());
+    Assert.assertEquals(
+        actual.getAiContext().getInstructions(),
+        "Filter to active accounts unless asked otherwise.");
+    Assert.assertEquals(
+        actual.getAiContext().getExamples(),
+        List.of("Q: How many accounts? A: Count distinct id."));
+    Assert.assertEquals(actual.getAiContext().getCustomInstructions(), "- Never join on email.");
+    Assert.assertNull(actual.getAiContext().getSynonyms());
+  }
+
+  @Test
   public void testDatasetMapperViewPropertiesWithFormattedLogic() {
     final com.linkedin.dataset.ViewProperties input = new com.linkedin.dataset.ViewProperties();
     input.setMaterialized(true);

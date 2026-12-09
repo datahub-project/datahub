@@ -5,6 +5,7 @@ import static com.linkedin.metadata.Constants.*;
 
 import com.linkedin.application.Applications;
 import com.linkedin.common.Access;
+import com.linkedin.common.AiContext;
 import com.linkedin.common.BrowsePathsV2;
 import com.linkedin.common.DataPlatformInstance;
 import com.linkedin.common.Deprecation;
@@ -32,6 +33,7 @@ import com.linkedin.datahub.graphql.generated.EditablePrimaryKeys;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.FabricType;
 import com.linkedin.datahub.graphql.types.application.ApplicationAssociationMapper;
+import com.linkedin.datahub.graphql.types.common.mappers.AiContextMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.AssetSettingsMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.BrowsePathsV2Mapper;
 import com.linkedin.datahub.graphql.types.common.mappers.CustomPropertiesMapper;
@@ -131,6 +133,9 @@ public class DatasetMapper implements ModelMapper<EntityResponse, Dataset> {
         (dataset, dataMap) ->
             dataset.setSemanticModelProperties(
                 SemanticModelPropertiesMapper.map(new SemanticModelProperties(dataMap))));
+    mappingHelper.mapToResult(
+        AI_CONTEXT_ASPECT_NAME,
+        (dataset, dataMap) -> dataset.setAiContext(AiContextMapper.map(new AiContext(dataMap))));
     mappingHelper.mapToResult(
         INSTITUTIONAL_MEMORY_ASPECT_NAME,
         (dataset, dataMap) ->
