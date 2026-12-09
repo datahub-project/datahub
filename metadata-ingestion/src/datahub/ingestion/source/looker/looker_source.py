@@ -16,6 +16,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    TypeVar,
     Union,
 )
 from urllib.parse import quote
@@ -133,6 +134,8 @@ from datahub.utilities.sentinels import Unset, unset
 
 logger = logging.getLogger(__name__)
 
+_DashboardOrChart = TypeVar("_DashboardOrChart", Dashboard, Chart)
+
 
 class ExploreGitLink(NamedTuple):
     project_name: str
@@ -164,7 +167,11 @@ class DashboardProcessingResult:
 @support_status(SupportStatus.GA)
 @config_class(LookerDashboardSourceConfig)
 @capability(SourceCapability.DESCRIPTIONS, "Enabled by default")
-@capability(SourceCapability.PLATFORM_INSTANCE, "Use the `platform_instance` field")
+@capability(
+    SourceCapability.PLATFORM_INSTANCE,
+    "Use the `platform_instance` field. Dashboard and chart URNs include it only "
+    "when `include_platform_instance_in_urns` is enabled",
+)
 @capability(
     SourceCapability.OWNERSHIP, "Enabled by default, configured using `extract_owners`"
 )
@@ -688,15 +695,26 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
         if include_current_folder:
             yield urn
 
-    def _make_chart_urn(self, element_id: str) -> str:
-        platform_instance: Optional[str] = None
+    @property
+    def _dashboard_and_chart_urn_platform_instance(self) -> Optional[str]:
+        # Opt-in, so that setting platform_instance doesn't change the URNs of
+        # dashboards and charts that are already ingested.
         if self.source_config.include_platform_instance_in_urns:
-            platform_instance = self.source_config.platform_instance
+            return self.source_config.platform_instance
+        return None
 
+    def _with_platform_instance(self, entity: _DashboardOrChart) -> _DashboardOrChart:
+        # Whatever the URN carries, the entity belongs to the configured instance.
+        entity._set_platform_instance(
+            self.source_config.platform_name, self.source_config.platform_instance
+        )
+        return entity
+
+    def _make_chart_urn(self, element_id: str) -> str:
         return builder.make_chart_urn(
             name=element_id,
             platform=self.source_config.platform_name,
-            platform_instance=platform_instance,
+            platform_instance=self._dashboard_and_chart_urn_platform_instance,
         )
 
     def _make_chart_entities(
@@ -756,44 +774,55 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
             )
         )
         return [
-            Chart(
-                chart_type=self._get_chart_type(dashboard_element),
-                chart_url=dashboard_element.url(
-                    self.source_config.external_base_url or ""
-                ),
-                custom_properties={
-                    "upstream_fields": (
-                        ",".join(
-                            sorted(
-                                {field.name for field in dashboard_element.input_fields}
+            self._with_platform_instance(
+                Chart(
+                    chart_type=self._get_chart_type(dashboard_element),
+                    chart_url=dashboard_element.url(
+                        self.source_config.external_base_url or ""
+                    ),
+                    custom_properties={
+                        "upstream_fields": (
+                            ",".join(
+                                sorted(
+                                    {
+                                        field.name
+                                        for field in dashboard_element.input_fields
+                                    }
+                                )
                             )
+                            if dashboard_element.input_fields
+                            else ""
                         )
-                        if dashboard_element.input_fields
-                        else ""
-                    )
-                },
-                description=dashboard_element.description or "",
-                display_name=dashboard_element.title,  # title is (deprecated) using display_name
-                extra_aspects=chart_extra_aspects,
-                input_datasets=dashboard_element.get_view_urns(self.source_config),
-                last_modified=self._get_last_modified_time(
-                    dashboard
-                ),  # Inherited from Dashboard
-                last_modified_by=self._get_last_modified_by(
-                    dashboard
-                ),  # Inherited from Dashboard
-                created_at=self._get_created_at(dashboard),  # Inherited from Dashboard
-                created_by=self._get_created_by(dashboard),  # Inherited from Dashboard
-                deleted_on=self._get_deleted_on(dashboard),  # Inherited from Dashboard
-                deleted_by=self._get_deleted_by(dashboard),  # Inherited from Dashboard
-                name=dashboard_element.get_urn_element_id(),
-                owners=chart_ownership,
-                parent_container=chart_parent_container,
-                platform=self.source_config.platform_name,
-                platform_instance=self.source_config.platform_instance
-                if self.source_config.include_platform_instance_in_urns
-                else None,
-                subtype=BIAssetSubTypes.LOOKER_LOOK,
+                    },
+                    description=dashboard_element.description or "",
+                    display_name=dashboard_element.title,  # title is (deprecated) using display_name
+                    extra_aspects=chart_extra_aspects,
+                    input_datasets=dashboard_element.get_view_urns(self.source_config),
+                    last_modified=self._get_last_modified_time(
+                        dashboard
+                    ),  # Inherited from Dashboard
+                    last_modified_by=self._get_last_modified_by(
+                        dashboard
+                    ),  # Inherited from Dashboard
+                    created_at=self._get_created_at(
+                        dashboard
+                    ),  # Inherited from Dashboard
+                    created_by=self._get_created_by(
+                        dashboard
+                    ),  # Inherited from Dashboard
+                    deleted_on=self._get_deleted_on(
+                        dashboard
+                    ),  # Inherited from Dashboard
+                    deleted_by=self._get_deleted_by(
+                        dashboard
+                    ),  # Inherited from Dashboard
+                    name=dashboard_element.get_urn_element_id(),
+                    owners=chart_ownership,
+                    parent_container=chart_parent_container,
+                    platform=self.source_config.platform_name,
+                    platform_instance=self._dashboard_and_chart_urn_platform_instance,
+                    subtype=BIAssetSubTypes.LOOKER_LOOK,
+                )
             )
         ]
 
@@ -843,40 +872,36 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
             ]
 
         return [
-            Dashboard(
-                charts=charts,
-                dashboard_url=looker_dashboard.url(
-                    self.source_config.external_base_url
-                ),
-                description=looker_dashboard.description or "",
-                display_name=looker_dashboard.title,  # title is (deprecated) using display_name
-                extra_aspects=dashboard_extra_aspects,
-                last_modified=self._get_last_modified_time(looker_dashboard),
-                last_modified_by=self._get_last_modified_by(looker_dashboard),
-                created_at=self._get_created_at(looker_dashboard),
-                created_by=self._get_created_by(looker_dashboard),
-                deleted_on=self._get_deleted_on(looker_dashboard),
-                deleted_by=self._get_deleted_by(looker_dashboard),
-                name=looker_dashboard.get_urn_dashboard_id(),
-                owners=dashboard_ownership,
-                parent_container=dashboard_parent_container,
-                platform=self.source_config.platform_name,
-                platform_instance=self.source_config.platform_instance
-                if self.source_config.include_platform_instance_in_urns
-                else None,
+            self._with_platform_instance(
+                Dashboard(
+                    charts=charts,
+                    dashboard_url=looker_dashboard.url(
+                        self.source_config.external_base_url
+                    ),
+                    description=looker_dashboard.description or "",
+                    display_name=looker_dashboard.title,  # title is (deprecated) using display_name
+                    extra_aspects=dashboard_extra_aspects,
+                    last_modified=self._get_last_modified_time(looker_dashboard),
+                    last_modified_by=self._get_last_modified_by(looker_dashboard),
+                    created_at=self._get_created_at(looker_dashboard),
+                    created_by=self._get_created_by(looker_dashboard),
+                    deleted_on=self._get_deleted_on(looker_dashboard),
+                    deleted_by=self._get_deleted_by(looker_dashboard),
+                    name=looker_dashboard.get_urn_dashboard_id(),
+                    owners=dashboard_ownership,
+                    parent_container=dashboard_parent_container,
+                    platform=self.source_config.platform_name,
+                    platform_instance=self._dashboard_and_chart_urn_platform_instance,
+                )
             )
         ]
 
     def _make_dashboard_urn(self, looker_dashboard_name_part: str) -> str:
         # Note that `looker_dashboard_name_part` will like be `dashboard.1234`.
-        platform_instance: Optional[str] = None
-        if self.source_config.include_platform_instance_in_urns:
-            platform_instance = self.source_config.platform_instance
-
         return builder.make_dashboard_urn(
             name=looker_dashboard_name_part,
             platform=self.source_config.platform_name,
-            platform_instance=platform_instance,
+            platform_instance=self._dashboard_and_chart_urn_platform_instance,
         )
 
     def make_dashboard_urn(self, looker_dashboard: LookerDashboard) -> str:

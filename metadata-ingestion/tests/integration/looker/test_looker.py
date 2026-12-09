@@ -80,8 +80,17 @@ def get_default_recipe(output_file_path: str) -> Dict[Any, Any]:
     }
 
 
+@pytest.mark.parametrize(
+    "include_platform_instance_in_urns, mce_out_file",
+    [
+        (True, "golden_test_ingest.json"),
+        (False, "golden_test_ingest_platform_instance_not_in_urns.json"),
+    ],
+)
 @time_machine.travel(FROZEN_TIME, tick=False)
-def test_looker_ingest(pytestconfig, tmp_path, mock_time):
+def test_looker_ingest(
+    pytestconfig, tmp_path, mock_time, include_platform_instance_in_urns, mce_out_file
+):
     mocked_client = mock.MagicMock()
     with mock.patch("looker_sdk.init40") as mock_sdk:
         mock_sdk.return_value = mocked_client
@@ -102,7 +111,7 @@ def test_looker_ingest(pytestconfig, tmp_path, mock_time):
                         "client_secret": "bar",
                         "extract_usage_history": False,
                         "platform_instance": "ap-south-1",
-                        "include_platform_instance_in_urns": True,
+                        "include_platform_instance_in_urns": include_platform_instance_in_urns,
                     },
                 },
                 "sink": {
@@ -115,7 +124,6 @@ def test_looker_ingest(pytestconfig, tmp_path, mock_time):
         )
         pipeline.run()
         pipeline.raise_from_status()
-        mce_out_file = "golden_test_ingest.json"
 
         mce_helpers.check_golden_file(
             pytestconfig,

@@ -383,7 +383,10 @@ class LookerDashboardSourceConfig(
     )
     include_platform_instance_in_urns: bool = Field(
         False,
-        description="When enabled, platform instance will be added in dashboard and chart urn.",
+        description="When enabled, platform instance will be added in dashboard and chart urn. "
+        "Dashboard and chart urns of Looker instances ingested with different `platform_instance` "
+        "values collide unless this is enabled. Enabling it changes the urns of dashboards and "
+        "charts that were already ingested.",
     )
 
     folder_path_pattern: AllowDenyPattern = Field(

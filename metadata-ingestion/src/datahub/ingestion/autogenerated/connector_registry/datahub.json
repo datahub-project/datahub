@@ -2742,7 +2742,7 @@
         },
         {
           "capability": "PLATFORM_INSTANCE",
-          "description": "Use the `platform_instance` field",
+          "description": "Use the `platform_instance` field. Dashboard and chart URNs include it only when `include_platform_instance_in_urns` is enabled",
           "subtype_modifier": null,
           "supported": true
         },
