@@ -135,7 +135,6 @@ public class FabricTypeNameCompatTest {
                   + "\"clientSecret\":\"urn:li:dataHubSecret:secret\",\"region\":\"us-east-1\","
                   + "\"env\":\"%s\"}"));
 
-  /** Built-in envs used for search document snapshots; every symbol is covered by M1. */
   /** Built-in envs plus a custom one, which the generated getters read as {@code $UNKNOWN}. */
   private static final List<String> DOCUMENT_ENVS = List.of("PROD", "DEV", "CERT", "QA_EU");
 

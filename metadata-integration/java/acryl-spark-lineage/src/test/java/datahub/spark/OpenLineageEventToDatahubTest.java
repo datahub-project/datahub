@@ -214,7 +214,7 @@ public class OpenLineageEventToDatahubTest {
   }
 
   @Test
-  public void testSparkConfigAcceptsCustomEnvs() {
+  public void testSparkConfigAcceptsCustomEnvs() throws URISyntaxException {
     Config datahubConfig =
         ConfigFactory.parseString(
             "metadata.dataset.env = \"my_env\"\n"
@@ -234,6 +234,13 @@ public class OpenLineageEventToDatahubTest {
     // A malformed connection env is still ignored, falling back to the job env.
     assertEquals(
         Optional.empty(), conf.getConnectionInstanceMap().get("snowflake://typo").getEnvName());
+
+    Optional<DatasetUrn> streamingUrn =
+        SparkStreamingEventToDatahub.generateUrnFromStreamingDescription(
+            "FileSink[/tmp/streaming_output/]",
+            SparkLineageConf.builder().openLineageConf(conf).build());
+    assertTrue(streamingUrn.isPresent());
+    assertEquals("MY_ENV", streamingUrn.get().getEnv());
 
     Config malformed = ConfigFactory.parseString("metadata.dataset.env = \"bad-env\"");
     assertEquals("PROD", SparkConfigParser.getCommonEnv(malformed));
