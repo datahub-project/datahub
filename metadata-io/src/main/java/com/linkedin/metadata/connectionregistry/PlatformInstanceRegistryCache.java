@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NA
 import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
@@ -193,7 +194,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
         .urn(connectionUrn)
         .platform(info.getPlatform().getId())
         .instance(instance)
-        .env(info.hasEnv() ? info.getEnv().name() : null)
+        .env(FabricTypeNames.get(info, "env"))
         .state(info.getState().name())
         .claimedBy(info.hasClaimedBy() ? List.copyOf(info.getClaimedBy()) : List.of())
         .build();

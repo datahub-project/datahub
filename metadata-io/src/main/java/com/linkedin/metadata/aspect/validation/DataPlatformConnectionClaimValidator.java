@@ -1,6 +1,7 @@
 package com.linkedin.metadata.aspect.validation;
 
 import com.datahub.context.OperationFingerprint;
+import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
@@ -90,8 +91,10 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
     if (previous == null) {
       return null;
     }
+    String previousEnv = env(previous);
+    String proposedEnv = env(proposed);
     if (sameInstance(previous, proposed)
-        && (proposed.getEnv() == null || Objects.equals(previous.getEnv(), proposed.getEnv()))) {
+        && (proposedEnv == null || Objects.equals(previousEnv, proposedEnv))) {
       if (precedence(proposed.getOrigin()) < precedence(previous.getOrigin())) {
         return AspectValidationException.forItem(
             item,
@@ -123,11 +126,17 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
                 + " cannot replace it",
             proposed.getConnectionNamespace(),
             describeInstance(previous),
-            previous.getEnv(),
+            previousEnv,
             previous.getOrigin(),
             proposed.getOrigin(),
             describeInstance(proposed),
-            proposed.getEnv()));
+            proposedEnv));
+  }
+
+  /** The stored env: the typed getter reads every custom env as the same {@code $UNKNOWN}. */
+  @Nullable
+  private static String env(DataPlatformConnectionInfo info) {
+    return FabricTypeNames.get(info, "env");
   }
 
   /**
