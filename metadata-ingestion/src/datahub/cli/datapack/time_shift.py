@@ -6,13 +6,8 @@ captured in the past, this module shifts temporal fields so the pack appears
 """
 
 import json
-import logging
-import pathlib
-import tempfile
 import time
-from typing import Any, Dict, List, Optional, Set
-
-logger = logging.getLogger(__name__)
+from typing import Any, Dict, Optional, Set
 
 # Fields that are always epoch millis and should be shifted
 TIMESTAMP_FIELDS: Set[str] = {
@@ -25,11 +20,37 @@ TIMESTAMP_FIELDS: Set[str] = {
 AUDIT_STAMP_TIME_FIELD = "time"
 AUDIT_STAMP_MARKER_FIELD = "actor"
 
+# Generic aspects carry their payload as a JSON string under "value".
+SERIALIZED_VALUE_FIELD = "value"
+SERIALIZED_CONTENT_TYPE_FIELD = "contentType"
+JSON_CONTENT_TYPE = "application/json"
+
 
 def _shift_value(value: int, delta_ms: int) -> int:
     """Shift a timestamp value, clamping to non-negative."""
     shifted = value + delta_ms
     return max(0, shifted)
+
+
+def _shift_serialized_json(
+    value: str,
+    delta_ms: int,
+    extra_fields: Optional[Set[str]],
+) -> str:
+    """Shift timestamps inside a JSON-encoded aspect payload.
+
+    The original string is returned unchanged when nothing needs shifting, so
+    records without timestamps keep their exact bytes.
+    """
+    try:
+        decoded = json.loads(value)
+    except json.JSONDecodeError:
+        return value
+    shifted = _walk_and_shift(decoded, delta_ms, extra_fields)
+    if shifted == decoded:
+        return value
+    # Default separators match how the Python emitter serializes aspect values.
+    return json.dumps(shifted)
 
 
 def _walk_and_shift(
@@ -52,6 +73,7 @@ def _walk_and_shift(
         is_audit_stamp = (
             AUDIT_STAMP_TIME_FIELD in obj and AUDIT_STAMP_MARKER_FIELD in obj
         )
+        is_serialized_json = obj.get(SERIALIZED_CONTENT_TYPE_FIELD) == JSON_CONTENT_TYPE
 
         for key, value in obj.items():
             if (
@@ -64,6 +86,12 @@ def _walk_and_shift(
                 )
             ):
                 result[key] = _shift_value(int(value), delta_ms)
+            elif (
+                is_serialized_json
+                and key == SERIALIZED_VALUE_FIELD
+                and isinstance(value, str)
+            ):
+                result[key] = _shift_serialized_json(value, delta_ms, extra_fields)
             else:
                 result[key] = _walk_and_shift(value, delta_ms, extra_fields)
         return result
@@ -73,46 +101,17 @@ def _walk_and_shift(
         return obj
 
 
-def time_shift_file(
-    input_path: pathlib.Path,
-    reference_timestamp: int,
-    target_timestamp: Optional[int] = None,
-    extra_fields: Optional[List[str]] = None,
-) -> pathlib.Path:
-    """Create a time-shifted copy of a data pack file.
-
-    Args:
-        input_path: Path to the original MCP/MCE JSON file.
-        reference_timestamp: Epoch millis when the pack was captured (the anchor).
-        target_timestamp: Epoch millis to shift to. Defaults to current time.
-        extra_fields: Additional field names to treat as timestamps.
-
-    Returns:
-        Path to a new temporary file with shifted timestamps.
-    """
+def compute_delta_ms(
+    reference_timestamp: int, target_timestamp: Optional[int] = None
+) -> int:
+    """Milliseconds to add to pack timestamps; the target defaults to now."""
     if target_timestamp is None:
         target_timestamp = int(time.time() * 1000)
+    return target_timestamp - reference_timestamp
 
-    delta_ms = target_timestamp - reference_timestamp
 
-    if delta_ms == 0:
-        logger.debug("No time shift needed (delta=0)")
-        return input_path
-
-    logger.info(
-        "Time-shifting data pack by %+.1f days (delta=%d ms)",
-        delta_ms / (1000 * 60 * 60 * 24),
-        delta_ms,
-    )
-
-    with open(input_path) as f:
-        data = json.load(f)
-
-    extra_set = set(extra_fields) if extra_fields else None
-    shifted_data = _walk_and_shift(data, delta_ms, extra_set)
-
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".json", delete=False, prefix="datapack-shifted-"
-    ) as tmp:
-        json.dump(shifted_data, tmp)
-        return pathlib.Path(tmp.name)
+def shift_timestamps(
+    data: object, delta_ms: int, extra_fields: Optional[Set[str]] = None
+) -> object:
+    """A copy of parsed pack data with every timestamp moved by delta_ms."""
+    return _walk_and_shift(data, delta_ms, extra_fields)

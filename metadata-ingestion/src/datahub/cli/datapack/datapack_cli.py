@@ -12,7 +12,19 @@ from typing import List, Optional
 
 import click
 
+from datahub.cli.datapack.loader import (
+    check_trust,
+    check_version_compatibility,
+    download_pack,
+    get_load_record,
+    is_cached,
+    load_pack_into_datahub,
+    unload_pack,
+)
 from datahub.cli.datapack.models import DataPackInfo, TrustTier
+from datahub.cli.datapack.registry import get_pack, list_packs
+from datahub.ingestion.graph.client import get_default_graph
+from datahub.ingestion.sink.file import write_metadata_file
 from datahub.telemetry import telemetry
 
 logger = logging.getLogger(__name__)
@@ -67,8 +79,6 @@ def datapack() -> None:
 @telemetry.with_telemetry()
 def list_cmd(tag: Optional[str], output_format: str) -> None:
     """List all available data packs."""
-    from datahub.cli.datapack.registry import list_packs
-
     packs = list_packs()
 
     if tag:
@@ -111,9 +121,6 @@ def list_cmd(tag: Optional[str], output_format: str) -> None:
 @telemetry.with_telemetry()
 def info(name: str) -> None:
     """Show detailed information about a data pack."""
-    from datahub.cli.datapack.loader import get_load_record, is_cached
-    from datahub.cli.datapack.registry import get_pack
-
     pack = get_pack(name)
 
     click.echo(f"Name:            {pack.name}")
@@ -140,8 +147,16 @@ def info(name: str) -> None:
     record = get_load_record(name)
     if record:
         click.echo(
-            f"Loaded:          yes (run_id={record.run_id}, at {record.loaded_at})"
+            f"Loaded:          yes (run_id={record.run_id}, at {record.loaded_at}, "
+            f"status={record.status.value})"
         )
+        if record.server:
+            click.echo(f"Loaded into:     {record.server}")
+        for run in record.previous_runs:
+            click.echo(
+                f"Earlier run:     {run.run_id} (status={run.status.value}, "
+                f"server={run.server or 'not recorded'})"
+            )
     else:
         click.echo("Loaded:          no")
 
@@ -151,7 +166,11 @@ def info(name: str) -> None:
 @click.option(
     "--url", default=None, help="Load from an arbitrary URL instead of the registry."
 )
-@click.option("--dry-run", is_flag=True, help="Preview without ingesting.")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Validate the pack and report what would be loaded, without writing.",
+)
 @click.option("--no-cache", is_flag=True, help="Force re-download.")
 @click.option("--force", is_flag=True, help="Override version compatibility checks.")
 @click.option(
@@ -161,6 +180,13 @@ def info(name: str) -> None:
     help="Target datetime for time-shifting (default: now).",
 )
 @click.option("--no-time-shift", is_flag=True, help="Load with original timestamps.")
+@click.option(
+    "--reference-timestamp",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Epoch millis the pack was captured at. Overrides the registry and "
+    "index value used as the time-shift anchor.",
+)
 @click.option("--trust-community", is_flag=True, help="Allow loading community packs.")
 @click.option(
     "--trust-custom", is_flag=True, help="Allow loading from unverified URLs."
@@ -176,15 +202,9 @@ def load(
     no_time_shift: bool,
     trust_community: bool,
     trust_custom: bool,
+    reference_timestamp: Optional[int],
 ) -> None:
     """Load a data pack into DataHub."""
-    from datahub.cli.datapack.loader import (
-        check_trust,
-        check_version_compatibility,
-        download_pack,
-        load_pack_into_datahub,
-    )
-
     if url:
         # Custom URL -- create an ad-hoc pack info
         pack = DataPackInfo(
@@ -194,9 +214,13 @@ def load(
             trust=TrustTier.CUSTOM,
         )
     else:
-        from datahub.cli.datapack.registry import get_pack
-
         pack = get_pack(name)
+
+    if reference_timestamp is not None and no_time_shift:
+        click.echo(
+            "Warning: --reference-timestamp has no effect with --no-time-shift.",
+            err=True,
+        )
 
     # Trust check
     check_trust(pack, trust_community=trust_community, trust_custom=trust_custom)
@@ -215,6 +239,7 @@ def load(
         dry_run=dry_run,
         no_time_shift=no_time_shift,
         as_of=as_of,
+        reference_timestamp=reference_timestamp,
     )
 
 
@@ -225,8 +250,6 @@ def load(
 @telemetry.with_telemetry(capture_kwargs=["hard", "dry_run"])
 def unload(name: str, hard: bool, dry_run: bool) -> None:
     """Remove all entities loaded by a data pack."""
-    from datahub.cli.datapack.loader import unload_pack
-
     unload_pack(pack_name=name, hard=hard, dry_run=dry_run)
 
 
@@ -274,9 +297,6 @@ def publish(
     min_server_version: Optional[str],
 ) -> None:
     """Capture metadata from DataHub and package as a data pack."""
-    from datahub.ingestion.graph.client import get_default_graph
-    from datahub.ingestion.sink.file import write_metadata_file
-
     out_path = pathlib.Path(output_dir) if output_dir else pathlib.Path(f"./{name}")
     out_path.mkdir(parents=True, exist_ok=True)
     data_file = out_path / "data.json"

@@ -1,9 +1,8 @@
 """Tests for the time-shift utility."""
 
 import json
-import pathlib
 
-from datahub.cli.datapack.time_shift import _walk_and_shift, time_shift_file
+from datahub.cli.datapack.time_shift import _walk_and_shift
 
 ONE_DAY_MS = 86400 * 1000
 
@@ -69,38 +68,43 @@ class TestWalkAndShift:
         assert result["lastObserved"] == "not-a-number"
 
 
-class TestTimeShiftFile:
-    def test_shift_file(self, tmp_path: pathlib.Path) -> None:
-        input_data = [
+class TestSerializedAspectShift:
+    def _record(self, payload: dict) -> dict:
+        return {
+            "entityUrn": "urn:li:dataProduct:orders",
+            "aspectName": "dataProductProperties",
+            "aspect": {
+                "value": json.dumps(payload),
+                "contentType": "application/json",
+            },
+        }
+
+    def test_shifts_timestamps_inside_json_string(self) -> None:
+        record = self._record(
             {
-                "entityUrn": "urn:li:dataset:test",
-                "systemMetadata": {"lastObserved": 1000000},
-                "aspect": {"timestampMillis": 900000},
+                "name": "Orders",
+                "lastModified": {"time": 1000, "actor": "urn:li:corpuser:a"},
             }
-        ]
-        input_file = tmp_path / "input.json"
-        input_file.write_text(json.dumps(input_data))
-
-        result_path = time_shift_file(
-            input_path=input_file,
-            reference_timestamp=1000000,
-            target_timestamp=2000000,
         )
+        result = _walk_and_shift(record, delta_ms=500)
 
-        with open(result_path) as f:
-            result = json.load(f)
+        assert isinstance(result["aspect"]["value"], str)
+        payload = json.loads(result["aspect"]["value"])
+        assert payload["lastModified"]["time"] == 1500
+        assert payload["name"] == "Orders"
 
-        assert result[0]["systemMetadata"]["lastObserved"] == 2000000
-        assert result[0]["aspect"]["timestampMillis"] == 1900000
+    def test_string_without_timestamps_is_byte_identical(self) -> None:
+        record = self._record({"name": "Orders", "tags": [1, 2]})
+        record["aspect"]["value"] = '{"name":"Orders","tags":[1,2]}'
+        result = _walk_and_shift(record, delta_ms=500)
+        assert result["aspect"]["value"] == '{"name":"Orders","tags":[1,2]}'
 
-    def test_zero_delta_returns_original(self, tmp_path: pathlib.Path) -> None:
-        input_file = tmp_path / "input.json"
-        input_file.write_text("[]")
-
-        result_path = time_shift_file(
-            input_path=input_file,
-            reference_timestamp=1000,
-            target_timestamp=1000,
-        )
-
-        assert result_path == input_file
+    def test_non_json_content_type_untouched(self) -> None:
+        record = {
+            "aspect": {
+                "value": '{"lastObserved": 1000}',
+                "contentType": "text/plain",
+            }
+        }
+        result = _walk_and_shift(record, delta_ms=500)
+        assert result["aspect"]["value"] == '{"lastObserved": 1000}'
