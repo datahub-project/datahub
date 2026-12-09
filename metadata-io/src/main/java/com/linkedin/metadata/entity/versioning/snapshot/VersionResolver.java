@@ -192,21 +192,26 @@ final class VersionResolver {
   }
 
   /**
-   * Read 1: the key of every live entity, with its versionProperties when the type is versioned. A
-   * missing key means the entity doesn't exist; a key with the snapshot marker is NOT_LIVE. Every
-   * type's key is read: a snapshot's column copies are schemaField entities, which carry the marker
-   * but have no versionProperties.
+   * Read 1 (one read per entity type): the key of every live entity, with its versionProperties
+   * when the type is versioned. A missing key means the entity doesn't exist; a key with the
+   * snapshot marker is NOT_LIVE. Every type's key is read: a snapshot's column copies are
+   * schemaField entities, which carry the marker but have no versionProperties.
    */
   private void readLiveEntities(@Nonnull OperationContext primary, @Nonnull List<Resolve> open) {
     if (open.isEmpty()) {
       return;
     }
-    final Map<Urn, Set<String>> request = new HashMap<>();
+    // One read per entity type: the retriever reads every URN of a request as the first one's type.
+    final Map<String, Map<Urn, Set<String>>> requestByType = new HashMap<>();
     for (Resolve resolve : open) {
-      request.put(resolve.liveUrn(), aspectsToRead(resolve.spec));
+      requestByType
+          .computeIfAbsent(resolve.liveUrn().getEntityType(), type -> new HashMap<>())
+          .put(resolve.liveUrn(), aspectsToRead(resolve.spec));
     }
-    final Map<Urn, Map<String, SystemAspect>> read =
-        primary.getAspectRetriever().getLatestSystemAspects(primary, request);
+    final Map<Urn, Map<String, SystemAspect>> read = new HashMap<>();
+    for (Map<Urn, Set<String>> request : requestByType.values()) {
+      read.putAll(primary.getAspectRetriever().getLatestSystemAspects(primary, request));
+    }
     for (Resolve resolve : open) {
       applyLiveEntity(resolve, read.getOrDefault(resolve.liveUrn(), Map.of()));
     }
