@@ -160,6 +160,30 @@ If you are ingesting datasets from Google Cloud Storage, we recommend running th
 
 :::
 
+#### Unstructured files
+
+Set `unstructured.enabled` on a path spec to catalog every file under a folder, whatever its format (PDF, Office documents, email, images, audio, video, archives), as its own dataset with the `File` subtype. No schema is read.
+
+```yaml
+path_specs:
+  - include: gs://my-bucket/filings/*/
+    unstructured:
+      enabled: true
+      max_depth: 9 # subfolder levels to traverse (default 9)
+      max_objects: 500 # files cataloged per folder (default and maximum 500)
+      sampling:
+        strategy: most_recent # first_n (default), pattern or most_recent
+      stats_patterns: ["*10-K*"] # count files whose names match
+```
+
+- `include` names a folder (ending in `/`) or a single file. A `*` stands for a folder name, and each matching folder is cataloged separately. `{table}` and `**` are not used.
+- Each file's dataset sits in a folder container under the folder named by `include`. Its properties include the object type (Document, Email, Image, Audio, Video, ...), MIME type, size, source URI, version or ETag, content language when the store has one, and the created and last-modified times.
+- The folder named by `include` carries statistics as properties: `number_of_files`, `number_of_subfolders`, `total_size_in_bytes`, `files_beyond_max_depth` and `files_matching[<pattern>]` for each of `stats_patterns`. Statistics cover files down to `max_depth`.
+- When a folder holds more than `max_objects` files, `sampling` picks which to catalog: `first_n` takes the first by path, `pattern` takes files whose names match `sampling.patterns`, and `most_recent` takes the most recently modified. The statistics still count every file.
+- `exclude` and hidden-path rules apply. `file_types`, `default_extension`, `table_name`, `tables_filter_pattern`, `extension_map` and `emit_folders_only` cannot be combined with `unstructured`.
+- A missing or unreadable path is reported as a failure and the other paths still run. An empty folder is reported as a warning.
+- GCS is read through its S3-compatible API, so content type and language come from one request per cataloged file. GCS has no separate creation time in this API, only last modified.
+
 #### Checking path_specs before you ingest
 
 `datahub recipe probe` lists what your recipe can see and judges it with the same `path_specs`

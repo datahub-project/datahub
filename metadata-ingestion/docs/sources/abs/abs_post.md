@@ -209,6 +209,30 @@ If you are ingesting datasets from AWS S3, we recommend running the ingestion on
 
 :::
 
+#### Unstructured files
+
+Set `unstructured.enabled` on a path spec to catalog every file under a folder, whatever its format (PDF, Office documents, email, images, audio, video, archives), as its own dataset with the `File` subtype. No schema is read.
+
+```yaml
+path_specs:
+  - include: https://myaccount.blob.core.windows.net/my-container/filings/*/
+    unstructured:
+      enabled: true
+      max_depth: 9 # subfolder levels to traverse (default 9)
+      max_objects: 500 # files cataloged per folder (default and maximum 500)
+      sampling:
+        strategy: most_recent # first_n (default), pattern or most_recent
+      stats_patterns: ["*10-K*"] # count files whose names match
+```
+
+- `include` names a folder (ending in `/`) or a single file. A `*` stands for a folder name, and each matching folder is cataloged separately. `{table}` and `**` are not used.
+- Each file's dataset sits in a folder container under the folder named by `include`. Its properties include the object type (Document, Email, Image, Audio, Video, ...), MIME type, size, source URI, version or ETag, content language when the store has one, and the created and last-modified times.
+- The folder named by `include` carries statistics as properties: `number_of_files`, `number_of_subfolders`, `total_size_in_bytes`, `files_beyond_max_depth` and `files_matching[<pattern>]` for each of `stats_patterns`. Statistics cover files down to `max_depth`.
+- When a folder holds more than `max_objects` files, `sampling` picks which to catalog: `first_n` takes the first by path, `pattern` takes files whose names match `sampling.patterns`, and `most_recent` takes the most recently modified. The statistics still count every file.
+- `exclude` and hidden-path rules apply. `file_types`, `default_extension`, `table_name`, `tables_filter_pattern`, `extension_map` and `emit_folders_only` cannot be combined with `unstructured`.
+- A missing or unreadable path is reported as a failure and the other paths still run. An empty folder is reported as a warning.
+- Content type, content language and creation time come from the blob listing. On ADLS Gen2 accounts, directories are counted as folders.
+
 #### File type detection
 
 The format of a file is detected from its name. The connector first checks the apparent extension (everything after the last dot) and accepts it only if it matches one of the supported file types above. For files compressed with `.gz`, `.gzip`, or `.bz2` (when `enable_compression` is enabled on the path_spec, which is the default), the compression suffix is stripped and the inner extension is checked the same way (so `data.json.gz` is treated as JSON). Extension matching is case-insensitive.
