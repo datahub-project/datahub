@@ -108,6 +108,5 @@ EXTENSION_TYPES: Dict[str, FileType] = {
     "js": FileType(object_type=ObjectType.SOURCE_CODE, mime_type="text/javascript"),
 }
 
-# Only `*` is a wildcard in unstructured paths, so `?`, `[` and `]` in real
-# folder and file names are matched literally.
+# A path segment holding any of these is resolved against a listing.
 GLOB_CHARACTERS = "*?["
