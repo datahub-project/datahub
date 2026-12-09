@@ -16,19 +16,19 @@ Firehose streams are ingested by this same connector — see the [Concept Mappin
 
 ## Concept Mapping
 
-| Source Concept | DataHub Concept | Notes |
-| --- | --- | --- |
-| `"kinesis"` / `"kinesis-firehose"` | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —) | Two platforms, mirroring AWS's own service split |
-| AWS Region | [Container](../../metamodel/entities/container.md) (subtype: `Region`) | One per recipe; parent of the Kinesis Data Streams |
-| Kinesis Data Stream | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Stream`) | Requires `include_streams` (default `true`) |
-| Glue Schema Registry schema (per stream) | `schemaMetadata` aspect | Avro / JSON / Protobuf. Opt-in via `glue_schema_registry.enabled` (default `false`); attached when a schema is resolved for the stream |
-| Firehose stream | [Data Flow](../../metamodel/entities/dataFlow.md) (subtype: `Firehose Stream`) | One per Firehose stream (the pipeline). Requires `include_firehose` (default `true`) |
-| Firehose delivery (the stream's data movement) | [Data Job](../../metamodel/entities/dataJob.md) (subtype: `Delivery`) | The single Data Job inside each Firehose stream's Data Flow; carries the lineage and tags |
-| Firehose destination (S3, Redshift, OpenSearch, Snowflake, Iceberg, MongoDB) | [Dataset](../../metamodel/entities/dataset.md) (subtype: —) | Referenced as a Delivery output only; its subtype is set by that platform's own source |
-| Glue table used by Firehose format conversion | [Dataset](../../metamodel/entities/dataset.md) (subtype: —) | Platform `glue`; referenced as a Delivery input only when an S3 destination converts records with a Glue table schema; its subtype is set by the Glue source |
-| Firehose source stream and destinations | Lineage (`dataJobInputOutput`) | Upstream is the source Kinesis Data Stream when `DeliveryStreamType=KinesisStreamAsSource`. Requires `include_table_lineage` (default `true`) |
-| AWS resource tag (`Key=Value`) | [Tag](../../metamodel/entities/tag.md) (subtype: —) | On streams and Delivery Data Jobs as `urn:li:tag:Key:Value`. Requires `extract_tags` (default `true`) |
-| AWS resource tag (via the `extract_ownership_from_tags` transformer) | Ownership | Derived from the emitted tags by the transformer, not by this source directly |
+| Source Concept                                                               | DataHub Concept                                                                | Notes                                                                                                                                                        |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `"kinesis"` / `"kinesis-firehose"`                                           | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)         | Two platforms, mirroring AWS's own service split                                                                                                             |
+| AWS Region                                                                   | [Container](../../metamodel/entities/container.md) (subtype: `Region`)         | One per recipe; parent of the Kinesis Data Streams                                                                                                           |
+| Kinesis Data Stream                                                          | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Stream`)             | Requires `include_streams` (default `true`)                                                                                                                  |
+| Glue Schema Registry schema (per stream)                                     | `schemaMetadata` aspect                                                        | Avro / JSON / Protobuf. Opt-in via `glue_schema_registry.enabled` (default `false`); attached when a schema is resolved for the stream                       |
+| Firehose stream                                                              | [Data Flow](../../metamodel/entities/dataFlow.md) (subtype: `Firehose Stream`) | One per Firehose stream (the pipeline). Requires `include_firehose` (default `true`)                                                                         |
+| Firehose delivery (the stream's data movement)                               | [Data Job](../../metamodel/entities/dataJob.md) (subtype: `Delivery`)          | The single Data Job inside each Firehose stream's Data Flow; carries the lineage and tags                                                                    |
+| Firehose destination (S3, Redshift, OpenSearch, Snowflake, Iceberg, MongoDB) | [Dataset](../../metamodel/entities/dataset.md) (subtype: —)                    | Referenced as a Delivery output only; its subtype is set by that platform's own source                                                                       |
+| Glue table used by Firehose format conversion                                | [Dataset](../../metamodel/entities/dataset.md) (subtype: —)                    | Platform `glue`; referenced as a Delivery input only when an S3 destination converts records with a Glue table schema; its subtype is set by the Glue source |
+| Firehose source stream and destinations                                      | Lineage (`dataJobInputOutput`)                                                 | Upstream is the source Kinesis Data Stream when `DeliveryStreamType=KinesisStreamAsSource`. Requires `include_table_lineage` (default `true`)                |
+| AWS resource tag (`Key=Value`)                                               | [Tag](../../metamodel/entities/tag.md) (subtype: —)                            | On streams and Delivery Data Jobs as `urn:li:tag:Key:Value`. Requires `extract_tags` (default `true`)                                                        |
+| AWS resource tag (via the `extract_ownership_from_tags` transformer)         | Ownership                                                                      | Derived from the emitted tags by the transformer, not by this source directly                                                                                |
 
 ### Compatibility
 
