@@ -1,5 +1,6 @@
 package com.linkedin.metadata.entity.versioning;
 
+import com.linkedin.common.urn.Urn;
 import javax.annotation.Nullable;
 import lombok.Builder;
 
@@ -19,10 +20,22 @@ import lombok.Builder;
  *     Best effort: a write is stamped when it starts, so one in flight at this time can slip in. It
  *     guards against snapshotting an unexpected HEAD, not against a duplicate on retry: HEAD is
  *     unchanged when a successful create is retried.
+ * @param authorizedVersionSet the version set HEAD was in when the API authorized the create; fails
+ *     with HEAD_MODIFIED if HEAD's set is no longer that one, so the create never extends a set the
+ *     caller was not checked against. Null skips the check (internal callers).
  */
 @Builder
 public record VersionSnapshotRequest(
     @Nullable String label,
     @Nullable String sortId,
     @Nullable String expectedLatest,
-    @Nullable Long ifUnmodifiedSince) {}
+    @Nullable Long ifUnmodifiedSince,
+    @Nullable AuthorizedVersionSet authorizedVersionSet) {
+
+  /**
+   * The version set a create was authorized against.
+   *
+   * @param urn the set, or null when HEAD had none yet (the create starts it)
+   */
+  public record AuthorizedVersionSet(@Nullable Urn urn) {}
+}
