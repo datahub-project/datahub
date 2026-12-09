@@ -255,6 +255,17 @@ class DataLakeSourceConfig(
 
         return path_specs
 
+    @field_validator("path_specs", mode="after")
+    @classmethod
+    def _unstructured_not_supported_yet(
+        cls, path_specs: List[PathSpec]
+    ) -> List[PathSpec]:
+        if any(path_spec.unstructured.enabled for path_spec in path_specs):
+            raise ValueError(
+                "path_spec.unstructured is not supported by this source yet"
+            )
+        return path_specs
+
     @model_validator(mode="after")
     def ensure_profiling_pattern_is_passed_to_profiling(self) -> "DataLakeSourceConfig":
         profiling = self.profiling

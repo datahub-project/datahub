@@ -4,15 +4,20 @@ from typing import Iterator, List
 from datahub.ingestion.source.data_lake_common.object_store import (
     get_object_store_for_uri,
 )
-from datahub.ingestion.source.data_lake_common.unstructured.objects import (
+from datahub.ingestion.source.data_lake_common.unstructured.constants import (
+    GLOB_CHARS,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     ObjectLister,
 )
 
-_GLOB_CHARS = set("*?[")
-
 
 def _has_glob(segment: str) -> bool:
-    return any(char in segment for char in _GLOB_CHARS)
+    return any(char in GLOB_CHARS for char in segment)
+
+
+def _folder_name(folder_uri: str) -> str:
+    return folder_uri.rstrip("/").rsplit("/", 1)[-1]
 
 
 def validate_corpus_include(include: str) -> None:
@@ -29,31 +34,43 @@ def validate_corpus_include(include: str) -> None:
     key = object_store.get_object_key(include)
     if _has_glob(key.rstrip("/").rsplit("/", 1)[-1]) and not include.endswith("/"):
         raise ValueError(
-            f"A wildcard in the last segment must name folders, so end the path with /: {include}"
+            "A wildcard in the last segment must name folders, so end the path "
+            f"with /: {include}"
         )
 
 
 def resolve_corpus_uris(include: str, lister: ObjectLister) -> Iterator[str]:
-    """Folder URIs (ending in "/") matched by `include`, or `include` itself when it
-    has no wildcard. Wildcards are expanded one folder level at a time."""
+    """Paths `include` names: itself when it has no wildcard, otherwise each
+    matching folder (ending in "/") or, when the path ends in a file name, that
+    file under each matching folder. Every segment from the first wildcard on is
+    checked against a listing, so only folders that exist are returned."""
     object_store = get_object_store_for_uri(include)
-    assert object_store is not None
+    if object_store is None:
+        raise ValueError(f"Not an object store URI: {include}")
     key = object_store.get_object_key(include)
     base = include[: len(include) - len(key)]
+    if not base.endswith("/"):
+        base += "/"
     segments = [segment for segment in key.split("/") if segment]
-    if not any(_has_glob(segment) for segment in segments):
+    first_glob = next(
+        (index for index, segment in enumerate(segments) if _has_glob(segment)),
+        None,
+    )
+    if first_glob is None:
         yield include
         return
 
-    folders: List[str] = [base if base.endswith("/") else base + "/"]
-    for segment in segments:
-        if _has_glob(segment):
-            folders = [
-                child
-                for folder in folders
-                for child in lister.list_child_folders(folder)
-                if fnmatch.fnmatchcase(child.rstrip("/").rsplit("/", 1)[-1], segment)
-            ]
-        else:
-            folders = [f"{folder}{segment}/" for folder in folders]
+    ends_in_file = not include.endswith("/")
+    folders: List[str] = [base + "".join(f"{s}/" for s in segments[:first_glob])]
+    for index in range(first_glob, len(segments)):
+        segment = segments[index]
+        if ends_in_file and index == len(segments) - 1:
+            yield from sorted(folder + segment for folder in folders)
+            return
+        folders = [
+            child
+            for folder in folders
+            for child in lister.list_child_folders(folder)
+            if fnmatch.fnmatchcase(_folder_name(child), segment)
+        ]
     yield from sorted(folders)
