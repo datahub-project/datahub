@@ -333,6 +333,8 @@ def generate_openapi_metadata_read_traffic(auth_session, *, repeat: int = 1) -> 
     The entity list endpoint (``GET /openapi/v3/entity/{type}``) is counted as
     search_query, so it never moves the metadata_read counters.
     """
+    if repeat <= 0:
+        return
     generate_openapi_corpuser_read_traffic(
         auth_session, session_corp_user_urn(auth_session), repeat=repeat
     )
