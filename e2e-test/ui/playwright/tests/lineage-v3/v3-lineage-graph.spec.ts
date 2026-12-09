@@ -15,7 +15,7 @@ import { TIMEOUTS, gmsUrl, LOAD_STATES } from '../../utils/constants';
 import { seedTimeRangeLineage } from '../../utils/lineage-time-seeder';
 import { readGmsToken } from '../../fixtures/login';
 import { users } from '../../data/users';
-import { DomainTag, TestTag } from '../../utils/test-tags';
+import { DomainTag, Requires, TestTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'lineage-v3' });
 
@@ -960,8 +960,9 @@ test.describe('lineage v3 — lineage graph', () => {
     // ── Show more: reveal all 6 upstream children ───────────────────────────
     await lineagePage.contractControlShowMore(FILTERING_NODE7_URN, 'up');
     await lineagePage.checkChildrenShown(FILTERING_NODE7_URN, 'up', '6/6');
-    await lineagePage.checkNodeExists(FILTERING_NODE1_URN);
-    await lineagePage.checkNodeExists(FILTERING_NODE2_URN);
+    // Newly revealed nodes are the settle signal after upstream show-more.
+    await lineagePage.checkNodeExists(FILTERING_NODE5_URN);
+    await lineagePage.checkNodeExists(FILTERING_NODE6_URN);
 
     // ── Downstream: show more / less / all (13 children) ────────────────────
     await lineagePage.checkContractControlExists(FILTERING_NODE7_URN, 'down');
@@ -969,8 +970,7 @@ test.describe('lineage v3 — lineage graph', () => {
     // node8 is now among the first `limit` children shown (priority order node8-11).
     await lineagePage.checkNodeExists(FILTERING_NODE8_URN);
 
-    await lineagePage.contractControlShowMore(FILTERING_NODE7_URN, 'down');
-    await lineagePage.checkChildrenShown(FILTERING_NODE7_URN, 'down', '8/13');
+    await lineagePage.contractControlShowMoreUntil(FILTERING_NODE7_URN, 'down', '4/13', '8/13');
 
     // show less and show all are only reachable by hovering the show-more button
     await lineagePage.contractControlShowLess(FILTERING_NODE7_URN, 'down');
@@ -983,7 +983,7 @@ test.describe('lineage v3 — lineage graph', () => {
 
   test(
     'can switch direction between upstream and downstream in compact mode',
-    { tag: [DomainTag.Catalog] },
+    { tag: [DomainTag.Catalog, Requires.DockerFreeInvestigation] },
     async () => {
       await lineagePage.goToLineageGraph(DATASET_ENTITY_TYPE, DATASET_URN);
       await lineagePage.page.waitForLoadState(LOAD_STATES.NETWORKIDLE);

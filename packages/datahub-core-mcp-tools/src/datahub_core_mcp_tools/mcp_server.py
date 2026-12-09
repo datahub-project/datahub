@@ -24,7 +24,6 @@ from .result_policy import trust_label_tags
 from .schema_matching import SchemaFieldMatcher
 from .tool_context import BackgroundExecution
 from .tools.aspect_history import get_aspect_history
-from .tools.assertions import get_dataset_assertions
 from .tools.dataset_queries import get_dataset_queries
 from .tools.dataset_usage import get_dataset_usage_history
 from .tools.descriptions import update_description
@@ -204,7 +203,7 @@ def register_tools(
             DataHub Core; on DataHub Cloud, every group except the opt-in ones
             (``ingestion``), which are registered only when named.
         schema_field_matcher: How the schema tools rank columns against names
-            and keywords on this server; substring matching by default.
+            and keywords on this server; lexical matching by default.
 
     Returns:
         The names of the tools registered.
@@ -303,14 +302,6 @@ def register_tools(
     if get_boolean_env_variable("GREP_ENTITIES_ENABLED", default=True):
         add("grep_entities", grep_entities, ToolType.SEARCH, slow=True)
     add("list_lifecycle_stages", list_lifecycle_stages, ToolType.SEARCH)
-    # Opt-in, as in mcp-server-datahub; DataHub Cloud only (@min_version).
-    if get_boolean_env_variable("DATA_QUALITY_TOOLS_ENABLED", default=False):
-        add("get_dataset_assertions", get_dataset_assertions, ToolType.SEARCH)
-    else:
-        logger.info(
-            "get_dataset_assertions not registered "
-            "(DATA_QUALITY_TOOLS_ENABLED is not set or false)"
-        )
     add("create_tag", create_tag, ToolType.MUTATION)
     add("add_tags", add_tags, ToolType.MUTATION)
     add("remove_tags", remove_tags, ToolType.MUTATION)

@@ -556,6 +556,9 @@
         "boost" : 0.5,
         "field" : "tags"
       }, {
+        "boost" : 1.0,
+        "field" : "description"
+      }, {
         "boost" : 0.5,
         "field" : "glossaryTerms"
       } ]

@@ -9,6 +9,7 @@ import pytest
 from datahub.configuration.common import GraphError
 
 from datahub_core_mcp_tools.graphql_helpers import with_datahub_client
+from datahub_core_mcp_tools.logical_model import PhysicalChildrenLookup
 from datahub_core_mcp_tools.sibling_merge import merge_siblings
 from datahub_core_mcp_tools.tools.entities import get_entities
 
@@ -169,6 +170,20 @@ def test_own_columns_sharing_a_key_keep_their_own_metadata() -> None:
     ]
 
 
+def test_dbt_model_gets_the_logical_parent_of_its_warehouse_table() -> None:
+    model = {"urn": "urn:li:dataset:(urn:li:dataPlatform:logical,events,PROD)"}
+    warehouse = {**_warehouse(), "logicalParent": model}
+    entity = _with_siblings(_dbt(), warehouse)
+    merge_siblings(entity)
+    assert entity["logicalParent"] == model
+
+    # The entity's own link wins.
+    own = {"urn": "urn:li:dataset:(urn:li:dataPlatform:logical,other,PROD)"}
+    entity = _with_siblings({**_dbt(), "logicalParent": own}, warehouse)
+    merge_siblings(entity)
+    assert entity["logicalParent"] == own
+
+
 def test_entity_without_siblings_is_unchanged() -> None:
     entity = _warehouse()
     entity["siblings"] = None
@@ -218,6 +233,12 @@ def _serving(client: Mock, execute: Callable[..., dict]) -> Iterator[None]:
     with (
         with_datahub_client(client),
         patch("datahub_core_mcp_tools.graphql_helpers.execute_graphql", execute),
+        # These tests count the GraphQL operations sent; test_logical_model.py covers
+        # the physical children search.
+        patch(
+            "datahub_core_mcp_tools.tools.entities.lookup_physical_children",
+            return_value=PhysicalChildrenLookup({}),
+        ),
     ):
         yield
 

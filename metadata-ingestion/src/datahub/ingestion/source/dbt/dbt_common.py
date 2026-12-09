@@ -72,7 +72,8 @@ from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.openapi import RelationshipDirection
 from datahub.ingestion.source.common.semantic_model_gate import (
-    resolve_emit_semantic_model_entities,
+    SemanticModelEmissionReport,
+    resolve_and_report_emission,
 )
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.dbt.dbt_tests import (
@@ -403,7 +404,7 @@ def _add_cll_entry(
 
 
 @dataclass
-class DBTSourceReport(StaleEntityRemovalSourceReport):
+class DBTSourceReport(StaleEntityRemovalSourceReport, SemanticModelEmissionReport):
     sql_parser_skipped_missing_code: LossyList[str] = field(default_factory=LossyList)
     sql_parser_skipped_non_sql_model: LossyList[str] = field(default_factory=LossyList)
     sql_parser_parse_failures: int = 0
@@ -494,10 +495,6 @@ class DBTSourceReport(StaleEntityRemovalSourceReport):
     semantic_model_relationships_unresolved: LossyList[str] = field(
         default_factory=LossyList
     )
-    semantic_model_emission_effective: Optional[bool] = None
-    semantic_model_emission_reason: Optional[str] = None
-    semantic_model_emission_is_saas: Optional[bool] = None
-    semantic_model_emission_metrics_enabled: Optional[bool] = None
 
     # Target-platform sibling browse path / display name statistics
     num_target_platform_aspect_prefetch_batches: int = 0
@@ -3765,48 +3762,15 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         if self._emit_semantic_models is not None:
             return self._emit_semantic_models
 
-        recipe_value = self.config.emit_semantic_model_entities
-        decision = resolve_emit_semantic_model_entities(
-            graph=self.ctx.graph, recipe_value=recipe_value
+        decision = resolve_and_report_emission(
+            self.ctx.graph,
+            self.config.emit_semantic_model_entities,
+            self.report,
+            setting_name="emit_semantic_model_entities",
+            fallback_description="semantic model emission resolved to off and "
+            "dbt semantic models are ingested as datasets with their usual subtype",
         )
-        # These two fail closed, so on the default managed-server path
-        # (recipe_value=None) they would otherwise stay off with no warning at
-        # all - the recipe-request warning below cannot fire. Same reasoning,
-        # and same pair of warnings, as the Snowflake caller.
-        if decision.version_unparseable:
-            self.report.warning(
-                title="Could not parse DataHub server version",
-                message="The DataHub server version string could not be "
-                "parsed, so semanticModel/metric emission stayed off and "
-                "ingestion proceeded without it.",
-                context=decision.reason,
-            )
-        if decision.metrics_probe_failed:
-            self.report.warning(
-                title="Could not verify Metrics kill-switch",
-                message="The metricsEnabled feature-flag probe failed, so "
-                "semanticModel/metric emission stayed off and ingestion "
-                "proceeded without it.",
-                context=decision.reason,
-            )
-
-        # Warned only when the recipe asked outright and was refused. An unset
-        # flag resolving to off is the documented default, not a problem.
-        if recipe_value and not decision.enabled:
-            self.report.warning(
-                title="Cannot emit dbt semanticModel/metric entities",
-                message="emit_semantic_model_entities was requested, but this "
-                "DataHub server will not accept semanticModel and metric "
-                "entities - see the reason in the context. Semantic models are "
-                "still emitted as datasets with their usual subtype, exactly "
-                "as before.",
-                context=decision.reason,
-            )
         self._emit_semantic_models = decision.enabled
-        self.report.semantic_model_emission_effective = decision.enabled
-        self.report.semantic_model_emission_reason = decision.reason
-        self.report.semantic_model_emission_is_saas = decision.is_saas
-        self.report.semantic_model_emission_metrics_enabled = decision.metrics_enabled
         return decision.enabled
 
     def _resolve_semantic_model_project_name(
@@ -4052,6 +4016,29 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             schema_info[simple_field_path] = column.nativeDataType
         return schema_info
 
+    @staticmethod
+    def _restore_downstream_column_casing(
+        sql_result: SqlParsingResult, schema_fields: List[SchemaField]
+    ) -> None:
+        # dbt compiled code is a bare SELECT, so the SQL parser has no output table
+        # to resolve casing against and, for case-insensitive dialects (e.g. BigQuery),
+        # emits lowercased downstream columns. Map them back to the node's known
+        # schema so fine-grained lineage points at fields that actually exist.
+        casing_by_lower: Dict[str, Optional[str]] = {}
+        for column_name in DBTSourceBase._to_schema_info(schema_fields):
+            key = column_name.lower()
+            # None marks names that differ only by case; those are left untouched.
+            casing_by_lower[key] = (
+                None
+                if key in casing_by_lower and casing_by_lower[key] != column_name
+                else column_name
+            )
+
+        for column_lineage in sql_result.column_lineage or []:
+            restored = casing_by_lower.get(column_lineage.downstream.column.lower())
+            if restored:
+                column_lineage.downstream.column = restored
+
     def _determine_cll_required_nodes(
         self, all_nodes_map: Dict[str, DBTNode]
     ) -> Tuple[Set[str], Set[str]]:
@@ -4288,6 +4275,27 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                         depends_on_ephemeral_models = True
 
                     sql_result = self._parse_cll(node, cte_mapping, schema_resolver)
+                    # Restore against the names the schema aspect will emit: the
+                    # catalog's columns when it has them, else the graph's. The
+                    # emitted schema is lowercased in lowercase mode, so skip it.
+                    if not self.config.convert_column_urns_to_lowercase:
+                        emitted_fields = (
+                            [
+                                SchemaField(
+                                    fieldPath=column.name,
+                                    type=column.datahub_data_type
+                                    or SchemaFieldDataType(type=NullTypeClass()),
+                                    nativeDataType=column.data_type,
+                                )
+                                for column in node.columns
+                            ]
+                            if node.columns
+                            else schema_fields
+                        )
+                        if emitted_fields:
+                            self._restore_downstream_column_casing(
+                                sql_result, emitted_fields
+                            )
                 else:
                     self.report.sql_parser_skipped_missing_code.append(node.dbt_name)
                     if self.config.include_column_lineage:

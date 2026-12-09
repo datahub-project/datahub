@@ -1954,6 +1954,9 @@ fragment entityDetails on Entity {
                 state
             }
         }
+        logicalParent {
+            ...logicalLinkFields
+        }
     }
     ... on StructuredPropertyEntity {
         ...structuredPropertyFields
@@ -1976,6 +1979,41 @@ fragment entityDetails on Entity {
             type
         }
         ...entitySchemaFieldEntityFields
+    }
+    # Shown to the agent as a card (document_card.py).
+    ... on Document { #[since oss=1.10.0]
+        okfProperties {
+            type
+            description
+            status
+            staleAfter
+            conceptId
+            declaredId
+            bundle {
+              location
+              rootPath
+            }
+            frontmatter
+            verified {
+              by
+              at
+            }
+            generated {
+              by
+              at
+            }
+        }
+    }
+}
+
+# The logical model or ODCS contract a table implements.
+fragment logicalLinkFields on Entity {
+    urn
+    ... on Dataset {
+        name
+        platform {
+            name
+        }
     }
 }
 
@@ -2005,6 +2043,9 @@ query GetEntitySiblings($urn: String!) {
                         ... on Dataset {
                             siblings {
                                 isPrimary
+                            }
+                            logicalParent {
+                                ...logicalLinkFields
                             }
                             properties {
                                 description
@@ -2059,8 +2100,9 @@ query GetEntitySiblings($urn: String!) {
 }
 
 # get_lineage: one direction of an entity's lineage, each node read with the same
-# preview get_entities returns. For column lineage (a schemaField input) the nodes
-# are datasets and `paths` holds the column chains that reach them.
+# preview get_entities returns. `paths` holds the chains that reach each node: column
+# chains for column lineage (a schemaField input, where the nodes are datasets), and
+# the edges behind `via` otherwise.
 query GetEntityLineage($input: SearchAcrossLineageInput!) {
     searchAcrossLineage(input: $input) {
         total

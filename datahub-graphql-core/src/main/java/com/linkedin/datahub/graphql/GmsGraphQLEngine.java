@@ -345,6 +345,7 @@ import com.linkedin.datahub.graphql.types.ermodelrelationship.ERModelRelationshi
 import com.linkedin.datahub.graphql.types.ermodelrelationship.UpdateERModelRelationshipResolver;
 import com.linkedin.datahub.graphql.types.file.DataHubFileType;
 import com.linkedin.datahub.graphql.types.form.FormType;
+import com.linkedin.datahub.graphql.types.generic.GenericEntityType;
 import com.linkedin.datahub.graphql.types.glossary.GlossaryNodeType;
 import com.linkedin.datahub.graphql.types.glossary.GlossaryTermType;
 import com.linkedin.datahub.graphql.types.incident.IncidentType;
@@ -588,6 +589,7 @@ public class GmsGraphQLEngine {
   private final PageTemplateType dataHubPageTemplateType;
   private final PageModuleType dataHubPageModuleType;
   private final DataHubFileType dataHubFileType;
+  private final GenericEntityType genericEntityType;
 
   private final GraphQLConfiguration graphQLConfiguration;
   private final MetricUtils metricUtils;
@@ -743,6 +745,7 @@ public class GmsGraphQLEngine {
     this.dataHubPageTemplateType = new PageTemplateType(entityClient);
     this.dataHubPageModuleType = new PageModuleType(entityClient);
     this.dataHubFileType = new DataHubFileType(entityClient);
+    this.genericEntityType = new GenericEntityType(entityClient);
     this.graphQLConfiguration = args.graphQLConfiguration;
     this.metricUtils = args.metricUtils;
     this.objectStorageClient = args.objectStorageClient;
@@ -806,7 +809,8 @@ public class GmsGraphQLEngine {
                 executionRequestType,
                 dataHubPageTemplateType,
                 dataHubPageModuleType,
-                dataHubFileType));
+                dataHubFileType,
+                genericEntityType));
     this.loadableTypes = new ArrayList<>(entityTypes);
     this.loadableTypes.add(ingestionSourceType);
     this.loadableTypes.add(lifecycleStageGraphType);
@@ -910,6 +914,14 @@ public class GmsGraphQLEngine {
     configureIncidentResolvers(builder);
     configureRestrictedResolvers(builder);
     configureRoleResolvers(builder);
+    builder.type(
+        "GenericEntity",
+        typeWiring ->
+            typeWiring
+                .dataFetcher(
+                    "relationships",
+                    new EntityRelationshipsResultResolver(graphClient, entityService))
+                .dataFetcher("aspects", new WeaklyTypedAspectsResolver()));
     configureBusinessAttributeResolver(builder);
     configureBusinessAttributeAssociationResolver(builder);
     configureConnectionResolvers(builder);
@@ -1268,7 +1280,8 @@ public class GmsGraphQLEngine {
                 .dataFetcher("autoComplete", new AutoCompleteResolver(searchableTypes))
                 .dataFetcher(
                     "autoCompleteForMultiple",
-                    new AutoCompleteForMultipleResolver(searchableTypes, this.viewService))
+                    new AutoCompleteForMultipleResolver(
+                        searchableTypes, this.viewService, this.entityClient))
                 .dataFetcher("browse", new BrowseResolver(browsableTypes))
                 .dataFetcher("browsePaths", new BrowsePathsResolver(browsableTypes))
                 .dataFetcher("dataset", getResolver(datasetType))
