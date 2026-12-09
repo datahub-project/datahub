@@ -15,6 +15,12 @@ from wcmatch import glob, pathlib
 from datahub.configuration.common import AllowDenyPattern, ConfigModel, HiddenFromDocs
 from datahub.ingestion.source.aws.s3_util import is_s3_uri
 from datahub.ingestion.source.azure.abs_utils import is_abs_uri
+from datahub.ingestion.source.data_lake_common.unstructured.config import (
+    UnstructuredConfig,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
+    validate_corpus_include,
+)
 from datahub.ingestion.source.data_lake_common.zip_utils import (
     DEFAULT_MAX_ZIP_ENTRY_SIZE,
 )
@@ -206,6 +212,15 @@ class PathSpec(ConfigModel):
         description="The tables_filter_pattern configuration field uses regular expressions to filter the tables part of the Pathspec for ingestion, allowing fine-grained control over which tables are included or excluded based on specified patterns. The default setting allows all tables.",
     )
 
+    unstructured: UnstructuredConfig = Field(
+        default_factory=UnstructuredConfig,
+        description="Catalog every file under `include` as a File dataset, whatever its "
+        "format, inside a folder container that carries folder statistics. `include` names "
+        "a folder (ending in `/`) or one file; `*` may stand for folder names, and each "
+        "matching folder is cataloged separately. Table fields (`file_types`, "
+        "`default_extension`, `table_name`, `tables_filter_pattern`) are rejected. "
+        "Supported by the Azure Blob Storage source.",
+    )
     emit_folders_only: bool = Field(
         False,
         description="If set, this path_spec emits each matching storage folder as a DataHub "
@@ -504,6 +519,10 @@ class PathSpec(ConfigModel):
         By combining related validations, we ensure they execute in the correct sequence
         and have access to all field values after Pydantic has processed defaults.
         """
+        if self.unstructured.enabled:
+            self._validate_unstructured()
+            return self
+
         # Folders-only path specs catalog storage paths; they have no dataset/table
         # concept, and depth must be explicit wildcard levels (not recursive **).
         if self.emit_folders_only:
@@ -595,6 +614,22 @@ class PathSpec(ConfigModel):
             )
 
         return self
+
+    def _validate_unstructured(self) -> None:
+        validate_corpus_include(self.include)
+        conflicting = {
+            "emit_folders_only": self.emit_folders_only,
+            "table_name": self.table_name is not None,
+            "default_extension": self.default_extension is not None,
+            "file_types": self.file_types != SUPPORTED_FILE_TYPES,
+            "tables_filter_pattern": not self.tables_filter_pattern.is_allow_all(),
+            "extension_map": bool(self.extension_map),
+        }
+        for field_name, is_set in conflicting.items():
+            if is_set:
+                raise ValueError(
+                    f"path_spec.{field_name} is not applicable when unstructured is enabled"
+                )
 
     @field_validator("file_types", mode="before")
     @classmethod

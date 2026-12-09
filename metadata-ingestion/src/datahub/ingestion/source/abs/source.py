@@ -38,16 +38,24 @@ from datahub.ingestion.source.azure.abs_folder_utils import (
     get_abs_tags,
     list_folders,
 )
+from datahub.ingestion.source.azure.abs_object_lister import AbsObjectLister
 from datahub.ingestion.source.azure.abs_utils import (
     get_container_name,
     get_container_relative_path,
     get_key_prefix,
     strip_abs_prefix,
+    to_blob_https_uri,
 )
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
     add_partition_columns_to_schema,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
+    FileObjectEmitter,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
+    unstructured_workunits,
 )
 from datahub.ingestion.source.data_lake_common.zip_utils import (
     ZipEntry,
@@ -506,6 +514,30 @@ class ABSSource(StatefulIngestionSourceBase):
                 abs_uri.rstrip("/")
             )
 
+    def _process_unstructured(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
+        if self.source_config.azure_config is None:
+            raise ValueError("azure_config not set. Cannot browse Azure Blob Storage")
+        lister = AbsObjectLister(
+            self.source_config.azure_config.get_blob_service_client()
+        )
+        emitter = FileObjectEmitter(
+            self.container_WU_creator,
+            make_dataset_urn=lambda uri: make_dataset_urn_with_platform_instance(
+                self.source_config.platform,
+                strip_abs_prefix(uri),
+                self.source_config.platform_instance,
+                self.source_config.env,
+            ),
+        )
+        # Datasets from table path specs are named from https:// blob URIs, so an
+        # abfss:// include is rewritten to keep one URN per file.
+        include = to_blob_https_uri(path_spec.include)
+        if path_spec.include.endswith("/") and not include.endswith("/"):
+            include += "/"
+        yield from unstructured_workunits(
+            path_spec, include, lister, emitter, self.report
+        )
+
     def get_dir_to_process(
         self,
         container_name: str,
@@ -678,6 +710,9 @@ class ABSSource(StatefulIngestionSourceBase):
         with PerfTimer():
             assert self.source_config.path_specs
             for path_spec in self.source_config.path_specs:
+                if path_spec.unstructured.enabled:
+                    yield from self._process_unstructured(path_spec)
+                    continue
                 if path_spec.emit_folders_only:
                     yield from self._process_folders(path_spec)
                     continue

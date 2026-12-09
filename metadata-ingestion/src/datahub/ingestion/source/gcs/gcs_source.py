@@ -283,6 +283,11 @@ class GCSSourceConfig(
 
         if any([not is_gcs_uri(path_spec.include) for path_spec in path_specs]):
             raise ValueError("All path_spec.include should start with gs://")
+        if any(path_spec.unstructured.enabled for path_spec in path_specs):
+            raise ValueError(
+                "path_spec.unstructured is not supported by this source yet; "
+                "use the abs source for Azure Blob Storage"
+            )
 
         return path_specs
 
