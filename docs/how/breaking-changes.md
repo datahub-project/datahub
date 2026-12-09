@@ -56,6 +56,14 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
   an empty list: on a `Metric` created without `upstream_datasets`, or read from DataHub with
   none stored. If your script loops over it, use `metric.upstream_datasets or []`.
 
+### Databricks Unity Catalog: metric column lineage for metric views ([#21776](https://github.com/datahub-project/datahub/pull/21776))
+
+**Affected config:** Unity Catalog recipes that emit metric views as semantic models (`emit_semantic_model_entities`, which turns on by itself on DataHub Cloud 2.1.0 and later with Metrics enabled), with `include_column_lineage` on (the default).
+
+**Now:** each metric also has column lineage to the columns of its logical dataset that its measure reads, when a dimension or join key exposes that column. A metric whose measure reads no such column gets an empty column list.
+
+**Action:** none. To turn it off, set `include_column_lineage: false`; this also turns off the logical datasets' column lineage to their tables.
+
 ### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
 
 **Affected config:** MicroStrategy recipes with `extract_visualization_details` on (the default) that ingest dashboards with prompts.
