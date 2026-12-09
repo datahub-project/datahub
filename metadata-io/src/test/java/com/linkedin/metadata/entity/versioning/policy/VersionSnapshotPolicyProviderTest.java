@@ -23,8 +23,6 @@ import com.linkedin.versionset.EntitySnapshotPolicy;
 import com.linkedin.versionset.VersionSnapshotPolicyInfo;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,14 +36,8 @@ public class VersionSnapshotPolicyProviderTest {
   private static final Urn DATASET_POLICY = UrnUtils.getUrn("urn:li:versionSnapshotPolicy:dataset");
 
   private static VersionSnapshotPolicyDefaults shippedDefaults() {
-    return new VersionSnapshotPolicyDefaults(new PathMatchingResourcePatternResolver(), "");
-  }
-
-  private static VersionSnapshotPolicyDefaults defaultsWith(String pluginYaml) throws Exception {
-    Path plugins = Files.createTempDirectory("snapshot-policies");
-    Files.writeString(plugins.resolve("policies.yaml"), pluginYaml);
     return new VersionSnapshotPolicyDefaults(
-        new PathMatchingResourcePatternResolver(), plugins.toString());
+        new PathMatchingResourcePatternResolver(), "", OP_CONTEXT.getEntityRegistry());
   }
 
   private static VersionSnapshotPolicyProvider provider(
@@ -110,16 +102,6 @@ public class VersionSnapshotPolicyProviderTest {
   public void testStoredPolicyThatNoLongerFitsTheRegistryFails() throws Exception {
     VersionSnapshotPolicyProvider provider =
         provider(Map.of(DATASET_POLICY, entity("noSuchField")), shippedDefaults());
-
-    VersionSnapshotException e =
-        expectThrows(VersionSnapshotException.class, () -> provider.rule("dataset"));
-    assertEquals(e.getCode(), VersionSnapshotException.Code.INVALID_SNAPSHOT_POLICY);
-  }
-
-  @Test
-  public void testDefaultThatDoesNotFitTheRegistryFails() throws Exception {
-    VersionSnapshotPolicyProvider provider =
-        provider(Map.of(), defaultsWith("entities:\n  dataset:\n    urnKeyField: noSuchField\n"));
 
     VersionSnapshotException e =
         expectThrows(VersionSnapshotException.class, () -> provider.rule("dataset"));

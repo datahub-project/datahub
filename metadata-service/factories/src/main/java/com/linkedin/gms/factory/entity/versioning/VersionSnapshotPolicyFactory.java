@@ -4,6 +4,7 @@ import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.policy.VersionSnapshotPolicyDefaults;
 import com.linkedin.metadata.entity.versioning.policy.VersionSnapshotPolicyProvider;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import io.datahubproject.metadata.context.OperationContext;
 import javax.annotation.Nonnull;
 import org.springframework.beans.factory.ObjectProvider;
@@ -20,8 +21,10 @@ public class VersionSnapshotPolicyFactory {
   @Bean(name = "versionSnapshotPolicyDefaults")
   @Nonnull
   protected VersionSnapshotPolicyDefaults versionSnapshotPolicyDefaults(
-      @Value("${entityVersioning.snapshotPolicy.pluginPath:}") String pluginPath) {
-    return new VersionSnapshotPolicyDefaults(new PathMatchingResourcePatternResolver(), pluginPath);
+      @Value("${entityVersioning.snapshotPolicy.pluginPath:}") String pluginPath,
+      @Qualifier("entityRegistry") EntityRegistry entityRegistry) {
+    return new VersionSnapshotPolicyDefaults(
+        new PathMatchingResourcePatternResolver(), pluginPath, entityRegistry);
   }
 
   /**

@@ -6,7 +6,9 @@ import static org.testng.Assert.assertTrue;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.policy.VersionSnapshotPolicyDefaults;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.wiring.WiringCoverage;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
@@ -40,6 +42,11 @@ public class VersionSnapshotPolicyFactoryTest {
     @Bean(name = "systemEntityClient")
     SystemEntityClient systemEntityClient() {
       return mock(SystemEntityClient.class);
+    }
+
+    @Bean(name = "entityRegistry")
+    EntityRegistry entityRegistry() {
+      return TestOperationContexts.defaultEntityRegistry();
     }
 
     @Bean(name = "systemOperationContext")
