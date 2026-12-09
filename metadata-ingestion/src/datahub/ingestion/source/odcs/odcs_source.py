@@ -335,6 +335,17 @@ def _ai_context_stated_by(ai: AiContextClass) -> Optional[str]:
     return ai.attribution.source or ai.attribution.actor
 
 
+def _without_contract_context(ai: AiContextClass) -> AiContextClass:
+    """`ai` as it is once a contract's context is cleared from it: what is left
+    (synonyms) was not stated by the contract, so it has no attribution."""
+    cleared = AiContextClass.from_obj(ai.to_obj())
+    cleared.instructions = None
+    cleared.customInstructions = None
+    cleared.examples = None
+    cleared.attribution = None
+    return cleared
+
+
 def _ai_context_is_empty(ai: AiContextClass) -> bool:
     # Synonyms count: the aspect has one author, so another's synonyms make it theirs.
     return not (_has_contract_context(ai) or ai.synonyms)
@@ -675,6 +686,9 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     # Dataset-level AI context from v3.2 `context`.
     ai_context_written: int = 0
     ai_context_cleared: int = 0
+    # Tables whose AI context couldn't be read to check, without run state,
+    # whether the contract's context was there to clear.
+    ai_context_unread_to_clear: int = 0
     ai_context_conflicts: int = 0
     ai_context_in_descriptions: int = 0
     # Columns whose v3.2 `synonyms` went into their description, not their AI context.
@@ -802,6 +816,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._dataset_ai_context_read = False
         # Physical table -> the attribution whose context it got this run.
         self._ai_context_writers: Dict[str, str] = {}
+        # Entity URN -> attribution whose AI context this run cleared there.
+        self._ai_context_cleared: Dict[str, str] = {}
         # Normalised ODCS id -> the first file that used it this run.
         self._seen_contract_ids: Dict[str, str] = {}
         self._existing_contracts_unchecked_reported = False
@@ -2545,7 +2561,22 @@ class ODCSSource(StatefulIngestionSourceBase):
                 else self._ai_context_attribution(attribution)
             )
             return existing, False
-        if synonyms:
+        if synonyms and stated_by is None:
+            # Likely written before attribution existed, possibly with synonyms
+            # earlier versions of this source merged in; it stays that way on
+            # every run, so it is reported, not warned about.
+            self.report.info(
+                title="Column has unattributed AI context; ODCS synonyms kept in "
+                "its description",
+                message="The column's AI context has instructions or examples and "
+                "no attribution, as AI context written before attribution existed "
+                "does, so it was left as is and the contract's synonyms went into "
+                "the column's description. Synonyms an earlier version of this "
+                "source merged into it stay there until it is removed.",
+                context=context,
+                log=False,
+            )
+        elif synonyms:
             self.report.warning(
                 title="Column already has AI context from another source",
                 message="The contract's synonyms were written into the column's "
@@ -2770,18 +2801,22 @@ class ODCSSource(StatefulIngestionSourceBase):
                 self._term_state.record(target)
             return True
         stated_by = _ai_context_stated_by(existing) if existing is not None else None
-        own = (
-            stated_by == attribution
-            # Written before attribution, or by this contract unchanged.
-            or (
-                stated_by is None
-                and existing is not None
-                and (
-                    written_before
-                    or _contract_context_fields(existing)
-                    == _contract_context_fields(ai_context)
-                )
-            )
+        if (
+            existing is not None
+            and stated_by is not None
+            and self._ai_context_cleared.get(physical_urn) == stated_by
+        ):
+            # This run cleared that contract's context here, which the server
+            # may not show yet: decide on the AI context as the clear leaves it.
+            existing = _without_contract_context(existing)
+            stated_by = None
+        # Unattributed context is someone else's: every ODCS write of a table's
+        # AI context is attributed. Unless it is the contract's, unchanged.
+        own = stated_by == attribution or (
+            stated_by is None
+            and existing is not None
+            and _contract_context_fields(existing)
+            == _contract_context_fields(ai_context)
         )
         if (
             writer is None
@@ -2789,7 +2824,9 @@ class ODCSSource(StatefulIngestionSourceBase):
             and not _ai_context_is_empty(existing)
             and not own
         ):
-            self._report_ai_context_conflict(physical_urn, context)
+            self._report_ai_context_conflict(
+                physical_urn, f"{context} stated_by={stated_by or 'unattributed'}"
+            )
             return True
         merged = existing if existing is not None else AiContextClass()
         merged.instructions = ai_context.instructions
@@ -2838,6 +2875,20 @@ class ODCSSource(StatefulIngestionSourceBase):
         AI context attributed to the contract is cleared, and AI context that
         isn't goes unreported: most entities have none of the contract's."""
         context = f"entity={target.entity_urn} attribution={target.attribution}"
+        writer = self._ai_context_writers.get(target.entity_urn)
+        if writer is not None and writer != target.attribution:
+            # That write replaced this contract's context; clearing after it
+            # would erase the other contract's.
+            self._cleared_targets.add(target)
+            self.report.info(
+                title="ODCS AI context left to the contract that wrote it this run",
+                message="Another contract wrote this table's AI context this run, "
+                "replacing the earlier contract's, so nothing was cleared and the "
+                "target is no longer tracked.",
+                context=f"{context} writer={writer}",
+                log=False,
+            )
+            return
         graph = self.ctx.graph
         if graph is None:
             self._term_state.record(target)
@@ -2854,6 +2905,24 @@ class ODCSSource(StatefulIngestionSourceBase):
             existing = graph.get_aspect(target.entity_urn, AiContextClass)
         except Exception as e:
             self._term_state.record(target)
+            if attributed_only:
+                # Read on every table whose contract has no context, most of
+                # which never had any: one warning, counted, not one per table.
+                first = self.report.ai_context_unread_to_clear == 0
+                self.report.ai_context_unread_to_clear += 1
+                self.report.warning(
+                    title="Could not read AI context to check whether to clear it",
+                    message="Without run state, the AI context of a table whose "
+                    "contract has no context is read, and cleared if it is "
+                    "attributed to the contract. These tables' couldn't be read, "
+                    "so AI context the contract wrote there, if any, stays until "
+                    "a later run can read it. ai_context_unread_to_clear counts "
+                    "them.",
+                    context=context,
+                    exc=e if first else None,
+                    log=first,
+                )
+                return
             self.report.warning(
                 title="Could not read AI context to clear it",
                 message="AI context an earlier ODCS run wrote there stays until a "
@@ -2868,7 +2937,20 @@ class ODCSSource(StatefulIngestionSourceBase):
         stated_by = _ai_context_stated_by(existing)
         if attributed_only and stated_by != target.attribution:
             return
-        if stated_by is not None and stated_by != target.attribution:
+        if stated_by is None:
+            # Every ODCS write of it is attributed, so whoever rewrote it
+            # dropped the attribution; it may still hold the contract's old
+            # context, but it can't be told apart from another source's.
+            self.report.warning(
+                title="ODCS AI context not cleared: it has no attribution now",
+                message="The entity's AI context lost its attribution after this "
+                "contract wrote it, so it was left as is and the target is no "
+                "longer tracked. If it still holds the contract's old context, "
+                "remove that by hand.",
+                context=context,
+            )
+            return
+        if stated_by != target.attribution:
             self.report.info(
                 title="ODCS AI context not cleared: another source states it now",
                 message="The entity's AI context was restated by another source "
@@ -2878,11 +2960,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                 log=False,
             )
             return
-        existing.instructions = None
-        existing.customInstructions = None
-        existing.examples = None
-        # Whatever is left (synonyms) was not stated by this contract.
-        existing.attribution = None
+        existing = _without_contract_context(existing)
+        self._ai_context_cleared[target.entity_urn] = target.attribution
         self.report.ai_context_cleared += 1
         self.report.info(
             title="ODCS AI context cleared",
@@ -3218,20 +3297,6 @@ class ODCSSource(StatefulIngestionSourceBase):
             else:
                 primary = False
             if target.aspect == _AI_CONTEXT:
-                writer = self._ai_context_writers.get(target.entity_urn)
-                if writer is not None and writer != target.attribution:
-                    # Clearing would erase the context another contract wrote
-                    # this run; that contract tracks the table now.
-                    self.report.info(
-                        title="ODCS AI context left to the contract that wrote it "
-                        "this run",
-                        message="Another contract wrote this table's AI context "
-                        "this run, so the earlier contract's context was not "
-                        "cleared and the target is no longer tracked.",
-                        context=f"{context} writer={writer}",
-                        log=False,
-                    )
-                    continue
                 yield from self._clear_ai_context(
                     target,
                     primary=primary,

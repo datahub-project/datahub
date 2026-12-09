@@ -1428,7 +1428,7 @@ def dataset_description(
     return "\n\n".join(p for p in parts if p) or None
 
 
-@dataclass(frozen=True)
+@dataclass
 class _ContextParts:
     instructions: List[str]
     constraints: List[str]

@@ -16,7 +16,7 @@ public class AiContextMapperTest {
 
   @Test
   public void testMapNull() {
-    assertNull(AiContextMapper.map(null));
+    assertNull(AiContextMapper.map(null, null));
   }
 
   @Test
@@ -27,7 +27,7 @@ public class AiContextMapperTest {
     pdl.setExamples(new StringArray("Q1 revenue = 1000000"));
     pdl.setCustomInstructions("Always filter by fiscal year.");
 
-    com.linkedin.datahub.graphql.generated.AiContext result = AiContextMapper.map(pdl);
+    com.linkedin.datahub.graphql.generated.AiContext result = AiContextMapper.map(null, pdl);
 
     assertNotNull(result);
     assertEquals(result.getSynonyms().size(), 2);
@@ -44,7 +44,7 @@ public class AiContextMapperTest {
     AiContext pdl = new AiContext();
     pdl.setInstructions("Some guidance.");
 
-    com.linkedin.datahub.graphql.generated.AiContext result = AiContextMapper.map(pdl);
+    com.linkedin.datahub.graphql.generated.AiContext result = AiContextMapper.map(null, pdl);
 
     assertNotNull(result);
     assertNull(result.getSynonyms());
@@ -76,7 +76,7 @@ public class AiContextMapperTest {
   public void testMapEmpty() {
     AiContext pdl = new AiContext();
 
-    com.linkedin.datahub.graphql.generated.AiContext result = AiContextMapper.map(pdl);
+    com.linkedin.datahub.graphql.generated.AiContext result = AiContextMapper.map(null, pdl);
 
     assertNotNull(result);
     assertNull(result.getSynonyms());

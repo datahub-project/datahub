@@ -5,6 +5,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertSame;
+import static org.testng.Assert.assertThrows;
 
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.generated.DataContract;
@@ -18,14 +19,15 @@ import graphql.language.Field;
 import graphql.language.SelectionSet;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.concurrent.CompletableFuture;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
 import org.testng.annotations.Test;
 
 /**
- * An entity GraphQL can name but this build registers no type to load (DataContract, whose type a
- * plugin may register) resolves to its urn and type rather than failing the query.
+ * A DataContract, which GraphQL names but whose type only a plugin may register, resolves to its
+ * urn and type when no registered type loads it. Any other entity type without one still fails.
  */
 public class UnloadedEntityTypeTest {
 
@@ -79,5 +81,26 @@ public class UnloadedEntityTypeTest {
             .join();
 
     assertEquals(resolved, List.of(contract, loadedDataset));
+  }
+
+  @Test
+  public void testOtherEntityNoTypeLoadsStillFails() {
+    final DataFetchingEnvironment environment = mock(DataFetchingEnvironment.class);
+    when(environment.getField())
+        .thenReturn(
+            Field.newField("entity")
+                .selectionSet(
+                    SelectionSet.newSelectionSet()
+                        .selection(Field.newField("properties").build())
+                        .build())
+                .build());
+    final Entity chart =
+        UrnToEntityMapper.map(null, UrnUtils.getUrn("urn:li:chart:(looker,orders)"));
+
+    assertThrows(
+        NoSuchElementException.class,
+        () ->
+            new EntityTypeResolver(List.of(new DatasetType(entityClient)), env -> chart)
+                .get(environment));
   }
 }

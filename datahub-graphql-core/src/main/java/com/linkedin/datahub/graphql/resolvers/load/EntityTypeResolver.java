@@ -5,13 +5,13 @@ import com.google.common.collect.Iterables;
 import com.linkedin.datahub.graphql.AspectLoadContext;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.Entity;
+import com.linkedin.datahub.graphql.resolvers.BatchLoadUtils;
 import com.linkedin.datahub.graphql.util.AspectUtils;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 import org.dataloader.DataLoader;
 
 /**
@@ -59,12 +59,8 @@ public class EntityTypeResolver implements DataFetcher<CompletableFuture<Entity>
     }
 
     final List<com.linkedin.datahub.graphql.types.EntityType<?, ?>> loadingTypes =
-        _entityTypes.stream()
-            .filter(entity -> javaObject.getClass().isAssignableFrom(entity.objectClass()))
-            .collect(Collectors.toList());
-    if (loadingTypes.isEmpty()) {
-      // A type GraphQL names but this build doesn't load (a plugin may register it, as for
-      // DataContract) resolves to its urn and type, not an error.
+        BatchLoadUtils.loadingTypes(javaObject, _entityTypes);
+    if (BatchLoadUtils.resolvesWithoutLoading(javaObject, loadingTypes)) {
       return CompletableFuture.completedFuture(javaObject);
     }
     final com.linkedin.datahub.graphql.types.EntityType filteredEntity =

@@ -3,7 +3,7 @@
 import json
 import pathlib
 from functools import partial
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -5176,8 +5176,9 @@ def _col_a_description(workunits: List[Any]) -> Optional[str]:
 def test_column_synonyms_go_to_its_description_when_another_source_wrote_its_ai_context(
     tmp_path: pathlib.Path,
 ) -> None:
-    # Unattributed instructions are someone else's, so the aspect is theirs.
-    existing = AiContextClass(instructions="keep me", synonyms=["stale"])
+    existing = _ai_context_stated_by(
+        "urn:li:dataPlatform:dbt", instructions="keep me", synonyms=["theirs"]
+    )
     src = _synonym_source(
         tmp_path, _SYNONYM_BODY, _graph_with_field_ai_context(existing)
     )
@@ -5186,8 +5187,94 @@ def test_column_synonyms_go_to_its_description_when_another_source_wrote_its_ai_
     assert _col_a_description(workunits) == "**Synonyms:** fresh"
     assert src.report.column_synonyms_in_descriptions == 1
     assert any(
-        "another source" in str(w.title) and "unattributed" in str(w.context)
+        w.title == "Column already has AI context from another source"
+        and "stated_by=urn:li:dataPlatform:dbt" in str(w.context)
         for w in src.report.warnings
+    )
+
+
+def test_column_with_unattributed_ai_context_is_reported_not_warned_about(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Unattributed instructions are someone else's, so the aspect is theirs. As
+    # AI context written before attribution existed, it stays so on every run.
+    existing = AiContextClass(instructions="keep me", synonyms=["stale"])
+    src = _synonym_source(
+        tmp_path, _SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    workunits = list(src.get_workunits_internal())
+    assert not _ai_context_aspects(workunits)
+    assert _col_a_description(workunits) == "**Synonyms:** fresh"
+    assert src.report.column_synonyms_in_descriptions == 1
+    assert not [w for w in src.report.warnings if "AI context" in str(w.title)]
+    assert any(
+        i.title == "Column has unattributed AI context; ODCS synonyms kept in its "
+        "description"
+        for i in src.report.infos
+    )
+
+
+_NESTED_SYNONYM_BODY = """\
+apiVersion: v3.2.0
+kind: DataContract
+id: syn
+version: 1.0.0
+status: active
+schema:
+  - name: t
+    properties:
+      - name: address
+        logicalType: object
+        properties:
+          - name: city
+            description: City name.
+            synonyms:
+              - synonym: town
+"""
+
+
+def test_nested_column_synonyms_follow_its_description(
+    tmp_path: pathlib.Path,
+) -> None:
+    existing = _ai_context_stated_by("urn:li:dataPlatform:dbt", instructions="x")
+    src = _synonym_source(
+        tmp_path, _NESTED_SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert not _ai_context_aspects(workunits)
+    (schema,) = _aspects_of(workunits, SchemaMetadataClass)
+    [city] = [f for f in schema.fields if f.fieldPath.endswith("city")]
+    assert city.description == "City name.\n\n**Synonyms:** town"
+    assert src.report.column_synonyms_in_descriptions == 1
+
+
+def test_dropping_a_columns_synonyms_leaves_another_sources_ai_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Run 1 put the synonyms in the description; run 2 drops them. The AI
+    # context is another source's, so it is not written either time.
+    existing = _ai_context_stated_by(
+        "urn:li:dataPlatform:dbt", instructions="keep me", synonyms=["theirs"]
+    )
+    graph = _graph_with_field_ai_context(existing)
+    first = _synonym_source(tmp_path, _SYNONYM_BODY, graph)
+    assert _col_a_description(list(first.get_workunits_internal())) == (
+        "**Synonyms:** fresh"
+    )
+
+    dropped = _SYNONYM_BODY.replace(
+        "        synonyms:\n          - synonym: fresh\n", "        synonyms: []\n"
+    )
+    src = _synonym_source(tmp_path, dropped, graph)
+    workunits = list(src.get_workunits_internal())
+
+    assert not _ai_context_aspects(workunits)
+    assert not _col_a_description(workunits)
+    assert existing.synonyms == ["theirs"]
+    assert any(
+        i.title == "ODCS synonyms not cleared from AI context another source wrote"
+        for i in src.report.infos
     )
 
 
@@ -6875,14 +6962,20 @@ def _ai_context_graph(
 def _context_run(
     tmp_path: pathlib.Path,
     graph: Optional[Any],
-    body: str = _CONTEXT_BODY,
+    body: Union[str, List[str]] = _CONTEXT_BODY,
     bound: bool = True,
     previous: Optional[List[TermTarget]] = None,
 ) -> Tuple[ODCSSource, List]:
-    """One run over `body`; stateful when `previous` (the earlier run's
-    targets) is given."""
-    contract_file = _write(tmp_path / "c.odcs.yaml", body)
-    config: Dict[str, Any] = {"path": str(contract_file), "data_contract_urn": "id"}
+    """One run over `body` (several contracts, read in order, for a list);
+    stateful when `previous` (the earlier run's targets) is given."""
+    bodies = body if isinstance(body, list) else [body]
+    files = [
+        str(_write(tmp_path / f"c{n}.odcs.yaml", text)) for n, text in enumerate(bodies)
+    ]
+    config: Dict[str, Any] = {
+        "path": files if isinstance(body, list) else files[0],
+        "data_contract_urn": "id",
+    }
     if bound:
         config["bind_to_physical_dataset"] = True
     if previous is not None:
@@ -7074,7 +7167,8 @@ def test_another_sources_ai_context_is_kept_and_the_context_goes_in_the_descript
         if w.title == "Table already has AI context from another source"
     ]
     assert list(warning.context) == [
-        f"entity={_PHYSICAL_URN} attribution={_CONTEXT_ATTRIBUTION}"
+        f"entity={_PHYSICAL_URN} attribution={_CONTEXT_ATTRIBUTION} "
+        "stated_by=unattributed"
     ]
     assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
     assert src.report.ai_context_conflicts == 1
@@ -7082,7 +7176,9 @@ def test_another_sources_ai_context_is_kept_and_the_context_goes_in_the_descript
 
 def test_the_contracts_earlier_ai_context_is_replaced(tmp_path: pathlib.Path) -> None:
     graph = _ai_context_graph(
-        AiContextClass(instructions="Old guidance.", synonyms=["revenue"])
+        _ai_context_stated_by(
+            _CONTEXT_ATTRIBUTION, instructions="Old guidance.", synonyms=["revenue"]
+        )
     )
     src, workunits = _context_run(tmp_path, graph, previous=[_PHYSICAL_AI_TARGET])
 
@@ -7090,7 +7186,25 @@ def test_the_contracts_earlier_ai_context_is_replaced(tmp_path: pathlib.Path) ->
     ai = _ai_context_of(wu)
     assert ai.instructions == _CONTRACT_AI_CONTEXT.instructions
     assert ai.synonyms == ["revenue"]
+    assert _stated_by(ai) == _CONTEXT_ATTRIBUTION
     assert not src.report.ai_context_conflicts
+
+
+def test_unattributed_ai_context_is_not_the_contracts_despite_the_state(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Every ODCS write of a table's AI context is attributed, so unattributed
+    # context there was rewritten by someone else, even where the contract
+    # wrote before.
+    graph = _ai_context_graph(
+        AiContextClass(instructions="Old guidance.", synonyms=["revenue"])
+    )
+    src, workunits = _context_run(tmp_path, graph, previous=[_PHYSICAL_AI_TARGET])
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert _GUIDANCE in _added_documentation(workunits)
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
+    assert src.report.ai_context_conflicts == 1
 
 
 def test_the_contracts_attributed_ai_context_is_replaced_without_state(
@@ -7161,7 +7275,9 @@ def test_removing_the_context_clears_what_the_contract_wrote(
     tmp_path: pathlib.Path,
 ) -> None:
     graph = _ai_context_graph(
-        AiContextClass(instructions="Old guidance.", synonyms=["revenue"])
+        _ai_context_stated_by(
+            _CONTEXT_ATTRIBUTION, instructions="Old guidance.", synonyms=["revenue"]
+        )
     )
     src, workunits = _context_run(
         tmp_path, graph, body=_NO_CONTEXT_BODY, previous=[_PHYSICAL_AI_TARGET]
@@ -7175,10 +7291,40 @@ def test_removing_the_context_clears_what_the_contract_wrote(
     assert src.report.ai_context_cleared == 1
 
 
+@pytest.mark.parametrize("bound", [True, False], ids=["context removed", "unbound"])
+def test_unattributed_ai_context_is_not_cleared(
+    tmp_path: pathlib.Path, bound: bool
+) -> None:
+    graph = _ai_context_graph(
+        AiContextClass(instructions="Old guidance.", synonyms=["revenue"])
+    )
+    src, workunits = _context_run(
+        tmp_path,
+        graph,
+        body=_NO_CONTEXT_BODY if bound else _CONTEXT_BODY,
+        bound=bound,
+        previous=[_PHYSICAL_AI_TARGET],
+    )
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "ODCS AI context not cleared: it has no attribution now"
+    ]
+    assert list(warning.context) == [
+        f"entity={_PHYSICAL_URN} attribution={_CONTEXT_ATTRIBUTION}"
+    ]
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
+    assert src.report.ai_context_cleared == 0
+
+
 def test_unbinding_a_table_clears_the_contracts_ai_context(
     tmp_path: pathlib.Path,
 ) -> None:
-    graph = _ai_context_graph(AiContextClass(instructions="Old guidance."))
+    graph = _ai_context_graph(
+        _ai_context_stated_by(_CONTEXT_ATTRIBUTION, instructions="Old guidance.")
+    )
     src, workunits = _context_run(
         tmp_path, graph, bound=False, previous=[_PHYSICAL_AI_TARGET]
     )
@@ -7233,7 +7379,9 @@ def test_the_logical_datasets_ai_context_is_cleared_with_the_context(
     ]
     assert written.entity_urn == _CONTEXT_LOGICAL_URN
 
-    graph = _ai_context_graph(_CONTRACT_AI_CONTEXT)
+    graph = _ai_context_graph(
+        _ai_context_stated_by(_CONTEXT_ATTRIBUTION, instructions="Old guidance.")
+    )
     src, workunits = _context_run(
         tmp_path, graph, body=_NO_CONTEXT_BODY, bound=False, previous=[written]
     )
@@ -7242,6 +7390,119 @@ def test_the_logical_datasets_ai_context_is_cleared_with_the_context(
     assert _ai_context_of(wu) == AiContextClass()
     assert wu.is_primary_source
     assert written not in src._term_state.recorded_targets()
+
+
+_OTHER_CONTEXT_ATTRIBUTION = "urn:li:dataContract:test-contract-0/t"
+# A contract that wrote the same table before and has no context now.
+_DROPPED_BODY = _NO_CONTEXT_BODY.replace("id: test-contract-1", "id: test-contract-0")
+
+
+def _ai_contexts_in_order(workunits: List, entity: str) -> List[AiContextClass]:
+    return [
+        _ai_context_of(wu) for wu in _dataset_ai_contexts(workunits).get(entity, [])
+    ]
+
+
+def test_a_contract_dropping_its_context_keeps_what_another_wrote_this_run(
+    tmp_path: pathlib.Path,
+) -> None:
+    # The contract with context writes the table first. The other contract's
+    # read then still finds its own context there (the write hasn't landed);
+    # clearing it after that write would erase it.
+    reads = iter(
+        [None, _ai_context_stated_by(_OTHER_CONTEXT_ATTRIBUTION, instructions="Old.")]
+    )
+    graph = _ai_context_graph()
+    graph.get_aspect.side_effect = lambda urn, cls: (
+        next(reads) if cls is AiContextClass else None
+    )
+    dropped_target = TermTarget(
+        entity_urn=_PHYSICAL_URN,
+        attribution=_OTHER_CONTEXT_ATTRIBUTION,
+        aspect="aiContext",
+    )
+    src, workunits = _context_run(
+        tmp_path, graph, body=[_CONTEXT_BODY, _DROPPED_BODY], previous=[dropped_target]
+    )
+
+    [written] = _ai_contexts_in_order(workunits, _PHYSICAL_URN)
+    assert _stated_by(written) == _CONTEXT_ATTRIBUTION
+    assert any(
+        i.title == "ODCS AI context left to the contract that wrote it this run"
+        for i in src.report.infos
+    )
+    assert dropped_target not in src._term_state.recorded_targets()
+    assert src.report.ai_context_cleared == 0
+
+
+def test_a_contract_writes_where_another_cleared_its_context_this_run(
+    tmp_path: pathlib.Path,
+) -> None:
+    # The contract that dropped its context clears the table first; the other
+    # contract then decides on the table as that clear leaves it, not as the
+    # server shows it before the clear lands.
+    graph = _ai_context_graph(
+        _ai_context_stated_by(
+            _OTHER_CONTEXT_ATTRIBUTION, instructions="Old.", synonyms=None
+        )
+    )
+    dropped_target = TermTarget(
+        entity_urn=_PHYSICAL_URN,
+        attribution=_OTHER_CONTEXT_ATTRIBUTION,
+        aspect="aiContext",
+    )
+    src, workunits = _context_run(
+        tmp_path, graph, body=[_DROPPED_BODY, _CONTEXT_BODY], previous=[dropped_target]
+    )
+
+    cleared, written = _ai_contexts_in_order(workunits, _PHYSICAL_URN)
+    assert cleared == AiContextClass()
+    assert _unattributed(written) == _CONTRACT_AI_CONTEXT
+    assert _stated_by(written) == _CONTEXT_ATTRIBUTION
+    assert not src.report.ai_context_conflicts
+
+
+def test_contracts_share_one_dataset_ai_context_probe(tmp_path: pathlib.Path) -> None:
+    graph = _ai_context_graph()
+    bodies = [
+        _CONTEXT_BODY.replace("id: test-contract-1", f"id: test-contract-{n}")
+        for n in (1, 2)
+    ]
+    src, workunits = _context_run(tmp_path, graph, body=bodies, bound=False)
+
+    probes = [
+        c for c in graph.execute_graphql.mock_calls if "aiContext" in str(c.args[0])
+    ]
+    assert len(probes) == 1
+    assert src.report.ai_context_written == 2
+
+
+def test_another_sources_synonyms_survive_context_dropped_and_restored(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Over three runs the contract gives context, drops it, then gives it
+    # again; the table's AI context is another source's synonyms throughout,
+    # so it is never written, and the context goes in and out of the
+    # description.
+    theirs = AiContextClass(synonyms=["revenue"])
+    previous: List[TermTarget] = []
+    for body, has_guidance in [
+        (_CONTEXT_BODY, True),
+        (_NO_CONTEXT_BODY, False),
+        (_CONTEXT_BODY, True),
+    ]:
+        graph = _ai_context_graph(theirs)
+        src, workunits = _context_run(tmp_path, graph, body=body, previous=previous)
+
+        assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+        added = [op for op in _documentation_ops(workunits) if op["op"] == "add"]
+        assert (
+            bool(added and _GUIDANCE in added[0]["value"]["documentation"])
+            is has_guidance
+        )
+        assert theirs == AiContextClass(synonyms=["revenue"])
+        previous = list(src._term_state.recorded_targets())
+        assert _PHYSICAL_AI_TARGET not in previous
 
 
 _WHERE_CONTEXT_GOES = pytest.mark.parametrize(
@@ -7335,10 +7596,31 @@ def test_without_state_ai_context_that_cannot_be_read_to_clear_is_reported(
     [warning] = [
         w
         for w in src.report.warnings
-        if w.title == "Could not read AI context to clear it"
+        if w.title == "Could not read AI context to check whether to clear it"
     ]
     [context] = warning.context
     assert context.startswith(f"entity={entity} attribution={_CONTEXT_ATTRIBUTION}")
+    assert src.report.ai_context_unread_to_clear == 1
+
+
+def test_without_state_unreadable_ai_context_is_one_warning(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Most such tables never had the contract's context: one warning for all.
+    bodies = [
+        _NO_CONTEXT_BODY.replace("id: test-contract-1", f"id: test-contract-{n}")
+        for n in (1, 2)
+    ]
+    graph = _ai_context_graph(read_error=True)
+    src, _ = _context_run(tmp_path, graph, body=bodies, bound=False)
+
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Could not read AI context to check whether to clear it"
+    ]
+    assert len(warning.context) == 2
+    assert src.report.ai_context_unread_to_clear == 2
 
 
 @pytest.mark.parametrize("graph", ["older server", "no server", "failed probe"])

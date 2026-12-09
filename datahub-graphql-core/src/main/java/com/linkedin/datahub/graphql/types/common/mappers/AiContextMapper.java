@@ -15,11 +15,6 @@ public class AiContextMapper {
   private AiContextMapper() {}
 
   @Nullable
-  public static AiContext map(@Nullable com.linkedin.common.AiContext pdl) {
-    return map(null, pdl);
-  }
-
-  @Nullable
   public static AiContext map(
       @Nullable QueryContext context, @Nullable com.linkedin.common.AiContext pdl) {
     if (pdl == null) {
@@ -48,8 +43,9 @@ public class AiContextMapper {
   }
 
   @Nonnull
-  public static AiContext mapNonNull(@Nonnull com.linkedin.common.AiContext pdl) {
-    AiContext result = map(pdl);
+  public static AiContext mapNonNull(
+      @Nullable QueryContext context, @Nonnull com.linkedin.common.AiContext pdl) {
+    AiContext result = map(context, pdl);
     return result != null ? result : new AiContext();
   }
 }

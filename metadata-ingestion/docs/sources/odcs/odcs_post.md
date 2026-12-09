@@ -61,12 +61,17 @@ only what this contract stated. An AI context has one author: if another source,
 a person stated any of it, synonyms included, it stays, the context goes into the contract's
 description entry instead, and a warning names the table. That also happens when the table's AI
 context can't be read, and on servers without AI context on datasets or runs without a connection.
-The context is cleared from the AI context when the contract drops it, and, with stateful ingestion,
-when the table is unbound or the contract is retired or deleted, unless another source has restated
-it since; one that can't be read is retried on the next run. Without stateful ingestion no run
-records where it wrote, so a contract without context has its table's AI context read, and cleared
-only when it is attributed to the contract. A run that can't check whether the server has AI
-context on datasets leaves the AI context an earlier run wrote as it is.
+Every ODCS write of a table's AI context is attributed, so an AI context without attribution counts
+as someone else's, unless it matches the contract's context exactly. The context is cleared from
+the AI context when the contract drops it, and, with stateful ingestion, when the table is unbound
+or the contract is retired or deleted, unless another source has restated it since or it has lost
+its attribution (a warning names the table, since it may still hold the contract's old context);
+one that can't be read is retried on the next run. When two contracts share a table and one drops
+its context in the run where the other writes there, the write is kept. Without stateful ingestion
+no run records where it wrote, so a contract without context has its table's AI context read, and
+cleared only when it is attributed to the contract; tables whose AI context can't be read are
+counted in one warning. A run that can't check whether the server has AI context on datasets
+leaves the AI context an earlier run wrote as it is.
 
 The rest of this mapping:
 
@@ -658,7 +663,10 @@ Glossary terms are removed separately, see [Glossary terms](#glossary-terms).
   count as the contract's (a person's edit is attributed to them); the values they replace are
   reported. If another source or a person stated the column's AI context, or it can't be read, it
   stays as is, the synonyms go into the column's description as `**Synonyms:**`, and a warning names
-  the column. Deleting the key, or a list whose entries are all off-spec, keeps earlier ones; `[]`,
+  the column. Unattributed instructions or examples, as AI context written before attribution
+  existed has, make the column's AI context someone else's too; that is reported as info rather
+  than a warning, since it stays so on every run, and synonyms earlier versions merged into it stay
+  until it is removed. Deleting the key, or a list whose entries are all off-spec, keeps earlier ones; `[]`,
   or a list of only `status: deprecated` entries, clears the contract's. Without a DataHub
   connection the AI context is written whole (reported once), and an empty list writes nothing, so
   clearing synonyms needs a connection.

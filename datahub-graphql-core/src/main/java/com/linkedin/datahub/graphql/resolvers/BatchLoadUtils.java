@@ -3,6 +3,7 @@ package com.linkedin.datahub.graphql.resolvers;
 import com.google.common.collect.Iterables;
 import com.linkedin.datahub.graphql.AspectLoadContext;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.generated.DataContract;
 import com.linkedin.datahub.graphql.generated.Entity;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -16,6 +17,25 @@ public class BatchLoadUtils {
 
   private BatchLoadUtils() {}
 
+  /** The registered entity types that load {@code entity}'s GraphQL class. */
+  public static List<com.linkedin.datahub.graphql.types.EntityType<?, ?>> loadingTypes(
+      Object entity, List<com.linkedin.datahub.graphql.types.EntityType<?, ?>> entityTypes) {
+    return entityTypes.stream()
+        .filter(type -> entity.getClass().isAssignableFrom(type.objectClass()))
+        .collect(Collectors.toList());
+  }
+
+  /**
+   * Whether an entity no registered type loads resolves to its urn and type instead of failing.
+   * Only a DataContract does: GraphQL names it, but its type is registered by a plugin where there
+   * is one, so a build without that plugin has none. Any other entity type without a loading type
+   * still fails, so a type missing from the engine doesn't quietly come back with empty fields.
+   */
+  public static boolean resolvesWithoutLoading(
+      Object entity, List<com.linkedin.datahub.graphql.types.EntityType<?, ?>> loadingTypes) {
+    return loadingTypes.isEmpty() && entity instanceof DataContract;
+  }
+
   public static CompletableFuture<List<Entity>> batchLoadEntitiesOfSameType(
       List<Entity> entities,
       List<com.linkedin.datahub.graphql.types.EntityType<?, ?>> entityTypes,
@@ -26,12 +46,8 @@ public class BatchLoadUtils {
     }
     // Assume all entities are of the same type
     final List<com.linkedin.datahub.graphql.types.EntityType<?, ?>> loadingTypes =
-        entityTypes.stream()
-            .filter(entity -> entities.get(0).getClass().isAssignableFrom(entity.objectClass()))
-            .collect(Collectors.toList());
-    if (loadingTypes.isEmpty()) {
-      // A type GraphQL names but this build doesn't load (a plugin may register it, as for
-      // DataContract) resolves to its urn and type, not an error.
+        loadingTypes(entities.get(0), entityTypes);
+    if (resolvesWithoutLoading(entities.get(0), loadingTypes)) {
       return CompletableFuture.completedFuture(entities);
     }
     final com.linkedin.datahub.graphql.types.EntityType filteredEntity =
