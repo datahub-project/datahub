@@ -11,6 +11,7 @@ from typing import ContextManager, Iterator, Optional
 from urllib.parse import urlparse
 
 import click
+import requests
 import yaml
 
 import datahub._version as datahub_version
@@ -294,6 +295,34 @@ def _validate_init_inputs(
         )
 
 
+def _generate_init_token(
+    username: str,
+    password: str,
+    host: str,
+    validity: str,
+    frontend_url: Optional[str],
+) -> str:
+    try:
+        _, token = generate_access_token(
+            username=username,
+            password=password,
+            gms_url=host,
+            validity=validity,
+            frontend_url=frontend_url,
+        )
+    except requests.HTTPError as exc:
+        if exc.response is None or exc.response.status_code != 404:
+            raise
+        # A 404 on /logIn means the guessed frontend URL is not the frontend, typically
+        # because GMS runs on a non-default port.
+        raise click.ClickException(
+            f"Login endpoint not found: {exc.request.url if exc.request else exc}. "
+            "If the DataHub frontend is not on the guessed URL, pass it with "
+            "--frontend-url (for example --frontend-url http://localhost:9002)."
+        ) from exc
+    return token
+
+
 @datahub.command(cls=_make_agent_aware_command("INIT_AGENT_CONTEXT.md"))
 @click.option("--description", type=str, help="Description shown in profile list.")
 @click.option(
@@ -309,6 +338,17 @@ def _validate_init_inputs(
     type=str,
     default=None,
     help="DataHub GMS host URL (default: http://localhost:8080, DataHub Cloud: https://your-instance.acryl.io/gms)",
+)
+@click.option(
+    "--frontend-url",
+    type=str,
+    default=None,
+    help=(
+        "DataHub frontend URL used to log in with --username/--password or --sso. "
+        "Defaults to a guess from --host: http://localhost:8080 maps to http://localhost:9002, "
+        "and a .../gms or .../api/gms host maps to its root. Set it when the frontend runs on "
+        "another port."
+    ),
 )
 @click.option(
     "--token",
@@ -403,6 +443,7 @@ def init(
     ticket_id: Optional[str] = None,
     agent_context: bool = False,
     description: Optional[str] = None,
+    frontend_url: Optional[str] = None,
 ) -> None:
     """Configure which DataHub instance to connect to.
 
@@ -416,6 +457,11 @@ def init(
         # Generates token from default username/password (datahub/datahub)
         # Connects to http://localhost:8080 by default
         datahub init --profile local --username datahub --password datahub
+
+    \b
+    Quickstart on non-default ports (GMS 13080, frontend 14002):
+        datahub init --profile local2 --host http://localhost:13080 \\
+            --frontend-url http://localhost:14002 --username datahub --password datahub
 
     \b
     Interactive Mode (prompts for input):
@@ -556,6 +602,7 @@ def init(
                 ("--token", "<token>" if token is not None else None),
                 ("--username", username),
                 ("--password", "<password>" if password is not None else None),
+                ("--frontend-url", frontend_url),
                 ("--token-duration", token_duration),
                 ("--ticket-id", ticket_id),
                 ("--description", description),
@@ -629,12 +676,11 @@ def init(
         return
     elif sso:
         # SSO browser login flow
-        from datahub.cli.cli_utils import guess_frontend_url_from_gms_url
+        from datahub.cli.cli_utils import resolve_frontend_url
         from datahub.cli.sso_cli import browser_sso_login
 
-        frontend_url = guess_frontend_url_from_gms_url(host_value)
         _, token_value = browser_sso_login(
-            frontend_url,
+            resolve_frontend_url(host_value, frontend_url),
             effective_duration,
             support=support,
             ticket_id=ticket_id,
@@ -656,11 +702,12 @@ def init(
         )
 
         # Generate token with specified duration
-        _, token_value = generate_access_token(
+        token_value = _generate_init_token(
             username=username_value,
             password=password_value,
-            gms_url=host_value,
+            host=host_value,
             validity=effective_duration,
+            frontend_url=frontend_url,
         )
 
         click.echo(f"✓ Generated token (expires: {effective_duration})")

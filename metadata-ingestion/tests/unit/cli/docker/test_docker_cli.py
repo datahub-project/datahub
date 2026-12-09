@@ -22,6 +22,7 @@ from datahub.cli.docker_cli import (
     _keep_existing_opensearch2_install,
     _opensearch2_overrides,
     _quickstart_honors_search_env,
+    _quickstart_success_message,
     _resolve_token_service_secrets,
     check,
     download_compose_files,
@@ -805,3 +806,55 @@ def test_ensure_upgrade_image(
         )
     assert rc == expected_rc
     assert mock_run.call_count == expected_calls
+
+
+_MAPPED_PORT_ENV = ("DATAHUB_MAPPED_GMS_PORT", "DATAHUB_MAPPED_FRONTEND_PORT")
+
+
+def test_quickstart_success_message_default_ports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in _MAPPED_PORT_ENV:
+        monkeypatch.delenv(var, raising=False)
+
+    message = _quickstart_success_message()
+
+    assert "http://localhost:9002" in message
+    assert "run `datahub init`" in message
+
+
+def test_quickstart_success_message_mapped_ports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATAHUB_MAPPED_GMS_PORT", "13080")
+    monkeypatch.setenv("DATAHUB_MAPPED_FRONTEND_PORT", "14002")
+
+    message = _quickstart_success_message()
+
+    assert "head to http://localhost:14002" in message
+    assert "9002" not in message
+    # init cannot guess a non-default frontend port, so the hint passes it explicitly.
+    assert (
+        "--host http://localhost:13080 --frontend-url http://localhost:14002" in message
+    )
+
+
+@patch("datahub.cli.docker_cli.Pipeline.create")
+@patch("datahub.cli.docker_cli.check_docker_quickstart")
+@patch("datahub.upgrade.upgrade.check_upgrade_post")
+def test_ingest_sample_data_uses_mapped_gms_port(
+    mock_upgrade: MagicMock,
+    mock_check: MagicMock,
+    mock_pipeline_create: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATAHUB_MAPPED_GMS_PORT", "13080")
+    mock_check.return_value.is_ok.return_value = True
+    mock_pipeline_create.return_value.pretty_print_summary.return_value = 0
+
+    result = CliRunner().invoke(ingest_sample_data, [])
+
+    assert result.exit_code == 0, result.output
+    recipe = mock_pipeline_create.call_args.args[0]
+    assert recipe["source"]["config"]["server"] == "http://localhost:13080"
+    assert recipe["sink"]["config"]["server"] == "http://localhost:13080"

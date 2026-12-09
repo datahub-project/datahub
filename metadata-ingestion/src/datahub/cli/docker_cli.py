@@ -58,6 +58,10 @@ _QUICKSTART_MAX_WAIT_TIME = datetime.timedelta(minutes=15)
 _QUICKSTART_UP_TIMEOUT = datetime.timedelta(seconds=100)
 _QUICKSTART_STATUS_CHECK_INTERVAL = datetime.timedelta(seconds=2)
 
+# Host ports quickstart publishes unless DATAHUB_MAPPED_GMS_PORT / DATAHUB_MAPPED_FRONTEND_PORT say otherwise.
+DEFAULT_GMS_PORT = 8080
+DEFAULT_FRONTEND_PORT = 9002
+
 MIGRATION_REQUIRED_INSTRUCTIONS = f"""
 Your existing DataHub server was installed with an \
 older CLI and is incompatible with the current CLI (version {nice_version_name}).
@@ -594,8 +598,8 @@ def _restore(
             # Required Environment Variables
 EBEAN_DATASOURCE_USERNAME=datahub
 EBEAN_DATASOURCE_PASSWORD=datahub
-EBEAN_DATASOURCE_HOST=mysql:${DATAHUB_MAPPED_MYSQL_PORT:-3306}
-EBEAN_DATASOURCE_URL=jdbc:mysql://mysql:${DATAHUB_MAPPED_MYSQL_PORT:-3306}/datahub?verifyServerCertificate=false&useSSL=true&useUnicode=yes&characterEncoding=UTF-8
+EBEAN_DATASOURCE_HOST=mysql:3306
+EBEAN_DATASOURCE_URL=jdbc:mysql://mysql:3306/datahub?verifyServerCertificate=false&useSSL=true&useUnicode=yes&characterEncoding=UTF-8
 EBEAN_DATASOURCE_DRIVER=com.mysql.jdbc.Driver
 ENTITY_REGISTRY_CONFIG_PATH=/datahub/datahub-gms/resources/entity-registry.yml
 GRAPH_SERVICE_IMPL=elasticsearch
@@ -607,7 +611,7 @@ DATAHUB_TOKEN_SERVICE_SALT=${DATAHUB_TOKEN_SERVICE_SALT}
 DATAHUB_SYSTEM_CLIENT_ID=${DATAHUB_SYSTEM_CLIENT_ID:-__datahub_system}
 DATAHUB_SYSTEM_CLIENT_SECRET=${DATAHUB_SYSTEM_CLIENT_SECRET:-JohnSnowKnowsNothing}
 ELASTICSEARCH_HOST=search
-ELASTICSEARCH_PORT=${DATAHUB_MAPPED_ELASTIC_PORT:-9200}
+ELASTICSEARCH_PORT=9200
 ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX=true
 ELASTICSEARCH_PROTOCOL=http
 
@@ -617,7 +621,7 @@ ELASTICSEARCH_PROTOCOL=http
 #NEO4J_PASSWORD=datahub
 
 DATAHUB_GMS_HOST=datahub-gms
-DATAHUB_GMS_PORT=${DATAHUB_MAPPED_GMS_PORT:-8080}
+DATAHUB_GMS_PORT=8080
 
 DATAHUB_MAE_CONSUMER_HOST=datahub-gms
 DATAHUB_MAE_CONSUMER_PORT=9091
@@ -745,7 +749,7 @@ def detect_quickstart_arch(arch: Optional[str]) -> Architectures:
     type=_ClickPositiveInt,
     is_flag=False,
     default=None,
-    help="If there is an existing Elasticsearch instance running on port 9092, set this to a free port to avoid port conflicts on startup",
+    help="If there is an existing Elasticsearch instance running on port 9200, set this to a free port to avoid port conflicts on startup",
 )
 @click.option(
     "--stop",
@@ -1033,14 +1037,33 @@ def quickstart(
     # Handle success condition.
     click.echo()
     click.secho("✔ DataHub is now running", fg="green")
-    click.secho(
-        "Load sample data: run `datahub init` then `datahub datapack load showcase-ecommerce`,\n"
-        "or head to http://localhost:9002 (username: datahub, password: datahub) to play around with the frontend.",
-        fg="green",
-    )
+    click.secho(_quickstart_success_message(), fg="green")
     click.secho(
         "Need support? Get in touch on Slack: https://datahub.com/slack/",
         fg="magenta",
+    )
+
+
+def _mapped_port(env_var: str, default: int) -> int:
+    value = os.environ.get(env_var)
+    if value and value.isdigit():
+        return int(value)
+    return default
+
+
+def _quickstart_success_message() -> str:
+    gms_port = _mapped_port("DATAHUB_MAPPED_GMS_PORT", DEFAULT_GMS_PORT)
+    frontend_port = _mapped_port("DATAHUB_MAPPED_FRONTEND_PORT", DEFAULT_FRONTEND_PORT)
+    init_command = "datahub init"
+    if (gms_port, frontend_port) != (DEFAULT_GMS_PORT, DEFAULT_FRONTEND_PORT):
+        # init can only guess the frontend from the default port pair.
+        init_command = (
+            f"datahub init --profile <name> --host http://localhost:{gms_port} "
+            f"--frontend-url http://localhost:{frontend_port} --username datahub --password datahub"
+        )
+    return (
+        f"Load sample data: run `{init_command}` then `datahub datapack load showcase-ecommerce`,\n"
+        f"or head to http://localhost:{frontend_port} (username: datahub, password: datahub) to play around with the frontend."
     )
 
 
@@ -1137,7 +1160,9 @@ def ingest_sample_data(token: Optional[str], pack: Optional[str]) -> None:
 
     # Run ingestion.
     click.echo("Starting ingestion...")
-    gms_server = "http://localhost:8080"
+    gms_server = (
+        f"http://localhost:{_mapped_port('DATAHUB_MAPPED_GMS_PORT', DEFAULT_GMS_PORT)}"
+    )
     source_config: dict = {"server": gms_server}
     if pack:
         source_config["pack_name"] = pack
