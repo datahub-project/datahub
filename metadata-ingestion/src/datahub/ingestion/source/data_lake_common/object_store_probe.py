@@ -37,9 +37,13 @@ from datahub.ingestion.source.aws.s3_boto_utils import (
     list_folders_path,
     list_objects_recursive_path,
 )
+from datahub.ingestion.source.aws.s3_object_lister import S3ObjectLister
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
+)
+from datahub.ingestion.source.data_lake_common.object_store import (
+    get_object_store_for_uri,
 )
 from datahub.ingestion.source.data_lake_common.path_listing import (
     listing_prefix,
@@ -47,6 +51,18 @@ from datahub.ingestion.source.data_lake_common.path_listing import (
     table_marker_prefix,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
+from datahub.ingestion.source.data_lake_common.unstructured.corpus import scan_corpus
+from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
+    resolve_corpus_paths,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.lister import (
+    StoreAccessError,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.models import (
+    CorpusPath,
+    PathKind,
+    StoredObject,
+)
 
 # Listings one include may cost while its wildcards are expanded: every
 # folder listed on the way, plus (for tables) each resolved prefix, which is
@@ -102,6 +118,12 @@ _INGESTION_ABORTS = (
     "; ingestion fails the whole run on this listing, so later path_specs are "
     "not ingested either"
 )
+
+
+def _object_key(uri: str) -> str:
+    object_store = get_object_store_for_uri(uri)
+    assert object_store is not None
+    return object_store.get_object_key(uri)
 
 
 class S3CompatibleMetadataProbe(ProbeProviderBase):
@@ -341,6 +363,12 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         path_spec would drop are reported, not hidden -- judge them with
         `probe filter --kind Table`. Metadata only."""
         spec = self._spec(path_spec)
+        if spec.unstructured.enabled:
+            return self._take(
+                lambda: self._unstructured_files(spec),
+                limit,
+                "listing unstructured files",
+            )
         if spec.emit_folders_only:
             self.warnings.append(
                 f"path_spec {path_spec} sets emit_folders_only and creates no "
@@ -370,6 +398,58 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             }
             for uri in (f"s3://{o.bucket_name}/{o.key}" for o in found)
         ]
+
+    def _lister(self) -> S3ObjectLister:
+        return S3ObjectLister(self._aws_config.get_s3_client())
+
+    def _unstructured_paths(self, spec: PathSpec) -> Iterator[CorpusPath]:
+        try:
+            yield from resolve_corpus_paths(spec.include, self._lister())
+        except StoreAccessError as e:
+            self.failures.append(f"resolving {self._display(e.uri)}: {e}")
+
+    def _unstructured_files(self, spec: PathSpec) -> Iterator[Dict[str, str]]:
+        """The files ingestion would catalog, chosen as ingestion chooses them,
+        from listings alone: a named file is found by listing its key."""
+        lister = self._lister()
+        for path in self._unstructured_paths(spec):
+            try:
+                if path.kind != PathKind.FOLDER:
+                    found = [
+                        entry
+                        for entry in lister.list_entries(path.uri)
+                        if isinstance(entry, StoredObject) and entry.uri == path.uri
+                    ]
+                    if found:
+                        if spec.folder_allowed(path.uri):
+                            yield self._file_row(found[0], folder=None, sampled=False)
+                        continue
+                    if path.kind == PathKind.FILE:
+                        continue
+                folder_uri = path.uri if path.uri.endswith("/") else path.uri + "/"
+                scan = scan_corpus(
+                    _object_key(folder_uri),
+                    lister.list_entries(folder_uri),
+                    spec.unstructured,
+                    allowed=spec.folder_allowed,
+                )
+            except StoreAccessError as e:
+                self.failures.append(f"listing {self._display(e.uri)}: {e}")
+                continue
+            for obj in scan.selection.selected:
+                yield self._file_row(
+                    obj, folder=folder_uri, sampled=scan.selection.sampled
+                )
+
+    def _file_row(
+        self, obj: StoredObject, folder: Optional[str], sampled: bool
+    ) -> Dict[str, str]:
+        return {
+            "name": self._display(obj.uri),
+            "display_name": obj.name,
+            "folder": self._display(folder) if folder else "",
+            "sampled": "true" if sampled else "false",
+        }
 
     def _table_folders(self, spec: PathSpec) -> Iterator[Dict[str, str]]:
         # _process_templated_path, stopped at the folder listing: the partition
@@ -403,6 +483,16 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         ones its exclude or hidden-folder rule would skip -- judge them with
         `probe filter --kind Folder`. Lists names only."""
         spec = self._spec(path_spec)
+        if spec.unstructured.enabled:
+            return self._take(
+                lambda: (
+                    self._display(path.uri.rstrip("/"))
+                    for path in self._unstructured_paths(spec)
+                    if path.kind != PathKind.FILE
+                ),
+                limit,
+                "resolving unstructured folders",
+            )
         if not spec.emit_folders_only:
             self.warnings.append(
                 f"path_spec {path_spec} creates datasets, not folders-only "

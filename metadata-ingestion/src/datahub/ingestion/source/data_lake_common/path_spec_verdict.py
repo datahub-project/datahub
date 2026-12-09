@@ -22,6 +22,12 @@ from datahub.ingestion.agent.verdicts import (
 from datahub.ingestion.source.common.subtypes import DatasetContainerSubTypes
 from datahub.ingestion.source.data_lake_common.path_listing import listing_prefix
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
+from datahub.ingestion.source.data_lake_common.unstructured.verdict import (
+    SAMPLING_WARNING,
+    UNSTRUCTURED_CONTAINER_WARNING,
+    unstructured_file_reason,
+    unstructured_folder_reason,
+)
 
 TABLE_MARKER = "{table}"
 RECURSIVE_GLOB = "**"
@@ -98,6 +104,11 @@ def _dataset_reason(
     spec: PathSpec, uri: str, warn: Callable[[str], None], ignore_ext: bool
 ) -> Optional[str]:
     """None: this spec includes uri. "": it does not reach uri. Else the field."""
+    if spec.unstructured.enabled:
+        reason = unstructured_file_reason(spec, uri)
+        if reason is None:
+            warn(SAMPLING_WARNING)
+        return reason
     if spec.emit_folders_only:
         return ""
     if TABLE_MARKER in spec.include:
@@ -185,6 +196,11 @@ def judge_folder(
         )
 
     def reason(spec: PathSpec) -> Optional[str]:
+        if spec.unstructured.enabled:
+            unstructured_reason = unstructured_folder_reason(spec, folder)
+            if unstructured_reason is None:
+                warn(UNSTRUCTURED_CONTAINER_WARNING)
+            return unstructured_reason
         glob_parts = spec.glob_include.rstrip("/").split("/")
         if spec.emit_folders_only:
             depth = folder.count("/")
