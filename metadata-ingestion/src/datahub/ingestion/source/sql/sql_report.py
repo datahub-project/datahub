@@ -103,6 +103,15 @@ class SQLSourceReport(
         default_factory=LossyList
     )
 
+    # performance_schema digests that ran in the usage window but whose execution
+    # count there is unknown (first seen before the window, no earlier snapshot),
+    # and digests whose text performance_schema truncated.
+    num_performance_schema_digests_without_baseline: int = 0
+    num_performance_schema_digests_truncated: int = 0
+    performance_schema_digests_truncated_sample: LossyList[str] = field(
+        default_factory=LossyList
+    )
+
     # Partitions dropped by a source's _get_table_names override (e.g. Postgres
     # with include_table_partitions disabled). The parent table is still ingested.
     num_table_partitions_skipped: int = 0

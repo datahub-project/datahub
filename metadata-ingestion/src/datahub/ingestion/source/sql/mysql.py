@@ -37,6 +37,7 @@ from datahub.configuration.common import (
     HiddenFromDocs,
     SupportedSources,
 )
+from datahub.configuration.time_window_config import get_time_bucket
 from datahub.ingestion.api.decorators import (
     SourceCapability,
     SupportStatus,
@@ -51,6 +52,13 @@ from datahub.ingestion.source.aws.aws_common import (
 )
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
 from datahub.ingestion.source.profiling.config import ProfilingConfig
+from datahub.ingestion.source.sql.mysql_digest_usage import (
+    DigestCountsStateHandler,
+    DigestRow,
+    DigestWindowUsage,
+    attribute_digest_executions,
+    to_utc,
+)
 from datahub.ingestion.source.sql.rds_iam import RDSIAMConnectionMixin
 from datahub.ingestion.source.sql.sql_common import (
     make_sqlalchemy_type,
@@ -88,22 +96,28 @@ _QUEUE_POOL_ONLY_OPTIONS = frozenset(
     {"pool_size", "max_overflow", "pool_timeout", "pool_use_lifo"}
 )
 
-# One row per normalized statement: DIGEST_TEXT has literals stripped to `?`,
-# COUNT_STAR counts executions since the last reset, LAST_SEEN is the most recent.
-# Low-overhead query history when performance_schema is on (vs. the general log).
+# One row per (SCHEMA_NAME, DIGEST): DIGEST_TEXT has literals stripped to `?`,
+# COUNT_STAR is a running total since the row was created, and LAST_SEEN is
+# rewritten on every execution. The whole table is read (it is bounded by
+# performance_schema_digests_size) because per-window counts are the growth of
+# COUNT_STAR between snapshots, which needs every row, not just recent ones.
+# SCHEMA_NAME is NULL for statements run without a default database; the row
+# with a NULL DIGEST collects statements that did not fit once the table is full.
 _PERFORMANCE_SCHEMA_DIGEST_QUERY = """
 SELECT
     SCHEMA_NAME,
+    DIGEST,
     DIGEST_TEXT,
     COUNT_STAR,
+    FIRST_SEEN,
     LAST_SEEN
 FROM performance_schema.events_statements_summary_by_digest
-WHERE DIGEST_TEXT IS NOT NULL
-  AND SCHEMA_NAME IS NOT NULL
-  AND LAST_SEEN >= :start_time
-  AND LAST_SEEN <= :end_time
-ORDER BY LAST_SEEN
 """
+
+# performance_schema marks digest text cut at performance_schema_max_digest_length
+# with a trailing "..."; variadic argument lists are rendered as "(...)" instead.
+_TRUNCATED_DIGEST_SUFFIX = "..."
+_VARIADIC_DIGEST_SUFFIX = "(...)"
 
 # Each row is a single executed statement with literal text, the executing user,
 # and a real timestamp. Requires general_log=ON and log_output=TABLE. `Connect`
@@ -336,9 +350,11 @@ class MySQLConfig(MySQLConnectionConfig, TwoTierSQLAlchemyConfig):
         default=MySQLUsageSource.PERFORMANCE_SCHEMA,
         description="Where to read query history from. `performance_schema` (default) reads "
         "normalized digests from `events_statements_summary_by_digest` (no setup, no per-user "
-        "attribution). Its `COUNT_STAR` is cumulative since the last counter reset (server "
-        "restart or table truncation), so the first ingestion after enabling usage can report "
-        "a large one-day spike attributing all history-to-date to a single timestamp. "
+        "attribution). Its `COUNT_STAR` is cumulative, so usage counts the executions since "
+        "the previous run's snapshot, kept in stateful ingestion state, spread evenly over "
+        "the usage buckets since that snapshot. A digest first seen "
+        "before the usage window with no earlier snapshot (the first run, or stateful "
+        "ingestion disabled) contributes lineage but no usage count. "
         "`general_log` reads literal statements with user and timestamp from `mysql.general_log` "
         "(requires `general_log=ON` and `log_output=TABLE`).",
     )
@@ -432,6 +448,12 @@ class MySQLSource(TwoTierSQLAlchemySource):
         # fails at construction, as it did when this block lived here.
         self._rds_iam_token_manager: Optional[RDSIAMTokenManager] = (
             config.rds_iam_token_manager()
+        )
+        self._digest_counts_state: Optional[DigestCountsStateHandler] = (
+            DigestCountsStateHandler(self)
+            if config.include_usage_statistics
+            and config.usage_source == MySQLUsageSource.PERFORMANCE_SCHEMA
+            else None
         )
 
     def get_platform(self):
@@ -930,35 +952,148 @@ class MySQLSource(TwoTierSQLAlchemySource):
 
     def _fetch_performance_schema_queries(self) -> Iterable[ObservedQuery]:
         with self._usage_connection() as conn:
-            rows = conn.execute(
-                text(_PERFORMANCE_SCHEMA_DIGEST_QUERY),
-                {
-                    "start_time": self.config.usage.start_time,
-                    "end_time": self.config.usage.end_time,
-                },
-            )
-            for row in rows:
-                schema_name = row.SCHEMA_NAME
-                if not self._is_allowed_database(schema_name):
-                    continue
+            rows = list(conn.execute(text(_PERFORMANCE_SCHEMA_DIGEST_QUERY)))
 
-                count = int(row.COUNT_STAR or 0)
-                if count <= 0:
-                    continue
-
-                # Session is pinned to UTC, so a naive LAST_SEEN is already UTC.
-                timestamp = row.LAST_SEEN
-                if timestamp is not None and timestamp.tzinfo is None:
-                    timestamp = timestamp.replace(tzinfo=timezone.utc)
-
-                yield ObservedQuery(
-                    query=row.DIGEST_TEXT,
-                    timestamp=timestamp,
-                    # Two-tier: schema acts as the database, so default_schema (not
-                    # default_db) yields schema.table URNs. Digests have no actor.
-                    default_schema=schema_name,
-                    usage_multiplier=count,
+        usage_config = self.config.usage
+        digests: List[DigestRow] = []
+        for row in rows:
+            if row.DIGEST is None:
+                self._report_digest_table_full(
+                    count_star=int(row.COUNT_STAR or 0), last_seen=row.LAST_SEEN
                 )
+                continue
+            count = int(row.COUNT_STAR or 0)
+            if (
+                row.DIGEST_TEXT is None
+                or row.FIRST_SEEN is None
+                or row.LAST_SEEN is None
+                or count <= 0
+            ):
+                continue
+            # A NULL schema is kept: fully-qualified references still resolve, and
+            # _is_allowed_table filters the referenced databases instead.
+            if row.SCHEMA_NAME is not None and not self._is_allowed_database(
+                row.SCHEMA_NAME
+            ):
+                continue
+            # Session is pinned to UTC, so naive timestamps are already UTC.
+            digests.append(
+                DigestRow(
+                    schema_name=row.SCHEMA_NAME,
+                    digest=row.DIGEST,
+                    digest_text=row.DIGEST_TEXT,
+                    count_star=count,
+                    first_seen=to_utc(row.FIRST_SEEN),
+                    last_seen=to_utc(row.LAST_SEEN),
+                )
+            )
+
+        state_handler = self._digest_counts_state
+        new_state, usages = attribute_digest_executions(
+            digests,
+            previous=state_handler.get_last_state() if state_handler else None,
+            start_time=usage_config.start_time,
+            end_time=usage_config.end_time,
+            bucket_duration=usage_config.bucket_duration,
+        )
+        if state_handler:
+            state_handler.set_current_state(new_state)
+
+        queries: List[ObservedQuery] = []
+        for usage in usages:
+            queries.extend(self._digest_observed_queries(usage))
+        self._report_digest_usage_gaps(usages)
+        # The aggregator expects increasing timestamps.
+        earliest = datetime.min.replace(tzinfo=timezone.utc)
+        queries.sort(key=lambda query: query.timestamp or earliest)
+        return queries
+
+    def _digest_observed_queries(
+        self, usage: DigestWindowUsage
+    ) -> Iterable[ObservedQuery]:
+        row = usage.row
+        last_seen = min(row.last_seen, self.config.usage.end_time)
+        if not usage.bucket_counts:
+            # Its executions in the window are unknown, so it feeds lineage and
+            # the query's last-seen time but no usage count.
+            yield ObservedQuery(
+                query=row.digest_text,
+                timestamp=last_seen,
+                default_schema=row.schema_name,
+                count_in_usage=False,
+            )
+            return
+        last_bucket = get_time_bucket(last_seen, self.config.usage.bucket_duration)
+        for bucket, count in usage.bucket_counts.items():
+            yield ObservedQuery(
+                query=row.digest_text,
+                timestamp=last_seen if bucket == last_bucket else bucket,
+                # Two-tier: schema acts as the database, so default_schema (not
+                # default_db) yields schema.table URNs. Digests have no actor.
+                default_schema=row.schema_name,
+                usage_multiplier=count,
+            )
+
+    def _report_digest_table_full(
+        self, count_star: int, last_seen: Optional[datetime]
+    ) -> None:
+        if last_seen is None or to_utc(last_seen) < self.config.usage.start_time:
+            return
+        self.report.warning(
+            title="performance_schema digest table is full",
+            message="Statements that no longer fit in "
+            "events_statements_summary_by_digest are counted in one row without "
+            "statement text, so they are missing from usage and lineage. Increase "
+            "performance_schema_digests_size.",
+            context=f"{count_star} statements in the overflow row",
+        )
+
+    def _report_digest_usage_gaps(self, usages: List[DigestWindowUsage]) -> None:
+        for usage in usages:
+            text_value = usage.row.digest_text.rstrip()
+            if text_value.endswith(
+                _TRUNCATED_DIGEST_SUFFIX
+            ) and not text_value.endswith(_VARIADIC_DIGEST_SUFFIX):
+                self.report.num_performance_schema_digests_truncated += 1
+                self.report.performance_schema_digests_truncated_sample.append(
+                    text_value
+                )
+            if not usage.has_baseline:
+                self.report.num_performance_schema_digests_without_baseline += 1
+
+        if self.report.num_performance_schema_digests_truncated:
+            self.report.warning(
+                title="Truncated performance_schema digests",
+                message="Some statement digests were cut at "
+                "performance_schema_max_digest_length, so their tables may be missing "
+                "from usage and lineage. Increase max_digest_length and "
+                "performance_schema_max_digest_length.",
+                context=f"{self.report.num_performance_schema_digests_truncated} "
+                "truncated digests",
+            )
+
+        missing = self.report.num_performance_schema_digests_without_baseline
+        if not missing:
+            return
+        context = f"{missing} digests without usage counts"
+        if self._digest_counts_state is not None and (
+            self._digest_counts_state.is_checkpointing_enabled()
+        ):
+            self.report.info(
+                title="performance_schema usage baseline recorded",
+                message="Some digests were first seen before the usage window and no "
+                "earlier snapshot exists, so they contribute lineage but no usage "
+                "count this run. Later runs count their new executions.",
+                context=context,
+            )
+        else:
+            self.report.warning(
+                title="performance_schema usage counts need stateful ingestion",
+                message="Digest counters are cumulative. Without stateful ingestion "
+                "only digests first seen inside the usage window get usage counts; "
+                "the rest contribute lineage only. Enable stateful_ingestion.",
+                context=context,
+            )
 
     def _fetch_general_log_queries(self) -> Iterable[ObservedQuery]:
         with self._usage_connection() as conn:

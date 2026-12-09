@@ -163,6 +163,10 @@ class ObservedQuery:
     default_schema: Optional[str] = None
     query_hash: Optional[str] = None
     usage_multiplier: int = 1
+    # False registers the query for lineage and queries (keeping its timestamp)
+    # without counting it in usage statistics, e.g. when its execution count in
+    # the usage window is unknown.
+    count_in_usage: bool = True
     override_dialect: Optional[DialectOrStr] = None
 
     # Use this to store additional key-value information about the query for debugging.
@@ -389,6 +393,8 @@ class PreparsedQuery:
     confidence_score: float = 1.0
 
     query_count: int = 1
+    # See ObservedQuery.count_in_usage.
+    count_in_usage: bool = True
     user: Optional[Union[CorpUserUrn, CorpGroupUrn]] = None
     timestamp: Optional[datetime] = None
     session_id: str = _MISSING_SESSION_ID
@@ -1143,6 +1149,7 @@ class SqlParsingAggregator(Closeable):
                 query_id=query_fingerprint,
                 query_text=observed.query,
                 query_count=observed.usage_multiplier,
+                count_in_usage=observed.count_in_usage,
                 timestamp=observed.timestamp,
                 user=observed.user,
                 session_id=session_id,
@@ -1196,8 +1203,8 @@ class SqlParsingAggregator(Closeable):
         formatted_query = self._maybe_format_query(parsed.query_text)
 
         # Register the query's usage.
-        if not self._usage_aggregator:
-            pass  # usage is not enabled
+        if not self._usage_aggregator or not parsed.count_in_usage:
+            pass  # usage is not enabled, or this query is not counted
         elif parsed.timestamp is None:
             self.report.usage_skipped_missing_timestamp += 1
         else:
@@ -1227,6 +1234,7 @@ class SqlParsingAggregator(Closeable):
         # via QueryMetadata.redacted_query_text.
         if (
             not parsed.redacted_query_text
+            and parsed.count_in_usage
             and self._query_usage_counts is not None
             and parsed.timestamp is not None
         ):
