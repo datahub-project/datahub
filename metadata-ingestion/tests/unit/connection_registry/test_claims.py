@@ -510,3 +510,11 @@ def test_precedence_matches_the_vectors_shared_with_the_server() -> None:
     assert {str(origin): rank for origin, rank in _PRECEDENCE.items()} == vectors[
         "claimPrecedence"
     ]
+
+
+def test_custom_env_is_claimed_as_written() -> None:
+    graph = _FakeGraph()
+
+    _run(graph, _claim("prod_a", env="QA_EU"))
+
+    assert graph.store[_claim("prod_a").key.urn][0].env == "QA_EU"

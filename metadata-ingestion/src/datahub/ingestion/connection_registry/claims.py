@@ -44,7 +44,6 @@ from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
     DataPlatformConnectionInfoClass,
-    FabricTypeClass,
     StatusClass,
 )
 from datahub.utilities.lossy_collections import LossyList
@@ -214,7 +213,7 @@ def _desired_claim(
         claimed_by.add(pipeline_name)
     fingerprints = set(existing.fingerprints) if existing and same_instance else set()
     fingerprints.update(claim.fingerprints)
-    env: Optional[Union[str, FabricTypeClass]] = claim.env
+    env: Optional[str] = claim.env
     if existing is not None and same_instance:
         if env != existing.env and not _may_replace(existing, pipeline_name, origin):
             env = None

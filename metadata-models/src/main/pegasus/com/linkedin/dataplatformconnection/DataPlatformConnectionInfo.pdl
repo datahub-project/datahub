@@ -1,7 +1,7 @@
 namespace com.linkedin.dataplatformconnection
 
 import com.linkedin.common.Urn
-import com.linkedin.common.FabricType
+import com.linkedin.common.FabricTypeName
 
 /**
  * A claim: which platform instance a connection belongs to. Written by the connector that
@@ -34,9 +34,10 @@ record DataPlatformConnectionInfo {
   instance: optional Urn
 
   /**
-   * Env of the claiming recipe. A consumer uses it only when its own env is a default.
+   * Env of the claiming recipe, a built-in or custom environment. A consumer uses it only when
+   * its own env is a default.
    */
-  env: optional FabricType
+  env: optional FabricTypeName
 
   /**
    * Every ingestion pipeline that presents this connection for the claimed instance. A run asks

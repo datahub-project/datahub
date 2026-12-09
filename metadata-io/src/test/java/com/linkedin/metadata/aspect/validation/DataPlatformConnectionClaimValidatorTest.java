@@ -11,6 +11,7 @@ import com.datahub.context.OperationFingerprint;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.FabricType;
+import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
@@ -117,6 +118,27 @@ public class DataPlatformConnectionClaimValidatorTest {
                     .setEnv(FabricType.DEV),
                 onlyClaimant)
             .isEmpty());
+  }
+
+  @Test
+  public void testCustomEnvsAreComparedByTheirStoredName() {
+    // The typed getter reads every custom env as $UNKNOWN, so two different ones must not pass
+    // as the same env.
+    DataPlatformConnectionInfo previous =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-eu", "sf-us"));
+    FabricTypeNames.set(previous, "env", "QA_EU");
+    DataPlatformConnectionInfo otherCustomEnv =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-us"));
+    FabricTypeNames.set(otherCustomEnv, "env", "QA_US");
+    assertEquals(validate(otherCustomEnv, previous).size(), 1);
+
+    DataPlatformConnectionInfo sameCustomEnv =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-us"));
+    FabricTypeNames.set(sameCustomEnv, "env", "QA_EU");
+    assertTrue(validate(sameCustomEnv, previous).isEmpty());
   }
 
   @Test

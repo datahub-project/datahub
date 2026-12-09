@@ -15,6 +15,7 @@ import static org.testng.Assert.assertNull;
 
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
+import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
@@ -106,6 +107,14 @@ public class PlatformInstanceRegistryCacheTest {
     assertEquals(claim.getInstance(), "prod_a");
     assertEquals(claim.getEnv(), "PROD");
     assertEquals(claim.getClaimedBy(), List.of("snowflake-prod"));
+  }
+
+  @Test
+  public void testCustomEnvKeepsItsName() {
+    DataPlatformConnectionInfo info = info();
+    FabricTypeNames.set(info, "env", "QA_EU");
+
+    assertEquals(PlatformInstanceRegistryCache.toClaim(LIVE, info).getEnv(), "QA_EU");
   }
 
   @Test
