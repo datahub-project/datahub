@@ -1879,9 +1879,12 @@ def confirm_records_written(
     """
     with open(file_path) as f:
         records = json.load(f)
+    if not isinstance(records, list):
+        # Nothing here can be read back, so nothing counts as confirmed.
+        return [f"{file_path.name} (not a list of records)"]
     pending: List[Dict[str, object]] = []
     unconfirmable: List[str] = []
-    for record in records if isinstance(records, list) else []:
+    for record in records:
         if not isinstance(record, dict) or not isinstance(record.get("entityUrn"), str):
             unconfirmable.append("a record without entityUrn (MCE snapshot)")
             continue
@@ -1977,6 +1980,9 @@ def _run_pipeline_for_file(
             wait_for_completion
             and confirm_written is not None
             and failures
+            # Past its limit the report keeps only a sample of failures, so a
+            # real search error could be among those it dropped.
+            and not failures.sampled
             and not pipeline.source.get_report().failures
             and all(_stored_but_search_unconfirmed(f) for f in failures)
         ):

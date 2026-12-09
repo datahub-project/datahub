@@ -17,6 +17,7 @@ from datahub.cli.datapack.loader import (
 )
 from datahub.configuration.common import PipelineExecutionError
 from datahub.emitter.rest_emitter import TRACE_SEARCH_PROCESSED_PAST_MESSAGE
+from datahub.utilities.lossy_collections import LossyList
 
 DATASET = "urn:li:dataset:(urn:li:dataPlatform:hive,db.events,PROD)"
 SINK: _DatapackSinkConfig = {
@@ -159,9 +160,11 @@ def test_confirm_records_written_stops_a_round_at_the_deadline(
     assert missing == [f"{DATASET} datasetProperties", f"{DATASET} status"]
 
 
-def _pipeline(failures: List[JsonDict]) -> MagicMock:
+def _pipeline(failures: List[JsonDict], max_kept: int = 10) -> MagicMock:
     pipeline = MagicMock()
-    pipeline.sink.get_report.return_value.failures = failures
+    report: LossyList[JsonDict] = LossyList(max_elements=max_kept)
+    report.extend(failures)
+    pipeline.sink.get_report.return_value.failures = report
     pipeline.source.get_report.return_value.failures = []
     pipeline.raise_from_status.side_effect = (
         PipelineExecutionError("Sink reported errors", failures) if failures else None
@@ -211,3 +214,33 @@ def test_waited_file_still_fails_when_not_stored(
             wait_for_completion=True,
             confirm_written=MagicMock(return_value=confirmed),
         )
+
+
+@patch("datahub.cli.datapack.loader.Pipeline")
+def test_waited_file_fails_when_failures_were_sampled(
+    mock_pipeline_cls: MagicMock, tmp_path: pathlib.Path
+) -> None:
+    """A sampled report may have dropped a real search error, so no read-back."""
+    data = tmp_path / "f.json"
+    data.write_text("[]")
+    mock_pipeline_cls.create.return_value = _pipeline(
+        [_failure("ACTIVE_STATE", "ERROR")] * 3, max_kept=2
+    )
+    confirm = MagicMock(return_value=[])
+    with pytest.raises(PipelineExecutionError):
+        _run_pipeline_for_file(
+            data, "run-1", SINK, wait_for_completion=True, confirm_written=confirm
+        )
+    confirm.assert_not_called()
+
+
+def test_confirm_records_written_does_not_confirm_a_non_list_file(
+    tmp_path: pathlib.Path,
+) -> None:
+    path = tmp_path / "f.json"
+    path.write_text(json.dumps(_record("datasetProperties", {"name": "events"})))
+    graph = _Graph({"datasetProperties": {"name": "events"}})
+    assert confirm_records_written(path, graph, timeout_s=0) == [
+        "f.json (not a list of records)"
+    ]
+    assert graph.calls == 0
