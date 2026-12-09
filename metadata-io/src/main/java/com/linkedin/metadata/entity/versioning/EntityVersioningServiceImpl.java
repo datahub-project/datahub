@@ -139,9 +139,6 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
   @Override
   @Nonnull
   public Optional<Long> snapshotAsOfTimestamp(@Nonnull Urn snapshotUrn) {
-    if (!snapshottingEnabled) {
-      return Optional.empty();
-    }
     return versionSnapshotManager.asOfTimestamp(snapshotUrn);
   }
 

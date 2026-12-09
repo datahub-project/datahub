@@ -251,10 +251,16 @@ public class VersionSnapshotManagerTest {
 
   // ---- fixtures ----
 
+  /** Like EntityServiceAspectRetriever, answers only URNs of the first URN's entity type. */
   private Map<Urn, Map<String, SystemAspect>> systemAspects(Map<Urn, Set<String>> request) {
     final Map<Urn, Map<String, SystemAspect>> result = new HashMap<>();
+    final String requestType =
+        request.keySet().stream().findFirst().map(Urn::getEntityType).orElse(null);
     request.forEach(
         (urn, names) -> {
+          if (!urn.getEntityType().equals(requestType)) {
+            return;
+          }
           final Map<String, SystemAspect> aspects = new HashMap<>();
           if (existing.contains(urn)) {
             final String keyAspect = registry.getEntitySpec(urn.getEntityType()).getKeyAspectName();
@@ -1139,6 +1145,42 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
+  public void testBatchResolveOfMixedTypesReadsEachType() {
+    final Urn column = UrnUtils.getUrn("urn:li:schemaField:(" + HEAD + ",id)");
+    final Urn columnCopy = UrnUtils.getUrn("urn:li:schemaField:(" + HEAD + ",copy)");
+    existing.add(column);
+    existing.add(columnCopy);
+    markedSnapshots.add(columnCopy);
+
+    final List<BatchResolveResult> results =
+        service.batchResolveVersions(
+            userContext,
+            List.of(
+                new BatchResolveItem(HEAD, "HEAD"),
+                new BatchResolveItem(column, "HEAD"),
+                new BatchResolveItem(columnCopy, "HEAD")));
+
+    assertEquals(results.get(0).resolved().entityUrn(), HEAD);
+    assertEquals(results.get(1).resolved().entityUrn(), column);
+    assertEquals(results.get(2).errorCode(), Code.NOT_LIVE);
+  }
+
+  @Test
+  public void testAsOfTimestampAnswersWithSnapshottingDisabled() {
+    final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
+    final VersionProperties vp =
+        new VersionProperties(stored.get(snapshot).get(VERSION_PROPERTIES_ASPECT_NAME).data())
+            .setMetadataCreatedTimestamp(new AuditStamp().setTime(NOW).setActor(HEAD));
+    stored.get(snapshot).put(VERSION_PROPERTIES_ASPECT_NAME, new Aspect(vp.data()));
+    headInSet(snapshot, 1L, SERVER);
+    final EntityVersioningServiceImpl disabled =
+        new EntityVersioningServiceImpl(
+            entityService, systemContext, snapshotRules, DEFAULT_LIMITS, false);
+
+    assertEquals(disabled.snapshotAsOfTimestamp(snapshot), Optional.of(NOW));
+  }
+
+  @Test
   public void testBatchResolveAnswersEachItemInAFixedNumberOfReads() {
     final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
     headInSet(snapshot, 1L, SERVER);
@@ -1211,8 +1253,9 @@ public class VersionSnapshotManagerTest {
       final Object actual = result.errorCode() != null ? result.errorCode() : result.resolved();
       assertEquals(actual, expected.get(i), "item " + i + " " + items.get(i));
     }
-    // Key and versionProperties, existence, sets, then the versions compared against.
-    verify(aspectRetriever, times(1))
+    // Key and versionProperties (one read per entity type: datasets and columns), existence, sets,
+    // then the versions compared against.
+    verify(aspectRetriever, times(2))
         .getLatestSystemAspects(any(OperationFingerprint.class), any());
     verify(aspectRetriever, times(1)).entityExists(any(OperationFingerprint.class), anySet());
     verify(aspectRetriever, times(2))
