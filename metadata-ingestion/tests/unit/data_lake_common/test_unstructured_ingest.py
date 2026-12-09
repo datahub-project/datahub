@@ -104,14 +104,14 @@ def test_one_unreadable_folder_does_not_stop_the_others() -> None:
     assert run.report.unstructured_corpora_scanned == 3
 
 
-def test_excludes_match_brackets_and_question_marks_literally() -> None:
+def test_excludes_follow_the_glob_rules_of_table_path_specs() -> None:
     run = _run(
         "s3://bucket/docs/",
-        ["docs/file[1].pdf", "docs/file1.pdf", "docs/why?.pdf", "docs/whyx.pdf"],
-        exclude=["s3://bucket/docs/file[1].pdf", "s3://bucket/docs/why?.pdf"],
+        ["docs/file[1].pdf", "docs/file1.pdf", "docs/why.pdf", "docs/whyx.pdf"],
+        exclude=["s3://bucket/docs/file[[]1].pdf", "s3://bucket/docs/why?.pdf"],
     )
 
-    assert run.files == ["file1.pdf", "whyx.pdf"]
+    assert run.files == ["file1.pdf", "why.pdf"]
 
 
 def test_a_table_include_catalogs_only_the_documents() -> None:

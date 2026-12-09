@@ -10,9 +10,6 @@ from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver impo
     segment_matches,
     validate_corpus_include,
 )
-from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
-    with_literal_excludes,
-)
 from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     StoreAccessError,
 )
@@ -35,6 +32,7 @@ _KEYS = [
     "research/2025/q1/deep.pdf",
     "top.pdf",
     "data[2024]/x.pdf",
+    "data2/z.pdf",
     "why?/y.pdf",
 ]
 
@@ -64,11 +62,15 @@ _KEYS = [
         ("s3://bucket/filings/", ["s3://bucket/filings/"]),
         ("s3://bucket/top.pdf", ["s3://bucket/top.pdf"]),
         ("s3://bucket/", ["s3://bucket/"]),
-        # Only * is a wildcard: brackets and ? in real names match literally.
-        ("s3://bucket/data[2024]/*/", []),
+        # Paths are globs, as in table path specs: [2024] is a character class,
+        # and [[] matches a literal bracket.
+        ("s3://bucket/data[2024]/", ["s3://bucket/data2/"]),
+        ("s3://bucket/data[[]2024]/", ["s3://bucket/data[2024]/"]),
+        ("s3://bucket/why[?]/", ["s3://bucket/why?/"]),
         (
             "s3://bucket/*/",
             [
+                "s3://bucket/data2/",
                 "s3://bucket/data[2024]/",
                 "s3://bucket/filings/",
                 "s3://bucket/research/",
@@ -158,14 +160,15 @@ def test_ordered_parallel_map_bounds_work_in_flight() -> None:
 @pytest.mark.parametrize(
     "name, segment, matches",
     [
-        ("data[2024]", "data[2024]", True),
-        ("data2", "data[2024]", False),
-        ("why?", "why?", True),
-        ("whyx", "why?", False),
+        ("data[2024]", "data[[]2024]", True),
+        ("data2", "data[2]", True),
+        ("why?", "why[?]", True),
+        ("whyx", "why?", True),
         ("2025", "20*", True),
+        ("2025", "19*", False),
     ],
 )
-def test_only_star_is_a_wildcard(name: str, segment: str, matches: bool) -> None:
+def test_segments_match_as_globs(name: str, segment: str, matches: bool) -> None:
     assert segment_matches(name, segment) is matches
 
 
@@ -182,25 +185,21 @@ def test_an_unreadable_folder_does_not_stop_its_siblings() -> None:
 @pytest.mark.parametrize(
     "exclude, path, excluded",
     [
-        ("s3://bucket/docs/file[1].pdf", "s3://bucket/docs/file[1].pdf", True),
-        ("s3://bucket/docs/file[1].pdf", "s3://bucket/docs/file1.pdf", False),
-        ("s3://bucket/docs/why?.pdf", "s3://bucket/docs/why?.pdf", True),
-        ("s3://bucket/docs/why?.pdf", "s3://bucket/docs/whyx.pdf", False),
+        ("s3://bucket/docs/file[[]1].pdf", "s3://bucket/docs/file[1].pdf", True),
+        ("s3://bucket/docs/file[[]1].pdf", "s3://bucket/docs/file1.pdf", False),
+        ("s3://bucket/docs/file[1].pdf", "s3://bucket/docs/file1.pdf", True),
+        ("s3://bucket/docs/why?.pdf", "s3://bucket/docs/whyx.pdf", True),
         ("s3://bucket/docs/*/x.pdf", "s3://bucket/docs/a/x.pdf", True),
         ("s3://bucket/docs/**", "s3://bucket/docs/a/b/c.pdf", True),
     ],
 )
-def test_excludes_treat_only_stars_as_wildcards(
-    exclude: str, path: str, excluded: bool
-) -> None:
-    spec = with_literal_excludes(
-        PathSpec.model_validate(
-            {
-                "include": "s3://bucket/docs/",
-                "exclude": [exclude],
-                "unstructured": {"enabled": True},
-            }
-        )
+def test_excludes_are_globs(exclude: str, path: str, excluded: bool) -> None:
+    spec = PathSpec.model_validate(
+        {
+            "include": "s3://bucket/docs/",
+            "exclude": [exclude],
+            "unstructured": {"enabled": True},
+        }
     )
 
     assert spec.folder_allowed(path) is not excluded

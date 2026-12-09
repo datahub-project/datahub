@@ -254,7 +254,7 @@ def test_preview_and_filter_read_excludes_like_ingestion(
     s3_client_brackets: None,
 ) -> None:
     recipe = _recipe("s3://brackets/docs/")
-    recipe["path_specs"][0]["exclude"] = ["s3://brackets/docs/file[1].pdf"]  # type: ignore[index]
+    recipe["path_specs"][0]["exclude"] = ["s3://brackets/docs/file[[]1].pdf"]  # type: ignore[index]
 
     rows = _datasets(recipe)
     verdicts = check_filters(
