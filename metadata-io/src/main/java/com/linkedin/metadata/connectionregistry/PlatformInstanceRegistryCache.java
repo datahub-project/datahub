@@ -55,13 +55,6 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
 
   @Nullable private volatile List<Claim> claims;
 
-  public PlatformInstanceRegistryCache(
-      @Nonnull EntityService<?> entityService,
-      @Nonnull OperationContext systemOperationContext,
-      int refreshIntervalSeconds) {
-    this(entityService, systemOperationContext, refreshIntervalSeconds, 0, Clock.systemUTC());
-  }
-
   /**
    * @param refreshIntervalSeconds how often to reload; 0 or less reads primary storage on every
    *     call instead of caching.
