@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Glue: jobs and database containers follow the platform instance, and job S3 nodes match storage lineage
+### Glue: jobs and database containers follow the platform instance, and job S3 nodes match storage lineage ([#22096](https://github.com/datahub-project/datahub/pull/22096))
 
 **Affected:** Glue ingestion with `extract_transforms` (the default) and a `platform_instance` set;
 Glue job DAGs that read or write S3 paths whose last segment has a dot (for example a Spark
