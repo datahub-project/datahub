@@ -587,6 +587,12 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(VERSION_SET_ENTITY_NAME)
                             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
+                            .build(),
+                        // Pending versionProperties in the same batch decide whether a new latest
+                        // is a member of the set (linkLatestVersion writes both together).
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(ALL)
+                            .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
                             .build()))
                 .build());
   }

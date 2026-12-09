@@ -2,6 +2,7 @@ package com.linkedin.metadata.entity.versioning.validation;
 
 import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
+import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -9,6 +10,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.datahub.context.OperationFingerprint;
+import com.linkedin.common.VersionProperties;
+import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
@@ -177,6 +180,7 @@ public class VersionSetPropertiesValidatorTest {
     when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
     BatchItem proposal = mock(BatchItem.class);
     when(proposal.getUrn()).thenReturn(setUrn);
+    when(proposal.getAspectName()).thenReturn(VERSION_SET_PROPERTIES_ASPECT_NAME);
     when(proposal.getAspect(VersionSetProperties.class)).thenReturn(moved);
     OperationFingerprint exempt =
         VersionSnapshotWriters.markExempt(
@@ -221,6 +225,7 @@ public class VersionSetPropertiesValidatorTest {
     when(patched.getAspect(VersionSetProperties.class)).thenReturn(moved);
     PatchItemImpl patch = mock(PatchItemImpl.class);
     when(patch.getUrn()).thenReturn(setUrn);
+    when(patch.getAspectName()).thenReturn(VERSION_SET_PROPERTIES_ASPECT_NAME);
     when(patch.getChangeType()).thenReturn(ChangeType.PATCH);
     when(patch.applyPatch(any(), any())).thenReturn(patched);
 
@@ -229,5 +234,114 @@ public class VersionSetPropertiesValidatorTest {
                 OperationFingerprint.EMPTY, List.of(patch), retrieverContext)
             .findAny()
             .isPresent());
+  }
+
+  private static final Urn PLAIN_SET = UrnUtils.getUrn("urn:li:versionSet:(plain,dataset)");
+  private static final Urn OTHER_SET = UrnUtils.getUrn("urn:li:versionSet:(other,dataset)");
+  private static final Urn V1 =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,v1,PROD)");
+  private static final Urn V2 =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,v2,PROD)");
+
+  private static VersionProperties memberOf(Urn versionSet) {
+    return new VersionProperties()
+        .setVersionSet(versionSet)
+        .setVersion(new VersionTag().setVersionTag("2"))
+        .setSortId("AAAAAAAB");
+  }
+
+  private static BatchItem setProposal(Urn latest) {
+    BatchItem item = mock(BatchItem.class);
+    when(item.getUrn()).thenReturn(PLAIN_SET);
+    when(item.getAspectName()).thenReturn(VERSION_SET_PROPERTIES_ASPECT_NAME);
+    when(item.getAspect(VersionSetProperties.class)).thenReturn(set().setLatest(latest));
+    return item;
+  }
+
+  private static BatchItem versionProposal(Urn urn, VersionProperties properties) {
+    BatchItem item = mock(BatchItem.class);
+    when(item.getUrn()).thenReturn(urn);
+    when(item.getAspectName()).thenReturn(VERSION_PROPERTIES_ASPECT_NAME);
+    when(item.getAspect(VersionProperties.class)).thenReturn(properties);
+    return item;
+  }
+
+  /** The plain set's latest is V1; V2's stored versionProperties are given. */
+  private static RetrieverContext plainSetWithStoredV2(VersionProperties storedV2) {
+    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    when(aspectRetriever.getLatestAspectObject(
+            any(), eq(PLAIN_SET), eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(set().setLatest(V1).data()));
+    if (storedV2 != null) {
+      when(aspectRetriever.getLatestAspectObject(any(), eq(V2), eq(VERSION_PROPERTIES_ASPECT_NAME)))
+          .thenReturn(new Aspect(storedV2.data()));
+    }
+    RetrieverContext retrieverContext = mock(RetrieverContext.class);
+    when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    return retrieverContext;
+  }
+
+  private static boolean rejected(
+      OperationFingerprint ctx, RetrieverContext retrieverContext, BatchItem... items) {
+    return VersionSetPropertiesValidator.validateLatestProposals(
+            ctx, List.of(items), retrieverContext)
+        .findAny()
+        .isPresent();
+  }
+
+  @Test
+  public void testLatestMustBeAMemberOfTheSet() {
+    Assert.assertTrue(
+        rejected(OperationFingerprint.EMPTY, plainSetWithStoredV2(null), setProposal(V2)));
+    Assert.assertTrue(
+        rejected(
+            OperationFingerprint.EMPTY,
+            plainSetWithStoredV2(memberOf(OTHER_SET)),
+            setProposal(V2)));
+    Assert.assertFalse(
+        rejected(
+            OperationFingerprint.EMPTY,
+            plainSetWithStoredV2(memberOf(PLAIN_SET)),
+            setProposal(V2)));
+  }
+
+  /** linkLatestVersion writes the new member and the set's latest in one batch. */
+  @Test
+  public void testAMemberLinkedInTheSameBatchCanBecomeLatest() {
+    Assert.assertFalse(
+        rejected(
+            OperationFingerprint.EMPTY,
+            plainSetWithStoredV2(null),
+            versionProposal(V2, memberOf(PLAIN_SET)),
+            setProposal(V2)));
+    // The pending value wins over the stored one: moving V2 to another set in the same batch.
+    Assert.assertTrue(
+        rejected(
+            OperationFingerprint.EMPTY,
+            plainSetWithStoredV2(memberOf(PLAIN_SET)),
+            versionProposal(V2, memberOf(OTHER_SET)),
+            setProposal(V2)));
+  }
+
+  @Test
+  public void testExemptAndSystemUpdateWritesSkipTheMembershipCheck() {
+    OperationFingerprint exempt =
+        VersionSnapshotWriters.markExempt(
+            TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
+    Assert.assertFalse(rejected(exempt, plainSetWithStoredV2(null), setProposal(V2)));
+
+    BatchItem restore = setProposal(V2);
+    SystemMetadata sm = new SystemMetadata();
+    sm.setProperties(new StringMap(Map.of(APP_SOURCE, SYSTEM_UPDATE_SOURCE)));
+    when(restore.getSystemMetadata()).thenReturn(sm);
+    OperationFingerprint system = mock(OperationFingerprint.class);
+    when(system.isSystemAuth()).thenReturn(true);
+    Assert.assertFalse(rejected(system, plainSetWithStoredV2(null), restore));
+  }
+
+  @Test
+  public void testUnchangedLatestIsNotChecked() {
+    Assert.assertFalse(
+        rejected(OperationFingerprint.EMPTY, plainSetWithStoredV2(null), setProposal(V1)));
   }
 }

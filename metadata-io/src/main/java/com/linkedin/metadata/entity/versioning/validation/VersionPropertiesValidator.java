@@ -126,9 +126,16 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
         retrieverContext
             .getAspectRetriever()
             .getLatestAspectObject(operationFingerprint, urn, VERSION_PROPERTIES_ASPECT_NAME);
-    return stored != null
-        && VersionSnapshotMarker.isHead(
-            RecordUtils.toRecordTemplate(VersionProperties.class, stored.data()));
+    final VersionProperties properties =
+        stored == null
+            ? null
+            : RecordUtils.toRecordTemplate(VersionProperties.class, stored.data());
+    // The label pre-filters, so deleting an ordinary version's properties reads no set.
+    if (!VersionSnapshotMarker.hasHeadLabel(properties)) {
+      return false;
+    }
+    return VersionSnapshotMarker.isHead(
+        urn, storedSet(operationFingerprint, properties.getVersionSet(), retrieverContext));
   }
 
   @Override

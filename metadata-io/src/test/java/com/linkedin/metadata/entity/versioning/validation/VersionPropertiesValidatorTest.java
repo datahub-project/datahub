@@ -2,6 +2,7 @@ package com.linkedin.metadata.entity.versioning.validation;
 
 import static com.linkedin.metadata.Constants.*;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -325,6 +326,12 @@ public class VersionPropertiesValidatorTest {
             aspectRetriever.getLatestAspectObject(
                 any(), Mockito.eq(TEST_ENTITY_URN), Mockito.eq(VERSION_PROPERTIES_ASPECT_NAME)))
         .thenReturn(new Aspect(labelled(VersionSnapshotMarker.HEAD_LABEL).data()));
+    Mockito.when(
+            aspectRetriever.getLatestAspectObject(
+                any(),
+                Mockito.eq(SNAPSHOT_VERSION_SET_URN),
+                Mockito.eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(new VersionSetProperties().setHead(TEST_ENTITY_URN).data()));
     final BatchItem delete = Mockito.mock(BatchItem.class);
     Mockito.when(delete.getUrn()).thenReturn(TEST_ENTITY_URN);
     Mockito.when(delete.getChangeType()).thenReturn(ChangeType.DELETE);
@@ -339,6 +346,19 @@ public class VersionPropertiesValidatorTest {
         1);
     Assert.assertTrue(
         VersionPropertiesValidator.validateHeadDeletes(exempt, List.of(delete), retrieverContext)
+            .findAny()
+            .isEmpty());
+
+    // A version labelled HEAD in a set without snapshots is ordinary and can be unlinked.
+    Mockito.when(
+            aspectRetriever.getLatestAspectObject(
+                any(), Mockito.eq(TEST_ENTITY_URN), Mockito.eq(VERSION_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(
+            new Aspect(
+                labelledIn(MANAGED_VERSION_SET_URN, VersionSnapshotMarker.HEAD_LABEL).data()));
+    Assert.assertTrue(
+        VersionPropertiesValidator.validateHeadDeletes(
+                OperationFingerprint.EMPTY, List.of(delete), retrieverContext)
             .findAny()
             .isEmpty());
 
