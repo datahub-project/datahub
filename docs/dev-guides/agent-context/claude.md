@@ -8,7 +8,7 @@ Give Claude ([web, desktop](https://claude.ai/download), Cowork, and [Claude Cod
 - A DataHub instance: [Cloud](../../features/feature-guides/mcp.md#managed-mcp-server-usage) (OAuth on v1.0.2+, PAT on v0.3.12+) or [self-hosted](../../features/feature-guides/mcp.md#self-hosted-mcp-server-usage)
 
 :::tip Quickest start: the DataHub Cloud plugin
-On DataHub Cloud, install the [DataHub Cloud plugin](./plugins.md#claude). It includes the MCP server and skills, and you sign in with your DataHub account. Use the steps below if you need a scoped MCP server, an access token, or DataHub Core.
+On DataHub Cloud, search for **DataHub** in **Customize → Plugins** (or `/plugin` in Claude Code) and install the [DataHub Cloud plugin](https://claude.com/plugins/datahub-cloud). It includes the MCP server and skills ([setup](./plugins.md#claude)). Use the steps below if you need a scoped MCP server, an access token, or DataHub Core.
 :::
 
 ## Claude Code

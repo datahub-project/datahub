@@ -322,7 +322,7 @@ export const seedingFixture = base.extend<{}, SeedingFixtureOptions>({
       await use();
     },
     // Generous ceiling: worst case one worker produces token + global + feature,
-    // each with ingest + a settle wait (up to 30s) under withArtifactLock.
-    { auto: true, scope: 'worker', timeout: 180_000 },
+    // each with ingest + a settle wait (up to 120s) under withArtifactLock.
+    { auto: true, scope: 'worker', timeout: 300_000 },
   ],
 });

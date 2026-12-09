@@ -1,6 +1,20 @@
+import { readFileSync } from 'fs';
+import { dirname, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 
 import { OtelTraceIdGenerator } from '@src/otelTraceIdGenerator';
+
+// Shared with the backend and Python tests, so all three agree on which IDs carry a timestamp.
+const VECTORS_PATH = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../../metadata-operation-context/src/test/resources/trace-id-vectors.json',
+);
+const VECTORS: {
+    fixed: { name: string; traceId: string; epochMillis: number | null }[];
+    create: { name: string; epochMillis: number; prefix: string }[];
+    relative: { name: string; offsetMillis: number; carriesTimestamp: boolean }[];
+} = JSON.parse(readFileSync(VECTORS_PATH, 'utf-8'));
 
 const HEX32 = /^[0-9a-f]{32}$/;
 const HEX16 = /^[0-9a-f]{16}$/;
@@ -61,6 +75,14 @@ describe('OtelTraceIdGenerator', () => {
         });
     });
 
+    describe('shared create vectors', () => {
+        it.each(VECTORS.create)('builds the shared vector: $name', ({ epochMillis, prefix }) => {
+            const id = new OtelTraceIdGenerator().traceIdForEpochMillis(epochMillis);
+            expect(id).toMatch(HEX32);
+            expect(id.substring(0, 16)).toBe(prefix);
+        });
+    });
+
     describe('getTimestampMillis', () => {
         it('round-trips a generated trace ID back to its epoch millis', () => {
             const gen = new OtelTraceIdGenerator();
@@ -79,6 +101,15 @@ describe('OtelTraceIdGenerator', () => {
             const gen = new OtelTraceIdGenerator();
             const id = gen.traceIdForEpochMillis(1546300800000); // 2019-01-01
             expect(getTimestampMillis(id)).toBeNull();
+        });
+
+        it.each(VECTORS.fixed)('agrees with the shared vector: $name', ({ traceId, epochMillis }) => {
+            expect(getTimestampMillis(traceId)).toBe(epochMillis);
+        });
+
+        it.each(VECTORS.relative)('agrees with the shared vector: $name', ({ offsetMillis, carriesTimestamp }) => {
+            const id = new OtelTraceIdGenerator().traceIdForEpochMillis(Date.now() + offsetMillis);
+            expect(getTimestampMillis(id) !== null).toBe(carriesTimestamp);
         });
 
         it('returns null for a timestamp more than 24h in the future', () => {

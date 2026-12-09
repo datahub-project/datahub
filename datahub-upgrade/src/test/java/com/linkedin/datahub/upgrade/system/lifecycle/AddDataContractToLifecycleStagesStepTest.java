@@ -153,7 +153,7 @@ public class AddDataContractToLifecycleStagesStepTest {
   }
 
   @Test
-  public void testLeavesStagesAnAdminChangedAlone() {
+  public void testSkipsAllTypesEmptySoftDeletedAndMissingStages() {
     stored.put(DRAFT, List.of(stage("Draft", null)));
     stored.put(IN_REVIEW, List.of(stage("In Review", List.of())));
     stored.put(

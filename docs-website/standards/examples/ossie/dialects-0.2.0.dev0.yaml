@@ -1,0 +1,11 @@
+version: "0.2.0.dev0"
+name: sales
+datasets:
+  - name: orders
+    source: analytics.public.orders
+    fields:
+      - name: order_id
+        expression:
+          dialects:
+            - dialect: ANSI_SQL
+              expression: order_id
