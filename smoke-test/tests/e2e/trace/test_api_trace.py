@@ -168,11 +168,11 @@ def test_external_trace_id_is_adopted_in_honor_mode(auth_session, graph_client):
 
 @pytest.mark.p0
 def test_external_trace_id_async_write(auth_session, graph_client):
-    """A write traced under a W3C trace ID from outside DataHub (e.g. a service mesh)."""
+    """A write traced under an inbound DataHub-compatible W3C trace ID (e.g. from the web UI)."""
     urn = unique_dataset_urn("apiTraceExternalTraceId", platform="test")
     aspect_name = "status"
-    # The first 16 hex chars are not epoch micros, so the ID carries no DataHub timestamp.
-    external_trace_id = "4bf92f3577b34da6" + uuid.uuid4().hex[:16]
+    # First 16 hex chars are epoch micros so the server continues this trace ID.
+    external_trace_id = f"{int(time.time() * 1_000_000):016x}" + uuid.uuid4().hex[:16]
 
     try:
         resp = auth_session.post(
