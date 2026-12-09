@@ -8,7 +8,17 @@ import pathlib
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import BinaryIO, Dict, Iterator, List, Optional
+from typing import (
+    BinaryIO,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 from unittest.mock import MagicMock, patch
 
 import click
@@ -50,8 +60,20 @@ from datahub.cli.datapack.loader import (
     unload_pack,
 )
 from datahub.cli.datapack.models import DataPackInfo, LoadStatus, TrustTier
+from datahub.cli.datapack.property_renames import (
+    PropertyRename,
+    UrnRemapper,
+    _field_matches,
+)
+from datahub.configuration.common import OperationalError
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.config import DatahubClientConfig
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
+from datahub.metadata.schema_classes import (
+    StatusClass,
+    StructuredPropertyDefinitionClass,
+    StructuredPropertyKeyClass,
+)
 
 
 class TestFetchSession:
@@ -254,7 +276,7 @@ class TestDatapackSinkConfig:
 
 class TestIngestDatapackFileEntries:
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
-    @patch("datahub.cli.datapack.loader._check_referential_integrity")
+    @patch("datahub.cli.datapack.loader._check_referential_integrity", return_value=[])
     @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_runs_pipeline_per_entry(
         self,
@@ -303,7 +325,7 @@ class TestIngestDatapackFileEntries:
         mock_ref.assert_called_once_with(entries, client_config=client_config)
 
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
-    @patch("datahub.cli.datapack.loader._check_referential_integrity")
+    @patch("datahub.cli.datapack.loader._check_referential_integrity", return_value=[])
     @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_time_shifts_with_as_of(
         self,
@@ -345,7 +367,7 @@ class TestIngestDatapackFileEntries:
         assert not sent_path.exists()
 
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
-    @patch("datahub.cli.datapack.loader._check_referential_integrity")
+    @patch("datahub.cli.datapack.loader._check_referential_integrity", return_value=[])
     @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_logs_progress_when_enabled(
         self,
@@ -378,7 +400,7 @@ class TestIngestDatapackFileEntries:
 
     @patch("datahub.cli.datapack.loader.load_client_config")
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
-    @patch("datahub.cli.datapack.loader._check_referential_integrity")
+    @patch("datahub.cli.datapack.loader._check_referential_integrity", return_value=[])
     @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_loads_client_config_when_omitted(
         self,
@@ -414,7 +436,7 @@ class TestIngestDatapackFileEntries:
     @patch("datahub.cli.datapack.loader.get_skip_config", return_value=False)
     @patch("datahub.cli.datapack.loader.load_client_config")
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
-    @patch("datahub.cli.datapack.loader._check_referential_integrity")
+    @patch("datahub.cli.datapack.loader._check_referential_integrity", return_value=[])
     @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_defaults_localhost_when_client_config_missing(
         self,
@@ -455,7 +477,7 @@ class TestIngestDatapackFileEntries:
     )
     @patch("datahub.cli.datapack.loader.load_client_config")
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
-    @patch("datahub.cli.datapack.loader._check_referential_integrity")
+    @patch("datahub.cli.datapack.loader._check_referential_integrity", return_value=[])
     @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_does_not_fallback_when_oauth_env_is_set(
         self,
@@ -491,7 +513,7 @@ class TestIngestDatapackFileEntries:
     @patch("datahub.cli.datapack.loader.get_skip_config", return_value=True)
     @patch("datahub.cli.datapack.loader.load_client_config")
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
-    @patch("datahub.cli.datapack.loader._check_referential_integrity")
+    @patch("datahub.cli.datapack.loader._check_referential_integrity", return_value=[])
     @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_does_not_fallback_when_skip_config_is_set(
         self,
@@ -528,7 +550,7 @@ class TestIngestDatapackFileEntries:
     @patch("datahub.cli.datapack.loader.get_skip_config", return_value=False)
     @patch("datahub.cli.datapack.loader.load_client_config")
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
-    @patch("datahub.cli.datapack.loader._check_referential_integrity")
+    @patch("datahub.cli.datapack.loader._check_referential_integrity", return_value=[])
     @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_applies_token_without_server_on_localhost_fallback(
         self,
@@ -677,6 +699,8 @@ class TestLoadPackIntoDatahub:
             no_time_shift=False,
             as_of=None,
             reference_timestamp=None,
+            rename_colliding_properties=True,
+            renamed_properties={},
         )
         record = get_load_record("bootstrap")
         assert record is not None
@@ -2605,3 +2629,848 @@ class TestDryRun:
                 [IndexFileEntry(bad, source_name="02-bad.json")],
                 dry_run=True,
             )
+
+
+PROP = "urn:li:structuredProperty:demo.retention"
+PROP_COPY = f"{PROP}_reload1"
+RUN_ID = "datapack-demo-1"
+DATASET = "urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)"
+
+
+def _existing_field_error(es_field: str, qualified_name: str) -> OperationalError:
+    """The rejection GMS sends when a property's field is already mapped."""
+    message = (
+        f"Structured property Elasticsearch field '{es_field}' (from "
+        f"qualifiedName='{qualified_name}') already exists in the entity-index "
+        "mapping. This is either a live collision with another property whose "
+        "qualified name normalizes to the same field ('.' and '_' both normalize "
+        "to '_'), or a residual mapping left by a hard-deleted property ..."
+    )
+    return OperationalError(
+        "Unable to emit metadata to DataHub GMS", {"status": 422, "message": message}
+    )
+
+
+def _unverified_field_error(es_field: str, qualified_name: str) -> OperationalError:
+    message = (
+        f"Unable to verify Elasticsearch field '{es_field}' uniqueness for "
+        f"qualifiedName='{qualified_name}': the entity-index mapping lookup "
+        "failed. Retry the request."
+    )
+    return OperationalError(
+        "Unable to emit metadata to DataHub GMS", {"status": 422, "message": message}
+    )
+
+
+def _definition(urn: str, qualified_name: str) -> StructuredPropertyDefinitionClass:
+    return StructuredPropertyDefinitionClass(
+        qualifiedName=qualified_name,
+        valueType="urn:li:dataType:datahub.string",
+        entityTypes=["urn:li:entityType:datahub.dataset"],
+    )
+
+
+def _at(obj: object, *path: Union[str, int]) -> object:
+    """The value at a path of dict keys and list indexes."""
+    for step in path:
+        if isinstance(step, int):
+            assert isinstance(obj, list)
+            obj = obj[step]
+        else:
+            assert isinstance(obj, dict)
+            obj = obj[step]
+    return obj
+
+
+class FakePropertyServer:
+    """Structured property state of a GMS, enforcing the field-collision check.
+
+    A create of a definition whose field is in ``residual_fields`` or belongs to
+    a live definition is rejected the way PropertyDefinitionValidator does.
+    """
+
+    def __init__(self) -> None:
+        self.definitions: Dict[str, StructuredPropertyDefinitionClass] = {}
+        self.soft_deleted: Set[str] = set()
+        self.keys: Set[str] = set()
+        self.residual_fields: Set[str] = set()
+        self.check_fields = True
+        self.emit_errors: List[Exception] = []
+        self.emitted: List[MetadataChangeProposalWrapper] = []
+        self.reads: List[str] = []
+        self.batch_reads: List[List[str]] = []
+
+    def get_entity_aspect_specs(self) -> None:
+        return None
+
+    def exists(self, urn: str) -> bool:
+        return True
+
+    def get_aspect(self, urn: str, aspect_type: type) -> object:
+        self.reads.append(urn)
+        if aspect_type is StructuredPropertyDefinitionClass:
+            return self.definitions.get(urn)
+        if aspect_type is StatusClass:
+            return StatusClass(removed=True) if urn in self.soft_deleted else None
+        if aspect_type is StructuredPropertyKeyClass:
+            known = urn in self.keys or urn in self.definitions
+            return (
+                StructuredPropertyKeyClass(id=urn.split(":", 3)[3]) if known else None
+            )
+        raise AssertionError(f"unexpected aspect {aspect_type}")
+
+    def get_urns_by_filter(self, **kwargs: object) -> List[str]:
+        return [u for u in self.definitions if u not in self.soft_deleted]
+
+    def get_entities(
+        self, entity_name: str, urns: List[str], aspects: List[str]
+    ) -> Dict[str, Dict[str, Tuple[StructuredPropertyDefinitionClass, None]]]:
+        assert entity_name == "structuredProperty"
+        assert aspects == [StructuredPropertyDefinitionClass.ASPECT_NAME]
+        self.batch_reads.append(list(urns))
+        return {
+            urn: {StructuredPropertyDefinitionClass.ASPECT_NAME: (definition, None)}
+            for urn, definition in self.definitions.items()
+            if urn in urns
+        }
+
+    def emit(self, mcp: MetadataChangeProposalWrapper, **kwargs: object) -> None:
+        if self.emit_errors:
+            raise self.emit_errors.pop(0)
+        assert isinstance(mcp.aspect, StructuredPropertyDefinitionClass)
+        assert mcp.entityUrn is not None
+        qualified_name = mcp.aspect.qualifiedName
+        if mcp.entityUrn in self.soft_deleted:
+            raise OperationalError(
+                "Unable to emit metadata to DataHub GMS",
+                {
+                    "status": 422,
+                    "message": "Cannot mutate a soft deleted Structured "
+                    "Property Definition",
+                },
+            )
+        es_field = qualified_name.replace(".", "_")
+        live_fields = {
+            d.qualifiedName.replace(".", "_") for d in self.definitions.values()
+        }
+        if (
+            self.check_fields
+            and mcp.entityUrn not in self.definitions
+            and (es_field in self.residual_fields or es_field in live_fields)
+        ):
+            raise _existing_field_error(es_field, qualified_name)
+        self.emitted.append(mcp)
+        self.definitions[mcp.entityUrn] = mcp.aspect
+
+
+def _serialized_definition(urn: str, qualified_name: str) -> Dict[str, object]:
+    return {
+        "entityType": "structuredProperty",
+        "entityUrn": urn,
+        "changeType": "UPSERT",
+        "aspectName": "propertyDefinition",
+        "aspect": {
+            "value": json.dumps(
+                {
+                    "qualifiedName": qualified_name,
+                    "displayName": "Retention",
+                    "valueType": "urn:li:dataType:datahub.string",
+                    "entityTypes": ["urn:li:entityType:datahub.dataset"],
+                }
+            ),
+            "contentType": "application/json",
+        },
+        "systemMetadata": {
+            "lastObserved": 1_000,
+            "runId": "export-run",
+            "properties": {"sampleData": "true"},
+        },
+    }
+
+
+def _property_pack(tmp_path: pathlib.Path) -> List[IndexFileEntry]:
+    definitions = _write_json(
+        tmp_path / "01-definitions.json",
+        [
+            _mcp(PROP, "status", {"removed": False}),
+            _serialized_definition(PROP, "demo.retention"),
+        ],
+    )
+    data = _write_json(
+        tmp_path / "02-data.json",
+        [
+            _mcp(DATASET, "status", {"removed": False}),
+            _mcp(
+                DATASET,
+                "structuredProperties",
+                {"properties": [{"propertyUrn": PROP, "values": [{"string": "1y"}]}]},
+            ),
+            _mcp(
+                "urn:li:dataHubView:v",
+                "dataHubViewInfo",
+                {
+                    "definition": {
+                        "filter": {
+                            "or": [
+                                {
+                                    "and": [
+                                        {
+                                            "field": "structuredProperties.demo.retention",
+                                            "values": ["1y"],
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    },
+                    "description": f"Uses {PROP} for retention",
+                },
+            ),
+        ],
+    )
+    return [
+        IndexFileEntry(definitions, wait_for_completion=True),
+        IndexFileEntry(data),
+    ]
+
+
+class TestStructuredPropertyReload:
+    @pytest.fixture
+    def server(self) -> Iterator[FakePropertyServer]:
+        fake = FakePropertyServer()
+        with patch("datahub.cli.datapack.loader.DataHubGraph", return_value=fake):
+            yield fake
+
+    def _ingest(
+        self,
+        entries: List[IndexFileEntry],
+        renamed: Optional[Dict[str, str]] = None,
+        rename: bool = True,
+    ) -> None:
+        ingest_datapack_file_entries(
+            DataPackInfo(
+                name="demo", description="t", url="https://example.com/index.json"
+            ),
+            entries,
+            RUN_ID,
+            client_config=DatahubClientConfig(server="http://localhost:8080"),
+            log_progress=False,
+            rename_colliding_properties=rename,
+            renamed_properties=renamed,
+        )
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_residual_field_is_loaded_under_a_new_urn(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # What a soft unload leaves: the key and a removed status, no definition.
+        server.keys.add(PROP)
+        server.soft_deleted.add(PROP)
+        server.residual_fields.add("demo_retention")
+        sent = _capture_sent(mock_run)
+        renamed: Dict[str, str] = {}
+
+        self._ingest(_property_pack(tmp_path), renamed)
+
+        assert renamed == {PROP: PROP_COPY}
+        (created,) = server.emitted
+        assert created.entityUrn == PROP_COPY
+        assert isinstance(created.aspect, StructuredPropertyDefinitionClass)
+        assert created.aspect.qualifiedName == "demo.retention_reload1"
+        assert created.systemMetadata is not None
+        assert created.systemMetadata.runId == RUN_ID
+        # The pack's own systemMetadata survives; the exporter's run does not.
+        assert created.systemMetadata.properties == {"sampleData": "true"}
+        assert created.systemMetadata.lastObserved == 1_000
+
+        definitions, data = sent
+        assert [r["entityUrn"] for r in definitions] == [PROP_COPY, PROP_COPY]
+        serialized = _at(definitions, 1, "aspect", "value")
+        assert isinstance(serialized, str)
+        assert json.loads(serialized)["qualifiedName"] == "demo.retention_reload1"
+        assert _at(data, 1, "aspect", "json", "properties", 0, "propertyUrn") == (
+            PROP_COPY
+        )
+        view = _at(data, 2, "aspect", "json")
+        assert _at(view, "definition", "filter", "or", 0, "and", 0, "field") == (
+            "structuredProperties.demo.retention_reload1"
+        )
+        assert _at(view, "description") == f"Uses {PROP} for retention"
+
+        output = capsys.readouterr().out
+        assert output.count(f"is loaded as {PROP_COPY}") == 1
+        assert "soft-deleted earlier" in output
+        assert "SystemUpdate" in output
+
+    @pytest.mark.parametrize(
+        "setup",
+        [
+            pytest.param(lambda s: setattr(s, "check_fields", False), id="old-server"),
+            pytest.param(
+                lambda s: s.definitions.update(
+                    {PROP: _definition(PROP, "demo.retention")}
+                ),
+                id="already-defined",
+            ),
+            pytest.param(
+                lambda s: s.emit_errors.append(
+                    _unverified_field_error("demo_retention", "demo.retention")
+                ),
+                id="mapping-lookup-failed",
+            ),
+        ],
+    )
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_pack_urn_is_kept_without_a_residual_field(
+        self,
+        mock_run: MagicMock,
+        setup: Callable[[FakePropertyServer], None],
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        server.residual_fields.add("demo_retention")
+        setup(server)
+        sent = _capture_sent(mock_run)
+        renamed: Dict[str, str] = {}
+
+        self._ingest(_property_pack(tmp_path), renamed)
+
+        assert renamed == {}
+        assert all(mcp.entityUrn == PROP for mcp in server.emitted)
+        assert len(sent) == 2
+        assert "_reload" not in json.dumps(sent)
+
+    @pytest.mark.parametrize(
+        "owner_on_server", [True, False], ids=["on-server", "in-pack"]
+    )
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_live_collision_fails_without_renaming(
+        self,
+        mock_run: MagicMock,
+        owner_on_server: bool,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        owner = "urn:li:structuredProperty:demo_retention"
+        entries = _property_pack(tmp_path)
+        if owner_on_server:
+            server.definitions[owner] = _definition(owner, "demo_retention")
+        else:
+            # The other property is created first, then this one collides.
+            records = json.loads(entries[0].path.read_text())
+            entries[0].path.write_text(
+                json.dumps([_serialized_definition(owner, "demo_retention"), *records])
+            )
+
+        with pytest.raises(click.ClickException) as excinfo:
+            self._ingest(entries)
+
+        assert owner in excinfo.value.message
+        assert "different qualified name" in excinfo.value.message
+        assert all(mcp.entityUrn != PROP_COPY for mcp in server.emitted)
+        mock_run.assert_not_called()
+        if owner_on_server:
+            # The server's definitions are read in batches, not one by one.
+            assert any(owner in batch for batch in server.batch_reads)
+            assert owner not in server.reads
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_copy_from_an_earlier_load_is_reused(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # Loaded earlier by any caller, e.g. on another machine with no record.
+        server.keys.add(PROP)
+        server.soft_deleted.add(PROP)
+        server.definitions[PROP_COPY] = _definition(PROP_COPY, "demo.retention_reload1")
+        sent = _capture_sent(mock_run)
+        renamed: Dict[str, str] = {}
+
+        self._ingest(_property_pack(tmp_path), renamed)
+
+        assert renamed == {PROP: PROP_COPY}
+        assert server.emitted == []
+        assert _at(sent, 1, 1, "aspect", "json", "properties", 0, "propertyUrn") == (
+            PROP_COPY
+        )
+        # A reindex alone never frees the URN of a soft-deleted property.
+        output = capsys.readouterr().out
+        assert "soft-deleted earlier" in output
+        assert "unload --hard" in output
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_hard_deleted_copy_is_skipped(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        # A hard unload leaves no trace of either URN, only their fields.
+        server.residual_fields.update({"demo_retention", "demo_retention_reload1"})
+        renamed: Dict[str, str] = {}
+
+        self._ingest(_property_pack(tmp_path), renamed)
+
+        assert renamed == {PROP: f"{PROP}_reload2"}
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_no_rename_fails_with_guidance(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        server.residual_fields.add("demo_retention")
+        server.definitions[PROP_COPY] = _definition(PROP_COPY, "demo.retention_reload1")
+
+        with pytest.raises(click.ClickException) as excinfo:
+            self._ingest(_property_pack(tmp_path), rename=False)
+
+        assert PROP in excinfo.value.message
+        assert "SystemUpdate" in excinfo.value.message
+        assert server.emitted == []
+        mock_run.assert_not_called()
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_soft_deleted_property_is_loaded_under_a_new_urn(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # The definition is still stored, but GMS rejects any write to it, and
+        # the rejection names no search field.
+        server.definitions[PROP] = _definition(PROP, "demo.retention")
+        server.soft_deleted.add(PROP)
+        renamed: Dict[str, str] = {}
+
+        self._ingest(_property_pack(tmp_path), renamed)
+
+        assert renamed == {PROP: PROP_COPY}
+        assert [m.entityUrn for m in server.emitted] == [PROP_COPY]
+        assert "soft-deleted earlier" in capsys.readouterr().out
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_soft_deleted_copy_is_not_reused(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        # Both the original and its first copy were soft-unloaded; each keeps
+        # its definition, and GMS rejects writes to either.
+        server.definitions[PROP] = _definition(PROP, "demo.retention")
+        server.definitions[PROP_COPY] = _definition(PROP_COPY, "demo.retention_reload1")
+        server.soft_deleted.update({PROP, PROP_COPY})
+        renamed: Dict[str, str] = {}
+
+        self._ingest(_property_pack(tmp_path), renamed)
+
+        assert renamed == {PROP: f"{PROP}_reload2"}
+        assert [m.entityUrn for m in server.emitted] == [f"{PROP}_reload2"]
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_soft_deleted_property_without_rename_fails_with_guidance(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        server.keys.add(PROP)
+        server.soft_deleted.add(PROP)
+
+        with pytest.raises(click.ClickException) as excinfo:
+            self._ingest(_property_pack(tmp_path), rename=False)
+
+        assert "soft-deleted" in excinfo.value.message
+        assert server.emitted == []
+        mock_run.assert_not_called()
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_pack_without_structured_properties_makes_no_property_calls(
+        self,
+        mock_run: MagicMock,
+        server: FakePropertyServer,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        path = _write_json(
+            tmp_path / "data.json", [_mcp(DATASET, "status", {"removed": False})]
+        )
+
+        self._ingest([IndexFileEntry(path)])
+
+        assert server.reads == []
+        assert server.emitted == []
+
+
+class TestStructuredPropertyRenameFailure:
+    @pytest.fixture(autouse=True)
+    def _isolate(self, tmp_path: pathlib.Path) -> Iterator[None]:
+        with (
+            patch("datahub.cli.datapack.loader.LOADS_DIR", str(tmp_path / "loads")),
+            patch(
+                "datahub.cli.datapack.loader.load_client_config",
+                return_value=DatahubClientConfig(server=SERVER_A),
+            ),
+        ):
+            yield
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_failed_retry_fails_the_load_cleanly(
+        self, mock_run: MagicMock, tmp_path: pathlib.Path
+    ) -> None:
+        server = FakePropertyServer()
+        server.emit_errors = [
+            _existing_field_error("demo_retention", "demo.retention"),
+            OperationalError("boom", {"status": 500, "message": "server error"}),
+        ]
+        pack = DataPackInfo(
+            name="demo", description="t", url="https://example.com/index.json"
+        )
+
+        with (
+            patch("datahub.cli.datapack.loader.DataHubGraph", return_value=server),
+            pytest.raises(click.ClickException) as excinfo,
+        ):
+            load_pack_into_datahub(pack, _property_pack(tmp_path))
+
+        assert PROP_COPY in excinfo.value.message
+        assert "server error" in excinfo.value.message
+        record = get_load_record("demo")
+        assert record is not None
+        assert record.status == LoadStatus.FAILED
+        assert record.server == SERVER_A
+        mock_run.assert_not_called()
+
+    def test_renames_are_recorded_per_server(self) -> None:
+        pack = DataPackInfo(
+            name="demo", description="t", url="https://example.com/index.json"
+        )
+        save_load_record(
+            pack, "run-a", server=SERVER_A, renamed_properties={PROP: PROP_COPY}
+        )
+        save_load_record(pack, "run-b", server=SERVER_B)
+
+        record = get_load_record("demo")
+        assert record is not None
+        by_run = {run.run_id: run for run in record.all_runs}
+        assert by_run["run-a"].server == SERVER_A
+        assert by_run["run-a"].renamed_properties == {PROP: PROP_COPY}
+        assert by_run["run-b"].renamed_properties == {}
+
+    @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
+    def test_reload_keeps_the_renames_of_the_reused_run(
+        self, mock_ingest: MagicMock, tmp_path: pathlib.Path
+    ) -> None:
+        pack = DataPackInfo(
+            name="demo", description="t", url="https://example.com/index.json"
+        )
+        save_load_record(
+            pack, "run-a", server=SERVER_A, renamed_properties={PROP: PROP_COPY}
+        )
+
+        load_pack_into_datahub(
+            pack, [IndexFileEntry(_write_json(tmp_path / "d.json", []))]
+        )
+
+        record = get_load_record("demo")
+        assert record is not None
+        assert [run.run_id for run in record.all_runs] == ["run-a"]
+        assert record.renamed_properties == {PROP: PROP_COPY}
+
+
+class TestStructuredPropertyDryRun:
+    @pytest.fixture(autouse=True)
+    def _isolate(self, tmp_path: pathlib.Path) -> Iterator[None]:
+        with (
+            patch("datahub.cli.datapack.loader.LOADS_DIR", str(tmp_path / "loads")),
+            patch(
+                "datahub.cli.datapack.loader.load_client_config",
+                return_value=DatahubClientConfig(server=SERVER_A),
+            ),
+        ):
+            yield
+
+    @pytest.mark.parametrize("soft_deleted", [True, False])
+    @pytest.mark.parametrize("rename", [True, False])
+    @patch("datahub.cli.datapack.loader._resolve_refs_on_server")
+    def test_reports_likely_renames_without_writing(
+        self,
+        mock_refs: MagicMock,
+        rename: bool,
+        soft_deleted: bool,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        server = FakePropertyServer()
+        server.keys.add(PROP)
+        if soft_deleted:
+            # A soft-deleted property is always renamed: certain, not likely.
+            server.soft_deleted.add(PROP)
+        pack = DataPackInfo(
+            name="demo", description="t", url="https://example.com/index.json"
+        )
+        entries = _property_pack(tmp_path)
+        before = [e.path.read_text() for e in entries]
+
+        with (
+            patch(
+                "datahub.cli.datapack.loader._probe_server",
+                return_value=_ServerProbe(
+                    reachable=True, graph=MagicMock(wraps=server)
+                ),
+            ),
+            patch("datahub.cli.datapack.loader._run_pipeline_for_file") as mock_run,
+        ):
+            load_pack_into_datahub(
+                pack,
+                entries,
+                dry_run=True,
+                rename_colliding_properties=rename,
+            )
+
+        output = capsys.readouterr().out
+        if soft_deleted:
+            assert f"{PROP} was soft-deleted on this server" in output
+            assert "If its search field" not in output
+        else:
+            assert f"{PROP} was removed from this server earlier" in output
+        if rename:
+            assert f"would be loaded as {PROP_COPY}" in output
+        else:
+            assert "the load would fail" in output
+        assert server.emitted == []
+        mock_run.assert_not_called()
+        assert [e.path.read_text() for e in entries] == before
+        assert get_load_record("demo") is None
+
+    @pytest.mark.parametrize("rename", [True, False])
+    @patch("datahub.cli.datapack.loader._resolve_refs_on_server")
+    def test_soft_deleted_property_with_a_copy(
+        self,
+        mock_refs: MagicMock,
+        rename: bool,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        server = FakePropertyServer()
+        server.keys.add(PROP)
+        server.soft_deleted.add(PROP)
+        server.definitions[PROP_COPY] = _definition(PROP_COPY, "demo.retention_reload1")
+        pack = DataPackInfo(
+            name="demo", description="t", url="https://example.com/index.json"
+        )
+
+        with (
+            patch(
+                "datahub.cli.datapack.loader._probe_server",
+                return_value=_ServerProbe(
+                    reachable=True, graph=MagicMock(wraps=server)
+                ),
+            ),
+            patch("datahub.cli.datapack.loader._run_pipeline_for_file"),
+        ):
+            load_pack_into_datahub(
+                pack,
+                _property_pack(tmp_path),
+                dry_run=True,
+                rename_colliding_properties=rename,
+            )
+
+        output = capsys.readouterr().out
+        if rename:
+            assert f"would be loaded as {PROP_COPY}, the copy" in output
+        else:
+            # Without renaming the copy is never used, and the failure is certain.
+            assert f"{PROP} was soft-deleted on this server" in output
+            assert "the load would fail" in output
+            assert "if its search field" not in output
+        assert server.emitted == []
+
+    @patch("datahub.cli.datapack.loader._resolve_refs_on_server")
+    def test_skips_properties_the_server_cannot_accept(
+        self,
+        mock_refs: MagicMock,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        server = FakePropertyServer()
+        server.keys.add(PROP)
+        server.soft_deleted.add(PROP)
+        # The load drops definitions this server has no aspect for.
+        specs = EntityAspectSpecs(entity_aspects={"structuredProperty": {"status"}})
+
+        with (
+            patch(
+                "datahub.cli.datapack.loader._probe_server",
+                return_value=_ServerProbe(
+                    reachable=True, specs=specs, graph=MagicMock(wraps=server)
+                ),
+            ),
+            patch("datahub.cli.datapack.loader._run_pipeline_for_file"),
+        ):
+            load_pack_into_datahub(
+                DataPackInfo(
+                    name="demo", description="t", url="https://example.com/index.json"
+                ),
+                _property_pack(tmp_path),
+                dry_run=True,
+            )
+
+        output = capsys.readouterr().out
+        assert "was removed from this server earlier" not in output
+        assert "would be loaded as" not in output
+
+
+@pytest.mark.parametrize(
+    "version, value_type, es_field, expected",
+    [
+        pytest.param(None, None, "demo_retention", True, id="unversioned"),
+        pytest.param(
+            "1",
+            "urn:li:dataType:datahub.string",
+            "_versioned.demo_retention.1.string",
+            True,
+            id="same-type",
+        ),
+        pytest.param(
+            "1",
+            "urn:li:dataType:datahub.number",
+            "_versioned.demo_retention.1.string",
+            False,
+            id="other-type",
+        ),
+        pytest.param(
+            "1",
+            None,
+            "_versioned.demo_retention.1.string",
+            True,
+            id="type-unknown",
+        ),
+        pytest.param(
+            "2",
+            "urn:li:dataType:datahub.string",
+            "_versioned.demo_retention.1.string",
+            False,
+            id="other-version",
+        ),
+    ],
+)
+def test_field_matches_versioned_fields_by_type(
+    version: Optional[str], value_type: Optional[str], es_field: str, expected: bool
+) -> None:
+    assert _field_matches("demo.retention", version, value_type, es_field) is expected
+
+
+class TestUrnRemapper:
+    @staticmethod
+    def _remap(value: object) -> object:
+        rename = PropertyRename(
+            old_urn=PROP,
+            new_urn=PROP_COPY,
+            old_qualified_name="demo.retention",
+            new_qualified_name="demo.retention_reload1",
+        )
+        record = _mcp("urn:li:form:f", "formInfo", {"v": value})
+        updated = UrnRemapper([rename]).remap_record(record)
+        assert isinstance(updated, dict)
+        return updated["aspect"]["json"]["v"]
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            pytest.param(PROP, PROP_COPY, id="whole-value"),
+            pytest.param(
+                f"urn:li:schemaField:({PROP},x)",
+                f"urn:li:schemaField:({PROP_COPY},x)",
+                id="urn-component",
+            ),
+            pytest.param({PROP: 1}, {PROP_COPY: 1}, id="map-key"),
+            pytest.param(
+                "structuredProperties.demo.retention.keyword",
+                "structuredProperties.demo.retention_reload1.keyword",
+                id="filter-field-subfield",
+            ),
+        ],
+    )
+    def test_rewrites_exact_references(self, value: object, expected: object) -> None:
+        assert self._remap(value) == expected
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(f"{PROP}%2Fx", id="encoded-suffix"),
+            pytest.param(f"{PROP}:bar", id="colon-suffix"),
+            pytest.param(f"{PROP}Days", id="longer-id"),
+            pytest.param(f"urn:li:schemaField:({PROP}:bar,x)", id="longer-component"),
+            pytest.param(f"see {PROP}", id="free-text"),
+            pytest.param({f"{PROP}/x": 1}, id="near-miss-key"),
+            pytest.param("structuredProperties.demo.retentionX", id="other-field"),
+        ],
+    )
+    def test_leaves_near_misses_alone(self, value: object) -> None:
+        assert self._remap(value) == value
+
+    def test_rewrites_versioned_filter_field(self) -> None:
+        rename = PropertyRename(
+            old_urn=PROP,
+            new_urn=PROP_COPY,
+            old_qualified_name="demo.retention",
+            new_qualified_name="demo.retention_reload1",
+            version="1",
+            value_type="urn:li:dataType:datahub.string",
+        )
+        old = "structuredProperties._versioned.demo_retention.1.string.keyword"
+        record = _mcp("urn:li:dataHubView:v", "dataHubViewInfo", {"field": old})
+
+        updated = UrnRemapper([rename]).remap_record(record)
+
+        assert isinstance(updated, dict)
+        assert updated["aspect"]["json"]["field"] == (
+            "structuredProperties._versioned.demo_retention_reload1.1.string.keyword"
+        )
+
+    def test_rewrites_json_string_aspect_and_identity(self) -> None:
+        rename = PropertyRename(
+            old_urn=PROP,
+            new_urn=PROP_COPY,
+            old_qualified_name="demo.retention",
+            new_qualified_name="demo.retention_reload1",
+        )
+        key = {
+            **_mcp(PROP, "structuredPropertyKey", {}),
+            "aspect": {
+                "value": json.dumps({"id": "demo.retention"}),
+                "contentType": "application/json",
+            },
+        }
+        prompt = {
+            **_mcp("urn:li:form:f", "formInfo", {}),
+            "aspect": {
+                "value": json.dumps({"prompts": [{"structuredPropertyUrn": PROP}]}),
+                "contentType": "application/json",
+            },
+        }
+        records: List[object] = [key, prompt]
+
+        assert UrnRemapper([rename]).remap_records(records)
+
+        new_key, new_prompt = records
+        assert isinstance(new_key, dict) and isinstance(new_prompt, dict)
+        assert new_key["entityUrn"] == PROP_COPY
+        assert json.loads(new_key["aspect"]["value"]) == {
+            "id": "demo.retention_reload1"
+        }
+        assert json.loads(new_prompt["aspect"]["value"]) == {
+            "prompts": [{"structuredPropertyUrn": PROP_COPY}]
+        }
+        # The input records are not mutated.
+        assert key["entityUrn"] == PROP

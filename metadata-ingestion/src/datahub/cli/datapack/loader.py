@@ -15,7 +15,16 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import BinaryIO, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import (
+    BinaryIO,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -37,6 +46,15 @@ from datahub.cli.datapack.models import (
     LoadStatus,
     RecordedRun,
     TrustTier,
+)
+from datahub.cli.datapack.property_renames import (
+    PackPropertyDefinition,
+    PlannedRenames,
+    PropertyRename,
+    UrnRemapper,
+    pack_property_definition,
+    plan_property_renames,
+    resolve_property_renames,
 )
 from datahub.cli.datapack.time_shift import (
     JSON_CONTENT_TYPE,
@@ -632,6 +650,7 @@ def save_load_record(
     status: LoadStatus = LoadStatus.COMPLETE,
     server: Optional[str] = None,
     loaded_at: Optional[str] = None,
+    renamed_properties: Optional[Dict[str, str]] = None,
 ) -> None:
     """Record a load run of a pack for unload support.
 
@@ -645,6 +664,7 @@ def save_load_record(
         server=_normalize_server(server) if server else None,
         status=status,
         loaded_at=loaded_at or datetime.now(timezone.utc).isoformat(),
+        renamed_properties=dict(renamed_properties or {}),
     )
     path = _load_record_path(pack.name)
     with _load_record_lock(pack.name):
@@ -685,6 +705,7 @@ def _record_from_runs(
         pack_sha256=pack_sha256,
         status=latest.status,
         server=latest.server,
+        renamed_properties=latest.renamed_properties,
         previous_runs=unique[1:],
     )
 
@@ -973,11 +994,20 @@ class _ReferenceIndex:
     defined: Set[str] = field(default_factory=set)
     # Referenced URN -> URNs of the entities that reference it.
     referrers: Dict[str, Set[str]] = field(default_factory=dict)
+    # Structured property definitions, kept from the same pass so the rename
+    # step needs no extra read of the pack. The last record per URN wins, as
+    # it does on ingest.
+    property_definitions: Dict[str, PackPropertyDefinition] = field(
+        default_factory=dict
+    )
 
     def add(self, records: Sequence[object]) -> None:
         for record in records:
             if not isinstance(record, dict):
                 continue
+            definition = pack_property_definition(record)
+            if definition is not None:
+                self.property_definitions[definition.urn] = definition
             urn = _record_urn(record) or ""
             if urn:
                 self.defined.add(urn)
@@ -1069,13 +1099,15 @@ def _read_pack_records(path: pathlib.Path, display_name: str) -> Optional[List[o
 def _check_referential_integrity(
     file_entries: Sequence[IndexFileEntry],
     client_config: Optional[DatahubClientConfig] = None,
-) -> None:
+) -> List[PackPropertyDefinition]:
     """Warn about dangling URN references in a data pack.
 
     References are resolved against every file in the pack, so an entity
     defined in one file satisfies references from the others. Files are read
     one at a time and only the URNs are kept. URNs not defined anywhere in the
     pack are then looked up on the server.
+
+    Returns the pack's structured property definitions, read in the same pass.
     """
     index = _ReferenceIndex()
     for entry in file_entries:
@@ -1083,6 +1115,7 @@ def _check_referential_integrity(
         if records is not None:
             index.add(records)
     _report_references(index.missing(), client_config)
+    return list(index.property_definitions.values())
 
 
 def _report_references(
@@ -1510,6 +1543,58 @@ class _FilePreparation:
     specs: Optional[EntityAspectSpecs]
     delta_ms: Optional[int]
     writer: Optional[str]
+    # Renamed structured properties to point the pack's references at.
+    remapper: Optional[UrnRemapper] = None
+
+
+@dataclass
+class _PreparedData:
+    data: object
+    changed: bool
+
+
+def _prepare_data(
+    data: object, preparation: _FilePreparation, *, report_schema: bool = True
+) -> _PreparedData:
+    """Apply every pre-ingest rewrite to parsed pack data.
+
+    The steps run in this order: schema downshift, systemMetadata cleanup,
+    property URN remap, time shift, certification attribution.
+    """
+    changed = False
+
+    if isinstance(data, list):
+        if preparation.specs is not None:
+            filtered = (
+                _filter_by_schema(data, preparation.specs)
+                if report_schema
+                else _split_by_schema(data, preparation.specs).kept
+            )
+            changed = len(filtered) != len(data)
+            data = filtered
+        changed = _strip_stale_system_metadata_records(data) > 0 or changed
+        if preparation.remapper is not None:
+            changed = preparation.remapper.remap_records(data) or changed
+
+    if preparation.delta_ms:
+        data = shift_timestamps(data, preparation.delta_ms)
+        changed = True
+
+    if isinstance(data, list) and preparation.writer is not None:
+        changed = _attribute_certification_records(data, preparation.writer) or changed
+
+    return _PreparedData(data=data, changed=changed)
+
+
+def _prepare_record(
+    record: Dict[str, object], preparation: _FilePreparation
+) -> Optional[Dict[str, object]]:
+    """The record as ingestion would send it, or None if the server drops it."""
+    prepared = _prepare_data([record], preparation, report_schema=False).data
+    if isinstance(prepared, list) and len(prepared) == 1:
+        only = prepared[0]
+        return only if isinstance(only, dict) else None
+    return None
 
 
 def _prepare_file(
@@ -1519,28 +1604,14 @@ def _prepare_file(
 ) -> pathlib.Path:
     """Apply every pre-ingest rewrite to a file in one read.
 
-    The steps run in this order: schema downshift, systemMetadata cleanup,
-    time shift, certification attribution. The original path is returned when
-    nothing changes; otherwise a single rewritten copy is written to work_dir.
+    The original path is returned when nothing changes; otherwise a single
+    rewritten copy is written to work_dir.
     """
-    data = _read_pack_json(entry.path, entry.display_name)
-    changed = False
-
-    if isinstance(data, list):
-        if preparation.specs is not None:
-            filtered = _filter_by_schema(data, preparation.specs)
-            changed = changed or filtered is not data
-            data = filtered
-        changed = _strip_stale_system_metadata_records(data) > 0 or changed
-
-    if preparation.delta_ms:
-        data = shift_timestamps(data, preparation.delta_ms)
-        changed = True
-
-    if isinstance(data, list) and preparation.writer is not None:
-        changed = _attribute_certification_records(data, preparation.writer) or changed
-
-    if not changed:
+    prepared = _prepare_data(
+        _read_pack_json(entry.path, entry.display_name), preparation
+    )
+    data = prepared.data
+    if not prepared.changed:
         return entry.path
     fd, name = tempfile.mkstemp(dir=work_dir, suffix=".json")
     with os.fdopen(fd, "w") as out:
@@ -1560,11 +1631,20 @@ def ingest_datapack_file_entries(
     as_of: Optional[datetime] = None,
     log_progress: bool = True,
     reference_timestamp: Optional[int] = None,
+    rename_colliding_properties: bool = True,
+    renamed_properties: Optional[Dict[str, str]] = None,
 ) -> None:
     """Ingest datapack index files sequentially with per-file emit modes.
 
     Uses OpenAPI async_batch for all files. Index entries with wait_for_completion
     use async_wait (trace blocking) before the next file starts.
+
+    The pack's structured property definitions that are not on the server yet
+    are created first. One that cannot be re-created because its search field
+    survives an earlier delete is created under a new URN and the pack's
+    references are rewritten to it, unless ``rename_colliding_properties`` is
+    False, which fails the load instead. Each rename is added to
+    ``renamed_properties`` (pack URN -> loaded URN) as it is made.
     """
     client_config = _resolve_datapack_client_config(
         client_config, server=server, token=token
@@ -1585,13 +1665,27 @@ def ingest_datapack_file_entries(
             delta_ms,
         )
 
-    _check_referential_integrity(file_entries, client_config=client_config)
+    property_definitions = _check_referential_integrity(
+        file_entries, client_config=client_config
+    )
 
     preparation = _FilePreparation(
         specs=_fetch_entity_aspect_specs(client_config),
         delta_ms=delta_ms,
         writer=actor_urn_from_client(client_config),
     )
+    if property_definitions:
+        renames = _create_property_definitions(
+            property_definitions,
+            client_config,
+            run_id,
+            preparation,
+            allow_rename=rename_colliding_properties,
+        )
+        if renames:
+            preparation.remapper = UrnRemapper(renames)
+            if renamed_properties is not None:
+                renamed_properties.update({r.old_urn: r.new_urn for r in renames})
 
     # Rewritten copies live here and are removed even when a file fails.
     with tempfile.TemporaryDirectory(prefix="datapack-load-") as work_dir:
@@ -1617,10 +1711,28 @@ def ingest_datapack_file_entries(
                     effective_path.unlink(missing_ok=True)
 
 
+def _create_property_definitions(
+    definitions: Sequence[PackPropertyDefinition],
+    client_config: DatahubClientConfig,
+    run_id: str,
+    preparation: _FilePreparation,
+    *,
+    allow_rename: bool,
+) -> List[PropertyRename]:
+    return resolve_property_renames(
+        DataHubGraph(client_config),
+        definitions,
+        run_id,
+        prepare=lambda record: _prepare_record(record, preparation),
+        allow_rename=allow_rename,
+    )
+
+
 @dataclass
 class _ServerProbe:
     reachable: bool
     specs: Optional[EntityAspectSpecs] = None
+    graph: Optional[DataHubGraph] = None
 
 
 def _probe_server(client_config: DatahubClientConfig) -> _ServerProbe:
@@ -1631,7 +1743,9 @@ def _probe_server(client_config: DatahubClientConfig) -> _ServerProbe:
     except Exception:
         logger.debug("Dry run could not reach %s", client_config.server, exc_info=True)
         return _ServerProbe(reachable=False)
-    return _ServerProbe(reachable=True, specs=graph.get_entity_aspect_specs())
+    return _ServerProbe(
+        reachable=True, specs=graph.get_entity_aspect_specs(), graph=graph
+    )
 
 
 def _report_probe(probe: _ServerProbe, server: str) -> None:
@@ -1697,11 +1811,80 @@ def _report_time_shift(no_time_shift: bool, delta_ms: Optional[int]) -> None:
         )
 
 
+def _report_property_plan(
+    probe: _ServerProbe,
+    definitions: Sequence[PackPropertyDefinition],
+    allow_rename: bool,
+) -> None:
+    """Report, from reads only, which structured properties a load would rename."""
+    if probe.specs is not None:
+        # The load drops these before creating them, so it renames none of them.
+        specs = probe.specs
+        definitions = [
+            d
+            for d in definitions
+            if not _split_by_schema([d.record], specs).skipped_counts
+        ]
+    if not definitions or probe.graph is None:
+        return
+    try:
+        plan = plan_property_renames(probe.graph, definitions, allow_rename)
+    except Exception as e:
+        logger.debug("Could not plan structured property renames", exc_info=True)
+        click.echo(f"Could not check the pack's structured properties: {e}")
+        return
+    _print_property_plan(plan, allow_rename)
+
+
+def _print_property_plan(plan: PlannedRenames, allow_rename: bool) -> None:
+    for rename in plan.reused:
+        if allow_rename:
+            click.echo(
+                f"Structured property {rename.old_urn} would be loaded as "
+                f"{rename.new_urn}, the copy an earlier load created."
+            )
+        else:
+            click.echo(
+                f"Structured property {rename.old_urn} was loaded as "
+                f"{rename.new_urn} earlier; with --no-rename-colliding-properties "
+                "the load would fail if its search field is still in the index."
+            )
+    for rename in plan.likely:
+        outcome = (
+            f"it would be loaded as {rename.new_urn}"
+            if allow_rename
+            else "the load would fail (--no-rename-colliding-properties)"
+        )
+        click.echo(
+            f"Structured property {rename.old_urn} was removed from this server "
+            f"earlier. If its search field is still in the index, {outcome}."
+        )
+    for rename in plan.soft_deleted:
+        outcome = (
+            f"it would be loaded as {rename.new_urn}"
+            if allow_rename
+            else "the load would fail (--no-rename-colliding-properties)"
+        )
+        click.echo(
+            f"Structured property {rename.old_urn} was soft-deleted on this "
+            f"server, and DataHub does not change a soft-deleted property, so "
+            f"{outcome}."
+        )
+    if plan.new_count:
+        click.echo(
+            f"{plan.new_count} structured properties would be created. One whose "
+            "search field survives an earlier hard delete is "
+            + ("renamed" if allow_rename else "rejected")
+            + " at load time; that cannot be detected without writing."
+        )
+
+
 def _report_dry_run(
     pack: DataPackInfo,
     file_entries: List[IndexFileEntry],
     client_config: DatahubClientConfig,
     shift: _TimeShiftOptions,
+    rename_colliding_properties: bool = True,
 ) -> None:
     """Run every load step except the write and report what would happen.
 
@@ -1730,6 +1913,11 @@ def _report_dry_run(
 
     click.echo("")
     _report_references(references.missing(), client_config if probe.reachable else None)
+    _report_property_plan(
+        probe,
+        list(references.property_definitions.values()),
+        rename_colliding_properties,
+    )
     _report_time_shift(shift.disabled, _time_shift_delta(pack, file_entries, shift))
 
     click.echo(
@@ -1746,6 +1934,7 @@ def load_pack_into_datahub(
     no_time_shift: bool = False,
     as_of: Optional[datetime] = None,
     reference_timestamp: Optional[int] = None,
+    rename_colliding_properties: bool = True,
 ) -> str:
     """Build and run ingestion pipelines to load the data pack.
 
@@ -1767,6 +1956,9 @@ def load_pack_into_datahub(
         as_of: Custom target time for time-shifting.
         reference_timestamp: Epoch millis to shift from, overriding the
             registry and index values.
+        rename_colliding_properties: If False, a structured property whose
+            search field survives an earlier delete fails the load instead of
+            being created under a new URN.
 
     Returns:
         The run_id used for this load.
@@ -1786,6 +1978,7 @@ def load_pack_into_datahub(
                 as_of=as_of,
                 reference_timestamp=reference_timestamp,
             ),
+            rename_colliding_properties=rename_colliding_properties,
         )
         return run_id
 
@@ -1795,10 +1988,19 @@ def load_pack_into_datahub(
             f"its run_id={run_id} so one unload removes both loads."
         )
     loaded_at = datetime.now(timezone.utc).isoformat()
+    # The reused run keeps the renames its earlier load made.
+    renamed_properties: Dict[str, str] = (
+        dict(reloaded.renamed_properties) if reloaded else {}
+    )
 
     def record_status(status: LoadStatus) -> None:
         save_load_record(
-            pack, run_id, status=status, server=server, loaded_at=loaded_at
+            pack,
+            run_id,
+            status=status,
+            server=server,
+            loaded_at=loaded_at,
+            renamed_properties=renamed_properties,
         )
 
     record_status(LoadStatus.IN_PROGRESS)
@@ -1811,6 +2013,8 @@ def load_pack_into_datahub(
             no_time_shift=no_time_shift,
             as_of=as_of,
             reference_timestamp=reference_timestamp,
+            rename_colliding_properties=rename_colliding_properties,
+            renamed_properties=renamed_properties,
         )
     except BaseException:
         record_status(LoadStatus.FAILED)

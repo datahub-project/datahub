@@ -224,3 +224,65 @@ class TestUnloadCommand:
             result = runner.invoke(datapack, ["unload", "nonexistent"])
         assert result.exit_code != 0
         assert "No load record" in result.output
+
+
+class TestStructuredPropertyRenameOptions:
+    @patch("datahub.cli.datapack.datapack_cli.load_pack_into_datahub")
+    @patch("datahub.cli.datapack.datapack_cli.download_pack", return_value=[])
+    @patch("datahub.cli.datapack.datapack_cli.check_version_compatibility")
+    @patch("datahub.cli.datapack.datapack_cli.check_trust")
+    def test_flag_turns_renaming_off(
+        self,
+        mock_trust: MagicMock,
+        mock_version: MagicMock,
+        mock_download: MagicMock,
+        mock_load: MagicMock,
+    ) -> None:
+        runner = CliRunner()
+        runner.invoke(datapack, ["load", "bootstrap"])
+        assert mock_load.call_args.kwargs["rename_colliding_properties"]
+
+        runner.invoke(
+            datapack, ["load", "bootstrap", "--no-rename-colliding-properties"]
+        )
+        assert not mock_load.call_args.kwargs["rename_colliding_properties"]
+
+    def test_info_lists_renames_per_server(self) -> None:
+        record = LoadRecord.model_validate(
+            {
+                "pack_name": "bootstrap",
+                "run_id": "run-b",
+                "loaded_at": "2026-03-21T12:00:00Z",
+                "pack_url": "https://example.com",
+                "server": "http://gms-b:8080",
+                "previous_runs": [
+                    {
+                        "run_id": "run-a",
+                        "server": "http://gms-a:8080",
+                        "renamed_properties": {
+                            "urn:li:structuredProperty:p": (
+                                "urn:li:structuredProperty:p_reload1"
+                            )
+                        },
+                    }
+                ],
+            }
+        )
+        runner = CliRunner()
+        with (
+            patch("datahub.cli.datapack.datapack_cli.is_cached", return_value=False),
+            patch(
+                "datahub.cli.datapack.datapack_cli.get_load_record", return_value=record
+            ),
+        ):
+            result = runner.invoke(datapack, ["info", "bootstrap"])
+        lines = result.output.splitlines()
+        earlier = next(i for i, line in enumerate(lines) if "run-a" in line)
+        assert "gms-a" in lines[earlier]
+        renamed = next(i for i, line in enumerate(lines) if "Renamed:" in line)
+        assert renamed > earlier
+        assert (
+            "urn:li:structuredProperty:p -> urn:li:structuredProperty:p_reload1"
+            in lines[renamed]
+        )
+        assert result.output.count("Renamed:") == 1
