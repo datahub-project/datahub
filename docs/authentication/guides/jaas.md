@@ -34,7 +34,7 @@ datahub-frontend-react:
       context: ../
       dockerfile: docker/datahub-frontend/Dockerfile
     image: acryldata/datahub-frontend-react:${DATAHUB_VERSION:-quickstart}
-    env_file: datahub-frontend/env/docker.env
+    env_file: ../env/docker/frontend.env
     hostname: datahub-frontend-react
     container_name: datahub-frontend-react
     ports:
@@ -60,7 +60,7 @@ datahub-frontend-react:
       context: ../
       dockerfile: docker/datahub-frontend/Dockerfile
     image: acryldata/datahub-frontend-react:${DATAHUB_VERSION:-quickstart}
-    env_file: datahub-frontend/env/docker.env
+    env_file: ../env/docker/frontend.env
     hostname: datahub-frontend-react
     container_name: datahub-frontend-react
     ports:

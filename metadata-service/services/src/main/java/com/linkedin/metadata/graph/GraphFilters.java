@@ -3,6 +3,7 @@ package com.linkedin.metadata.graph;
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.search.utils.QueryUtils.EMPTY_FILTER;
 
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.LineageRegistry;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
@@ -13,6 +14,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -53,6 +55,30 @@ public class GraphFilters {
   /** Direction is not important if no filters applied */
   public static GraphFilters ALL =
       new GraphFilters(EMPTY_FILTER, EMPTY_FILTER, null, null, null, INCOMING_FILTER);
+
+  /**
+   * Returns the registered names for {@code entityTypes}, matched case-insensitively. Null or empty
+   * input returns null, meaning no filter. Throws one {@link IllegalArgumentException} naming every
+   * entry that is not a registered entity type.
+   */
+  @Nullable
+  public static Set<String> canonicalEntityTypes(
+      @Nonnull final EntityRegistry entityRegistry, @Nullable final Set<String> entityTypes) {
+    if (entityTypes == null || entityTypes.isEmpty()) {
+      return null;
+    }
+    final Set<String> canonical = new HashSet<>();
+    final Set<String> unknown = new TreeSet<>();
+    for (String type : entityTypes) {
+      entityRegistry
+          .findEntitySpec(type)
+          .ifPresentOrElse(spec -> canonical.add(spec.getName()), () -> unknown.add(type));
+    }
+    if (!unknown.isEmpty()) {
+      throw new IllegalArgumentException("Unknown entityTypes: " + unknown);
+    }
+    return canonical;
+  }
 
   /**
    * Build a GraphFilters that matches all lineage edges across all entity types. The result uses

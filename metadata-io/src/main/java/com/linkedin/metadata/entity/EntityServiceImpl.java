@@ -30,6 +30,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.common.urn.VersionedUrnUtils;
 import com.linkedin.data.schema.TyperefDataSchema;
+import com.linkedin.data.schema.validation.ValidationResult;
 import com.linkedin.data.template.DataTemplateUtil;
 import com.linkedin.data.template.GetMode;
 import com.linkedin.data.template.RecordTemplate;
@@ -77,6 +78,7 @@ import com.linkedin.metadata.entity.retention.BulkApplyRetentionResult;
 import com.linkedin.metadata.entity.retention.buffer.RetentionBuffer;
 import com.linkedin.metadata.entity.semantic.SemanticNoOpComparator;
 import com.linkedin.metadata.entity.validation.AspectDeletionRequest;
+import com.linkedin.metadata.entity.validation.UnknownReferenceAddedException;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.event.EventProducer;
@@ -93,10 +95,12 @@ import com.linkedin.metadata.utils.EntityApiUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.PegasusUtils;
+import com.linkedin.metadata.utils.RecordTemplateValidator;
 import com.linkedin.metadata.utils.SyncSearchIndexUtils;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.metadata.utils.UnknownReferenceMerger;
+import com.linkedin.metadata.utils.UnknownSchemaValues;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataAuditOperation;
 import com.linkedin.mxe.MetadataChangeLog;
@@ -135,6 +139,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -176,6 +181,11 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Slf4j
 public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
+  // Same name as the indexing path's count of previous values from a newer version left out.
+  @VisibleForTesting
+  static final String PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC =
+      "mcl_previous_from_newer_version_omitted";
+
   private static final UnknownDataGuard UNKNOWN_MCL =
       UnknownDataGuard.forSite(EntityServiceImpl.class, "MCL");
   private static final UnknownDataGuard UNKNOWN_READ =
@@ -611,10 +621,13 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                             .orElse(null),
                 opContext.getEntityRegistry());
     if (!result.added().isEmpty()) {
-      throw new ValidationException(
+      throw new UnknownReferenceAddedException(
           String.format(
               "Aspect %s of %s references entity types this version doesn't know: %s",
-              changeMCP.getAspectName(), changeMCP.getUrn(), result.added()));
+              changeMCP.getAspectName(), changeMCP.getUrn(), result.added()),
+          changeMCP.getUrn(),
+          changeMCP.getAspectName(),
+          changeMCP.getMetadataChangeProposal());
     }
     if (result.preserved() > 0) {
       KEPT_REFERENCES.kept(
@@ -1474,14 +1487,90 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       boolean synchronousSemanticApply) {
     log.debug("Considering {} MCLs post commit side effects.", mcls.size());
     List<MCLItem> batch =
-        mcls.stream()
-            .map(mcl -> MCLItemImpl.builder().build(mcl, opContext.getAspectRetriever()))
-            .collect(Collectors.toList());
+        mcls.stream().map(mcl -> sideEffectItem(opContext, mcl)).collect(Collectors.toList());
 
     try (Stream<MCPItem> sideEffectStream =
         AspectsBatch.applyPostMCPSideEffects(opContext, batch, opContext.getRetrieverContext())) {
       applyPostCommitMcpSideEffects(
           opContext, sideEffectStream.collect(Collectors.toList()), synchronousSemanticApply);
+    }
+  }
+
+  /**
+   * The item post-commit side effects run on. The write is already committed and its MCL produced,
+   * so a previous value that fails validation here because a newer version wrote it (an enum symbol
+   * only that version defines, for example) must not report an error for the save. As indexing
+   * does, the side effects get that value unvalidated, so they still see what the save removed. As
+   * for any other save, its fields this version doesn't define are trimmed, its references to
+   * entity types this version doesn't know are removed unless the change is a DELETE, and the
+   * previous system metadata is kept. A previous value invalid for another reason is left out and
+   * counted in {@link #PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC}, except on a DELETE, whose side
+   * effects need it to know what to remove.
+   */
+  @VisibleForTesting
+  static MCLItem sideEffectItem(
+      @Nonnull OperationContext opContext, @Nonnull final MetadataChangeLog mcl) {
+    try {
+      return MCLItemImpl.builder().build(mcl, opContext.getAspectRetriever());
+    } catch (ValidationException e) {
+      final MCLItemImpl withoutPrevious =
+          MCLItemImpl.withoutPreviousFromNewerVersion(mcl, opContext.getAspectRetriever());
+      if (withoutPrevious == null) {
+        throw e;
+      }
+      // The build above already read these bytes, so they deserialize here too.
+      final RecordTemplate previous =
+          GenericRecordUtils.deserializeAspect(
+              mcl.getPreviousAspectValue().getValue(),
+              mcl.getPreviousAspectValue().getContentType(),
+              withoutPrevious.getAspectSpec());
+      // As when the item is built: the references are removed only when there is a new value, the
+      // way building the new value removed them. A DELETE has no new value, and its side effects
+      // get the previous value in full.
+      final boolean isDelete = withoutPrevious.getRecordTemplate() == null;
+      if (!isDelete) {
+        handling().stripUnknownReferences(previous, opContext.getEntityRegistry());
+      }
+      // As when the item is built, fields this version doesn't define are trimmed.
+      final AtomicReference<ValidationResult> previousFailure = new AtomicReference<>();
+      RecordTemplateValidator.validateTrim(previous, previousFailure::set);
+      // The item holds a copy of the MCL without the previous value, which also dropped the
+      // previous system metadata; side effects read it from there.
+      withoutPrevious
+          .getMetadataChangeLog()
+          .setPreviousSystemMetadata(mcl.getPreviousSystemMetadata(), SetMode.IGNORE_NULL);
+      // Side effects read the value through its typed getters, which only tolerate symbols and
+      // members they don't know. A value invalid in another way (a required field a newer version
+      // made optional, for example) would make them fail, so they run without it, as indexing
+      // does, and the omission is counted so operators know to re-sync. A DELETE keeps it, as the
+      // graph update does: its side effects remove what the previous value holds, and read only
+      // what identifies it.
+      if (!isDelete
+          && previousFailure.get() != null
+          && !UnknownSchemaValues.failsOnlyOnUnknownValues(previousFailure.get())) {
+        opContext
+            .getMetricUtils()
+            .ifPresent(
+                m ->
+                    m.increment(
+                        EntityServiceImpl.class, PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC, 1));
+        UNKNOWN_MCL.invalid(
+            "previous:" + mcl.getEntityType() + "/" + mcl.getAspectName(),
+            mcl.getAspectName()
+                + "'s previous value, from a newer version (running post-commit side effects"
+                + " without it): "
+                + e.getMessage(),
+            mcl.getEntityUrn());
+        return withoutPrevious;
+      }
+      UNKNOWN_MCL.invalid(
+          "previous:" + mcl.getEntityType() + "/" + mcl.getAspectName(),
+          mcl.getAspectName()
+              + "'s previous value, from a newer version (running post-commit side effects on it"
+              + " unvalidated): "
+              + e.getMessage(),
+          mcl.getEntityUrn());
+      return withoutPrevious.withPreviousRecordTemplate(previous);
     }
   }
 
@@ -1718,7 +1807,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                               // hooks -> CAS persist, collecting a per-MCP BatchWriteResult.
                               ScopedComputeResult attempt =
                                   computeAndPersistWithinTransaction(
-                                      opContext, txContext, batchWithDefaults, overwrite, Set.of());
+                                      opContext,
+                                      txContext,
+                                      batchWithDefaults,
+                                      overwrite,
+                                      Set.of(),
+                                      inputBatch.failsOnRejection());
 
                               // No changes, return (all no-ops / filtered) — unchanged fast path.
                               if (attempt.changeMCPs.isEmpty()) {
@@ -1851,7 +1945,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
                                   ScopedComputeResult retry =
                                       computeAndPersistWithinTransaction(
-                                          opContext, txContext, subBatch, overwrite, committedKeys);
+                                          opContext,
+                                          txContext,
+                                          subBatch,
+                                          overwrite,
+                                          committedKeys,
+                                          inputBatch.failsOnRejection());
 
                                   // Committed URNs stay committed (they are not in the sub-batch);
                                   // only
@@ -2160,10 +2259,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                               List<Pair<ChangeMCP, Set<AspectValidationException>>>
                                   failedUpsertResults = new ArrayList<>();
                               if (exceptions.hasFatalExceptions()) {
-                                // IF this is a client request/API request we fail the
-                                // `transaction
-                                // batch`
-                                if (opContext.getRequestContext() != null) {
+                                // IF this is a client request/API request, or a batch that fails
+                                // on rejection, we fail the `transaction batch`
+                                if (opContext.getRequestContext() != null
+                                    || inputBatch.failsOnRejection()) {
                                   opContext
                                       .getMetricUtils()
                                       .ifPresent(
@@ -2275,9 +2374,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                                                             e.getThreshold()),
                                                         e);
 
-                                                // API requests: fail entire batch immediately
+                                                // API requests and batches that fail on
+                                                // rejection: fail entire batch immediately
                                                 // Kafka consumers: collect exception and continue
-                                                if (opContext.getRequestContext() != null) {
+                                                if (opContext.getRequestContext() != null
+                                                    || inputBatch.failsOnRejection()) {
                                                   ValidationExceptionCollection sizeExceptions =
                                                       ValidationExceptionCollection.newCollection();
                                                   sizeExceptions.addException(validationException);
@@ -5183,13 +5284,17 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * retry. Under optimistic locking a re-read here (same {@code READ_COMMITTED} txn) is expected to
    * observe the committed row of whichever writer won the CAS — this cross-transaction visibility
    * is the correctness assumption the concurrency IT must confirm on MySQL and PostgreSQL.
+   *
+   * <p>{@code failsOnRejection} comes from the input batch: {@code batch} is rebuilt from it and
+   * doesn't carry it.
    */
   private ScopedComputeResult computeAndPersistWithinTransaction(
       @Nonnull OperationContext opContext,
       @Nullable TransactionContext txContext,
       @Nonnull AspectsBatch batch,
       boolean overwrite,
-      @Nonnull Set<Pair<Urn, String>> committedKeys) {
+      @Nonnull Set<Pair<Urn, String>> committedKeys,
+      boolean failsOnRejection) {
 
     final Map<String, Set<String>> urnAspects = batch.getUrnAspectsMap();
 
@@ -5301,8 +5406,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
     List<Pair<ChangeMCP, Set<AspectValidationException>>> failedUpsertResults = new ArrayList<>();
     if (exceptions.hasFatalExceptions()) {
-      // IF this is a client request/API request we fail the `transaction batch`
-      if (opContext.getRequestContext() != null) {
+      // IF this is a client request/API request, or a batch that fails on rejection, we fail the
+      // `transaction batch`
+      if (opContext.getRequestContext() != null || failsOnRejection) {
         opContext
             .getMetricUtils()
             .ifPresent(
@@ -5474,9 +5580,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                       e.getValidationPoint(), e.getActualSize(), e.getThreshold()),
                   e);
 
-          // API requests: fail entire batch immediately
+          // API requests and batches that fail on rejection: fail entire batch immediately
           // Kafka consumers: collect exception and continue
-          if (opContext.getRequestContext() != null) {
+          if (opContext.getRequestContext() != null || failsOnRejection) {
             ValidationExceptionCollection sizeExceptions =
                 ValidationExceptionCollection.newCollection();
             sizeExceptions.addException(validationException);

@@ -1,0 +1,10 @@
+PREFIX sh: <http://www.w3.org/ns/shacl#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX ex: <https://example.org/shapes/>
+
+ex:ConceptShape a sh:NodeShape ;
+    sh:targetClass skos:Concept ;
+    sh:targetSubjectsOf skos:inScheme ;
+    sh:property [ sh:path skos:prefLabel ; sh:minCount 1 ; sh:datatype rdf:langString ; sh:uniqueLang true ] ;
+    sh:property [ sh:path skos:definition ; sh:minCount 1 ] .

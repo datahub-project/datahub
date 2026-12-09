@@ -412,6 +412,17 @@ input SearchAcrossEntitiesInput {
   types: [EntityType!]
 
   """
+  Entity type names from the entity registry: types GraphQL has an EntityType value for, and types
+  a model plugin defines, which return GenericEntity. Other names are rejected. Searched together
+  with types; when only entityTypeNames is given, only those types are searched, not the defaults.
+  A view's entity types still apply.
+  Honoured by searchAcrossEntities, semanticSearchAcrossEntities, listDataProductAssets,
+  DataProduct.entities and VersionSet.versionsSearch. Fields that search a fixed set of types
+  (searchUsers, SemanticModel.entities) reject a non-empty value.
+  """
+  entityTypeNames: [String!]
+
+  """
   The query string
   """
   query: String!
@@ -499,6 +510,17 @@ input ScrollAcrossEntitiesInput {
   Entity types to be searched. If this is not provided, all entities will be searched.
   """
   types: [EntityType!]
+
+  """
+  Entity type names from the entity registry: types GraphQL has an EntityType value for, and types
+  a model plugin defines, which return GenericEntity. Other names are rejected. Searched together
+  with types; when only entityTypeNames is given, only those types are searched, not the defaults.
+  A view's entity types still apply.
+  Honoured by scrollAcrossEntities. Fields that search a fixed set of types (siblingsSearch,
+  glossaryChildrenSearch, childDataProducts, childMetrics, SemanticModel.metrics) reject a
+  non-empty value.
+  """
+  entityTypeNames: [String!]
 
   """
   The query string
@@ -1275,6 +1297,15 @@ input AutoCompleteMultipleInput {
   types: [EntityType!]
 
   """
+  Entity type names from the entity registry: types GraphQL has an EntityType value for, and types
+  a model plugin defines, which return GenericEntity. Other names are rejected, as are names of
+  types that don't support autocomplete. Autocompleted together with types; when only
+  entityTypeNames is given, only those types are used, not the defaults. A view's entity types
+  still apply.
+  """
+  entityTypeNames: [String!]
+
+  """
   The raw query string
   """
   query: String!
@@ -1323,6 +1354,12 @@ type AutoCompleteResultForEntity {
   A list of entities to render in autocomplete
   """
   entities: [Entity!]!
+
+  """
+  The entity type's name in the entity registry. Types a model plugin defines all have type OTHER;
+  this tells their groups apart.
+  """
+  entityName: String
 }
 
 """

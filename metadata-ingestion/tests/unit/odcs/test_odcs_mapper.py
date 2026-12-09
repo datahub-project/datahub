@@ -149,7 +149,7 @@ def _route_single(
     return odcs_to_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
     )
 
 
@@ -425,6 +425,23 @@ def test_server_override_for_the_contract_wins_over_one_for_the_server() -> None
     assert urn.endswith(",QA)")
 
 
+def test_server_override_contract_ignores_surrounding_whitespace() -> None:
+    contract = _make_contract(
+        contract_id="c1 ",
+        servers=[
+            {"server": "srv", "type": "postgres", "database": "db", "schema": "s"}
+        ],
+        schema=[{"name": "t1", "physicalName": "tbl"}],
+    )
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(server_overrides=[{"server": "srv", "env": "DEV", "contract": " c1"}]),
+    )
+    urn = bindings[0].physical_urn
+    assert urn is not None
+    assert urn.endswith(",DEV)")
+
+
 def test_id_keyed_contract_urn_uses_the_schema_entry_id() -> None:
     contract = _make_contract(
         contract_id="orders",
@@ -443,10 +460,10 @@ def test_id_keyed_contract_urn_falls_back_to_the_schema_name(
     entry: Dict[str, Any] = {"name": "orders", "physicalName": "o"}
     if schema_id is not None:
         entry["id"] = schema_id
-    contract = _make_contract(contract_id="orders", schema=[entry])
+    contract = _make_contract(contract_id="contract-1", schema=[entry])
     assert (
         odcs_data_contract_id_urn(contract, _first_schema(contract), None)
-        == "urn:li:dataContract:orders/orders"
+        == "urn:li:dataContract:contract-1/orders"
     )
 
 
@@ -1249,7 +1266,7 @@ def test_assertion_urn_differs_across_contracts_with_same_rule_id() -> None:
         contract_urns, _, _ = odcs_to_assertion_mcps(
             contract=contract,
             schema_entry=_first_schema(contract),
-            logical_urn=f"urn:li:dataset:(urn:li:dataPlatform:odcs,{cid}.t,PROD)",
+            entity_urn=f"urn:li:dataset:(urn:li:dataPlatform:odcs,{cid}.t,PROD)",
         )
         urns.extend(contract_urns)
     assert len(set(urns)) == 2
@@ -1317,7 +1334,7 @@ def test_schema_assertion_pins_contract_schema_on_logical_dataset() -> None:
     urn, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.SUPERSET,
     )
     assert urn is not None
@@ -1337,7 +1354,7 @@ def test_schema_assertion_skipped_without_properties() -> None:
     urn, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.EXACT_MATCH,
     )
     assert urn is None
@@ -1577,7 +1594,7 @@ def test_schema_assertion_excludes_measures() -> None:
     _, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.SUPERSET,
     )
     sa = _single_info(mcps).schemaAssertion
@@ -1815,7 +1832,7 @@ def test_measures_stay_in_logical_schema_and_nested_ones_leave_the_assertion() -
     _, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=schema_entry,
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.SUPERSET,
     )
     sa = _single_info(mcps).schemaAssertion
@@ -2178,7 +2195,7 @@ def _object_rule_infos(bound_table: Optional[str]) -> List[AssertionInfoClass]:
     _, mcps, _ = odcs_to_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         bound_table=bound_table,
     )
     return [m.aspect for m in mcps if isinstance(m.aspect, AssertionInfoClass)]
@@ -2383,6 +2400,39 @@ def test_override_table_name_strips_contract_server_instance() -> None:
     assert bindings[2].table_name is None
     # The contract's own instance is stripped in any case.
     assert bindings[3].table_name == "db.sch.d"
+
+
+def test_override_table_name_not_guessed_for_another_contracts_instance() -> None:
+    contract = _make_contract(
+        servers=[{"server": "srv", "type": "postgres", "database": "db"}],
+        schema=[{"name": "a"}],
+    )
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(
+            server_overrides=[
+                {"server": "srv", "contract": "other", "platform_instance": "instb"}
+            ],
+            physical_urn_overrides={
+                "c1": {
+                    "a": "urn:li:dataset:(urn:li:dataPlatform:postgres,instb.db.sch.a,PROD)"
+                }
+            },
+        ),
+    )
+    assert bindings[0].physical_urn is not None
+    assert bindings[0].table_name is None
+
+
+def test_physical_urn_overrides_prefer_the_exact_contract_id() -> None:
+    contract = _make_contract(schema=[{"name": "a"}])
+    exact = "urn:li:dataset:(urn:li:dataPlatform:postgres,db.sch.exact,PROD)"
+    padded = "urn:li:dataset:(urn:li:dataPlatform:postgres,db.sch.padded,PROD)"
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(physical_urn_overrides={" c1 ": {"a": padded}, "c1": {"a": exact}}),
+    )
+    assert bindings[0].physical_urn == exact
 
 
 def test_override_table_name_unknown_without_a_resolved_server() -> None:
@@ -2660,7 +2710,7 @@ def _freshness(contract: ODCSContract, schema_name: str = "orders") -> Any:
     return odcs_to_sla_freshness_assertion_mcps(
         contract=contract,
         schema_entry=_schema_named(contract, schema_name),
-        logical_urn=ORDERS_URN,
+        entity_urn=ORDERS_URN,
     )
 
 
