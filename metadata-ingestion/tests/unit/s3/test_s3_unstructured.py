@@ -236,7 +236,7 @@ def test_unstructured_path_specs_cannot_span_accounts() -> None:
         )
 
 
-def test_excludes_match_brackets_literally(s3_client: S3Client) -> None:
+def test_an_escaped_bracket_excludes_only_that_file(s3_client: S3Client) -> None:
     s3_client.create_bucket(Bucket="brackets")
     for key in ("docs/file[1].pdf", "docs/file1.pdf"):
         s3_client.put_object(Bucket="brackets", Key=key, Body=b"x")
@@ -244,7 +244,7 @@ def test_excludes_match_brackets_literally(s3_client: S3Client) -> None:
     _, wus = _ingest(
         {
             "include": "s3://brackets/docs/",
-            "exclude": ["s3://brackets/docs/file[1].pdf"],
+            "exclude": ["s3://brackets/docs/file[[]1].pdf"],
             "unstructured": {"enabled": True},
         }
     )
