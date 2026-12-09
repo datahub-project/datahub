@@ -91,7 +91,7 @@ DOCS_BLOBS = {
     "filings/2025/10-K_acme_2025.pdf": (None, "fr"),
     "filings/2025/10-Q_acme_2025.pdf": (None, None),
     "filings/deep/level2/level3/too_deep.pdf": (None, None),
-    **{f"research/note_{i:02d}.pdf": (None, None) for i in range(8)},
+    **{f"research/note_{i:02d}.pdf": (None, None) for i in range(12)},
     # Edge cases: reserved URN characters, non-ASCII and upper-case extensions,
     # an empty file, and a hidden file the default rules exclude.
     "filings/report (1).pdf": (None, None),
@@ -99,6 +99,8 @@ DOCS_BLOBS = {
     "filings/empty.txt": (None, None),
     "filings/.hidden.pdf": (None, None),
     "filings/notes#1?.pdf": (None, None),
+    "filings/file[1].pdf": (None, None),
+    "filings/file1.pdf": (None, None),
     "readme.txt": ("text/plain", "en"),
 }
 
@@ -316,11 +318,16 @@ def test_abs_unstructured(abs_emulator, pytestconfig, tmp_path, mock_time):
                 "exclude": [
                     f"{DOCS_BASE}/research/note_07.pdf",
                     f"{DOCS_BASE}/filings/report%20%281%29.pdf",
+                    # [1] is part of the name, not a character class: only
+                    # file[1].pdf is excluded, file1.pdf is kept.
+                    f"{DOCS_BASE}/filings/file%5B1%5D.pdf",
                 ],
                 "unstructured": {
                     "enabled": True,
                     "max_depth": 2,
-                    "max_objects": 6,
+                    # filings/ holds exactly 10 files in scope; research/ holds
+                    # 11, so only research/ is sampled.
+                    "max_objects": 10,
                     "stats_patterns": ["*10-*"],
                 },
             },
