@@ -51,9 +51,6 @@ from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
     add_partition_columns_to_schema,
 )
-from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
-    literal_except_wildcards,
-)
 from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
     FileObjectEmitter,
 )
@@ -527,27 +524,17 @@ class ABSSource(StatefulIngestionSourceBase):
             self.source_config.azure_config.get_blob_service_client()
         )
         emitter = FileObjectEmitter(self.container_WU_creator, strip_abs_prefix)
-        # Table datasets are named from blob https:// URIs, so abfss:// and the
-        # other Azure forms are rewritten to keep one URN per file, and excludes
-        # with them so they match the listed URIs.
-        if path_spec.exclude:
-            path_spec = PathSpec.model_validate(
-                {
-                    **path_spec.model_dump(),
-                    "exclude": [
-                        literal_except_wildcards(decoded_blob_https_uri(e))
-                        for e in path_spec.exclude
-                    ],
-                }
-            )
+        # Table datasets are named from blob https:// URIs, so abfss:// paths
+        # are rewritten to keep one URN per file, and excludes with them so they
+        # match the listed URIs.
         yield from unstructured_workunits(
             path_spec,
-            decoded_blob_https_uri(path_spec.include),
             lister,
             emitter,
             self.report,
             CatalogedFileKeeper(self.state_provider, self.source_config.platform),
             self.source_config.max_workers,
+            to_uri=decoded_blob_https_uri,
         )
 
     def get_dir_to_process(
