@@ -187,8 +187,36 @@ before.
 - **An operator soft-deletes a claim.** Consumers stop resolving it and connectors do not claim it
   again. Hard-delete it to let the next run claim the address anew.
 
-A claim written by hand (origin `MANUAL`, for example through the CLI) takes precedence over claims
-made by connectors: a connector's claim never replaces it, even a retired one.
+A claim written by hand (origin `MANUAL`) takes precedence over claims made by connectors: a
+connector's claim never replaces it, even a retired one. Write one with the Python SDK, which
+computes the connection's key the way connectors do:
+
+```python
+from datahub.emitter.mce_builder import make_dataplatform_instance_urn
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.connection_registry.namespace import make_connection_key
+from datahub.ingestion.graph.client import get_default_graph
+from datahub.metadata.schema_classes import (
+    DataPlatformConnectionClaimOriginClass,
+    DataPlatformConnectionInfoClass,
+)
+
+key = make_connection_key("db.example.com:5432", platform="postgres")
+assert key is not None
+with get_default_graph() as graph:
+    graph.emit(
+        MetadataChangeProposalWrapper(
+            entityUrn=key.urn,
+            aspect=DataPlatformConnectionInfoClass(
+                platform=key.platform_urn,
+                connectionNamespace=key.namespace,
+                instance=make_dataplatform_instance_urn("postgres", "core"),
+                env="PROD",
+                origin=DataPlatformConnectionClaimOriginClass.MANUAL,
+            ),
+        )
+    )
+```
 
 ### Known limitations
 
