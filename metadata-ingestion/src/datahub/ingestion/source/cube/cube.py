@@ -290,8 +290,9 @@ class CubeSource(StatefulIngestionSourceBase, TestableSource):
                     "tag_measures_and_dimensions, column_meta_mapping and "
                     "emit_member_details are not applied to semanticModel/metric "
                     "entities, and only coarse view->cube lineage is emitted for "
-                    "views in this mode. include_column_lineage controls only "
-                    "each metric's column lineage to its logical dataset."
+                    "views in this mode. include_column_lineage controls each "
+                    "metric's column lineage to its logical dataset and, when a "
+                    "warehouse platform is set, the cubes' warehouse column lineage."
                 ),
                 context="emit_semantic_model_entities=true",
             )
