@@ -832,7 +832,11 @@ Whether a field can take the type is read from the model. The plugin fails to lo
 - the field has `@SearchableRef`, which indexes a single entity type;
 - the field has neither `@Relationship` nor `@UrnValidation`. It already accepts every entity type, and there is no
   relationship to extend;
-- adding the type creates a second edge with the same name between the same two entity types.
+- adding the type creates a second edge with the same name between the same two entity types;
+- an entry has no `aspect` or no `path`.
+
+A declaration also holds for plugins loaded after it. If a later plugin brings its own copy of the aspect and the field
+there cannot take the type, the later plugin fails to load, and the error names it.
 
 Some behaviour comes from convention, not from the annotations, and stays the plugin's responsibility:
 
@@ -842,8 +846,10 @@ Some behaviour comes from convention, not from the annotations, and stays the pl
 - GraphQL fields and UI views typed to a specific entity are unchanged.
 - Lineage edges are read from the registry when the graph service starts. A plugin loaded later, or reloaded, does not
   change them until a restart.
-- Removing a `referenceableFrom` entry leaves stored aspects that still hold the plugin entity's URNs. The next write of
-  such an aspect fails until those URNs are removed, so remove them first.
+- Declarations only add types. Removing a `referenceableFrom` entry, or the plugin entity itself, is not undone by
+  a plugin reload: it takes effect once every plugin version that declares it is removed and GMS restarts. Stored
+  aspects that still hold the plugin entity's URNs are not cleaned up, and the next write of such an aspect fails until
+  those URNs are removed. Plan the removal: remove the URNs first, then the declaration.
 
 #### Annotating Collections & Annotation Overrides
 

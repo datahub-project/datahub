@@ -208,7 +208,11 @@ public class ConfigEntityRegistry implements EntityRegistry {
     } else {
       identifier = "Unknown";
     }
-    this.urnFieldReferences = DeclaredUrnFieldReference.read(entities.getEntities());
+    try {
+      this.urnFieldReferences = DeclaredUrnFieldReference.read(entities.getEntities());
+    } catch (UrnFieldReferenceException e) {
+      throw new IllegalArgumentException(e.getMessage(), e);
+    }
 
     // Build Entity Specs
     entityNameToSpec = new HashMap<>();

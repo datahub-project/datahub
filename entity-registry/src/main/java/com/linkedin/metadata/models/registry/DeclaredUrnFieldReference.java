@@ -20,8 +20,13 @@ public class DeclaredUrnFieldReference {
   /** Path of the URN field in the aspect, starting with {@code /}. */
   @Nonnull String path;
 
+  /**
+   * @throws UrnFieldReferenceException for an entry without aspect or path, so a malformed entry
+   *     fails the plugin load like any other referenceableFrom problem
+   */
   @Nonnull
-  public static List<DeclaredUrnFieldReference> read(@Nullable final List<Entity> entities) {
+  public static List<DeclaredUrnFieldReference> read(@Nullable final List<Entity> entities)
+      throws UrnFieldReferenceException {
     if (entities == null || entities.isEmpty()) {
       return List.of();
     }
@@ -35,7 +40,7 @@ public class DeclaredUrnFieldReference {
             || isBlank(entity.getName())
             || isBlank(reference.getAspect())
             || isBlank(reference.getPath())) {
-          throw new IllegalArgumentException(
+          throw new UrnFieldReferenceException(
               "referenceableFrom entries require aspect and path, and must be declared on a named"
                   + " entity");
         }

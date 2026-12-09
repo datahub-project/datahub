@@ -63,9 +63,12 @@ final class UrnFieldReferenceApplier {
    * @param priorReferences declarations already applied by earlier registries. They are applied
    *     again so an entity or aspect spec a later registry brings in keeps the added types.
    * @param registeredAspects the registry's aspect map, kept in step with the entity specs
+   * @param registryName the registry being merged, named in errors that an earlier declaration
+   *     raises against it
    */
   @Nonnull
   static Result apply(
+      @Nonnull final String registryName,
       @Nonnull final List<DeclaredUrnFieldReference> newReferences,
       @Nonnull final List<DeclaredUrnFieldReference> priorReferences,
       @Nonnull final Map<String, EntitySpec> baseEntities,
@@ -87,49 +90,82 @@ final class UrnFieldReferenceApplier {
 
     List<DeclaredUrnFieldReference> references = new ArrayList<>(priorReferences);
     references.addAll(newReferences);
-    for (DeclaredUrnFieldReference reference : references) {
-      // Every entity usually shares one spec instance per aspect; widen each instance once.
-      Map<AspectSpec, AspectSpec> widened = new IdentityHashMap<>();
-      boolean carried = false;
-      for (String key : allEntityKeys) {
-        EntitySpec entity = currentSpec(key, rewrittenEntities, pendingEntities, baseEntities);
-        AspectSpec aspectSpec = entity == null ? null : entity.getAspectSpec(reference.getAspect());
-        if (aspectSpec == null) {
-          continue;
+    for (int i = 0; i < references.size(); i++) {
+      DeclaredUrnFieldReference reference = references.get(i);
+      try {
+        applyOne(
+            reference,
+            allEntityKeys,
+            baseEntities,
+            pendingEntities,
+            registeredAspects,
+            rewrittenEntities,
+            rewrittenAspects);
+      } catch (UrnFieldReferenceException | RelationshipEdgeUniquenessException e) {
+        if (i >= priorReferences.size()) {
+          throw e;
         }
-        carried = true;
-        AspectSpec updated = widenOnce(widened, aspectSpec, reference);
-        if (updated != aspectSpec) {
-          EntitySpec rewritten = replaceAspect(entity, updated);
-          try {
-            RelationshipEdgeUniquenessValidator.validate(rewritten);
-          } catch (ModelValidationException e) {
-            throw new RelationshipEdgeUniquenessException(e.getMessage());
-          }
-          rewrittenEntities.put(key, rewritten);
-        }
-      }
-      if (!carried) {
+        // An earlier plugin's declaration failed against what this registry brings in, such as its
+        // own copy of the aspect. Name this registry: it is the one that changed.
         throw new UrnFieldReferenceException(
-            "referenceableFrom of '"
-                + reference.getEntityName()
-                + "' names aspect '"
-                + reference.getAspect()
-                + "', which no entity in the registry has");
-      }
-
-      AspectSpec registered = rewrittenAspects.get(reference.getAspect());
-      if (registered == null) {
-        registered = registeredAspects.get(reference.getAspect());
-      }
-      if (registered != null) {
-        AspectSpec updated = widenOnce(widened, registered, reference);
-        if (updated != registered) {
-          rewrittenAspects.put(reference.getAspect(), updated);
-        }
+            "Registry '"
+                + registryName
+                + "' conflicts with a referenceableFrom declared by an earlier plugin: "
+                + e.getMessage());
       }
     }
     return new Result(rewrittenEntities, rewrittenAspects);
+  }
+
+  private static void applyOne(
+      @Nonnull final DeclaredUrnFieldReference reference,
+      @Nonnull final Set<String> allEntityKeys,
+      @Nonnull final Map<String, EntitySpec> baseEntities,
+      @Nonnull final Map<String, EntitySpec> pendingEntities,
+      @Nonnull final Map<String, AspectSpec> registeredAspects,
+      @Nonnull final Map<String, EntitySpec> rewrittenEntities,
+      @Nonnull final Map<String, AspectSpec> rewrittenAspects)
+      throws UrnFieldReferenceException, RelationshipEdgeUniquenessException {
+    // Every entity usually shares one spec instance per aspect; widen each instance once.
+    Map<AspectSpec, AspectSpec> widened = new IdentityHashMap<>();
+    boolean carried = false;
+    for (String key : allEntityKeys) {
+      EntitySpec entity = currentSpec(key, rewrittenEntities, pendingEntities, baseEntities);
+      AspectSpec aspectSpec = entity == null ? null : entity.getAspectSpec(reference.getAspect());
+      if (aspectSpec == null) {
+        continue;
+      }
+      carried = true;
+      AspectSpec updated = widenOnce(widened, aspectSpec, reference);
+      if (updated != aspectSpec) {
+        EntitySpec rewritten = replaceAspect(entity, updated);
+        try {
+          RelationshipEdgeUniquenessValidator.validate(rewritten);
+        } catch (ModelValidationException e) {
+          throw new RelationshipEdgeUniquenessException(e.getMessage());
+        }
+        rewrittenEntities.put(key, rewritten);
+      }
+    }
+    if (!carried) {
+      throw new UrnFieldReferenceException(
+          "referenceableFrom of '"
+              + reference.getEntityName()
+              + "' names aspect '"
+              + reference.getAspect()
+              + "', which no entity in the registry has");
+    }
+
+    AspectSpec registered = rewrittenAspects.get(reference.getAspect());
+    if (registered == null) {
+      registered = registeredAspects.get(reference.getAspect());
+    }
+    if (registered != null) {
+      AspectSpec updated = widenOnce(widened, registered, reference);
+      if (updated != registered) {
+        rewrittenAspects.put(reference.getAspect(), updated);
+      }
+    }
   }
 
   private static void checkDeclaringEntity(

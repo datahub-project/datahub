@@ -140,6 +140,7 @@ public class MergedEntityRegistry implements EntityRegistry {
     registeredAspectSpecs.putAll(patchEntityRegistry.getAspectSpecs());
     UrnFieldReferenceApplier.Result referenceResult =
         UrnFieldReferenceApplier.apply(
+            String.valueOf(patchEntityRegistry.getIdentifier()),
             patchEntityRegistry.getUrnFieldReferences(),
             appliedUrnFieldReferences,
             entityNameToSpec,

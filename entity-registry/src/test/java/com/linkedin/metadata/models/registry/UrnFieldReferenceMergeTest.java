@@ -25,6 +25,7 @@ import com.linkedin.metadata.models.ConfigEntitySpec;
 import com.linkedin.metadata.models.DataSchemaFactory;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.EventSpec;
+import com.linkedin.metadata.models.PartialEntitySpec;
 import com.linkedin.metadata.models.RelationshipFieldSpec;
 import com.linkedin.metadata.models.SearchableRefFieldSpec;
 import com.linkedin.metadata.models.UrnValidationFieldSpec;
@@ -61,6 +62,7 @@ public class UrnFieldReferenceMergeTest {
   private static final String OUTPUT_EDGES_PATH = "/outputDatasetEdges/*/destinationUrn";
   private static final String ASSERTED_ENTITY_PATH = "/customAssertion/entity";
   private static final String CHART_INPUTS_PATH = "/inputs/*";
+  private static final String TEST_REGISTRY_ID = "test-registry";
 
   /** A record with one field per kind of URN field the applier has to tell apart. */
   private static final RecordDataSchema HOLDER_SCHEMA =
@@ -342,6 +344,75 @@ public class UrnFieldReferenceMergeTest {
     assertTrue(
         destinationTypes(merged, "dataProduct", "dataProductProperties", ASSETS_PATH)
             .contains("datasetMetadata"));
+    assertTrue(
+        merged
+            .getAspectSpecs()
+            .get("dataProductProperties")
+            .getRelationshipFieldSpecMap()
+            .get(ASSETS_PATH)
+            .getValidDestinationTypes()
+            .contains("datasetMetadata"));
+  }
+
+  @Test
+  public void testSecondVersionOfAPluginEntityMergesOntoTheFirst()
+      throws Exception, EntityRegistryException {
+    MergedEntityRegistry merged = newMerged();
+    merged.apply(
+        patchRegistry(pluginYaml("datasetMetadata", "dataProductProperties", ASSETS_PATH)));
+    assertTrue(merged.getEntitySpec("datasetMetadata") instanceof PartialEntitySpec);
+
+    String v2 =
+        pluginYaml("datasetMetadata", "dataProductProperties", ASSETS_PATH)
+            .replace("      - dataProducts\n", "      - dataProducts\n      - domains\n");
+    merged.apply(patchRegistry(v2, "0.0.2"));
+
+    EntitySpec datasetMetadata = merged.getEntitySpec("datasetMetadata");
+    assertTrue(datasetMetadata instanceof PartialEntitySpec);
+    assertTrue(datasetMetadata.hasAspect("dataProducts"));
+    assertTrue(datasetMetadata.hasAspect("domains"));
+    assertEquals(
+        Collections.frequency(
+            destinationTypes(merged, "dataProduct", "dataProductProperties", ASSETS_PATH),
+            "datasetMetadata"),
+        1);
+  }
+
+  @Test
+  public void testMalformedEntryFailsTheLoad() {
+    String missingPath =
+        ""
+            + "entities:\n"
+            + "  - name: datasetMetadata\n"
+            + "    keyAspect: dataProductKey\n"
+            + "    aspects: []\n"
+            + "    referenceableFrom:\n"
+            + "      - aspect: dataProductProperties\n";
+    expectThrows(UrnFieldReferenceException.class, () -> patchRegistry(missingPath));
+  }
+
+  @Test
+  public void testLaterRegistryConflictingWithAnEarlierReferenceIsNamed()
+      throws Exception, EntityRegistryException {
+    MergedEntityRegistry merged = mergedWithHolder();
+    merged.apply(registryOf(List.of(widget()), List.of(reference("holder", "/items/*"))));
+
+    // A later plugin brings its own copy of the aspect with no annotation at the referenced path.
+    EntitySpec gadget =
+        new ConfigEntitySpec(
+            "gadget",
+            "gadgetKey",
+            List.of(
+                keyAspect("gadgetKey"), holderAspect("holder", List.of(), List.of(), List.of())),
+            null);
+    UrnFieldReferenceException thrown =
+        expectThrows(
+            UrnFieldReferenceException.class,
+            () -> merged.apply(registryOf(List.of(gadget), List.of())));
+    assertTrue(thrown.getMessage().contains(TEST_REGISTRY_ID), thrown.getMessage());
+    assertTrue(merged.findEntitySpec("gadget").isEmpty());
+    assertTrue(
+        itemsTypes(merged.getEntitySpec("holderA").getAspectSpec("holder")).contains("widget"));
   }
 
   @Test
@@ -531,6 +602,11 @@ public class UrnFieldReferenceMergeTest {
 
   private static PatchEntityRegistry patchRegistry(String yaml)
       throws Exception, EntityRegistryException {
+    return patchRegistry(yaml, "0.0.1");
+  }
+
+  private static PatchEntityRegistry patchRegistry(String yaml, String version)
+      throws Exception, EntityRegistryException {
     Path dir = Files.createTempDirectory("urn-field-reference");
     Path file = dir.resolve("entity-registry.yml");
     Files.writeString(file, yaml);
@@ -539,7 +615,7 @@ public class UrnFieldReferenceMergeTest {
         List.of(),
         file,
         "testPlugin",
-        new ComparableVersion("0.0.1"),
+        new ComparableVersion(version),
         null);
   }
 
@@ -595,6 +671,11 @@ public class UrnFieldReferenceMergeTest {
       }
     }
     return new EntityRegistry() {
+      @Override
+      public String getIdentifier() {
+        return TEST_REGISTRY_ID;
+      }
+
       @Nonnull
       @Override
       public EntitySpec getEntitySpec(@Nonnull String entityName) {
