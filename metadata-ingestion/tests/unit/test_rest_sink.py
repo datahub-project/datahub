@@ -1,7 +1,9 @@
 import contextlib
 import json
 import threading
+from concurrent.futures import Future
 from datetime import datetime, timezone
+from typing import List
 from unittest.mock import MagicMock
 
 import pytest
@@ -9,6 +11,11 @@ import requests
 import time_machine
 
 import datahub.metadata.schema_classes as models
+from datahub.configuration.common import (
+    OperationalError,
+    TraceTimeoutError,
+    TraceValidationError,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import DatahubRestEmitter, EmitMode
 from datahub.errors import DataHubDeprecationWarning
@@ -392,6 +399,103 @@ def test_emit_batch_wrapper_uses_resolved_emit_mode():
         f"Expected self._gms_emit_mode (ASYNC) but got {actual_mode}. "
         "The batch wrapper must use the resolved emit mode."
     )
+
+
+def _fail_records(
+    sink: DatahubRestSink, error: Exception, urns: List[str]
+) -> MagicMock:
+    callback = MagicMock()
+    for urn in urns:
+        future: Future[None] = Future()
+        future.set_exception(error)
+        sink.report.pending_requests += 1
+        envelope = RecordEnvelope(
+            MetadataChangeProposalWrapper(
+                entityUrn=urn, aspect=models.StatusClass(removed=False)
+            ),
+            metadata={"workunit_id": f"wu-{urn}"},
+        )
+        sink._write_done_callback(envelope, callback, future)
+    return callback
+
+
+@pytest.mark.parametrize("as_warnings", [False, True])
+def test_failed_batch_reports_each_record_under_its_own_urn(as_warnings: bool) -> None:
+    """Every record of a failed async batch receives the same exception object."""
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.report = DataHubRestSinkReport()
+    sink.treat_errors_as_warnings = as_warnings
+    sink.config = MagicMock(mode=RestSinkMode.ASYNC_BATCH)
+    stack_trace = "line 1\nline 2\nline 3\nline 4"
+    error = OperationalError(
+        "rejected",
+        {"message": "Invalid format\ndetail", "status": 400, "stackTrace": stack_trace},
+    )
+    urns = ["urn:li:dataset:(urn:li:dataPlatform:foo,a,PROD)", "urn:li:tag:b"]
+    callback = _fail_records(sink, error, urns)
+
+    reported = sink.report.warnings if as_warnings else sink.report.failures
+    assert [r["info"]["urn"] for r in reported] == urns
+    assert [r["info"]["workunit_id"] for r in reported] == [f"wu-{u}" for u in urns]
+    assert all(r["info"]["stackTrace"] == "line 1\nline 2\nline 3" for r in reported)
+    assert all(r["info"]["message"] == "Invalid format" for r in reported)
+    assert [c.args[2]["urn"] for c in callback.on_failure.call_args_list] == urns
+    # The shared exception is left as the server returned it.
+    assert error.info == {
+        "message": "Invalid format\ndetail",
+        "status": 400,
+        "stackTrace": stack_trace,
+    }
+
+
+def test_failed_record_without_stack_trace_still_names_its_urn() -> None:
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.report = DataHubRestSinkReport()
+    sink.treat_errors_as_warnings = False
+    sink.config = MagicMock(mode=RestSinkMode.ASYNC_BATCH)
+    error = OperationalError("rejected", {"status": 500})
+    urns = ["urn:li:tag:a", "urn:li:tag:b"]
+
+    _fail_records(sink, error, urns)
+
+    assert [r["info"] for r in sink.report.failures] == [
+        {"status": 500, "urn": u, "workunit_id": f"wu-{u}"} for u in urns
+    ]
+    assert error.info == {"status": 500}
+
+
+@pytest.mark.parametrize(
+    "mode, error, batch_error",
+    [
+        (
+            RestSinkMode.ASYNC_BATCH,
+            TraceValidationError("Persistence failure for URN 'urn:li:tag:a'"),
+            True,
+        ),
+        (RestSinkMode.ASYNC_BATCH, TraceTimeoutError("timed out"), True),
+        (
+            RestSinkMode.ASYNC_BATCH,
+            OperationalError("rejected", {"status": 400}),
+            False,
+        ),
+        (RestSinkMode.ASYNC, TraceValidationError("failed"), False),
+    ],
+)
+def test_trace_error_in_batch_is_marked_as_batch_error(
+    mode: RestSinkMode, error: OperationalError, batch_error: bool
+) -> None:
+    """A batch trace error fails records whose own writes may have succeeded."""
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.report = DataHubRestSinkReport()
+    sink.treat_errors_as_warnings = False
+    sink.config = MagicMock(mode=mode)
+
+    _fail_records(sink, error, ["urn:li:tag:a", "urn:li:tag:b"])
+
+    assert [r["info"].get("batch_error", False) for r in sink.report.failures] == [
+        batch_error,
+        batch_error,
+    ]
 
 
 class TestDataHubRestSinkBatchEmission:

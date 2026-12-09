@@ -47,6 +47,7 @@ public class SemanticModelMetricsResolver implements DataFetcher<CompletableFutu
     final QueryContext context = getQueryContext(environment);
     final ScrollAcrossEntitiesInput input =
         bindArgument(environment.getArgument("input"), ScrollAcrossEntitiesInput.class);
+    SearchUtils.rejectEntityTypeNames(input.getEntityTypeNames());
 
     final Criterion semanticModelFilter =
         CriterionUtils.buildCriterion(SEMANTIC_MODEL_FIELD_NAME, Condition.EQUAL, entity.getUrn());

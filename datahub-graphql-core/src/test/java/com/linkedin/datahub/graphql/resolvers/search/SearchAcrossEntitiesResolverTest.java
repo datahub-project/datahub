@@ -115,6 +115,7 @@ public class SearchAcrossEntitiesResolverTest {
     final SearchAcrossEntitiesInput testInput =
         new SearchAcrossEntitiesInput(
             ImmutableList.of(EntityType.DATASET),
+            null,
             "",
             0,
             10,
@@ -200,6 +201,7 @@ public class SearchAcrossEntitiesResolverTest {
     final SearchAcrossEntitiesInput testInput =
         new SearchAcrossEntitiesInput(
             ImmutableList.of(EntityType.DATASET),
+            null,
             "",
             0,
             10,
@@ -268,6 +270,7 @@ public class SearchAcrossEntitiesResolverTest {
     final SearchAcrossEntitiesInput testInput =
         new SearchAcrossEntitiesInput(
             ImmutableList.of(EntityType.DATASET),
+            null,
             "",
             0,
             10,
@@ -346,7 +349,7 @@ public class SearchAcrossEntitiesResolverTest {
 
     final SearchAcrossEntitiesInput testInput =
         new SearchAcrossEntitiesInput(
-            null, "", 0, 10, null, null, TEST_VIEW_URN.toString(), null, null);
+            null, null, "", 0, 10, null, null, TEST_VIEW_URN.toString(), null, null);
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
     QueryContext mockContext = getMockAllowContext();
     Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(testInput);
@@ -413,7 +416,8 @@ public class SearchAcrossEntitiesResolverTest {
 
     final SearchAcrossEntitiesInput testInput =
         new SearchAcrossEntitiesInput(
-            Collections.emptyList(), // Empty Entity Types
+            Collections.emptyList(),
+            null, // Empty Entity Types
             "",
             0,
             10,
@@ -461,6 +465,7 @@ public class SearchAcrossEntitiesResolverTest {
     SearchAcrossEntitiesInput input =
         new SearchAcrossEntitiesInput(
             ImmutableList.of(EntityType.DATASET),
+            null,
             "query",
             0,
             10,
@@ -490,6 +495,62 @@ public class SearchAcrossEntitiesResolverTest {
   }
 
   @Test
+  public static void testEntityTypeNamesReachTheSearch() throws Exception {
+    ViewService mockService = Mockito.mock(ViewService.class);
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    Mockito.when(
+            mockClient.searchAcrossEntities(
+                any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        .thenReturn(
+            new SearchResult()
+                .setEntities(new SearchEntityArray())
+                .setNumEntities(0)
+                .setFrom(0)
+                .setPageSize(0)
+                .setMetadata(new SearchResultMetadata()));
+    SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();
+    input.setTypes(ImmutableList.of(EntityType.DATASET));
+    input.setEntityTypeNames(ImmutableList.of(Constants.CHART_ENTITY_NAME));
+    input.setQuery("query");
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(input);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    new SearchAcrossEntitiesResolver(mockClient, mockService).get(mockEnv).get();
+
+    Mockito.verify(mockClient, Mockito.times(1))
+        .searchAcrossEntities(
+            any(),
+            eq(ImmutableList.of(Constants.DATASET_ENTITY_NAME, Constants.CHART_ENTITY_NAME)),
+            eq("query"),
+            any(),
+            anyInt(),
+            anyInt(),
+            any(),
+            any());
+  }
+
+  @Test
+  public static void testUnsupportedEntityTypeNameIsRejected() {
+    SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();
+    input.setEntityTypeNames(ImmutableList.of("noSuchType"));
+    input.setQuery("query");
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(input);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+
+    Assert.assertThrows(
+        com.linkedin.datahub.graphql.exception.ValidationException.class,
+        () ->
+            new SearchAcrossEntitiesResolver(mockClient, Mockito.mock(ViewService.class))
+                .get(mockEnv));
+    Mockito.verifyNoInteractions(mockClient);
+  }
+
+  @Test
   public static void testSearchWithStructuredPropertyFacets() throws Exception {
     ViewService mockService = Mockito.mock(ViewService.class);
     EntityClient mockClient = Mockito.mock(EntityClient.class);
@@ -509,7 +570,7 @@ public class SearchAcrossEntitiesResolverTest {
     flags.setIncludeStructuredPropertyFacets(true);
     SearchAcrossEntitiesInput input =
         new SearchAcrossEntitiesInput(
-            ImmutableList.of(EntityType.DATASET), "q", 0, 10, null, null, null, flags, null);
+            ImmutableList.of(EntityType.DATASET), null, "q", 0, 10, null, null, null, flags, null);
 
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
     QueryContext mockContext = getMockAllowContext();
@@ -555,7 +616,8 @@ public class SearchAcrossEntitiesResolverTest {
         new SearchAcrossEntitiesResolver(mockClient, mockService);
     final SearchAcrossEntitiesInput testInput =
         new SearchAcrossEntitiesInput(
-            Collections.emptyList(), // Empty Entity Types
+            Collections.emptyList(),
+            null, // Empty Entity Types
             "",
             0,
             10,
@@ -640,7 +702,8 @@ public class SearchAcrossEntitiesResolverTest {
         new SearchAcrossEntitiesResolver(mockClient, mockService);
     final SearchAcrossEntitiesInput testInput =
         new SearchAcrossEntitiesInput(
-            Collections.emptyList(), // Empty Entity Types
+            Collections.emptyList(),
+            null, // Empty Entity Types
             "",
             0,
             10,
@@ -704,11 +767,30 @@ public class SearchAcrossEntitiesResolverTest {
     for (SearchAcrossEntitiesInput input :
         ImmutableList.of(
             new SearchAcrossEntitiesInput(
-                ImmutableList.of(EntityType.DOCUMENT), "q", 0, 10, null, null, null, null, null),
-            new SearchAcrossEntitiesInput(
-                ImmutableList.of(EntityType.DOCUMENT), "q", 0, 10, null, facet, null, null, null),
+                ImmutableList.of(EntityType.DOCUMENT),
+                null,
+                "q",
+                0,
+                10,
+                null,
+                null,
+                null,
+                null,
+                null),
             new SearchAcrossEntitiesInput(
                 ImmutableList.of(EntityType.DOCUMENT),
+                null,
+                "q",
+                0,
+                10,
+                null,
+                facet,
+                null,
+                null,
+                null),
+            new SearchAcrossEntitiesInput(
+                ImmutableList.of(EntityType.DOCUMENT),
+                null,
                 "q",
                 0,
                 10,
@@ -757,11 +839,30 @@ public class SearchAcrossEntitiesResolverTest {
     for (SearchAcrossEntitiesInput input :
         ImmutableList.of(
             new SearchAcrossEntitiesInput(
-                ImmutableList.of(EntityType.DOCUMENT), "q", 0, 10, null, null, null, null, null),
+                ImmutableList.of(EntityType.DOCUMENT),
+                null,
+                "q",
+                0,
+                10,
+                null,
+                null,
+                null,
+                null,
+                null),
             new SearchAcrossEntitiesInput(
-                ImmutableList.of(EntityType.DATASET), "q", 0, 10, null, null, null, null, null),
+                ImmutableList.of(EntityType.DATASET),
+                null,
+                "q",
+                0,
+                10,
+                null,
+                null,
+                null,
+                null,
+                null),
             new SearchAcrossEntitiesInput(
                 ImmutableList.of(EntityType.DOCUMENT),
+                null,
                 "q",
                 0,
                 10,
@@ -836,6 +937,7 @@ public class SearchAcrossEntitiesResolverTest {
         .thenReturn(
             new SearchAcrossEntitiesInput(
                 ImmutableList.of(EntityType.DOCUMENT),
+                null,
                 "q",
                 0,
                 10,
@@ -1014,7 +1116,8 @@ public class SearchAcrossEntitiesResolverTest {
     resolver.get(mockEnv).join();
 
     // Then: the dataset-scoped property is excluded; the matching and the entityTypes-less
-    // (fail-open) properties are kept.
+    // (fail-open) properties are kept. The entity type is named too, so the legacy "entity" facet
+    // that a search without property facets returns is still returned.
     @SuppressWarnings("unchecked")
     ArgumentCaptor<List<String>> facetsCaptor = ArgumentCaptor.forClass(List.class);
     Mockito.verify(mockClient, Mockito.times(1))
@@ -1029,7 +1132,8 @@ public class SearchAcrossEntitiesResolverTest {
             facetsCaptor.capture());
     Assert.assertEquals(
         facetsCaptor.getValue(),
-        ImmutableList.of("structuredProperties.termScoped", "structuredProperties.noTypes"));
+        ImmutableList.of(
+            "structuredProperties.termScoped", "structuredProperties.noTypes", "_entityType"));
   }
 
   private SearchAcrossEntitiesResolverTest() {}
@@ -1122,6 +1226,7 @@ public class SearchAcrossEntitiesResolverTest {
     SearchAcrossEntitiesInput input =
         new SearchAcrossEntitiesInput(
             ImmutableList.of(EntityType.DOCUMENT),
+            null,
             "quarterly revenue",
             0,
             10,
@@ -1197,6 +1302,7 @@ public class SearchAcrossEntitiesResolverTest {
     flags.setSearchTemplate(template);
     return new SearchAcrossEntitiesInput(
         ImmutableList.of(EntityType.DOCUMENT),
+        null,
         "quarterly revenue",
         0,
         10,

@@ -22,6 +22,7 @@ extend type DataProduct implements HasTags
 extend type Dataset implements HasTags
 extend type Document implements HasTags
 extend type ERModelRelationship implements HasTags
+extend type GenericEntity implements HasTags
 extend type GlossaryNode implements HasTags
 extend type GlossaryTerm implements HasTags
 extend type Incident implements HasTags

@@ -1,16 +1,23 @@
 name: "Docker-free E2E"
 
-# End-to-end tests on the Docker-free stack (`datahub-dev.sh start --local`); the pytest
-# smoke suite for now, Playwright later. A lane of e2e-tests.yml, which calls it on
+# End-to-end tests on the Docker-free stack (`datahub-dev.sh start --local`): the pytest
+# smoke suite and the Playwright suite. A lane of e2e-tests.yml, which calls it on
 # pushes to master (pull requests later, once the lane has a record of stable runs).
-# The jobs are shaped like docker-unified.yml's smoke_test_matrix and pytest_tests, so
-# the PR path (smart testing, batch plan, PR comment) is ready for that.
+# The pytest jobs are shaped like docker-unified.yml's smoke_test_matrix and pytest_tests, so
+# the PR path (smart testing, batch plan, PR comment) is ready for that. The Playwright job
+# follows resusable-playwright-tests.yml. run_pytest and run_playwright pick the suites.
 #
 # Test failures fail the run.
 
 on:
   workflow_call:
     inputs:
+      run_pytest:
+        type: boolean
+        default: true
+      run_playwright:
+        type: boolean
+        default: false
       # classify_pr's outputs in e2e-tests.yml; same names as docker-unified.yml's
       # inputs. Empty means no classification: smart testing falls back as there.
       playwright_mode:
@@ -50,6 +57,13 @@ on:
         default: ""
   # Runs the lane alone: full tier, 5 fixed batches, smart testing off.
   workflow_dispatch:
+    inputs:
+      run_pytest:
+        type: boolean
+        default: true
+      run_playwright:
+        type: boolean
+        default: false
 
 # No concurrency group: under workflow_call, github.workflow is the caller's name, so a
 # group here would share e2e-tests.yml's. The caller cancels superseded PR runs.
@@ -138,9 +152,9 @@ jobs:
 
   # This lane's copy of smoke_test_matrix in docker-unified.yml: the tier, the batch
   # matrix and, under smart testing, a batch plan packed on this stack's weights
-  # (SMOKE_BACKEND=local). e2e-tests.yml calls the lane only when pytest runs, so there
-  # is no run_pytest gate here. Keep the mode rules and fallbacks in step with it.
+  # (SMOKE_BACKEND=local). Keep the mode rules and fallbacks in step with it.
   smoke_test_matrix:
+    if: ${{ inputs.run_pytest }}
     runs-on: ${{ vars.DEPOT_PROJECT_ID != '' && 'depot-ubuntu-24.04-small' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     outputs:
@@ -373,7 +387,7 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [smoke_test_matrix]
     if: |
-      always() && github.event_name == 'pull_request' &&
+      always() && inputs.run_pytest && github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       needs.smoke_test_matrix.outputs.smart_testing_mode != '' && needs.smoke_test_matrix.outputs.smart_testing_mode != 'off'
     permissions:
@@ -436,7 +450,7 @@ jobs:
     name: Docker-free Pytest Smoke Tests (Batch ${{ matrix.batch }}/${{ matrix.batch_count }})
     needs: [build, smoke_test_matrix]
     # An active plan with zero batches gives an empty matrix.
-    if: ${{ needs.smoke_test_matrix.outputs.pytest_matrix != '{"include":[]}' }}
+    if: ${{ inputs.run_pytest && needs.smoke_test_matrix.outputs.pytest_matrix != '{"include":[]}' }}
     # 4 vCPU / 16 GB, as pytest_tests in docker-unified: 3 xdist workers, GMS (2 GB
     # heap), OpenSearch and the frontend preview.
     runs-on: ${{ vars.DEPOT_PROJECT_ID != '' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
@@ -633,3 +647,174 @@ jobs:
       - name: Stop stack
         if: always()
         run: scripts/dev/datahub-dev.sh stop || true
+
+  playwright_tests:
+    name: Docker-free Playwright E2E Tests (Shard ${{ matrix.shard }}/8)
+    needs: build
+    if: ${{ inputs.run_playwright }}
+    # 4 vCPU / 16 GB, as the Docker Playwright shards: GMS, OpenSearch, the frontend
+    # preview and Chromium.
+    runs-on: ${{ vars.DEPOT_PROJECT_ID != '' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # Same count as PLAYWRIGHT_SHARD_COUNT in docker-unified.yml. Keep SHARD_COUNT equal.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      SHARD_COUNT: "8"
+    steps:
+      - name: Check out the repo
+        uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
+
+      - uses: ./.github/actions/restore-dependency-caches
+        with:
+          uv_cache_key: ${{ needs.build.outputs.uv_cache_key }}
+          uv_cache_key_prefix: ${{ needs.build.outputs.uv_cache_key_prefix }}
+          yarn_cache_key: ${{ needs.build.outputs.yarn_cache_key }}
+          yarn_cache_key_prefix: ${{ needs.build.outputs.yarn_cache_key_prefix }}
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/yarn
+          key: playwright-${{ runner.os }}-yarn-${{ hashFiles('./e2e-test/ui/playwright/package.json', './e2e-test/ui/playwright/yarn.lock') }}
+          restore-keys: playwright-${{ runner.os }}-yarn-
+
+      - name: Free up disk space
+        uses: ./.github/actions/free-disk-space
+        with:
+          aggressive: "false"
+
+      - name: Set up toolchain
+        uses: ./.github/actions/setup-toolchain
+        with:
+          node: true
+
+      - name: Configure fast APT mirror
+        if: ${{ vars.CI_USE_FAST_API_MIRROR == 'true' }}
+        uses: ./.github/actions/configure-fast-apt-mirror
+
+      - name: Install dependencies
+        run: ./metadata-ingestion/scripts/install_deps.sh
+
+      - name: Boot stack
+        uses: ./.github/actions/docker-free-stack
+        env:
+          DEPOT_TOKEN: "${{ secrets.DEPOT_TOKEN }}"
+        with:
+          job: playwright
+          frontend: preview
+          heap: 2g
+
+      # helpers/seeders/cli-seeder.ts runs `datahub ingest`; the smoke-test venv has the CLI.
+      - name: Install the DataHub CLI
+        env:
+          DEPOT_TOKEN: "${{ secrets.DEPOT_TOKEN }}"
+        run: |
+          ./gradlew :smoke-test:installDev
+          echo "$GITHUB_WORKSPACE/smoke-test/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install Playwright dependencies
+        working-directory: e2e-test/ui/playwright
+        run: |
+          yarn install --frozen-lockfile
+          npx playwright install --with-deps chromium
+
+      # As in resusable-playwright-tests.yml. The weights are the Docker lane's for now.
+      - name: Compute this shard's spec files
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python3 .github/scripts/split_playwright_tests.py \
+            --split-index "$((SHARD - 1))" --split-total "$SHARD_COUNT" \
+            --repo-root . \
+            --test-dir e2e-test/ui/playwright/tests \
+            --weights e2e-test/ui/playwright/playwright_test_weights.json \
+            --output-args e2e-test/ui/playwright/shard-files.txt
+
+      - name: Run Playwright tests
+        working-directory: e2e-test/ui/playwright
+        env:
+          PLAYWRIGHT_REUSE_SERVER: "1"
+          # The blob file only gets a shard suffix with --shard, which we don't pass.
+          PLAYWRIGHT_BLOB_OUTPUT_FILE: blob-report/report-${{ matrix.shard }}.zip
+          SHARD: ${{ matrix.shard }}
+          # Log in over HTTP: after a UI login the Docker-free frontend never reaches networkidle.
+          PLAYWRIGHT_API_LOGIN: "1"
+        run: |
+          # Boot stack exported the stack's addresses to GITHUB_ENV. The admin login defaults to
+          # datahub/datahub, which the stack accepts.
+          export BASE_URL="$DATAHUB_FRONTEND_URL" GMS_URL="$DATAHUB_GMS_URL"
+          # Reuse the admin token the stack minted at boot for the API fixtures.
+          stack_jsons=("$HOME"/.datahub/local/stacks/*/stack.json)
+          DATAHUB_GMS_TOKEN=$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["adminTokens"][s["default"]])' "${stack_jsons[0]}")
+          echo "::add-mask::$DATAHUB_GMS_TOKEN"
+          export DATAHUB_GMS_TOKEN
+          mapfile -t ARGS < shard-files.txt
+          if [ "${#ARGS[@]}" -eq 0 ]; then
+            echo "No spec files assigned to shard $SHARD/$SHARD_COUNT — skipping."
+            exit 0
+          fi
+          echo "Running Playwright shard $SHARD/$SHARD_COUNT (${#ARGS[@]} spec files) against $BASE_URL"
+          # Deselect tests tagged Requires.* (utils/test-tags.ts) for what this stack lacks, as
+          # SMOKE_BACKEND=local does for the pytest requires(...) marker.
+          npx playwright test "${ARGS[@]}" --workers=1 --grep-invert "@requires:" --pass-with-no-tests
+
+      - name: Upload Playwright blob report
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: always()
+        with:
+          # Prefixed: the Docker lane's shards upload playwright-blob-report-* in the same run.
+          name: docker-free-playwright-blob-report-${{ matrix.shard }}
+          path: e2e-test/ui/playwright/blob-report/
+          retention-days: 1
+
+      - name: Report test results
+        if: (!cancelled())
+        uses: ./.github/actions/report-test-results
+        with:
+          artifact-name: Test Results (docker-free playwright) ${{ matrix.shard }}
+          test-results-paths: |
+            e2e-test/ui/playwright/test-results/junit.xml
+          junit-file-globs: |
+            e2e-test/ui/playwright/test-results/junit.xml
+
+      - name: Store logs
+        if: failure()
+        run: |
+          scripts/dev/datahub-dev.sh status || true
+          mkdir -p local_logs
+          for service in launcher gms system-update frontend opensearch; do
+            scripts/dev/datahub-dev.sh logs "$service" -n 100000 > "local_logs/$service.log" 2>&1 || true
+          done
+
+      - name: Upload logs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: logs-docker-free-playwright-${{ matrix.shard }}
+          path: |
+            local_logs/
+            ~/.datahub/local/stacks/*/timings.json
+            ~/.datahub/local/stacks/*/resolved-env.json
+            ~/.datahub/local/stacks/*/launcher.log
+            ~/.datahub/local/stacks/*/frontend.log
+            ~/.datahub/local/stacks/*/logs/
+          retention-days: 5
+
+      - name: Stop stack
+        if: always()
+        run: scripts/dev/datahub-dev.sh stop || true
+
+  playwright_report:
+    name: Docker-free Merge Playwright HTML report
+    needs: playwright_tests
+    if: ${{ !cancelled() && needs.playwright_tests.result != 'skipped' }}
+    # The reusable workflow publishes the merged report to S3 through OIDC.
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/reusable-playwright-report.yml
+    with:
+      artifact_prefix: docker-free-
+    secrets: inherit
