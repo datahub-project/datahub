@@ -81,7 +81,8 @@ value that is not a positive number, or is above 2147483647 (the browser timer l
 ignored — it falls back to 10000 ms rather than taking the MFE offline.
 
 Note that `datahub-frontend` reads the config file once at startup and serves it with a 5-minute
-browser cache, so a change here needs a `datahub-frontend` restart to take effect.
+browser cache. The UI reuses a successful registry response for the lifetime of the loaded page.
+After restarting `datahub-frontend` with a changed registry, reload the page once its HTTP cache expires.
 
 ### Build the `datahub-frontend` Binary
 

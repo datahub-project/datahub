@@ -108,15 +108,35 @@ describe('mfeConfigLoader', () => {
         ) as typeof global.fetch;
     }
 
-    it('shares the loaded registry while another consumer is mounted', async () => {
+    it('shares the loaded registry after the last consumer unmounts', async () => {
         mockFetchYaml('registry');
         mockYamlLoad(validParsedYaml);
         const { useMFEConfigFromBackend } = await import('../mfeConfigLoader');
         const first = renderHook(() => useMFEConfigFromBackend());
         await waitFor(() => expect(first.result.current).toBeTruthy());
+        const initial = first.result.current;
+        first.unmount();
         const second = renderHook(() => useMFEConfigFromBackend());
-        await waitFor(() => expect(second.result.current).toBe(first.result.current));
+        await waitFor(() => expect(second.result.current).toBe(initial));
         expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries a failed registry request on a later mount', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            mockFetchYaml('registry');
+            vi.mocked(global.fetch).mockRejectedValueOnce(new Error('unavailable'));
+            mockYamlLoad(validParsedYaml);
+            const { useMFEConfigFromBackend } = await import('../mfeConfigLoader');
+            const first = renderHook(() => useMFEConfigFromBackend());
+            await waitFor(() => expect(error).toHaveBeenCalledWith('[MFE Loader] Config error:', expect.any(Error)));
+            first.unmount();
+            const next = renderHook(() => useMFEConfigFromBackend());
+            await waitFor(() => expect(next.result.current).toBeTruthy());
+            expect(global.fetch).toHaveBeenCalledTimes(2);
+        } finally {
+            error.mockRestore();
+        }
     });
 
     it('loadMFEConfigFromYAML parses valid YAML and validates config', async () => {

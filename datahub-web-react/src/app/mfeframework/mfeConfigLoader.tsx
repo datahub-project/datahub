@@ -180,29 +180,32 @@ export function loadMFEConfigFromYAML(yamlString: string): MFESchema {
     }
 }
 
-async function fetchMFEConfig(): Promise<MFESchema> {
+async function requestRegistry(): Promise<MFESchema> {
     const response = await fetch(resolveRuntimePath('/mfe/config'));
     if (!response.ok) throw new Error(`Failed to fetch YAML: ${response.statusText}`);
     return loadMFEConfigFromYAML(await response.text());
 }
 
-// Reuse a successful registry response for as long as the UI has consumers.
+// All placements and navigation consumers in this document share the same registry.
 let registryRequest: Promise<MFESchema> | undefined;
-let consumers = 0;
+
+function getRegistry(): Promise<MFESchema> {
+    registryRequest ??= requestRegistry().catch((error) => {
+        registryRequest = undefined;
+        throw error;
+    });
+    return registryRequest;
+}
 
 function useMFEConfigResult() {
     const [config, setConfig] = useState<MFESchema | null>();
     useEffect(() => {
         let mounted = true;
-        consumers += 1;
-        registryRequest ??= fetchMFEConfig();
-        const request = registryRequest;
-        request
+        getRegistry()
             .then((schema) => {
                 if (mounted) setConfig(schema);
             })
             .catch((error) => {
-                if (registryRequest === request) registryRequest = undefined;
                 if (mounted) {
                     console.error('[MFE Loader] Config error:', error);
                     setConfig(null);
@@ -210,8 +213,6 @@ function useMFEConfigResult() {
             });
         return () => {
             mounted = false;
-            consumers -= 1;
-            if (!consumers) registryRequest = undefined;
         };
     }, []);
     return config;
