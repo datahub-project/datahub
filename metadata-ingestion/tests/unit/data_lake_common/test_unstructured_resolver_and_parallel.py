@@ -6,10 +6,12 @@ import pytest
 
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.data_lake_common.unstructured.corpus_resolver import (
-    literal_except_wildcards,
     resolve_corpus_paths,
     segment_matches,
     validate_corpus_include,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
+    with_literal_excludes,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     StoreAccessError,
@@ -191,12 +193,14 @@ def test_an_unreadable_folder_does_not_stop_its_siblings() -> None:
 def test_excludes_treat_only_stars_as_wildcards(
     exclude: str, path: str, excluded: bool
 ) -> None:
-    spec = PathSpec.model_validate(
-        {
-            "include": "s3://bucket/docs/",
-            "exclude": [literal_except_wildcards(exclude)],
-            "unstructured": {"enabled": True},
-        }
+    spec = with_literal_excludes(
+        PathSpec.model_validate(
+            {
+                "include": "s3://bucket/docs/",
+                "exclude": [exclude],
+                "unstructured": {"enabled": True},
+            }
+        )
     )
 
     assert spec.folder_allowed(path) is not excluded
