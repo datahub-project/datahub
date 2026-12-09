@@ -13,17 +13,19 @@ import com.linkedin.data.schema.validation.ValidateDataAgainstSchema;
 import com.linkedin.data.schema.validation.ValidationOptions;
 import com.linkedin.data.schema.validation.ValidationResult;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.versionset.EntitySnapshotPolicy;
 import com.linkedin.versionset.GlobalSnapshotPolicy;
 import com.linkedin.versionset.VersionSnapshotPolicyInfo;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
@@ -33,8 +35,13 @@ import org.springframework.core.io.support.ResourcePatternResolver;
 /**
  * The default version snapshot policies, read once from YAML: the classpath file {@code
  * boot/version_snapshot_policies.yaml}, then the optional classpath overlay {@code
- * boot/version_snapshot_policies_overlay.yaml}, then every YAML file under the plugin path. A later
- * entry replaces an earlier one with the same policy id.
+ * boot/version_snapshot_policies_overlay.yaml}, then every {@code .yaml} file under the plugin
+ * path. A later entry replaces an earlier one with the same policy id.
+ *
+ * <p>Every entry is checked at load against the policy model and the entity registry, and all
+ * problems of a file are reported together. A problem in the shipped file or the overlay fails
+ * startup, since both ship with the image. A plugin file with any problem is logged and ignored as
+ * a whole, so a half-applied file never changes some types and not others.
  *
  * <p>Nothing here is written to storage. A stored {@code versionSnapshotPolicy} for a type replaces
  * that type's default entirely, so a changed default reaches every type nobody overrode on the next
@@ -45,9 +52,10 @@ public class VersionSnapshotPolicyDefaults {
 
   static final String DEFAULT_RESOURCE = "classpath:boot/version_snapshot_policies.yaml";
   static final String OVERLAY_RESOURCE = "classpath:boot/version_snapshot_policies_overlay.yaml";
-  private static final List<String> PLUGIN_EXTENSIONS = List.of("yaml", "yml");
+  private static final String PLUGIN_EXTENSION = "yaml";
   private static final String GLOBAL_FIELD = "global";
   private static final String ENTITIES_FIELD = "entities";
+  private static final Set<String> TOP_LEVEL_FIELDS = Set.of(GLOBAL_FIELD, ENTITIES_FIELD);
   private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
   private static final ValidationOptions STRICT_VALIDATION =
       new ValidationOptions(
@@ -59,27 +67,20 @@ public class VersionSnapshotPolicyDefaults {
 
   /**
    * @param resolver resolves the classpath files and the plugin path files
-   * @param pluginPath directory searched recursively for overlay YAML files; empty for none
-   * @throws UncheckedIOException when a file can't be read or isn't YAML
+   * @param pluginPath directory searched recursively for {@code .yaml} files; empty for none
+   * @param entityRegistry the registry every entry must fit
+   * @throws IllegalArgumentException when the shipped file or the overlay has any problem
+   * @throws UncheckedIOException when the plugin path can't be listed
    */
   public VersionSnapshotPolicyDefaults(
-      @Nonnull final ResourcePatternResolver resolver, @Nonnull final String pluginPath) {
+      @Nonnull final ResourcePatternResolver resolver,
+      @Nonnull final String pluginPath,
+      @Nonnull final EntityRegistry entityRegistry) {
     final Map<String, VersionSnapshotPolicyInfo> loaded = new LinkedHashMap<>();
-    try {
-      loaded.putAll(parse(resolver.getResource(DEFAULT_RESOURCE)));
-      loaded.putAll(parse(resolver.getResource(OVERLAY_RESOURCE)));
-      if (!pluginPath.isEmpty()) {
-        // One pattern per extension: AntPathMatcher reads {yaml,yml} as a URI template variable
-        // that matches any extension, not as a brace alternation.
-        for (String extension : PLUGIN_EXTENSIONS) {
-          for (Resource resource :
-              resolver.getResources("file:" + pluginPath + "/**/*." + extension)) {
-            loaded.putAll(parse(resource));
-          }
-        }
-      }
-    } catch (IOException e) {
-      throw new UncheckedIOException("Could not read the default version snapshot policies", e);
+    loaded.putAll(loadBundled(resolver.getResource(DEFAULT_RESOURCE), entityRegistry));
+    loaded.putAll(loadBundled(resolver.getResource(OVERLAY_RESOURCE), entityRegistry));
+    for (Resource resource : pluginResources(resolver, pluginPath)) {
+      loaded.putAll(loadPlugin(resource, entityRegistry));
     }
     this.policies = Collections.unmodifiableMap(loaded);
     log.info("Loaded {} default version snapshot policies: {}", policies.size(), policies.keySet());
@@ -101,94 +102,191 @@ public class VersionSnapshotPolicyDefaults {
     return policies;
   }
 
-  private static Map<String, VersionSnapshotPolicyInfo> parse(@Nonnull final Resource resource)
-      throws IOException {
-    final Map<String, VersionSnapshotPolicyInfo> result = new LinkedHashMap<>();
-    if (!resource.exists()) {
-      return result;
-    }
-    final JsonNode root = YAML_MAPPER.readTree(resource.getInputStream());
-    if (root == null || root.isNull() || root.isMissingNode()) {
-      return result;
-    }
-    if (!root.isObject()) {
-      throw new IllegalArgumentException(
-          String.format(
-              "Version snapshot policy file %s must be a map with global and entities keys",
-              resource.getDescription()));
-    }
+  /** The policies of one file and every problem found in it, one message per problem. */
+  record PolicyFile(
+      @Nonnull String source,
+      @Nonnull Map<String, VersionSnapshotPolicyInfo> policies,
+      @Nonnull List<String> problems) {
 
-    final JsonNode global = root.get(GLOBAL_FIELD);
-    requireMapOrAbsent(resource, GLOBAL_FIELD, global);
-    if (global != null && !global.isNull()) {
-      final VersionSnapshotPolicyInfo info =
-          toPolicy(resource, VERSION_SNAPSHOT_GLOBAL_POLICY_ID, global, GlobalSnapshotPolicy.class);
-      if (info != null) {
-        result.put(VERSION_SNAPSHOT_GLOBAL_POLICY_ID, info);
-      }
+    @Nonnull
+    String describeProblems() {
+      return String.format(
+          "Version snapshot policy file %s has %d problem(s):%n  %s",
+          source, problems.size(), String.join(String.format("%n  "), problems));
     }
-
-    final JsonNode entities = root.get(ENTITIES_FIELD);
-    requireMapOrAbsent(resource, ENTITIES_FIELD, entities);
-    if (entities != null && !entities.isNull()) {
-      final Iterator<Map.Entry<String, JsonNode>> fields = entities.fields();
-      while (fields.hasNext()) {
-        final Map.Entry<String, JsonNode> field = fields.next();
-        if (VERSION_SNAPSHOT_GLOBAL_POLICY_ID.equals(field.getKey())) {
-          log.error(
-              "{}: '{}' is reserved for the global policy and can't be an entity type; skipping.",
-              resource.getDescription(),
-              field.getKey());
-          continue;
-        }
-        final VersionSnapshotPolicyInfo info =
-            toPolicy(resource, field.getKey(), field.getValue(), EntitySnapshotPolicy.class);
-        if (info != null) {
-          result.put(field.getKey(), info);
-        }
-      }
-    }
-    return result;
   }
 
   /**
-   * Fails the load when a top-level section is not a map. A list here (the entity-registry shape)
-   * would otherwise drop every policy in it, and GMS would run on the shipped defaults.
+   * Plugin path patterns use AntPathMatcher, which reads {@code {a,b}} as a URI template variable
+   * rather than a brace alternation, so the pattern names the one extension read.
    */
-  private static void requireMapOrAbsent(
-      @Nonnull final Resource resource, @Nonnull final String field, final JsonNode node) {
-    if (node != null && !node.isNull() && !node.isObject()) {
-      throw new IllegalArgumentException(
-          String.format(
-              "Version snapshot policy file %s: '%s' must be a map, not a %s",
-              resource.getDescription(), field, node.getNodeType().toString().toLowerCase()));
+  @Nonnull
+  private static List<Resource> pluginResources(
+      @Nonnull final ResourcePatternResolver resolver, @Nonnull final String pluginPath) {
+    if (pluginPath.isEmpty()) {
+      return List.of();
+    }
+    try {
+      return List.of(resolver.getResources("file:" + pluginPath + "/**/*." + PLUGIN_EXTENSION));
+    } catch (IOException e) {
+      throw new UncheckedIOException(
+          "Could not list the version snapshot policy plugin path " + pluginPath, e);
     }
   }
 
-  /** Converts one YAML entry, or returns null (logged) when it doesn't match the model. */
-  @Nullable
-  private static VersionSnapshotPolicyInfo toPolicy(
-      @Nonnull final Resource resource,
+  @Nonnull
+  private static Map<String, VersionSnapshotPolicyInfo> loadBundled(
+      @Nonnull final Resource resource, @Nonnull final EntityRegistry entityRegistry) {
+    final PolicyFile file = read(resource, entityRegistry);
+    if (!file.problems().isEmpty()) {
+      throw new IllegalArgumentException(file.describeProblems());
+    }
+    return file.policies();
+  }
+
+  @Nonnull
+  private static Map<String, VersionSnapshotPolicyInfo> loadPlugin(
+      @Nonnull final Resource resource, @Nonnull final EntityRegistry entityRegistry) {
+    final PolicyFile file = read(resource, entityRegistry);
+    if (!file.problems().isEmpty()) {
+      log.error("{}\nNone of its policies are loaded.", file.describeProblems());
+      return Map.of();
+    }
+    return file.policies();
+  }
+
+  /** Reads one file, collecting every problem instead of stopping at the first. */
+  @Nonnull
+  static PolicyFile read(
+      @Nonnull final Resource resource, @Nonnull final EntityRegistry entityRegistry) {
+    final PolicyFile file =
+        new PolicyFile(resource.getDescription(), new LinkedHashMap<>(), new ArrayList<>());
+    if (!resource.exists()) {
+      return file;
+    }
+    final JsonNode root;
+    try {
+      root = YAML_MAPPER.readTree(resource.getInputStream());
+    } catch (IOException e) {
+      file.problems().add("file: can't be read as YAML: " + e.getMessage());
+      return file;
+    }
+    if (isAbsent(root)) {
+      return file;
+    }
+    if (!root.isObject()) {
+      file.problems().add("file: must be a map with global and entities keys");
+      return file;
+    }
+    root.fieldNames()
+        .forEachRemaining(
+            name -> {
+              if (!TOP_LEVEL_FIELDS.contains(name)) {
+                file.problems().add(name + ": unknown key; expected global or entities");
+              }
+            });
+    readGlobal(root.get(GLOBAL_FIELD), entityRegistry, file);
+    readEntities(root.get(ENTITIES_FIELD), entityRegistry, file);
+    return file;
+  }
+
+  private static void readGlobal(
+      @Nullable final JsonNode global,
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final PolicyFile file) {
+    if (isAbsent(global)) {
+      return;
+    }
+    addIfValid(
+        GLOBAL_FIELD,
+        VERSION_SNAPSHOT_GLOBAL_POLICY_ID,
+        global,
+        GlobalSnapshotPolicy.class,
+        entityRegistry,
+        file);
+  }
+
+  private static void readEntities(
+      @Nullable final JsonNode entities,
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final PolicyFile file) {
+    if (isAbsent(entities)) {
+      return;
+    }
+    // A list here (the entity-registry shape) would otherwise drop every policy in it.
+    if (!entities.isObject()) {
+      file.problems().add(ENTITIES_FIELD + ": " + notAMap(entities));
+      return;
+    }
+    entities
+        .fields()
+        .forEachRemaining(
+            field -> readEntity(field.getKey(), field.getValue(), entityRegistry, file));
+  }
+
+  private static void readEntity(
+      @Nonnull final String entityType,
+      @Nonnull final JsonNode node,
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final PolicyFile file) {
+    final String entry = ENTITIES_FIELD + "." + entityType;
+    if (VERSION_SNAPSHOT_GLOBAL_POLICY_ID.equals(entityType)) {
+      file.problems()
+          .add(
+              entry
+                  + ": reserved for the global policy, which goes under the top-level global key");
+      return;
+    }
+    addIfValid(entry, entityType, node, EntitySnapshotPolicy.class, entityRegistry, file);
+  }
+
+  /**
+   * Adds the entry when it matches the policy model and fits the registry (which also rejects an
+   * entity type the registry doesn't know); otherwise records each of its problems.
+   *
+   * @param entry where the entry sits in the file, for messages
+   * @param id the policy id: an entity type, or the global id
+   */
+  private static void addIfValid(
+      @Nonnull final String entry,
       @Nonnull final String id,
       @Nonnull final JsonNode node,
-      @Nonnull final Class<? extends RecordTemplate> policyClass) {
+      @Nonnull final Class<? extends RecordTemplate> policyClass,
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final PolicyFile file) {
+    final List<String> problems = new ArrayList<>();
+    final VersionSnapshotPolicyInfo info = toPolicy(node, policyClass, problems);
+    if (info != null) {
+      problems.addAll(VersionSnapshotPolicyChecks.check(id, info, entityRegistry));
+    }
+    if (problems.isEmpty()) {
+      file.policies().put(id, info);
+    } else {
+      problems.forEach(problem -> file.problems().add(entry + ": " + problem));
+    }
+  }
+
+  /** Converts one YAML entry, or returns null after recording why it doesn't match the model. */
+  @Nullable
+  private static VersionSnapshotPolicyInfo toPolicy(
+      @Nonnull final JsonNode node,
+      @Nonnull final Class<? extends RecordTemplate> policyClass,
+      @Nonnull final List<String> problems) {
     if (!node.isObject()) {
-      log.error(
-          "{}: version snapshot policy '{}' must be a map; skipping.",
-          resource.getDescription(),
-          id);
+      problems.add(notAMap(node));
       return null;
     }
     final RecordTemplate policy = RecordUtils.toRecordTemplate(policyClass, node.toString());
     final ValidationResult validation =
         ValidateDataAgainstSchema.validate(policy, STRICT_VALIDATION);
     if (!validation.isValid()) {
-      log.error(
-          "{}: version snapshot policy '{}' does not match {}; skipping. {}",
-          resource.getDescription(),
-          id,
-          policyClass.getSimpleName(),
-          validation.getMessages());
+      validation
+          .getMessages()
+          .forEach(
+              message ->
+                  problems.add(
+                      String.format(
+                          "does not match %s: %s", policyClass.getSimpleName(), message)));
       return null;
     }
     final VersionSnapshotPolicyInfo.Policy union =
@@ -196,5 +294,14 @@ public class VersionSnapshotPolicyDefaults {
             ? VersionSnapshotPolicyInfo.Policy.create((GlobalSnapshotPolicy) policy)
             : VersionSnapshotPolicyInfo.Policy.create((EntitySnapshotPolicy) policy);
     return new VersionSnapshotPolicyInfo().setPolicy(union);
+  }
+
+  private static boolean isAbsent(@Nullable final JsonNode node) {
+    return node == null || node.isNull() || node.isMissingNode();
+  }
+
+  @Nonnull
+  private static String notAMap(@Nonnull final JsonNode node) {
+    return "must be a map, not a " + node.getNodeType().toString().toLowerCase();
   }
 }
