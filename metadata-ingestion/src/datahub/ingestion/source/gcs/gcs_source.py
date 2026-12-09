@@ -487,7 +487,7 @@ class GCSSource(StatefulIngestionSourceBase):
         config = self.create_equivalent_s3_config()
         # Create a new context for S3 source without graph to avoid duplicate checkpointer registration
         s3_ctx = PipelineContext(run_id=ctx.run_id, pipeline_name=ctx.pipeline_name)
-        s3_source = S3Source(config, s3_ctx)
+        s3_source = S3Source(config, s3_ctx, report=self.report)
         # Stale removal runs on this source, so unstructured sampling has to keep
         # files in this source's state rather than the inner one's.
         s3_source.unstructured_state_provider = self.state_provider

@@ -854,3 +854,21 @@ def test_inner_s3_source_keeps_unstructured_files_in_the_gcs_state():
     gcs = GCSSource.create(source, ctx)
 
     assert gcs.s3_source.unstructured_state_provider is gcs.state_provider
+
+
+def test_inner_s3_source_reports_into_the_gcs_report():
+    graph = mock.MagicMock(spec=DataHubGraph)
+    ctx = PipelineContext(run_id="test-gcs", graph=graph, pipeline_name="test-gcs")
+    source: dict = {
+        "path_specs": [
+            {"include": "gs://bucket/filings/", "unstructured": {"enabled": True}}
+        ],
+        "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+    }
+
+    gcs = GCSSource.create(source, ctx)
+    gcs.s3_source.report.failure(message="listing failed", context="gs://bucket/x/")
+
+    # Stale removal checks this report for failures before soft-deleting.
+    assert gcs.s3_source.report is gcs.get_report()
+    assert len(gcs.get_report().failures) == 1

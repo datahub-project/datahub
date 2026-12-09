@@ -235,14 +235,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/2025/10-K_acme_2025.pdf",
                 "size_in_bytes": "6",
                 "mime_type": "application/pdf",
-                "version": "61640dc9-2d25-4984-8154-54ac0a09bde5",
-                "etag": "61640dc9-2d25-4984-8154-54ac0a09bde5",
+                "version": "31581ddf-15fa-4f19-a714-0e832fb308e4",
+                "etag": "31581ddf-15fa-4f19-a714-0e832fb308e4",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
             },
             "name": "10-K_acme_2025.pdf",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/2025/10-K_acme_2025.pdf",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -441,14 +441,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/2025/10-Q_acme_2025.pdf",
                 "size_in_bytes": "6",
                 "mime_type": "application/pdf",
-                "version": "c03d9105-fcdf-474b-bbf5-e94ef48191bb",
-                "etag": "c03d9105-fcdf-474b-bbf5-e94ef48191bb",
+                "version": "4bfe9f88-c014-4d9c-abeb-f4f76ca09945",
+                "etag": "4bfe9f88-c014-4d9c-abeb-f4f76ca09945",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
             },
             "name": "10-Q_acme_2025.pdf",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/2025/10-Q_acme_2025.pdf",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -534,14 +534,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/empty.txt",
                 "size_in_bytes": "0",
                 "mime_type": "text/plain",
-                "version": "47b8a2ce-d0d5-45fd-8699-65d7c3bc22cb",
-                "etag": "47b8a2ce-d0d5-45fd-8699-65d7c3bc22cb",
+                "version": "3d081da3-2652-4a3f-a27e-03c214278a3c",
+                "etag": "3d081da3-2652-4a3f-a27e-03c214278a3c",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
             },
             "name": "empty.txt",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/empty.txt",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -623,14 +623,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/mail.eml",
                 "size_in_bytes": "6",
                 "mime_type": "message/rfc822",
-                "version": "df2854f1-f5cc-4c66-8401-0fcda227fd35",
-                "etag": "df2854f1-f5cc-4c66-8401-0fcda227fd35",
+                "version": "e43a7992-9429-4165-b122-c8ffa36afcdb",
+                "etag": "e43a7992-9429-4165-b122-c8ffa36afcdb",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
             },
             "name": "mail.eml",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/mail.eml",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -712,14 +712,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/memo.docx",
                 "size_in_bytes": "6",
                 "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "version": "bd4f12b1-033a-4bc1-9779-c0fc6bf09b8b",
-                "etag": "bd4f12b1-033a-4bc1-9779-c0fc6bf09b8b",
+                "version": "3e834a00-5b2c-4613-b484-ac36f5704626",
+                "etag": "3e834a00-5b2c-4613-b484-ac36f5704626",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
             },
             "name": "memo.docx",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/memo.docx",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -791,24 +791,24 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/report %281%29.pdf,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/notes#1?.pdf,PROD)",
     "changeType": "UPSERT",
     "aspectName": "datasetProperties",
     "aspect": {
         "json": {
             "customProperties": {
                 "object_type": "Document",
-                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/report (1).pdf",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/notes#1?.pdf",
                 "size_in_bytes": "6",
                 "mime_type": "application/pdf",
-                "version": "accffe64-2841-4e42-88c0-641ff90c6f30",
-                "etag": "accffe64-2841-4e42-88c0-641ff90c6f30",
+                "version": "489a8b13-4627-40bf-aef1-250ba7dbfc37",
+                "etag": "489a8b13-4627-40bf-aef1-250ba7dbfc37",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
             },
-            "name": "report (1).pdf",
-            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/report (1).pdf",
+            "name": "notes#1?.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/notes#1?.pdf",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -821,7 +821,7 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/report %281%29.pdf,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/notes#1?.pdf,PROD)",
     "changeType": "UPSERT",
     "aspectName": "subTypes",
     "aspect": {
@@ -839,7 +839,7 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/report %281%29.pdf,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/notes#1?.pdf,PROD)",
     "changeType": "UPSERT",
     "aspectName": "container",
     "aspect": {
@@ -855,7 +855,7 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/report %281%29.pdf,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/notes#1?.pdf,PROD)",
     "changeType": "UPSERT",
     "aspectName": "browsePathsV2",
     "aspect": {
@@ -1026,14 +1026,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_00.pdf",
                 "size_in_bytes": "6",
                 "mime_type": "application/pdf",
-                "version": "0c9a0c42-0f2e-4327-950a-fcb470f74794",
-                "etag": "0c9a0c42-0f2e-4327-950a-fcb470f74794",
+                "version": "0b0e8ea2-9a15-4952-9c24-3b41ed9538a1",
+                "etag": "0b0e8ea2-9a15-4952-9c24-3b41ed9538a1",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
             },
             "name": "note_00.pdf",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_00.pdf",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -1115,14 +1115,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_01.pdf",
                 "size_in_bytes": "6",
                 "mime_type": "application/pdf",
-                "version": "897feecc-1625-48fe-9d2e-fc94fdee7ef1",
-                "etag": "897feecc-1625-48fe-9d2e-fc94fdee7ef1",
+                "version": "d1dd7824-16c0-446c-9182-fa5a7d1ef85e",
+                "etag": "d1dd7824-16c0-446c-9182-fa5a7d1ef85e",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
             },
             "name": "note_01.pdf",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_01.pdf",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -1204,14 +1204,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_02.pdf",
                 "size_in_bytes": "6",
                 "mime_type": "application/pdf",
-                "version": "4490b8a0-5c09-4721-8448-191ded82e60b",
-                "etag": "4490b8a0-5c09-4721-8448-191ded82e60b",
+                "version": "f4eb83dd-1203-49a3-be4e-91968830a7e7",
+                "etag": "f4eb83dd-1203-49a3-be4e-91968830a7e7",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
             },
             "name": "note_02.pdf",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_02.pdf",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -1293,14 +1293,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_03.pdf",
                 "size_in_bytes": "6",
                 "mime_type": "application/pdf",
-                "version": "a67b69d9-bcea-4789-9b4e-bae2d747aa47",
-                "etag": "a67b69d9-bcea-4789-9b4e-bae2d747aa47",
+                "version": "65ae09f6-c4b8-4f10-afcf-4d9822d9051a",
+                "etag": "65ae09f6-c4b8-4f10-afcf-4d9822d9051a",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
             },
             "name": "note_03.pdf",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_03.pdf",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -1382,14 +1382,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_04.pdf",
                 "size_in_bytes": "6",
                 "mime_type": "application/pdf",
-                "version": "4d557860-6a49-4893-a901-5d7579f5a223",
-                "etag": "4d557860-6a49-4893-a901-5d7579f5a223",
+                "version": "42449cea-b942-4283-a8d6-dd5b3d697984",
+                "etag": "42449cea-b942-4283-a8d6-dd5b3d697984",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
             },
             "name": "note_04.pdf",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_04.pdf",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -1471,14 +1471,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_05.pdf",
                 "size_in_bytes": "6",
                 "mime_type": "application/pdf",
-                "version": "14254230-bc02-4af8-8cf7-e5c2164edb11",
-                "etag": "14254230-bc02-4af8-8cf7-e5c2164edb11",
+                "version": "602eee3e-8b79-44af-be1d-5e0a5446cd10",
+                "etag": "602eee3e-8b79-44af-be1d-5e0a5446cd10",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
             },
             "name": "note_05.pdf",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_05.pdf",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -1562,7 +1562,7 @@
                 "number_of_files": "1",
                 "number_of_subfolders": "0",
                 "total_size_in_bytes": "6",
-                "files_beyond_max_depth": "18"
+                "files_beyond_max_depth": "19"
             },
             "name": "docs-container",
             "env": "PROD"
@@ -1586,14 +1586,14 @@
                 "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/readme.txt",
                 "size_in_bytes": "6",
                 "mime_type": "text/plain",
-                "version": "776422e4-6fb0-4d95-975e-d660313168cf",
-                "etag": "776422e4-6fb0-4d95-975e-d660313168cf",
+                "version": "97999059-3711-4578-881d-cdde255409c0",
+                "etag": "97999059-3711-4578-881d-cdde255409c0",
                 "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/"
             },
             "name": "readme.txt",
             "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/readme.txt",
             "lastModified": {
-                "time": 1796822397000
+                "time": 1796826233000
             },
             "tags": []
         }
@@ -1741,7 +1741,7 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/report %281%29.pdf,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/notes#1?.pdf,PROD)",
     "changeType": "UPSERT",
     "aspectName": "status",
     "aspect": {

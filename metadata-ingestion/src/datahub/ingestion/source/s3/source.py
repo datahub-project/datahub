@@ -280,10 +280,17 @@ class S3Source(StatefulIngestionSourceBase):
     unstructured_state_provider: Optional[StateProviderWrapper] = None
     object_store_adapter: Any
 
-    def __init__(self, config: DataLakeSourceConfig, ctx: PipelineContext):
+    def __init__(
+        self,
+        config: DataLakeSourceConfig,
+        ctx: PipelineContext,
+        report: Optional[DataLakeSourceReport] = None,
+    ):
         super().__init__(config, ctx)
         self.source_config = config
-        self.report = DataLakeSourceReport()
+        # GCSSource passes its own report: stale removal and the run summary
+        # read that one, so failures here must land in it.
+        self.report = report if report is not None else DataLakeSourceReport()
         self.profiling_times_taken = []
         self.container_WU_creator = self._new_container_wu_creator()
 

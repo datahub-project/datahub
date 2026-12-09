@@ -172,3 +172,17 @@ def test_corpus_stats_survive_a_folder_emitted_earlier() -> None:
     )
 
     assert _corpus_stats(wus)["filings"]["number_of_files"] == "3"
+
+
+def test_corpus_stats_follow_the_container_env_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "datahub.emitter.mcp_builder._INCLUDE_ENV_IN_CONTAINER_PROPERTIES", False
+    )
+
+    wus = list(_emitter().corpus_workunits("s3://bucket/filings/", CorpusStats()))
+
+    assert {
+        aspect.env for aspect in _aspects(wus, ContainerPropertiesClass).values()
+    } == {None}

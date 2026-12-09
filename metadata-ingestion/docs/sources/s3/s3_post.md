@@ -253,7 +253,7 @@ path_specs:
       stats_patterns: ["*10-K*"] # count files whose names match
 ```
 
-- `include` names a folder (ending in `/`) or a single file. A `*` stands for a folder name, and each matching folder is cataloged separately. `{table}` and `**` are not used.
+- `include` names a folder (ending in `/`) or a single file. A `*` stands for a folder name, and each matching folder is cataloged separately. Only `*` is a wildcard: `?`, `[` and `]` in folder and file names are matched literally. The bucket name cannot contain a wildcard. `{table}` and `**` are not used. Unstructured path specs name one bucket, so they cannot be combined with `aws_accounts`.
 - Each file's dataset sits in a folder container under the folder named by `include`. Its properties include the object type (Document, Email, Image, Audio, Video, ...), MIME type, size, source URI, version or ETag, content language when the store has one, and the created and last-modified times.
 - The folder named by `include` carries statistics as properties: `number_of_files`, `number_of_subfolders`, `total_size_in_bytes`, `files_beyond_max_depth` and `files_matching[<pattern>]` for each of `stats_patterns`. Statistics cover files down to `max_depth`.
 - When a folder holds more than `max_objects` files, `sampling` picks which to catalog: `first_n` takes the first by path, `pattern` takes files whose names match `sampling.patterns`, and `most_recent` takes the most recently modified. The statistics still count every file.

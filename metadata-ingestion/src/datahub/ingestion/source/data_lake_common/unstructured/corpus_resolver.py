@@ -1,14 +1,15 @@
 import fnmatch
-from typing import Iterator, List
+from typing import Callable, Iterator, List
 
 from datahub.ingestion.source.data_lake_common.object_store import (
     get_object_store_for_uri,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.constants import (
-    GLOB_CHARS,
+    WILDCARD,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.lister import (
     ObjectLister,
+    StoreAccessError,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.models import (
     CorpusPath,
@@ -17,7 +18,14 @@ from datahub.ingestion.source.data_lake_common.unstructured.models import (
 
 
 def _has_glob(segment: str) -> bool:
-    return any(char in GLOB_CHARS for char in segment)
+    return WILDCARD in segment
+
+
+def segment_matches(name: str, segment: str) -> bool:
+    """Whether a folder or file name matches one path segment, where only `*` is
+    a wildcard."""
+    literal = segment.replace("[", "[[]").replace("?", "[?]")
+    return fnmatch.fnmatchcase(name, literal)
 
 
 def _folder_name(folder_uri: str) -> str:
@@ -35,6 +43,11 @@ def validate_corpus_include(include: str) -> None:
     object_store = get_object_store_for_uri(include)
     if object_store is None:
         raise ValueError(f"Not an object store URI: {include}")
+    if _has_glob(object_store.get_bucket_name(include)):
+        raise ValueError(
+            "unstructured path_specs name one bucket or container; wildcards are "
+            f"only allowed in folder names: {include}"
+        )
     key = object_store.get_object_key(include)
     if _has_glob(key.rstrip("/").rsplit("/", 1)[-1]) and not include.endswith("/"):
         raise ValueError(
@@ -43,11 +56,26 @@ def validate_corpus_include(include: str) -> None:
         )
 
 
-def resolve_corpus_paths(include: str, lister: ObjectLister) -> Iterator[CorpusPath]:
+def _child_folders(
+    folder: str, lister: ObjectLister, on_error: Callable[[StoreAccessError], None]
+) -> List[str]:
+    try:
+        return list(lister.list_child_folders(folder))
+    except StoreAccessError as e:
+        on_error(e)
+        return []
+
+
+def resolve_corpus_paths(
+    include: str,
+    lister: ObjectLister,
+    on_error: Callable[[StoreAccessError], None],
+) -> Iterator[CorpusPath]:
     """Paths `include` names: itself when it has no wildcard, otherwise each
     matching folder or, when the path ends in a file name, that file under each
     matching folder. Every segment from the first wildcard on is checked against
-    a listing, so only folders that exist are returned."""
+    a listing, so only folders that exist are returned. A folder that cannot be
+    listed goes to `on_error` and its siblings are still resolved."""
     object_store = get_object_store_for_uri(include)
     if object_store is None:
         raise ValueError(f"Not an object store URI: {include}")
@@ -76,8 +104,8 @@ def resolve_corpus_paths(include: str, lister: ObjectLister) -> Iterator[CorpusP
         folders = [
             child
             for folder in folders
-            for child in lister.list_child_folders(folder)
-            if fnmatch.fnmatchcase(_folder_name(child), segment)
+            for child in _child_folders(folder, lister, on_error)
+            if segment_matches(_folder_name(child), segment)
         ]
     for folder in sorted(folders):
         yield CorpusPath(uri=folder, kind=PathKind.FOLDER)
