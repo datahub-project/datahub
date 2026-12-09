@@ -1513,7 +1513,8 @@ jobs:
             --test-strategy "pytests" \
             --smart-mode "$SMART_MODE" \
             --smart-selection "$SMART_SELECTION" \
-            --smart-confidence "$SMART_CONFIDENCE"
+            --smart-confidence "$SMART_CONFIDENCE" \
+            --lane docker
 
           rm -rf "$TEMP_DIR"
 
@@ -1956,6 +1957,7 @@ jobs:
       send_posthog_metrics: true
       # Keeps this lane's failure events apart from other lanes run under E2E Tests.
       workflow_name: "Docker Build, Scan, Test"
+      lane: docker
       # Opt in to 2 workers on first attempt; fall back to 1 on re-runs for stability.
       workers_per_shard: ${{ github.run_attempt > 1 && '1' || '2' }}
       # P0 or smart tier: each shard packs the plan's tests into a --test-list; empty runs every spec.
