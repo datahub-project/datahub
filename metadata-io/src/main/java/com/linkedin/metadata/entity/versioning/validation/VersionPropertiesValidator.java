@@ -85,25 +85,28 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
             .filter(changeMCP -> VERSION_PROPERTIES_ASPECT_NAME.equals(changeMCP.getAspectName()))
             .collect(Collectors.toList());
     return Stream.concat(
-        validateReservedFields(operationContext, versionPropertiesChanges),
+        validateReservedFields(operationContext, versionPropertiesChanges, retrieverContext),
         validatePropertiesUpserts(operationContext, versionPropertiesChanges, retrieverContext));
   }
 
   /**
    * Guards the fields that make a version HEAD or a snapshot, on the merged value so patches are
-   * covered too. Code identifies HEAD by its label alone, so outside the snapshot service and
-   * system-update no write may give a version the label HEAD or latest, take HEAD's label away, or
-   * change isSnapshot. A write that keeps the stored label and flag is always allowed, so side
-   * effects that rewrite a version's other fields pass.
+   * covered too. Outside the snapshot service and system-update, no write may take HEAD's label
+   * away or change isSnapshot, and in a set with a HEAD no write may give a version the label HEAD
+   * or latest. Sets without a HEAD keep free-text labels, including those two. A write that keeps
+   * the stored label and flag is always allowed, so side effects that rewrite a version's other
+   * fields pass. The set is read only when a label changes to or from a reserved one.
    *
    * @param operationFingerprint the write's context; the snapshot service marks it exempt
    * @param changeMCPs versionProperties writes, with their stored value
+   * @param retrieverContext reads the version set when a reserved label is involved
    * @return one exception per rejected write
    */
   @VisibleForTesting
   public static Stream<AspectValidationException> validateReservedFields(
       @Nullable OperationFingerprint operationFingerprint,
-      @Nonnull Collection<ChangeMCP> changeMCPs) {
+      @Nonnull Collection<ChangeMCP> changeMCPs,
+      @Nonnull RetrieverContext retrieverContext) {
     final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
     if (VersionSnapshotWriters.isExempt(operationFingerprint)) {
       return exceptions.streamAllExceptions();
@@ -119,15 +122,23 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       final String storedLabel =
           stored != null && stored.hasVersion() ? stored.getVersion().getVersionTag() : null;
       final boolean labelChanged = !Objects.equals(proposedLabel, storedLabel);
-      if (labelChanged && VersionSnapshotMarker.isHead(stored)) {
-        exceptions.addException(
-            item, "HEAD's label is managed by the snapshot service and cannot be changed.");
-      } else if (labelChanged && VersionSnapshotMarker.isReservedLabel(proposedLabel)) {
-        exceptions.addException(
-            item,
-            "Version label "
-                + proposedLabel
-                + " is reserved; HEAD and latest are set by the snapshot service.");
+      final boolean leavesHeadLabel = VersionSnapshotMarker.hasHeadLabel(stored);
+      final boolean takesReservedLabel = VersionSnapshotMarker.isReservedLabel(proposedLabel);
+      if (labelChanged && (leavesHeadLabel || takesReservedLabel)) {
+        final VersionSetProperties set =
+            storedSet(operationFingerprint, proposed.getVersionSet(), retrieverContext);
+        final boolean setHasHead = set != null && set.hasHead();
+        if (leavesHeadLabel && VersionSnapshotMarker.isHead(item.getUrn(), set)) {
+          exceptions.addException(
+              item, "HEAD's label is managed by the snapshot service and cannot be changed.");
+        } else if (takesReservedLabel && setHasHead) {
+          exceptions.addException(
+              item,
+              "Version label "
+                  + proposedLabel
+                  + " is reserved in a version set with snapshots; HEAD and latest are set by the"
+                  + " snapshot service.");
+        }
       }
       if (Boolean.TRUE.equals(proposed.isIsSnapshot())
           != (stored != null && Boolean.TRUE.equals(stored.isIsSnapshot()))) {
@@ -136,6 +147,21 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       }
     }
     return exceptions.streamAllExceptions();
+  }
+
+  @Nullable
+  private static VersionSetProperties storedSet(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Urn versionSetUrn,
+      @Nonnull RetrieverContext retrieverContext) {
+    final Aspect aspect =
+        retrieverContext
+            .getAspectRetriever()
+            .getLatestAspectObject(
+                operationFingerprint, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
+    return aspect == null
+        ? null
+        : RecordUtils.toRecordTemplate(VersionSetProperties.class, aspect.data());
   }
 
   @VisibleForTesting

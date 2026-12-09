@@ -26,6 +26,7 @@ import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.EntityKeyUtils;
@@ -90,12 +91,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
-    // HEAD (the live entity of a snapshot-style set) is never latest and its isLatest stays unset.
-    if (VersionSnapshotMarker.isHead(versionProperties)) {
-      return Stream.empty();
-    }
-
-    // One read of the stored set feeds both its properties and the precondition version.
+    // One read of the stored set feeds the HEAD check, its properties and the precondition version.
     final Urn versionSetUrn = versionProperties.getVersionSet();
     final SystemAspect storedSetAspect =
         retrieverContext
@@ -107,6 +103,11 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
             ? null
             : RecordUtils.toRecordTemplate(
                 VersionSetProperties.class, storedSetAspect.getRecordTemplate().data());
+
+    // HEAD (the live entity of a snapshot-style set) is never latest and its isLatest stays unset.
+    if (isHeadWrite(operationFingerprint, entityUrn, versionProperties, versionSetProperties)) {
+      return Stream.empty();
+    }
 
     if (versionSetProperties == null) {
       return createVersionSet(versionProperties, changeMCP, retrieverContext);
@@ -130,7 +131,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
               VersionProperties.class, prevLatestVersionPropertiesAspect.data());
       // In a snapshot-style set "latest" may name HEAD (no snapshot yet); HEAD is never demoted,
       // so any snapshot supersedes it.
-      if (!VersionSnapshotMarker.isHead(prevLatestProperties)) {
+      if (!VersionSnapshotMarker.isHead(prevLatest, versionSetProperties)) {
         if (!supersedes(versionProperties, prevLatestProperties)) {
           // A snapshot linked below latest gets an explicit isLatest=false.
           if (VersioningSideEffectSupport.isSnapshot(versionProperties)
@@ -162,6 +163,23 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
         storedSetAspect,
         changeMCP,
         retrieverContext);
+  }
+
+  /**
+   * Whether this versionProperties write is HEAD's. Once the set exists, its {@code head} decides.
+   * In the first snapshot's batch the set doesn't exist yet, so HEAD is the item the snapshot
+   * service labels {@code HEAD}; no other writer can create a set with that label as its HEAD.
+   */
+  private static boolean isHeadWrite(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Urn entityUrn,
+      @Nonnull VersionProperties versionProperties,
+      @Nullable VersionSetProperties storedSet) {
+    if (storedSet != null) {
+      return VersionSnapshotMarker.isHead(entityUrn, storedSet);
+    }
+    final boolean firstSnapshotBatch = VersionSnapshotWriters.isExempt(operationFingerprint);
+    return firstSnapshotBatch && VersionSnapshotMarker.hasHeadLabel(versionProperties);
   }
 
   /**

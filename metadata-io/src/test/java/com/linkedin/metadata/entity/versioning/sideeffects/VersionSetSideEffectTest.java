@@ -267,6 +267,12 @@ public class VersionSetSideEffectTest {
         .collect(Collectors.toList());
   }
 
+  private static VersionSetProperties setWithoutHead(Urn latest) {
+    return new VersionSetProperties()
+        .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+        .setLatest(latest);
+  }
+
   private static VersionSetProperties snapshotSet(Urn latest) {
     return new VersionSetProperties()
         .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
@@ -303,6 +309,27 @@ public class VersionSetSideEffectTest {
         "HEAD must never get an isLatest write");
     assertEquals(results.size(), 1);
     assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
+  }
+
+  @Test
+  public void testVersionLabelledHeadInSetWithoutHeadIsPromotedLikeAnyVersion() {
+    // Labels are free text in sets without snapshots: a version labelled HEAD there is ordinary.
+    // When it becomes latest (for example after the latest version is unlinked), it gets
+    // isLatest=true and the old latest is demoted, so the set stays visible in default search.
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(PREVIOUS_LATEST_URN, List.of(ordinaryProperties("2", "AAAAAAAB", true)));
+    data.put(HEAD_URN, List.of(headProperties().setIsLatest(false)));
+
+    final List<MCPItem> results =
+        applyLatestChange(
+            data, setWithoutHead(PREVIOUS_LATEST_URN), setWithoutHead(HEAD_URN), null);
+
+    final Map<Urn, Boolean> isLatestByUrn =
+        results.stream()
+            .collect(
+                Collectors.toMap(
+                    MCPItem::getUrn, i -> i.getAspect(VersionProperties.class).isIsLatest()));
+    assertEquals(isLatestByUrn, Map.of(HEAD_URN, true, PREVIOUS_LATEST_URN, false));
   }
 
   @Test
@@ -369,6 +396,14 @@ public class VersionSetSideEffectTest {
                   .getProperties()
                   .get(VersionSnapshotMarker.SYSTEM_METADATA_KEY));
     }
+  }
+
+  private static VersionProperties ordinaryProperties(String label, String sortId, boolean latest) {
+    return new VersionProperties()
+        .setVersionSet(TEST_VERSION_SET_URN)
+        .setIsLatest(latest)
+        .setSortId(sortId)
+        .setVersion(new VersionTag().setVersionTag(label));
   }
 
   private static VersionProperties headProperties() {
