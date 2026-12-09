@@ -7,7 +7,7 @@ captured in the past, this module shifts temporal fields so the pack appears
 
 import json
 import time
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Iterator, Mapping, Optional, Set
 
 # Fields that are always epoch millis and should be shifted
 TIMESTAMP_FIELDS: Set[str] = {
@@ -53,6 +53,55 @@ def _shift_serialized_json(
     return json.dumps(shifted)
 
 
+def _is_shifted_field(
+    key: str, value: object, shift_fields: Set[str], is_audit_stamp: bool
+) -> bool:
+    """Whether the shifter moves this dict entry.
+
+    bool is an int subclass, so booleans under a timestamp key count too; the
+    exporter shares this rule so its reference timestamp matches the loader.
+    """
+    if not isinstance(value, (int, float)):
+        return False
+    return key in shift_fields or (is_audit_stamp and key == AUDIT_STAMP_TIME_FIELD)
+
+
+def _is_audit_stamp(obj: Mapping[str, object]) -> bool:
+    return AUDIT_STAMP_TIME_FIELD in obj and AUDIT_STAMP_MARKER_FIELD in obj
+
+
+def _is_serialized_value(obj: Mapping[str, object], key: str, value: object) -> bool:
+    return (
+        obj.get(SERIALIZED_CONTENT_TYPE_FIELD) == JSON_CONTENT_TYPE
+        and key == SERIALIZED_VALUE_FIELD
+        and isinstance(value, str)
+    )
+
+
+def iter_shifted_timestamps(
+    obj: object, extra_fields: Optional[Set[str]] = None
+) -> Iterator[int]:
+    """Every value shift_timestamps would move, before shifting."""
+    shift_fields = TIMESTAMP_FIELDS | (extra_fields or set())
+    if isinstance(obj, dict):
+        is_audit_stamp = _is_audit_stamp(obj)
+        for key, value in obj.items():
+            # The two checks below already narrowed value to a number or str.
+            if _is_shifted_field(key, value, shift_fields, is_audit_stamp):
+                yield int(value)
+            elif _is_serialized_value(obj, key, value):
+                try:
+                    decoded = json.loads(value)
+                except json.JSONDecodeError:
+                    continue
+                yield from iter_shifted_timestamps(decoded, extra_fields)
+            else:
+                yield from iter_shifted_timestamps(value, extra_fields)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from iter_shifted_timestamps(item, extra_fields)
+
+
 def _walk_and_shift(
     obj: Any,
     delta_ms: int,
@@ -69,28 +118,12 @@ def _walk_and_shift(
 
     if isinstance(obj, dict):
         result: Dict[str, object] = {}
-        # Detect AuditStamp pattern: dict with both "time" and "actor" keys
-        is_audit_stamp = (
-            AUDIT_STAMP_TIME_FIELD in obj and AUDIT_STAMP_MARKER_FIELD in obj
-        )
-        is_serialized_json = obj.get(SERIALIZED_CONTENT_TYPE_FIELD) == JSON_CONTENT_TYPE
+        is_audit_stamp = _is_audit_stamp(obj)
 
         for key, value in obj.items():
-            if (
-                key in shift_fields
-                and isinstance(value, (int, float))
-                or (
-                    is_audit_stamp
-                    and key == AUDIT_STAMP_TIME_FIELD
-                    and isinstance(value, (int, float))
-                )
-            ):
+            if _is_shifted_field(key, value, shift_fields, is_audit_stamp):
                 result[key] = _shift_value(int(value), delta_ms)
-            elif (
-                is_serialized_json
-                and key == SERIALIZED_VALUE_FIELD
-                and isinstance(value, str)
-            ):
+            elif _is_serialized_value(obj, key, value):
                 result[key] = _shift_serialized_json(value, delta_ms, extra_fields)
             else:
                 result[key] = _walk_and_shift(value, delta_ms, extra_fields)

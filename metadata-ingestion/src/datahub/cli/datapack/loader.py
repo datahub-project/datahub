@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import BinaryIO, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 import click
 import requests
@@ -56,6 +57,8 @@ logger = logging.getLogger(__name__)
 
 CACHE_DIR = os.path.join(DATAHUB_ROOT_FOLDER, "datapack-cache")
 LOADS_DIR = os.path.join(DATAHUB_ROOT_FOLDER, "datapack-loads")
+# Set in index.json by `datapack publish --allow-partial`.
+PARTIAL_FIELD = "partial"
 
 # Used when demo-data / ingest-sample-data has no env and no ~/.datahubenv.
 QUICKSTART_DEFAULT_GMS_SERVER = "http://localhost:8080"
@@ -138,6 +141,11 @@ class ResolvedIndex:
     failed_urls: List[str]
 
 
+def _file_url_path(url: str) -> pathlib.Path:
+    """The local path of a file:// URL, with percent-escapes decoded."""
+    return pathlib.Path(url2pathname(urlparse(url).path))
+
+
 def _fetch_url_to_path(url: str, dest: pathlib.Path) -> None:
     """Fetch a URL (http or file://) and write to dest path.
 
@@ -148,7 +156,7 @@ def _fetch_url_to_path(url: str, dest: pathlib.Path) -> None:
     parsed = urlparse(url)
 
     if parsed.scheme == "file":
-        local_path = pathlib.Path(parsed.path)
+        local_path = _file_url_path(url)
         if not local_path.exists():
             raise click.ClickException(f"Local file not found: {local_path}")
 
@@ -220,7 +228,7 @@ def _fetch_index_version(pack: DataPackInfo) -> tuple[bool, Optional[str]]:
     try:
         parsed = urlparse(pack.url)
         if parsed.scheme == "file":
-            with open(parsed.path) as f:
+            with open(_file_url_path(pack.url)) as f:
                 content = json.load(f)
         else:
             response = requests.get(pack.url, timeout=30)
@@ -357,6 +365,11 @@ def _resolve_index_file(
     if not isinstance(content, dict) or "files" not in content:
         return ResolvedIndex(entries=[IndexFileEntry(path=cache_path)], failed_urls=[])
 
+    if content.get(PARTIAL_FIELD) is True:
+        click.echo(
+            "Warning: this pack was published with --allow-partial, so some "
+            "entities or aspects failed to export and are missing from it."
+        )
     file_list = content["files"]
     if not file_list:
         return ResolvedIndex(entries=[IndexFileEntry(path=cache_path)], failed_urls=[])

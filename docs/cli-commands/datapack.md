@@ -170,6 +170,82 @@ datahub datapack unload showcase-ecommerce
 datahub datapack unload showcase-ecommerce --hard
 ```
 
+## Creating a pack from a live instance
+
+`datahub datapack publish` (hidden, experimental) exports entities from the instance your CLI points at into a pack that `datahub datapack load` can replay on an empty instance of the same or a newer version.
+
+```shell
+# Name the instance with --profile on every command, so publish reads the
+# source and load writes the target you mean.
+# Everything whose URN contains "mypack." (recommended: namespace your pack's ids)
+datahub --profile source datapack publish mypack --urn-pattern 'mypack\.' --include-timeseries --output-dir ./mypack
+
+# Explicit URNs, no search involved
+datahub --profile source datapack publish mypack --urn urn:li:tag:mypack.pii --urn-file urns.txt
+
+# Search filters
+datahub --profile source datapack publish mypack --entity-type dataset --platform snowflake --env PROD
+
+# Try it before publishing (the command prints this with the full path).
+# Confirm the target first: datahub --profile test profile current --format json
+datahub --profile test datapack load mypack --url "file://$PWD/mypack/index.json" --trust-custom --no-cache
+```
+
+| Option                                        | Description                                                                                                                                                                                                                                                                                                              |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--urn` / `--urn-file`                        | Export these URNs only (repeatable / one per line). Cannot be combined with the search filters.                                                                                                                                                                                                                          |
+| `--urn-pattern`                               | Regex; keep only URNs it matches. Applied while enumerating.                                                                                                                                                                                                                                                             |
+| `--entity-type`                               | Entity types to enumerate (repeatable). Default: every type the server registers that this CLI models, except the excluded types below. Types the CLI does not model (newer than the CLI, or DataHub Cloud only) are listed and left out.                                                                                |
+| `--platform`, `--env`                         | Search filters applied to each entity type.                                                                                                                                                                                                                                                                              |
+| `--query`                                     | Search query; matches indexed text, so it can miss entities. Prefer `--urn-pattern` to scope a pack.                                                                                                                                                                                                                     |
+| `--include-timeseries`                        | Also export timeseries aspects (profiles, operations, usage, assertion runs).                                                                                                                                                                                                                                            |
+| `--timeseries-limit`                          | Latest values kept per entity and timeseries aspect (default 10).                                                                                                                                                                                                                                                        |
+| `--pack-version`                              | `version` written to `index.json`. Default: a hash of the data files, so `load` re-downloads a changed export.                                                                                                                                                                                                           |
+| `--output-dir`                                | Output directory (default `./<name>/`). Must be empty or not exist.                                                                                                                                                                                                                                                      |
+| `--force`                                     | Write into a non-empty output directory: this command's file names there are removed first, other files are kept and listed; leave them out when you upload the pack.                                                                                                                                                    |
+| `--allow-partial`                             | Write the pack even when some entities could not be enumerated or exported. Failing to resolve the entity types to export still stops the command. Without it the command exits with an error and writes nothing. A partial pack has `"partial": true` in `index.json`, and `datapack load` warns that it is incomplete. |
+| `--yes`                                       | Skip the confirmation for an unfiltered export. The prompt lists the types that will be exported and the excluded ones.                                                                                                                                                                                                  |
+| `--description`, `--tags`                     | Description and comma-separated tags for `registry-entry.json`.                                                                                                                                                                                                                                                          |
+| `--min-server-version`, `--min-cloud-version` | Minimum versions for `registry-entry.json`, as `MAJOR.MINOR.PATCH`. If neither is given, the source server's version is written to `min_server_version` (OSS) or `min_cloud_version` (Cloud).                                                                                                                            |
+
+The pack name must start with a letter or digit and contain only letters, digits, `.`, `_` and `-`.
+
+### What is exported
+
+Entities are enumerated through the OpenAPI search scroll, one entity type at a time. The scroll applies the server's default search flags and has no option to change them, so it does not find entities in a lifecycle stage hidden from search, non-latest versions of versioned entities, or restricted entities. Name such entities with `--urn` or `--urn-file`; those are read directly, not searched.
+
+Types left out of the default enumeration. Name the type with `--entity-type`, or name its entities with `--urn` / `--urn-file`, to include them:
+
+- Every `dataHub*` type: secrets, access tokens, connections, policies, roles, ingestion sources, execution requests, views, personas, page templates and other instance configuration.
+- Instance configuration and state: `globalSettings`, `inviteToken`, `telemetry`, `searchTemplate`, `service` (MCP server URLs and custom headers), `platformResource` (connector and application state), `role` (access-management roles and their actors), `test` (metadata tests and their actions), `post` (announcements).
+- `query` (SQL text can embed literals and credentials) and `dataProcessInstance` (run history); both can be very large.
+- Catalogs the server builds or bootstraps: `dataType`, `entityType`, `dataPlatform`, `lifecycleStageType`. A custom platform or lifecycle stage that an exported entity references is added to the pack automatically, as is a referenced structured property definition (the server rejects a value whose definition is missing); bootstrapped ones are not.
+
+These are skipped, and counted in the summary:
+
+- Soft-deleted entities, and search hits for entities that no longer exist.
+- Entities written only by the server's bootstrap (for example the built-in ownership types), unless named with `--urn`.
+- `schemaField` entities that hold only what the server derives from their dataset (`status`, `schemaFieldAliases`). Field entities with their own metadata, such as documentation or structured properties, are exported.
+
+These aspects are never exported, whatever the flags, because they carry credentials, per-user settings or privilege grants: `corpUserCredentials`, `corpUserSettings`, `roleMembership`, `slackUserInfo` and `icebergWarehouseInfo`. Users and groups themselves are exported. A user's `groupMembership` and `nativeGroupMembership` keep only groups that are in the pack; membership in any other group would join a same-named group on the target, along with its policies. The summary reports the dropped aspects and memberships.
+
+Records omit `systemMetadata` and the server-generated key aspect (kept only when it is an entity's sole aspect). Server-maintained aspects such as `browsePathsV2` are exported as read, because the server does not regenerate them identically (ingestion-provided paths include containers).
+
+### Pack layout
+
+| File                    | Contents                                                                                                                                                  |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `index.json`            | `version`, `reference_timestamp` and the file list.                                                                                                       |
+| `01-prerequisites.json` | Waited. Custom platforms and lifecycle stages. Structured property definitions must name existing platforms, and an entity's lifecycle stage must exist.  |
+| `02-definitions.json`   | Waited. Structured property definitions and ownership types. The server rejects a structured property value whose definition does not exist yet.          |
+| `03-data.json`          | Every other entity: tags, glossary, domains, users, groups, business attributes and forms first (parents before children), then the rest by type and URN. |
+| `04-timeseries.json`    | Only with `--include-timeseries`, oldest values first.                                                                                                    |
+| `registry-entry.json`   | An entry for `metadata-ingestion/src/datahub/cli/datapack/resources/registry.json`; replace the `url` placeholder after uploading the files.              |
+
+Files with no records are left out; the others keep their names. "Waited" files have `wait_for_completion`, so the loader finishes writing them before it starts the next file. Within a file the order is deterministic: exporting the same metadata again writes the same records in the same order. The files are byte-identical only when the exported data carries its own timestamps (otherwise `reference_timestamp` is the export time) and, with `--include-timeseries`, no new timeseries values arrived in between.
+
+`reference_timestamp` is the newest timestamp the loader time-shifts, or the export time if the data has none. The command lists referenced URNs that are not in the export (actors in audit stamps and attributions are not counted). `registry-entry.json` has no `sha256`, because a checksum of `index.json` would not cover the data files.
+
 ## Built-in Data Packs
 
 | Pack                   | Description                                                                         | Entities | Platforms                                                       |
