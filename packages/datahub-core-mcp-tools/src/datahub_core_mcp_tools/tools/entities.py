@@ -799,7 +799,8 @@ class SchemaFieldsTool:
         both. Each `documentation` entry carries an `origin` — `propagated` and
         `ui_authored` are copies of text a human wrote, `document_extracted` is an
         excerpt of a human-written document about this asset, `ai_generated` is model
-        output that may be wrong.
+        output that may be wrong, and `declared` was stated by the entity in its
+        `source` (for example a data contract).
 
         A dataset's descriptions, tags and glossary terms include those of its siblings
         (e.g. the dbt model behind a warehouse table), merged as the DataHub UI shows them;

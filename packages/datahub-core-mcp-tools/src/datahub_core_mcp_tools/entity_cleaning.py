@@ -294,6 +294,9 @@ _DOCUMENTATION_ORIGINS = (
     ("extracted", "document_extracted"),
     ("inferred", "ai_generated"),
 )
+# An entry with no flag but a source entity was stated by that source, e.g. a data
+# contract, so the agent can name who said it.
+_DECLARED_DOCUMENTATION_ORIGIN = "declared"
 # Ingested docs and anything written before attribution existed carry no flag.
 _UNKNOWN_DOCUMENTATION_ORIGIN = "unknown"
 
@@ -309,8 +312,31 @@ def _documentation_origin(attribution: object) -> str:
     }
     return next(
         (origin for flag, origin in _DOCUMENTATION_ORIGINS if flag in flagged),
-        _UNKNOWN_DOCUMENTATION_ORIGIN,
+        _DECLARED_DOCUMENTATION_ORIGIN
+        if _documentation_source(attribution)
+        else _UNKNOWN_DOCUMENTATION_ORIGIN,
     )
+
+
+def _documentation_source(attribution: object) -> Optional[str]:
+    source = attribution.get("source") if isinstance(attribution, dict) else None
+    urn = source.get("urn") if isinstance(source, dict) else None
+    return urn if isinstance(urn, str) and urn else None
+
+
+def _documentation_entry(entry: dict, max_length: int, dropped_count: bool) -> dict:
+    attribution = entry.get("attribution")
+    origin = _documentation_origin(attribution)
+    projected = {
+        "text": sanitize_and_truncate_description(
+            entry["documentation"], max_length, dropped_count=dropped_count
+        ),
+        "origin": origin,
+    }
+    source = _documentation_source(attribution)
+    if origin == _DECLARED_DOCUMENTATION_ORIGIN and source:
+        projected["source"] = source
+    return projected
 
 
 def documentation_entries(
@@ -319,7 +345,8 @@ def documentation_entries(
     """One ``{"text", "origin"}`` per entry of a ``documentation`` aspect.
 
     That aspect is the only home of a propagated or AI-generated description, and
-    the origin travels with the text because the two are not equally reliable.
+    the origin travels with the text because the two are not equally reliable. A
+    ``declared`` entry also carries the ``source`` that stated it.
     """
     entries = (
         (documentation.get("documentations") or [])
@@ -327,12 +354,7 @@ def documentation_entries(
         else []
     )
     return [
-        {
-            "text": sanitize_and_truncate_description(
-                entry["documentation"], max_length, dropped_count=dropped_count
-            ),
-            "origin": _documentation_origin(entry.get("attribution")),
-        }
+        _documentation_entry(entry, max_length, dropped_count)
         for entry in entries
         if isinstance(entry, dict) and entry.get("documentation")
     ]

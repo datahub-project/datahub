@@ -1642,10 +1642,10 @@ fragment documentationFields on Documentation {
             #   type
             #   ...entityDisplayNameFields
             # }
-            # source {
-            #   urn
-            #   type
-            # }
+            source {
+                urn
+                type
+            }
             sourceDetail {
                 key
                 value
