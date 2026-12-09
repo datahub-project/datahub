@@ -13,6 +13,7 @@ from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig
 from datahub.ingestion.source.aws.s3_util import is_s3_uri
 from datahub.ingestion.source.common.gcs_connection_config import GCSConnectionConfig
 from datahub.ingestion.source.common.http_connection_config import HTTPConnectionConfig
+from datahub.ingestion.source.common.object_store_files import http_url_secrets
 from datahub.ingestion.source.gcs.gcs_utils import is_gcs_uri
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
@@ -20,6 +21,7 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
 )
+from datahub.masking.secret_registry import SecretRegistry
 from datahub.metadata.urns import GlossaryTermUrn
 from datahub.utilities.urns.error import InvalidUrnError
 
@@ -255,6 +257,11 @@ class ODCSSourceConfig(
             raise ValueError("each retention_glossary_terms min_days must be unique")
         return v
 
+    @property
+    def path_entries(self) -> List[str]:
+        """`path` as a list, whether one value or several were configured."""
+        return self.path if isinstance(self.path, list) else [self.path]
+
     @field_validator("owner_email_domain")
     @classmethod
     def owner_email_domain_without_at(cls, v: Optional[str]) -> Optional[str]:
@@ -264,13 +271,36 @@ class ODCSSourceConfig(
         return v or None
 
     @model_validator(mode="after")
+    def register_url_secrets(self) -> "ODCSSourceConfig":
+        # `path` and git_info's URLs are plain str, so _register_secret_fields
+        # never sees credentials in them. Registered by hand so they are masked
+        # wherever they surface, such as an HTTP library's error while a
+        # contract is read. Defined first so it runs first.
+        secrets: Dict[str, str] = {}
+        for index, value in enumerate(self.path_entries):
+            secrets.update(http_url_secrets(f"path.{index}", value))
+        if self.git_info is not None:
+            secrets.update(http_url_secrets("git_info.repo", self.git_info.repo))
+            if self.git_info.url_template:
+                secrets.update(
+                    http_url_secrets(
+                        "git_info.url_template", self.git_info.url_template
+                    )
+                )
+        if secrets:
+            SecretRegistry.get_instance().register_secrets_batch(secrets)
+        return self
+
+    @model_validator(mode="after")
     def object_store_connection_required_for_uris(self) -> "ODCSSourceConfig":
-        raw_paths = self.path if isinstance(self.path, list) else [self.path]
-        if any(is_s3_uri(p) for p in raw_paths) and self.aws_connection is None:
+        if any(is_s3_uri(p) for p in self.path_entries) and self.aws_connection is None:
             raise ValueError(
                 "aws_connection is required because path contains one or more s3:// URIs."
             )
-        if any(is_gcs_uri(p) for p in raw_paths) and self.gcs_connection is None:
+        if (
+            any(is_gcs_uri(p) for p in self.path_entries)
+            and self.gcs_connection is None
+        ):
             raise ValueError(
                 "gcs_connection is required because path contains one or more gs:// URIs."
             )

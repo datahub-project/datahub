@@ -223,23 +223,26 @@ only reported, never written onto the table. The status itself is kept in `odcs.
 Each contract links to its file, so people can open it from DataHub:
 
 - **Files from the git checkout** (`git_info`) link to the file on the git host, built from
-  `git_info`'s `repo`, `branch` and `url_template` (inferred for GitHub and GitLab). The link
-  carries no credentials and none of the repo URL's own query or fragment; a query the
-  `url_template` adds is kept. It follows the branch, not a commit, so a new commit leaves the
-  link unchanged.
+  `git_info`'s `repo`, `branch` and `url_template` (inferred for GitHub and GitLab). Without
+  `branch`, the link uses the branch the clone checked out, the repository's default; when that
+  can't be read, it uses `main` and reports it. `url_subdir` is ignored, since the file path is
+  already relative to the repository. The link carries no credentials and none of the repo
+  URL's own query or fragment; a query the `url_template` adds is kept. It follows the branch,
+  not a commit, so a new commit leaves the link unchanged.
 - **`http(s)://` contracts** link to their URL, without credentials, query or fragment.
 - **A raw `#`, `?` or `/` in a URL's password** can make part of the password read as the host,
   so such URLs are never trusted. A `repo` or `url_template` with one gives no links, and an
   `http(s)://` contract with a raw `#` or `?` in its password is skipped without being fetched.
-  Both are reported, with the credentials and query masked. Percent-encode those characters to
-  fix it.
+  Both are reported with the credentials and query masked, or the whole address after the
+  scheme when a `#` or `?` comes before the last `@`, since that `@` could be in the query.
+  Percent-encode those characters to fix it.
 - **Local files outside a checkout, and `s3://` and `gs://` files**, have no link.
 
 The link is the `externalUrl` of what the source owns: the contract's assertions (unless a
 rule's `authoritativeDefinitions` already set one), its logical datasets, and its data
 contract. The data contract's `externalUrl` needs a DataHub server that has the field, which the
-source checks over GraphQL; on an older server, or without a connection, it is left out and
-reported. With physical binding, the assertions and data contract on a table link to the file
+source checks over GraphQL (introspection isn't needed); on an older server, without a connection, or when the check
+fails, it is left out and reported. With physical binding, the assertions and data contract on a table link to the file
 too, but the table's own `datasetProperties` belongs to its source and gets no link.
 
 Glossary-term and description attributions carry the same details in their `sourceDetail`:
@@ -712,6 +715,15 @@ Contract owners and top-level tags are rewritten each run. Set
 
 The value matched no existing domain by id or name, so ODCS created it. Set `domain` to the
 existing domain's id, or `verify_domain_exists: true` to report instead.
+
+#### A remote contract was skipped and the report hides its error
+
+A remote contract that can't be read or processed is skipped, and the report and
+`files_skipped` name it with its URL's credentials and query masked. When the URL has either,
+the error's own text is left out too, since it repeats the URL: the report gives the error's
+type, the HTTP status when there is one, and for an error while processing the contract, where
+in the code it was raised. To see the whole error, give the credentials in `http_connection`,
+where you can, rather than in the URL.
 
 ---
 
