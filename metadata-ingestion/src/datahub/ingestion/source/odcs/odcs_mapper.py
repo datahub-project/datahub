@@ -915,6 +915,15 @@ def _field_description(prop: ODCSProperty) -> Optional[str]:
     return "\n\n".join(p for p in parts if p) or None
 
 
+def field_description_with_synonyms(
+    description: Optional[str], synonyms: List[str]
+) -> str:
+    """A field's description followed by its synonyms, for a column whose AI
+    context another source wrote."""
+    line = f"**Synonyms:** {', '.join(synonyms)}"
+    return f"{description}\n\n{line}" if description else line
+
+
 def _alphanumeric(text: str) -> str:
     # Unicode-aware, so different non-Latin names do not both reduce to "".
     return "".join(c for c in text.casefold() if c.isalnum())
@@ -1397,9 +1406,12 @@ def _field_aspect_mcps(
 
 
 def dataset_description(
-    contract: ODCSContract, schema_entry: ODCSSchemaObject
+    contract: ODCSContract,
+    schema_entry: ODCSSchemaObject,
+    include_context: bool = True,
 ) -> Optional[str]:
-    """Table description, then its grain, then the contract description.
+    """Table description, then its grain, then the contract description, then
+    the v3.2 `context` unless it goes to the dataset's AI context instead.
 
     A multi-table contract repeats the contract description on every table:
     each logical dataset is read on its own, by people and by Ask DataHub.
@@ -1409,47 +1421,80 @@ def dataset_description(
         _description_to_str(schema_entry.description),
         f"**Grain:** {grain}" if grain else None,
         _description_to_str(contract.description),
-        _context_section([contract.context, schema_entry.context]),
+        _context_section([contract.context, schema_entry.context])
+        if include_context
+        else None,
     ]
     return "\n\n".join(p for p in parts if p) or None
 
 
-def _context_section(contexts: List[Optional[ODCSContext]]) -> Optional[str]:
-    """v3.2 `context`, contract level first, as one description section.
+@dataclass
+class _ContextParts:
+    instructions: List[str]
+    constraints: List[str]
+    # (question, answer or None)
+    statements: List[Tuple[str, Optional[str]]]
 
-    Datasets have no aiContext aspect, so the guidance goes where people and
-    Ask DataHub both read it. `${VAR}` in it is prose and kept verbatim.
-    """
-    instructions: List[str] = []
-    constraints: List[str] = []
-    statements: List[str] = []
+
+def _context_parts(contexts: List[Optional[ODCSContext]]) -> _ContextParts:
+    """v3.2 `context` entries, contract level first, as one-line pieces.
+    `${VAR}` in them is prose and kept verbatim."""
+    parts = _ContextParts(instructions=[], constraints=[], statements=[])
     for context in contexts:
         if context is None:
             continue
         text = _description_to_str(context.instructions)
         if text:
-            instructions.append(text)
+            parts.instructions.append(text)
         for c in context.constraints or []:
             constraint = _one_line(c.constraint)
             if constraint:
-                constraints.append(f"- {constraint}")
+                parts.constraints.append(constraint)
         for v in context.verifiedStatements or []:
             question = _one_line(v.question)
-            if not question:
-                continue
-            statement = f"- Q: {question}"
-            answer = _one_line(v.answer)
-            if answer:
-                statement += f" A: {answer}"
-            statements.append(statement)
-    parts = list(instructions)
-    if constraints:
-        parts.append("**Constraints:**\n" + "\n".join(constraints))
-    if statements:
-        parts.append("**Verified Q&A:**\n" + "\n".join(statements))
+            if question:
+                parts.statements.append((question, _one_line(v.answer)))
+    return parts
+
+
+def _context_section(contexts: List[Optional[ODCSContext]]) -> Optional[str]:
+    """v3.2 `context` as one description section, for servers whose datasets
+    have no AI context aspect, and for a table whose AI context belongs to
+    another source: there people and Ask DataHub read it in the description."""
+    context = _context_parts(contexts)
+    parts = list(context.instructions)
+    if context.constraints:
+        parts.append(
+            "**Constraints:**\n" + "\n".join(f"- {c}" for c in context.constraints)
+        )
+    if context.statements:
+        parts.append(
+            "**Verified Q&A:**\n"
+            + "\n".join(f"- {_qa_line(q, a)}" for q, a in context.statements)
+        )
     if not parts:
         return None
     return "\n\n".join(["**Guidance for AI and analysts:**", *parts])
+
+
+def _qa_line(question: str, answer: Optional[str]) -> str:
+    return f"Q: {question} A: {answer}" if answer else f"Q: {question}"
+
+
+def dataset_ai_context(
+    contract: ODCSContract, schema_entry: ODCSSchemaObject
+) -> Optional[AiContextClass]:
+    """The v3.2 `context` of a table, contract level first, as the dataset's AI
+    context: instructions, constraints as custom instructions, and verified
+    statements as examples. None when the contract gives no context."""
+    context = _context_parts([contract.context, schema_entry.context])
+    if not (context.instructions or context.constraints or context.statements):
+        return None
+    return AiContextClass(
+        instructions="\n\n".join(context.instructions) or None,
+        customInstructions="\n".join(f"- {c}" for c in context.constraints) or None,
+        examples=[_qa_line(q, a) for q, a in context.statements] or None,
+    )
 
 
 def _sla_label(sla: ODCSSlaProperty, element: Optional[str]) -> str:
@@ -1672,15 +1717,20 @@ def odcs_to_logical_dataset_mcps(
     strip_owner_email_domain: bool = False,
     owner_email_domain: Optional[str] = None,
     classification_terms: Optional[Mapping[str, str]] = None,
+    context_in_description: bool = True,
 ) -> Tuple[List[MetadataChangeProposalWrapper], List[str]]:
     """Emit the aspects ODCS owns on the logical `odcs` dataset.
 
     Returns `(mcps, unmapped_types)` — the MCPs to emit and any field types that
-    fell back to NullType (for SourceReport telemetry).
+    fell back to NullType (for SourceReport telemetry). Without
+    `context_in_description` the v3.2 `context` is left out of the description,
+    for the caller to write as the dataset's AI context.
     """
     mcps: List[MetadataChangeProposalWrapper] = []
 
-    description = dataset_description(contract, schema_entry)
+    description = dataset_description(
+        contract, schema_entry, include_context=context_in_description
+    )
     custom_props: Dict[str, str] = {
         PROP_ID: contract.id,
         PROP_SCHEMA_NAME: schema_entry.name,

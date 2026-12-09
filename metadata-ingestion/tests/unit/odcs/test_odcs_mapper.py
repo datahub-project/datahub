@@ -18,6 +18,8 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     _operator_and_params_from_threshold,
     build_schema_metadata,
     business_term_urn,
+    dataset_ai_context,
+    dataset_description,
     duplicate_latency_slas,
     odcs_data_contract_id_urn,
     odcs_to_assertion_mcps,
@@ -2603,6 +2605,77 @@ def test_dataset_description_context_section() -> None:
         "**Verified Q&A:**\n"
         "- Q: How is revenue defined? A: SUM(amount) of shipped orders.\n"
         "- Q: Which orders are late?"
+    )
+
+
+def _contract_with_full_context() -> ODCSContract:
+    return ODCSContract.model_validate(
+        {
+            "id": "c1",
+            "context": {
+                "instructions": "Use for revenue analysis.",
+                "constraints": [{"constraint": "Do not join without tenant_id."}],
+                "verifiedStatements": [
+                    {
+                        "question": "How is revenue defined?",
+                        "answer": "SUM(amount) of shipped orders.",
+                    },
+                    {"question": "Which orders are late?"},
+                ],
+            },
+            "schema": [
+                {"name": "t", "description": "T.", "context": "Prefer the daily view."}
+            ],
+        }
+    )
+
+
+def test_context_as_ai_context_contract_level_first() -> None:
+    contract = _contract_with_full_context()
+    assert dataset_ai_context(contract, _first_schema(contract)) == AiContextClass(
+        instructions="Use for revenue analysis.\n\nPrefer the daily view.",
+        customInstructions="- Do not join without tenant_id.",
+        examples=[
+            "Q: How is revenue defined? A: SUM(amount) of shipped orders.",
+            "Q: Which orders are late?",
+        ],
+    )
+
+
+def test_no_context_is_no_ai_context() -> None:
+    contract = _make_contract(schema=[{"name": "t", "description": "T."}])
+    assert dataset_ai_context(contract, _first_schema(contract)) is None
+
+
+def test_constraints_alone_are_ai_context() -> None:
+    contract = ODCSContract.model_validate(
+        {
+            "id": "c1",
+            "context": {"constraints": [{"constraint": "No joins."}]},
+            "schema": [{"name": "t"}],
+        }
+    )
+    assert dataset_ai_context(contract, _first_schema(contract)) == AiContextClass(
+        customInstructions="- No joins."
+    )
+
+
+def test_description_can_leave_the_context_out() -> None:
+    contract = _contract_with_full_context()
+    schema_entry = _first_schema(contract)
+    assert dataset_description(contract, schema_entry, include_context=False) == "T."
+    mcps, _ = odcs_to_logical_dataset_mcps(
+        contract=contract,
+        schema_entry=schema_entry,
+        logical_urn=LOGICAL_URN,
+        context_in_description=False,
+    )
+    props = next(m.aspect for m in mcps if isinstance(m.aspect, DatasetPropertiesClass))
+    assert props.description == "T."
+    # The caller writes the dataset's AI context, not the mapper.
+    assert not any(
+        isinstance(m.aspect, AiContextClass) and m.entityUrn == LOGICAL_URN
+        for m in mcps
     )
 
 
