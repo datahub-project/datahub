@@ -2,11 +2,13 @@
 
 import json
 import pathlib
+import uuid
 from functools import partial
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from pydantic import ValidationError
 
 from datahub.configuration.common import GraphError
@@ -6197,6 +6199,9 @@ def test_bound_rules_without_id_differ_per_table(tmp_path: pathlib.Path) -> None
         pytest.param("ref: refs/heads/master\n", None, "master", id="checkout-branch"),
         pytest.param("ref: refs/heads/master\n", "release", "release", id="set-branch"),
         pytest.param("3f2a9c0\n", None, "main", id="detached-head"),
+        pytest.param(
+            "ref: refs/heads/fix/a b#1\n", None, "fix/a%20b%231", id="encoded-branch"
+        ),
     ],
 )
 def test_git_links_use_the_branch_the_checkout_used(
@@ -6217,6 +6222,60 @@ def test_git_links_use_the_branch_the_checkout_used(
         w.title == "ODCS contract links may point at the wrong branch"
         for w in src.report.warnings
     ) is (head.startswith("3f2a"))
+
+
+def test_a_repo_url_that_cant_be_cleaned_gives_no_links_and_no_crash(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Without `branch` the checkout's branch is read for the links, but a repo
+    URL rejected for its credentials gives no links to update."""
+    repo = tmp_path / "repo"
+    _write(repo / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(repo / ".git" / "HEAD", "ref: refs/heads/master\n")
+    src = _make_source(
+        tmp_path,
+        path="contracts/",
+        git_info={
+            "repo": "https://bot:p?ss@github.com/acme/contracts",
+            "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            "repo_ssh_locator": "git@github.com:acme/contracts.git",
+            "deploy_key": "k",
+        },
+    )
+
+    with patch.object(GitInfo, "clone", return_value=repo):
+        workunits = list(src.get_workunits_internal())
+
+    assert _external_urls(workunits)["AssertionInfoClass"] == {None}
+    assert any(
+        w.title == "Could not link ODCS contracts to their files on the git host"
+        for w in src.report.warnings
+    )
+
+
+@pytest.mark.parametrize(
+    "error, unknown",
+    [
+        pytest.param(
+            GraphError(
+                "Validation error (FieldUndefined@[entity]) : Field is undefined"
+            ),
+            True,
+            id="field",
+        ),
+        pytest.param(
+            GraphError("Validation error (UnknownType) : Unknown type 'StageType'"),
+            True,
+            id="type",
+        ),
+        pytest.param(GraphError("Unauthorized"), False, id="other-graph-error"),
+        pytest.param(RuntimeError("FieldUndefined"), False, id="not-from-graphql"),
+    ],
+)
+def test_only_a_missing_field_or_type_counts_as_unknown(
+    error: Exception, unknown: bool
+) -> None:
+    assert odcs_source._is_unknown_field(error) is unknown
 
 
 def test_server_checks_need_no_introspection(tmp_path: pathlib.Path) -> None:
@@ -6274,23 +6333,109 @@ def test_server_checks_need_no_introspection(tmp_path: pathlib.Path) -> None:
         ),
     ],
 )
+def _processing_bug(*args: Any, **kwargs: Any) -> Iterable[MetadataWorkUnit]:
+    """A bug while processing a contract, whose message repeats its URL."""
+    raise KeyError(f"no server for {kwargs['source_uri']}")
+
+
+# Each way a remote contract file is skipped: the warning's title, and how the
+# read fails. Each failure's text names the URL wherever a library's would.
+_REMOTE_SKIPS = {
+    "fetch": "Failed to read remote ODCS file",
+    "size-cap": "ODCS file exceeds max_input_file_bytes",
+    "yaml": "Failed to read ODCS file",
+    "not-a-mapping": "ODCS file is not a YAML object",
+    "unhandled": "Unhandled error processing ODCS file",
+}
+
+
+def _skip_remote_file(src: ODCSSource, uri: str, skip: str) -> None:
+    if skip == "fetch":
+        read = patch.object(
+            odcs_source,
+            "read_file_as_bytes",
+            side_effect=OSError(f"404 Client Error: Not Found for url: {uri}"),
+        )
+    elif skip == "size-cap":
+        read = patch.object(
+            odcs_source,
+            "read_file_as_bytes",
+            side_effect=FileSizeExceededError(f"Not Found under the limit: {uri}"),
+        )
+    else:
+        body = {
+            "yaml": "key: [unclosed\n",
+            "not-a-mapping": "- one\n- two\n",
+            "unhandled": _VALID_CONTRACT_BODY,
+        }[skip]
+        read = patch.object(
+            odcs_source, "read_file_as_bytes", return_value=body.encode("utf-8")
+        )
+    with read:
+        if skip != "unhandled":
+            list(src._process_uri(uri))
+            return
+        with (
+            patch.object(src, "_resolve_remote_uris", return_value=[uri]),
+            patch.object(src, "_process_document", side_effect=_processing_bug),
+        ):
+            list(src.get_workunits_internal())
+
+
+@pytest.mark.parametrize("skip", list(_REMOTE_SKIPS))
+@pytest.mark.parametrize(
+    "uri, shown",
+    [
+        (
+            # The parser ends the userinfo at the first `@`; the rest stays masked.
+            "https://user:p@ss/w@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            # Fetched from host `tok`, which fails.
+            "https://tok/en@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            # Fetched from host `user`, port 1234, which fails.
+            "https://user:1234/ss@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://token@contracts.example.com/c.odcs.yaml?sig=abc",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://contracts.example.com/c.odcs.yaml?sig=abc",
+            "https://contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            # An `@` in the query: what follows it is part of the query.
+            "https://contracts.example.com/c.odcs.yaml?sig=abc@s3cr3t",
+            "https://<redacted>",
+        ),
+        (
+            # Unparseable: where its host ends can't be told.
+            "https://contracts.example.com]/c.odcs.yaml",
+            "https://<redacted>",
+        ),
+        # Nothing to hide: the library's error is kept.
+        (
+            "https://contracts.example.com/c.odcs.yaml",
+            "https://contracts.example.com/c.odcs.yaml",
+        ),
+    ],
+)
 def test_failed_remote_reads_report_no_credentials(
-    tmp_path: pathlib.Path, uri: str, shown: str
+    tmp_path: pathlib.Path, uri: str, shown: str, skip: str
 ) -> None:
     """The library's error repeats the URL, so for one with credentials or a
-    query only the error's type is reported."""
+    query only the error's type is reported, wherever the file is skipped."""
     src = _make_source(tmp_path)
 
-    with patch.object(
-        odcs_source,
-        "read_file_as_bytes",
-        side_effect=OSError(f"404 Client Error: Not Found for url: {uri}"),
-    ):
-        list(src._process_uri(uri))
+    _skip_remote_file(src, uri, skip)
 
-    [warning] = [
-        w for w in src.report.warnings if w.title == "Failed to read remote ODCS file"
-    ]
+    [warning] = [w for w in src.report.warnings if w.title == _REMOTE_SKIPS[skip]]
     assert [c.split(" ")[0] for c in warning.context] == [shown]
     assert src.report.files_skipped == [shown]
     text = " ".join(warning.context)
@@ -6298,41 +6443,126 @@ def test_failed_remote_reads_report_no_credentials(
     assert not userinfo or userinfo not in text
     assert "sig=abc" not in text
     assert "s3cr3t" not in text
-    assert ("Not Found" in text) is (shown == uri)
+    if skip in ("fetch", "size-cap"):
+        assert ("Not Found" in text) is (shown == uri)
+    if skip == "unhandled":
+        # Where the URL's error text can't be shown, where it was raised is.
+        assert ("no server for" in text) is (shown == uri)
+        assert ("odcs_source.py:" in text) is (shown != uri)
 
 
-_URL_PASSWORD = "s3cret-pass-0123"
-_URL_SIGNATURE = "sig-abcdef0123456789"
+def _botocore_client_error() -> Exception:
+    from botocore.exceptions import ClientError
+
+    # Only the parts a read failure looks at; Any for botocore's TypedDict.
+    response: Any = {
+        "Error": {"Code": "AccessDenied", "Message": "Access Denied"},
+        "ResponseMetadata": {"HTTPStatusCode": 403},
+    }
+    return ClientError(response, "GetObject")
 
 
-def test_url_credentials_are_registered_for_masking(tmp_path: pathlib.Path) -> None:
+def _requests_http_error() -> Exception:
+    response = requests.Response()
+    response.status_code = 403
+    return requests.HTTPError("403 Client Error: Forbidden", response=response)
+
+
+@pytest.mark.parametrize(
+    "error, kind",
+    [
+        pytest.param(_requests_http_error, "HTTPError status=403", id="http"),
+        pytest.param(_botocore_client_error, "ClientError status=403", id="s3"),
+        pytest.param(lambda: OSError("refused"), "OSError", id="no-status"),
+    ],
+)
+def test_a_hidden_read_error_still_gives_its_http_status(
+    tmp_path: pathlib.Path, error: Any, kind: str
+) -> None:
+    src = _make_source(tmp_path)
+
+    with patch.object(odcs_source, "read_file_as_bytes", side_effect=error()):
+        list(src._process_uri("https://token@contracts.example.com/c.odcs.yaml"))
+
+    [warning] = [
+        w for w in src.report.warnings if w.title == "Failed to read remote ODCS file"
+    ]
+    assert list(warning.context) == [
+        f"https://<redacted>@contracts.example.com/c.odcs.yaml ({kind})"
+    ]
+
+
+def test_report_contexts_show_a_remote_contract_without_its_credentials(
+    tmp_path: pathlib.Path,
+) -> None:
+    uri = "https://reader:hunter-two@contracts.example.com/c.odcs.yaml?sig=abc"
+    src = _make_source(tmp_path)
+    body = _VALID_CONTRACT_BODY.replace("apiVersion: v3.1.0", "apiVersion: v9.9.9")
+
+    with patch.object(
+        odcs_source, "read_file_as_bytes", return_value=body.encode("utf-8")
+    ):
+        list(src._process_uri(uri))
+
+    [warning] = [
+        w for w in src.report.warnings if w.title == "Unsupported ODCS apiVersion"
+    ]
+    [context] = warning.context
+    assert context.startswith("https://<redacted>@contracts.example.com/c.odcs.yaml:")
+    assert "hunter-two" not in context and "sig=abc" not in context
+
+
+def test_an_http_glob_is_named_without_credentials_among_unread_inputs(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _make_source(
+        tmp_path, path="https://reader:hunter-two@x.example/contracts/*.odcs.yaml"
+    )
+
+    assert src._resolve_remote_uris() == []
+    assert src._unread_inputs == ["https://<redacted>@x.example/contracts/"]
+
+
+@pytest.mark.parametrize("setting", ["path", "git_info.repo", "git_info.url_template"])
+def test_url_credentials_are_registered_for_masking(
+    tmp_path: pathlib.Path, setting: str
+) -> None:
     """Credentials in a contract URL or the git repo reach strings this source
     doesn't build, such as an HTTP library's error, so the config registers
-    them and the masking layer hides them wherever they surface."""
+    them and the masking layer hides them wherever they surface. Each setting
+    gets its own password, never registered before, so each registration is
+    checked on its own."""
+    password = f"pw-{uuid.uuid4().hex}"
+    signature = f"sig-{uuid.uuid4().hex}"
     url = (
-        f"https://reader:{_URL_PASSWORD}@contracts.example.com/c.odcs.yaml"
-        f"?X-Amz-Signature={_URL_SIGNATURE}"
+        f"https://reader:{password}@contracts.example.com/c.odcs.yaml"
+        f"?X-Amz-Signature={signature}"
     )
+    git_info = {
+        "repo": "https://github.com/acme/contracts",
+        "url_template": "{repo_url}/blob/{branch}/{file_path}",
+        "repo_ssh_locator": "git@github.com:acme/contracts.git",
+        "deploy_key": "k",
+    }
+    if setting == "git_info.repo":
+        git_info["repo"] = f"https://bot:{password}@github.com/acme/contracts"
+    elif setting == "git_info.url_template":
+        git_info["url_template"] = (
+            f"https://bot:{password}@git.example.com/acme/contracts"
+            "/blob/{branch}/{file_path}"
+        )
     _make_source(
         tmp_path,
-        path=[url],
-        git_info={
-            "repo": f"https://bot:{_URL_PASSWORD}-repo@github.com/acme/contracts",
-            "url_template": "{repo_url}/blob/{branch}/{file_path}",
-            "repo_ssh_locator": "git@github.com:acme/contracts.git",
-            "deploy_key": "k",
-        },
+        path=[url] if setting == "path" else str(tmp_path),
+        git_info=git_info,
     )
-    library_error = (
-        f"404 Client Error: Not Found for url: {url}; "
-        f"repo https://bot:{_URL_PASSWORD}-repo@github.com/acme/contracts"
-    )
+    library_error = f"404 Client Error: Not Found for url: {url}"
 
     masked = SecretMaskingFilter(SecretRegistry.get_instance()).mask_text(library_error)
 
     assert "contracts.example.com/c.odcs.yaml" in masked
-    assert _URL_PASSWORD not in masked
-    assert _URL_SIGNATURE not in masked
+    assert password not in masked
+    assert (signature in masked) is (setting != "path")
 
 
 @pytest.mark.parametrize(
@@ -6356,10 +6586,11 @@ def test_contract_link_is_only_sent_to_a_server_that_stores_it(
     urls = _external_urls(workunits)
     assert urls["DataContractPropertiesClass"] == {None}
     assert urls["AssertionInfoClass"] == {_CONTRACT_LINK}
+    # A failed check doesn't say the server lacks the field: it isn't known.
     assert any(
         i.title == "ODCS data contracts written without a link to their file"
         for i in src.report.infos
-    )
+    ) is (graph_kind != "error")
     assert any(
         w.title == "Could not read DataHub's data contract fields"
         for w in src.report.warnings
