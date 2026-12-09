@@ -7,6 +7,7 @@ import pytest
 from datahub.errors import ItemNotFoundError
 from datahub_agent_context.context import DataHubContext
 from datahub_agent_context.mcp_tools.entities import get_entities, list_schema_fields
+from datahub_agent_context.mcp_tools.helpers import DESCRIPTION_LENGTH_HARD_LIMIT
 
 
 @pytest.fixture
@@ -162,7 +163,7 @@ class TestGetEntitiesDocumentationAttribution:
     DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.accounts,PROD)"
     CONTRACT_URN = "urn:li:dataContract:accounts-contract"
 
-    def _run(self, mock_client, frontend_base_url):
+    def _run(self, mock_client, frontend_base_url, text="One row per account."):
         mock_client._graph.frontend_base_url = frontend_base_url
         mock_client._graph.exists.return_value = True
         mock_client._graph.execute_graphql.side_effect = [
@@ -173,7 +174,7 @@ class TestGetEntitiesDocumentationAttribution:
                     "documentation": {
                         "documentations": [
                             {
-                                "documentation": "One row per account.",
+                                "documentation": text,
                                 "attribution": {
                                     "time": 1733600000000,
                                     "source": {
@@ -207,6 +208,18 @@ class TestGetEntitiesDocumentationAttribution:
             "type": "DATA_CONTRACT",
         }
         assert entry["attribution"]["time"] == 1733600000000
+
+    def test_entry_text_is_capped_like_a_description(self, mock_client):
+        image = "![chart](data:image/png;base64," + "A" * 5000 + ")"
+        result, _ = self._run(
+            mock_client, "https://example.acryl.io", text=image + " " + "x" * 5000
+        )
+
+        text = result[0]["documentation"]["documentations"][0]["documentation"]
+        assert "base64" not in text
+        assert text.startswith("chart x")
+        assert len(text) == DESCRIPTION_LENGTH_HARD_LIMIT
+        assert text.endswith("...")
 
     def test_query_asks_for_source_and_time(self, mock_client):
         _, query = self._run(mock_client, "https://example.acryl.io")
