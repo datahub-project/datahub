@@ -19,7 +19,7 @@ from typing import (
     Tuple,
     Union,
 )
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import click
 import pytest
@@ -320,9 +320,13 @@ class TestIngestDatapackFileEntries:
                 "mode": "async_batch",
             },
             wait_for_completion=True,
+            display_name="defs.json",
+            confirm_written=ANY,
         )
         # References are checked once, across every file of the pack.
-        mock_ref.assert_called_once_with(entries, client_config=client_config)
+        mock_ref.assert_called_once_with(
+            entries, client_config=client_config, specs=None, on_records_dropped=ANY
+        )
 
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     @patch("datahub.cli.datapack.loader._check_referential_integrity", return_value=[])
@@ -701,6 +705,7 @@ class TestLoadPackIntoDatahub:
             reference_timestamp=None,
             rename_colliding_properties=True,
             renamed_properties={},
+            before_first_write=ANY,
         )
         record = get_load_record("bootstrap")
         assert record is not None
@@ -1052,12 +1057,9 @@ class TestPrepareFile:
         result = self._prepare(tmp_path, mcps, specs=specs)
 
         filtered = json.loads(result.read_text())
-        # Unknown entity types are left for the server to decide.
-        assert [m["aspectName"] for m in filtered] == [
-            "ownership",
-            "status",
-            "someAspect",
-        ]
+        # GMS rejects a whole request for an entity type it does not register,
+        # so those records are dropped like unregistered aspects.
+        assert [m["aspectName"] for m in filtered] == ["ownership", "status"]
         assert result.parent == tmp_path / "work"
 
     def test_returns_original_when_nothing_changes(
@@ -1512,6 +1514,7 @@ class TestReferentialIntegrity:
         mcps = [
             {
                 "entityType": "domain",
+                "changeType": "UPSERT",
                 "entityUrn": "urn:li:domain:child",
                 "aspectName": "domainProperties",
                 "aspect": {
@@ -1523,6 +1526,7 @@ class TestReferentialIntegrity:
             },
             {
                 "entityType": "domain",
+                "changeType": "UPSERT",
                 "entityUrn": "urn:li:domain:child",
                 "aspectName": "domainKey",
                 "aspect": {"json": {"id": "child"}},
@@ -1544,12 +1548,14 @@ class TestReferentialIntegrity:
         mcps = [
             {
                 "entityType": "domain",
+                "changeType": "UPSERT",
                 "entityUrn": "urn:li:domain:parent",
                 "aspectName": "domainKey",
                 "aspect": {"json": {"id": "parent"}},
             },
             {
                 "entityType": "domain",
+                "changeType": "UPSERT",
                 "entityUrn": "urn:li:domain:child",
                 "aspectName": "domainProperties",
                 "aspect": {
@@ -1576,8 +1582,15 @@ class TestReferentialIntegrity:
             {
                 "entityType": "dataset",
                 "entityUrn": "urn:li:dataset:self",
+                "changeType": "UPSERT",
                 "aspectName": "upstreamLineage",
-                "aspect": {"json": {"upstreams": [{"dataset": "urn:li:dataset:self"}]}},
+                "aspect": {
+                    "json": {
+                        "upstreams": [
+                            {"dataset": "urn:li:dataset:self", "type": "TRANSFORMED"}
+                        ]
+                    }
+                },
             },
         ]
         pack_path = tmp_path / "data.json"
@@ -1792,6 +1805,7 @@ class TestPackWideReferentialIntegrity:
         record = {
             "entityType": "dataProduct",
             "entityUrn": "urn:li:dataProduct:orders",
+            "changeType": "UPSERT",
             "aspectName": "ownership",
             "aspect": {
                 "value": json.dumps(
@@ -1863,7 +1877,7 @@ class TestMceRecords:
                 _mcp(
                     DATASET_B,
                     "upstreamLineage",
-                    {"upstreams": [{"dataset": DATASET_A}]},
+                    {"upstreams": [{"dataset": DATASET_A, "type": "TRANSFORMED"}]},
                 )
             ],
         )
@@ -2126,7 +2140,14 @@ class TestFailedLoadRecord:
         load_pack_into_datahub(self._pack(), entries)
 
         mock_run_id.return_value = "run-2"
-        mock_ingest.side_effect = error
+
+        def _fail_after_first_write(
+            *args: object, before_first_write: Callable[[], None], **kwargs: object
+        ) -> None:
+            before_first_write()
+            raise error
+
+        mock_ingest.side_effect = _fail_after_first_write
         with pytest.raises(type(error)):
             load_pack_into_datahub(self._pack(), entries)
 
@@ -2243,16 +2264,24 @@ class TestFailedLoadRecord:
     ) -> None:
         seen: List[Optional[LoadStatus]] = []
 
-        def _ingest(*args: object, **kwargs: object) -> None:
+        def _ingest(
+            *args: object, before_first_write: Callable[[], None], **kwargs: object
+        ) -> None:
+            seen.append(_status())
+            before_first_write()
+            seen.append(_status())
+
+        def _status() -> Optional[LoadStatus]:
             record = get_load_record("demo")
-            seen.append(record.status if record else None)
+            return record.status if record else None
 
         mock_ingest.side_effect = _ingest
         load_pack_into_datahub(
             self._pack(), [IndexFileEntry(_write_json(tmp_path / "d.json", []))]
         )
 
-        assert seen == [LoadStatus.IN_PROGRESS]
+        # Recorded once the pre-flight passes, before the first write.
+        assert seen == [None, LoadStatus.IN_PROGRESS]
 
     @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
     @patch("datahub.cli.datapack.loader._generate_run_id", return_value="run-1")
@@ -2810,6 +2839,7 @@ def _property_pack(tmp_path: pathlib.Path) -> List[IndexFileEntry]:
                 "dataHubViewInfo",
                 {
                     "definition": {
+                        "entityTypes": [],
                         "filter": {
                             "or": [
                                 {
@@ -2821,9 +2851,14 @@ def _property_pack(tmp_path: pathlib.Path) -> List[IndexFileEntry]:
                                     ]
                                 }
                             ]
-                        }
+                        },
                     },
                     "description": f"Uses {PROP} for retention",
+                    "name": "Retention",
+                    "type": "GLOBAL",
+                    "entityTypes": [],
+                    "created": {"time": 0, "actor": "urn:li:corpuser:datahub"},
+                    "lastModified": {"time": 0, "actor": "urn:li:corpuser:datahub"},
                 },
             ),
         ],

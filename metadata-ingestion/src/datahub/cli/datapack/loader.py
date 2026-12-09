@@ -13,14 +13,18 @@ import shutil
 import sys
 import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import (
     BinaryIO,
+    Callable,
     Dict,
     Iterator,
     List,
+    Mapping,
     Optional,
+    Protocol,
     Sequence,
     Set,
     Tuple,
@@ -28,6 +32,7 @@ from typing import (
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+import avro.schema
 import click
 import requests
 from requests.adapters import HTTPAdapter
@@ -60,16 +65,26 @@ from datahub.cli.datapack.time_shift import (
     JSON_CONTENT_TYPE,
     SERIALIZED_CONTENT_TYPE_FIELD,
     SERIALIZED_VALUE_FIELD,
+    TIME_SHIFT_PATHS_FIELD,
+    AspectPaths,
+    ParsedTimeShiftPaths,
     compute_delta_ms,
+    parse_time_shift_paths,
     shift_timestamps,
 )
 from datahub.configuration.env_vars import get_skip_config
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.rest_emitter import TRACE_SEARCH_PROCESSED_PAST_MESSAGE
+from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.ingestion.auth.env import build_auth_config_from_env
 from datahub.ingestion.auth.registry import AuthConfig, build_token_provider
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.config import ClientMode, DatahubClientConfig
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
 from datahub.ingestion.run.pipeline import Pipeline
+from datahub.ingestion.source.file import from_obj_for_file
+from datahub.metadata.schema_classes import ASPECT_NAME_MAP
+from datahub.utilities.str_enum import StrEnum
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +109,10 @@ _FETCH_RETRY_BACKOFF_FACTOR = 1.0
 # MCE records carry their entity under this key instead of entityUrn.
 _PROPOSED_SNAPSHOT_FIELD = "proposedSnapshot"
 _REFERENCE_TIMESTAMP_FIELD = "reference_timestamp"
+# Index key listing files that load only on DataHub Cloud. It is separate from
+# "files" so that CLIs predating it, which read only "files", load the base
+# pack and nothing else on any server.
+CLOUD_FILES_FIELD = "cloud_files"
 _MS_PER_DAY = 1000 * 60 * 60 * 24
 
 
@@ -144,10 +163,100 @@ class IndexFileEntry:
     wait_for_completion: bool = False
     # File name as listed in the index; cached copies are named by URL hash.
     source_name: Optional[str] = None
+    # Listed under cloud_files: loaded only when the server is DataHub Cloud.
+    requires_cloud: bool = False
 
     @property
     def display_name(self) -> str:
         return self.source_name or self.path.name
+
+    @property
+    def markers(self) -> str:
+        """Flags shown after the file name in progress and dry-run output."""
+        return ("  [wait_for_completion]" if self.wait_for_completion else "") + (
+            "  [DataHub Cloud only]" if self.requires_cloud else ""
+        )
+
+
+@dataclass
+class IndexItem:
+    path: str
+    wait_for_completion: bool
+    requires_cloud: bool
+
+
+def _parse_index_item(item: object, requires_cloud: bool) -> Optional[IndexItem]:
+    """An index entry: a file name, or an object with path and wait_for_completion."""
+    if isinstance(item, str):
+        return IndexItem(item, wait_for_completion=False, requires_cloud=requires_cloud)
+    if isinstance(item, dict) and isinstance(item.get("path"), str):
+        return IndexItem(
+            item["path"],
+            wait_for_completion=bool(item.get("wait_for_completion", False)),
+            requires_cloud=requires_cloud,
+        )
+    return None
+
+
+class ServerKind(StrEnum):
+    """What the target server is, for deciding whether Cloud-only files load."""
+
+    CLOUD = "DataHub Cloud"
+    OPEN_SOURCE = "DataHub open source"
+    UNKNOWN = "unknown"
+
+
+@dataclass
+class FileSelection:
+    """The files of a pack that load on a server, and the Cloud-only ones that do not."""
+
+    load: List[IndexFileEntry]
+    skipped: List[IndexFileEntry]
+
+
+def select_files_for_server(
+    entries: Sequence[IndexFileEntry], kind: ServerKind
+) -> FileSelection:
+    """Cloud-only files load only on DataHub Cloud.
+
+    When the kind is unknown they are skipped: the base files are written to
+    load on either kind of server, the Cloud-only ones are not.
+    """
+    if kind == ServerKind.CLOUD:
+        return FileSelection(load=list(entries), skipped=[])
+    return FileSelection(
+        load=[e for e in entries if not e.requires_cloud],
+        skipped=[e for e in entries if e.requires_cloud],
+    )
+
+
+def skip_reason(kind: ServerKind) -> str:
+    if kind == ServerKind.UNKNOWN:
+        return "the CLI could not tell whether the server is DataHub Cloud"
+    return f"the server is {kind.value}"
+
+
+def _report_skipped_files(skipped: Sequence[IndexFileEntry], kind: ServerKind) -> None:
+    for entry in skipped:
+        click.echo(
+            f"Skipping {entry.display_name}: it is for DataHub Cloud only and "
+            f"{skip_reason(kind)}."
+        )
+
+
+def server_kind_line(kind: ServerKind, server: str) -> str:
+    """The one line that names the target server's kind."""
+    return f"Target server: {kind.value} ({server})."
+
+
+def detect_server_kind(client_config: DatahubClientConfig) -> ServerKind:
+    """Whether the server is DataHub Cloud, from its /config endpoint."""
+    try:
+        is_cloud = DataHubGraph(client_config).server_config.is_datahub_cloud
+    except Exception:
+        logger.debug("Could not read the server config", exc_info=True)
+        return ServerKind.UNKNOWN
+    return ServerKind.CLOUD if is_cloud else ServerKind.OPEN_SOURCE
 
 
 @dataclass
@@ -233,6 +342,31 @@ def _is_index_url(url: str) -> bool:
     """Check if a URL points to an index file by convention."""
     path = urlparse(url).path
     return path.endswith("/index.json")
+
+
+def cached_index_items(pack: DataPackInfo) -> Optional[List[IndexItem]]:
+    """The data files the cached index of a pack lists, or None if not cached."""
+    cache_path = _cached_path(pack)
+    if not cache_path.exists():
+        return None
+    try:
+        with open(cache_path) as f:
+            content = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return None
+    if not isinstance(content, dict):
+        return None
+    # Malformed entries are skipped here; resolving the index for a load
+    # rejects them with a message.
+    items: List[IndexItem] = []
+    for key, requires_cloud in (("files", False), (CLOUD_FILES_FIELD, True)):
+        listed = content.get(key)
+        if isinstance(listed, list):
+            for item in listed:
+                parsed = _parse_index_item(item, requires_cloud=requires_cloud)
+                if parsed is not None:
+                    items.append(parsed)
+    return items
 
 
 def _fetch_index_version(pack: DataPackInfo) -> tuple[bool, Optional[str]]:
@@ -389,46 +523,68 @@ def _resolve_index_file(
             "entities or aspects failed to export and are missing from it."
         )
     file_list = content["files"]
-    if not file_list:
+    cloud_list = content.get(CLOUD_FILES_FIELD) or []
+    if not isinstance(file_list, list) or not isinstance(cloud_list, list):
+        raise click.ClickException(
+            f"The index of pack '{pack.name}' is invalid: 'files' and "
+            f"'{CLOUD_FILES_FIELD}' must be lists."
+        )
+    if not file_list and not cloud_list:
         return ResolvedIndex(entries=[IndexFileEntry(path=cache_path)], failed_urls=[])
 
+    items: List[IndexItem] = []
+    malformed: List[str] = []
+    for listed, requires_cloud in ((file_list, False), (cloud_list, True)):
+        for item in listed:
+            parsed = _parse_index_item(item, requires_cloud=requires_cloud)
+            if parsed is None:
+                malformed.append(json.dumps(item))
+            else:
+                items.append(parsed)
+    if malformed:
+        raise click.ClickException(
+            f"The index of pack '{pack.name}' has entries that are neither a file "
+            "name nor an object with a string 'path': "
+            f"{', '.join(malformed)}."
+        )
+    duplicates = sorted(
+        name for name, n in Counter(i.path for i in items).items() if n > 1
+    )
+    if duplicates:
+        raise click.ClickException(
+            f"The index of pack '{pack.name}' lists {', '.join(duplicates)} more "
+            "than once (in 'files' and/or "
+            f"'{CLOUD_FILES_FIELD}'). List each data file once."
+        )
+
     base_url = pack.url.rsplit("/", 1)[0]
-    click.echo(f"Index file detected with {len(file_list)} data files.")
+    cloud_count = sum(1 for i in items if i.requires_cloud)
+    click.echo(
+        f"Index file detected with {len(items)} data files"
+        + (f" ({cloud_count} for DataHub Cloud only)." if cloud_count else ".")
+    )
 
     entries: List[IndexFileEntry] = []
     failed_urls: List[str] = []
-    for item in file_list:
-        # Support both string and object entries
-        if isinstance(item, str):
-            filename = item
-            wait = False
-        elif isinstance(item, dict):
-            filename = item["path"]
-            wait = item.get("wait_for_completion", False)
-        else:
-            continue
-
+    for item in items:
+        filename = item.path
         file_url = f"{base_url}/{filename}"
         cached = pathlib.Path(CACHE_DIR) / f"{_cache_key(file_url)}.json"
+        entry = IndexFileEntry(
+            path=cached,
+            wait_for_completion=item.wait_for_completion,
+            source_name=filename,
+            requires_cloud=item.requires_cloud,
+        )
 
         if not no_cache and cached.exists():
-            entries.append(
-                IndexFileEntry(
-                    path=cached, wait_for_completion=wait, source_name=filename
-                )
-            )
+            entries.append(entry)
             continue
 
-        click.echo(
-            f"  Fetching {filename}{'  [wait_for_completion]' if wait else ''}..."
-        )
+        click.echo(f"  Fetching {filename}{entry.markers}...")
         try:
             _fetch_url_to_path(file_url, cached)
-            entries.append(
-                IndexFileEntry(
-                    path=cached, wait_for_completion=wait, source_name=filename
-                )
-            )
+            entries.append(entry)
         except Exception as e:
             logger.debug("Failed to fetch %s", file_url, exc_info=True)
             failed_urls.append(file_url)
@@ -439,11 +595,7 @@ def _resolve_index_file(
                     f"Warning: could not fetch {filename} ({e}). "
                     "Loading the previously cached copy."
                 )
-                entries.append(
-                    IndexFileEntry(
-                        path=cached, wait_for_completion=wait, source_name=filename
-                    )
-                )
+                entries.append(entry)
             else:
                 click.echo(f"Warning: could not fetch {filename} ({e}). Skipping it.")
 
@@ -854,39 +1006,57 @@ def remove_load_record(pack_name: str) -> None:
     path.unlink(missing_ok=True)
 
 
-def _is_mcp_compatible(
-    specs: EntityAspectSpecs, entity_type: str, aspect_name: str
-) -> bool:
-    """Whether the server supports this entity/aspect, allowing unknown entity types."""
-    try:
-        return specs.supports(entity_type, aspect_name)
-    except ValueError:
-        # Unknown entity type -- let the server decide rather than dropping it.
-        return True
-
-
 @dataclass
 class _SchemaSplit:
     kept: List[object]
-    # "entityType/aspectName" -> number of records the server cannot accept.
+    # "entityType/aspectName" -> records whose aspect the server does not
+    # register on an entity type it knows.
     skipped_counts: Dict[str, int]
+    # entityType -> records of an entity type the server does not register.
+    unknown_entity_types: Dict[str, int] = field(default_factory=dict)
+
+    @property
+    def dropped(self) -> int:
+        return sum(self.skipped_counts.values()) + sum(
+            self.unknown_entity_types.values()
+        )
 
 
 def _split_by_schema(data: List[object], specs: EntityAspectSpecs) -> _SchemaSplit:
-    kept: List[object] = []
-    skipped_counts: Dict[str, int] = {}
+    """Separate the records the server registers from those it would reject.
+
+    MCE records carry no entityType; the client cannot even parse a snapshot
+    of a type it does not know, so they are left to the parse check.
+    """
+    split = _SchemaSplit(kept=[], skipped_counts={})
     for mcp in data:
-        if not isinstance(mcp, dict):
-            kept.append(mcp)
+        entity_type = mcp.get("entityType") if isinstance(mcp, dict) else None
+        if not isinstance(mcp, dict) or not isinstance(entity_type, str):
+            split.kept.append(mcp)
             continue
-        entity_type = mcp.get("entityType", "")
         aspect_name = mcp.get("aspectName", "")
-        if _is_mcp_compatible(specs, entity_type, aspect_name):
-            kept.append(mcp)
+        aspects = specs.aspects_of(entity_type)
+        if aspects is None:
+            split.unknown_entity_types[entity_type] = (
+                split.unknown_entity_types.get(entity_type, 0) + 1
+            )
+        elif aspect_name in aspects:
+            split.kept.append(mcp)
         else:
             key = f"{entity_type}/{aspect_name}"
-            skipped_counts[key] = skipped_counts.get(key, 0) + 1
-    return _SchemaSplit(kept=kept, skipped_counts=skipped_counts)
+            split.skipped_counts[key] = split.skipped_counts.get(key, 0) + 1
+    return split
+
+
+def _echo_dropped(split: _SchemaSplit, indent: str) -> None:
+    for entity_type, count in sorted(
+        split.unknown_entity_types.items(), key=lambda x: (-x[1], x[0])
+    ):
+        click.echo(
+            f"{indent}{entity_type} (entity type not registered on the server): {count}"
+        )
+    for key, count in sorted(split.skipped_counts.items(), key=lambda x: -x[1]):
+        click.echo(f"{indent}{key}: {count}")
 
 
 def _fetch_entity_aspect_specs(
@@ -900,19 +1070,17 @@ def _fetch_entity_aspect_specs(
 
 
 def _filter_by_schema(data: List[object], specs: EntityAspectSpecs) -> List[object]:
-    """Drop records whose aspect the target server does not support."""
+    """Drop records whose entity type or aspect the target server does not support."""
     split = _split_by_schema(data, specs)
-    if not split.skipped_counts:
+    if not split.dropped:
         click.echo("All MCPs compatible with server schema.")
         return data
 
-    total_skipped = sum(split.skipped_counts.values())
     click.echo(
-        f"Filtered {total_skipped} incompatible MCPs "
-        f"({len(split.kept)}/{len(data)} remaining):"
+        f"Filtered {split.dropped} incompatible MCPs "
+        f"({len(split.kept)}/{len(data)} remaining), skipped:"
     )
-    for key, count in sorted(split.skipped_counts.items(), key=lambda x: -x[1]):
-        click.echo(f"  {key}: {count} skipped")
+    _echo_dropped(split, indent="  ")
     return split.kept
 
 
@@ -1096,24 +1264,369 @@ def _read_pack_records(path: pathlib.Path, display_name: str) -> Optional[List[o
     return data if isinstance(data, list) else None
 
 
+_MAX_PROBLEMS_SHOWN = 10
+
+
+@dataclass(frozen=True)
+class _RecordLocation:
+    file: str
+    # Zero-based position in the file, as the file source numbers records.
+    index: int
+    urn: str
+    aspect: str
+
+    def describe(self) -> str:
+        return f"{self.file} record {self.index} ({self.urn}, {self.aspect})"
+
+
+@dataclass
+class _RecordProblem:
+    location: _RecordLocation
+    detail: str
+
+
+@dataclass
+class _RecordCheck:
+    """What the pre-flight found in one file."""
+
+    kept: List[object]
+    # Records dropped because the server does not register their entity type
+    # or aspect; None when the server schema is unknown.
+    split: Optional[_SchemaSplit]
+    # Kept records that reference a URN of an entity type the server lacks.
+    unregistered_references: List[_RecordProblem]
+    # Records the CLI cannot parse into its metadata model.
+    parse_failures: List[_RecordProblem]
+    # Records sent as written although the CLI cannot validate them (only in
+    # Cloud-only files).
+    unvalidated: List[_RecordProblem] = field(default_factory=list)
+    # Records with a field the CLI's model lacks; detail is the field path.
+    unmodeled_fields: List[_RecordProblem] = field(default_factory=list)
+
+
+def _record_location(record: object, index: int, file: str) -> _RecordLocation:
+    if not isinstance(record, dict):
+        return _RecordLocation(file, index, "?", "?")
+    urn = _record_urn(record) or "?"
+    aspect = record.get("aspectName")
+    if not isinstance(aspect, str):
+        aspect = "snapshot" if _PROPOSED_SNAPSHOT_FIELD in record else "?"
+    return _RecordLocation(file, index, urn, aspect)
+
+
+_ENTITY_TYPE_ENTITY = "entityType"
+_ENTITY_TYPE_URN_PREFIX = "urn:li:entityType:datahub."
+
+
+def _urn_entity_type(urn: str) -> Optional[str]:
+    parts = urn.split(":", 3)
+    return parts[2] if len(parts) == 4 and parts[2] else None
+
+
+def reference_entity_types(urn: str) -> List[str]:
+    """The entity types the server must register for a reference to urn.
+
+    That is the URN's own type and, for an entity type's own entity such as
+    urn:li:entityType:datahub.dataset, the type it names: the server derives
+    one entityType entity per registered type, so a reference to an
+    unregistered type's entity (for example in a structured property's
+    entityTypes) fails the same way.
+    """
+    entity_type = _urn_entity_type(urn)
+    if entity_type is None:
+        return []
+    if entity_type == _ENTITY_TYPE_ENTITY and urn.startswith(_ENTITY_TYPE_URN_PREFIX):
+        return [entity_type, urn[len(_ENTITY_TYPE_URN_PREFIX) :]]
+    return [entity_type]
+
+
+def _unregistered_reference(
+    record: Dict[str, object], specs: EntityAspectSpecs
+) -> Optional[str]:
+    """The first URN the record references whose entity type the server lacks.
+
+    Every standalone URN string counts, typed or not: GMS rejects the whole
+    aspect for a typed URN field of an unregistered type, and a pack cannot
+    tell typed fields from free-text ones without the server's full schema.
+    """
+    for ref in collect_urn_refs(_reference_payload(record)):
+        if any(specs.aspects_of(t) is None for t in reference_entity_types(ref)):
+            return ref
+    return None
+
+
+def _enum_mismatches(schema: avro.schema.Schema, value: object, path: str) -> List[str]:
+    """Enum values in value that the CLI's schema does not define.
+
+    This is how a record written by a newer or DataHub Cloud model usually
+    fails to parse, so naming the value makes the parse error actionable.
+    """
+    kind = schema.type
+    if kind == "enum":
+        assert isinstance(schema, avro.schema.EnumSchema)
+        if isinstance(value, str) and value not in schema.symbols:
+            return [
+                f"{path or '/'}: {value!r} is not a value of {schema.name} "
+                "that this CLI knows"
+            ]
+    elif kind == "record" and isinstance(value, dict):
+        assert isinstance(schema, avro.schema.RecordSchema)
+        return [
+            m
+            for f in schema.fields
+            if f.name in value
+            for m in _enum_mismatches(f.type, value[f.name], f"{path}/{f.name}")
+        ]
+    elif kind == "array" and isinstance(value, list):
+        assert isinstance(schema, avro.schema.ArraySchema)
+        return [
+            m
+            for i, item in enumerate(value)
+            for m in _enum_mismatches(schema.items, item, f"{path}/{i}")
+        ]
+    elif kind == "map" and isinstance(value, dict):
+        assert isinstance(schema, avro.schema.MapSchema)
+        return [
+            m
+            for key, item in value.items()
+            for m in _enum_mismatches(schema.values, item, f"{path}/{key}")
+        ]
+    elif kind == "union":
+        assert isinstance(schema, avro.schema.UnionSchema)
+        branches = [b for b in schema.schemas if b.type != "null"]
+        # Only an optional field (null or one type) maps unambiguously.
+        if len(branches) == 1:
+            return _enum_mismatches(branches[0], value, path)
+    return []
+
+
+@dataclass
+class _ParseResult:
+    # Why the CLI's model cannot represent the record, if it cannot.
+    failure: Optional[str] = None
+    # The first field the CLI's model does not define. The record still loads:
+    # records are sent as written, so the field reaches the server.
+    unmodeled_field: Optional[str] = None
+
+
+def _first_unmodeled_field(raw: object, typed: object, path: str) -> Optional[str]:
+    """The path of the first field in raw that the typed serialization lacks."""
+    if isinstance(raw, dict) and isinstance(typed, dict):
+        for key, value in raw.items():
+            # The typed serialization leaves out optional fields that are None.
+            if value is None:
+                continue
+            if key not in typed:
+                return f"{path}/{key}"
+            found = _first_unmodeled_field(value, typed[key], f"{path}/{key}")
+            if found:
+                return found
+    elif isinstance(raw, list) and isinstance(typed, list) and len(raw) == len(typed):
+        for i, (r, t) in enumerate(zip(raw, typed, strict=True)):
+            found = _first_unmodeled_field(r, t, f"{path}/{i}")
+            if found:
+                return found
+    return None
+
+
+def _parse_record(record: object) -> _ParseResult:
+    """Parse a copy of the record into the CLI's model, as a validation only.
+
+    The load sends MCP records as written (see _run_pipeline_for_file), so a
+    field the model lacks is reported, not removed.
+    """
+    if not isinstance(record, dict):
+        return _ParseResult(failure="not a JSON object")
+    try:
+        # The file source replaces the record's aspect while parsing.
+        item = from_obj_for_file(dict(record))
+    except Exception as e:
+        aspect_class = ASPECT_NAME_MAP.get(str(record.get("aspectName")))
+        payload = aspect_payload(record)
+        if aspect_class is not None and payload is not None:
+            mismatches = _enum_mismatches(aspect_class.RECORD_SCHEMA, payload, "")
+            if mismatches:
+                return _ParseResult(failure="; ".join(mismatches[:3]))
+        message = str(e)
+        if message.startswith("Failed to parse:"):
+            return _ParseResult(failure="does not match this CLI's metadata model")
+        return _ParseResult(
+            failure=message.splitlines()[0][:300] if message else type(e).__name__
+        )
+    raw = aspect_payload(record)
+    if isinstance(item, MetadataChangeProposalWrapper) and raw is not None:
+        typed = item.to_obj(simplified_structure=True).get("aspect", {}).get("json")
+        return _ParseResult(
+            unmodeled_field=_first_unmodeled_field(
+                pre_json_transform(raw), pre_json_transform(typed), ""
+            )
+        )
+    return _ParseResult()
+
+
+def _check_records(
+    records: List[object],
+    file: str,
+    specs: Optional[EntityAspectSpecs],
+    requires_cloud: bool = False,
+) -> _RecordCheck:
+    """Apply the schema downshift and check what remains, without writing.
+
+    The checks run on the records the load would send: one dropped for an
+    unregistered entity type or aspect cannot fail the load. A record the CLI
+    cannot parse stops the load, except in a Cloud-only file: those files
+    target a richer model than this CLI may know, load after the whole base
+    pack, and their records are sent as written for the server to validate.
+    """
+    split = _split_by_schema(records, specs) if specs is not None else None
+    kept_ids = {id(r) for r in split.kept} if split is not None else None
+    check = _RecordCheck(
+        kept=split.kept if split is not None else list(records),
+        split=split,
+        unregistered_references=[],
+        parse_failures=[],
+    )
+    for index, record in enumerate(records):
+        if kept_ids is not None and id(record) not in kept_ids:
+            continue
+        parsed = _parse_record(record)
+        if parsed.failure is not None:
+            problem = _RecordProblem(
+                _record_location(record, index, file), parsed.failure
+            )
+            if requires_cloud:
+                check.unvalidated.append(problem)
+            else:
+                check.parse_failures.append(problem)
+        elif parsed.unmodeled_field is not None:
+            check.unmodeled_fields.append(
+                _RecordProblem(
+                    _record_location(record, index, file), parsed.unmodeled_field
+                )
+            )
+        if specs is not None and isinstance(record, dict):
+            ref = _unregistered_reference(record, specs)
+            if ref is not None:
+                check.unregistered_references.append(
+                    _RecordProblem(
+                        _record_location(record, index, file),
+                        f"references {ref}, of an entity type the server does "
+                        "not register",
+                    )
+                )
+    return check
+
+
+@dataclass
+class _PreflightProblems:
+    unregistered_references: List[_RecordProblem] = field(default_factory=list)
+    parse_failures: List[_RecordProblem] = field(default_factory=list)
+
+    def add(self, check: _RecordCheck) -> None:
+        self.unregistered_references.extend(check.unregistered_references)
+        self.parse_failures.extend(check.parse_failures)
+
+    def __bool__(self) -> bool:
+        return bool(self.unregistered_references or self.parse_failures)
+
+    def echo(self) -> None:
+        for title, problems in (
+            (
+                "reference entity types the server does not register",
+                self.unregistered_references,
+            ),
+            ("cannot be parsed by this CLI", self.parse_failures),
+        ):
+            if not problems:
+                continue
+            click.echo(f"{len(problems)} records {title}:", err=True)
+            for problem in problems[:_MAX_PROBLEMS_SHOWN]:
+                click.echo(
+                    f"  {problem.location.describe()}: {problem.detail}", err=True
+                )
+            if len(problems) > _MAX_PROBLEMS_SHOWN:
+                click.echo(
+                    f"  ... and {len(problems) - _MAX_PROBLEMS_SHOWN} more", err=True
+                )
+
+    def summary(self) -> str:
+        return (
+            f"{len(self.unregistered_references)} records reference entity types "
+            f"the server does not register and {len(self.parse_failures)} "
+            "records cannot be parsed by this CLI"
+        )
+
+    def advice(self) -> str:
+        return (
+            "A record that needs DataHub Cloud belongs in a file listed under "
+            f"'{CLOUD_FILES_FIELD}' in the pack index, which loads only on "
+            "DataHub Cloud. A record this CLI cannot parse needs a newer CLI or "
+            "a fix in the pack."
+        )
+
+
+def _echo_sent_as_written(check: _RecordCheck, file: str) -> None:
+    """Report records the CLI passes through without fully modelling them."""
+    if check.unmodeled_fields:
+        first = check.unmodeled_fields[0]
+        click.echo(
+            f"{file}: {len(check.unmodeled_fields)} records carry fields this CLI "
+            "does not model; they are sent as written (e.g. record "
+            f"{first.location.index}, {first.location.aspect}{first.detail})."
+        )
+    if check.unvalidated:
+        click.echo(
+            f"Warning: {file}: this CLI cannot validate {len(check.unvalidated)} "
+            "records of this Cloud-only file; they are sent as written and the "
+            "server decides:",
+            err=True,
+        )
+        for problem in check.unvalidated[:_MAX_PROBLEMS_SHOWN]:
+            click.echo(f"  {problem.location.describe()}: {problem.detail}", err=True)
+
+
 def _check_referential_integrity(
     file_entries: Sequence[IndexFileEntry],
     client_config: Optional[DatahubClientConfig] = None,
+    specs: Optional[EntityAspectSpecs] = None,
+    on_records_dropped: Optional[Callable[[], None]] = None,
 ) -> List[PackPropertyDefinition]:
-    """Warn about dangling URN references in a data pack.
+    """Check the pack before anything is written: one read of each file.
 
-    References are resolved against every file in the pack, so an entity
-    defined in one file satisfies references from the others. Files are read
-    one at a time and only the URNs are kept. URNs not defined anywhere in the
-    pack are then looked up on the server.
+    Raises when a record would make the load fail partway: a record that
+    references an entity type the server does not register (GMS rejects the
+    request it is sent in, with unrelated records), or one the CLI cannot
+    parse. Records the server cannot store are left out, as the load drops
+    them. Then warns about dangling URN references: references are resolved
+    against every file in the pack, so an entity defined in one file
+    satisfies references from the others, and URNs not defined anywhere in
+    the pack are looked up on the server.
 
     Returns the pack's structured property definitions, read in the same pass.
     """
     index = _ReferenceIndex()
+    problems = _PreflightProblems()
+    dropped = 0
     for entry in file_entries:
         records = _read_pack_records(entry.path, entry.display_name)
-        if records is not None:
-            index.add(records)
+        if records is None:
+            continue
+        check = _check_records(
+            records, entry.display_name, specs, requires_cloud=entry.requires_cloud
+        )
+        problems.add(check)
+        _echo_sent_as_written(check, entry.display_name)
+        index.add(check.kept)
+        if check.split is not None:
+            dropped += check.split.dropped
+    if dropped and on_records_dropped is not None:
+        on_records_dropped()
+    if problems:
+        problems.echo()
+        raise click.ClickException(
+            "The pack cannot be loaded into this server, so nothing was written. "
+            + problems.advice()
+        )
     _report_references(index.missing(), client_config)
     return list(index.property_definitions.values())
 
@@ -1198,18 +1711,253 @@ def _datapack_emit_mode(wait_for_completion: bool) -> Iterator[str]:
             os.environ[EMIT_MODE_ENV] = prior
 
 
+_REJECTED_URN = re.compile(r"Provided urn (urn:li:\S+?)\"? is invalid")
+_UNKNOWN_ENTITY_TYPE = re.compile(r"Failed to find entity with name (\w+)")
+
+
+@dataclass
+class _SinkRejection:
+    """One distinct error the server returned, and how many records the sink blamed."""
+
+    message: str
+    reported_records: int
+
+    @property
+    def hint(self) -> Optional[str]:
+        urn = _REJECTED_URN.search(self.message)
+        if urn:
+            return f"rejected reference: {urn.group(1)}"
+        entity_type = _UNKNOWN_ENTITY_TYPE.search(self.message)
+        if entity_type:
+            return f"the server does not register entity type '{entity_type.group(1)}'"
+        return None
+
+
+def _failure_message(failure: object) -> str:
+    """The server's message from one sink failure report, on one line."""
+    message: object = failure
+    if isinstance(failure, dict):
+        info = failure.get("info")
+        message = (
+            info.get("message") if isinstance(info, dict) else None
+        ) or failure.get("error", failure)
+    return " ".join(str(message).split())
+
+
+def summarize_sink_failures(failures: Sequence[object]) -> List[_SinkRejection]:
+    """Distinct server errors among the sink's failure reports, most reported first.
+
+    The report keeps only a sample of the failures, so each sampled error is
+    credited with its share of the total.
+    """
+    sampled = list(failures)
+    if not sampled:
+        return []
+    counts = Counter(_failure_message(f) for f in sampled)
+    scale = len(failures) / len(sampled)
+    return [
+        _SinkRejection(message, round(count * scale))
+        for message, count in counts.most_common()
+    ]
+
+
+def _report_sink_rejections(failures: Sequence[object], display_name: str) -> None:
+    """Explain server rejections of one file without blaming unrelated records.
+
+    In async_batch mode the sink sends up to 100 records as one batch, which
+    the emitter splits into one request per entity type and sends in turn.
+    The first rejected request ends the batch with one error, and the sink
+    reports that error against every record of the batch. The failure list the
+    pipeline prints therefore names records that have nothing to do with it.
+    """
+    rejections = summarize_sink_failures(failures)
+    if not rejections:
+        return
+    click.echo(
+        f"\nThe server rejected records of {display_name}. The sink reports "
+        f"{len(failures)} failed records, but it blames every record of a "
+        "rejected request batch, so most of the records named above are not "
+        "the cause. Distinct server errors:",
+        err=True,
+    )
+    for rejection in rejections:
+        click.echo(
+            f"  {rejection.message} (reported for ~{rejection.reported_records} "
+            "records)",
+            err=True,
+        )
+        if rejection.hint:
+            click.echo(f"    {rejection.hint}", err=True)
+    click.echo(
+        "  In each rejected batch, requests sent before the rejected one were "
+        "written; the rejected request and the rest of the batch were not.",
+        err=True,
+    )
+
+
+# Primary-store states of a trace status that mean the record is stored.
+_TRACE_WRITTEN_STATES = frozenset({"ACTIVE_STATE", "HISTORIC_STATE", "NO_OP"})
+# How long a load reads records back when the server stored them but could not
+# confirm the search index in time.
+CONFIRM_WRITTEN_TIMEOUT_S = 60.0
+_CONFIRM_POLL_S = 2.0
+
+
+def _stored_but_search_unconfirmed(failure: object) -> bool:
+    """A sink failure whose trace says the primary store holds the record and the
+    search index only reported the lag error ("processed past the offset").
+
+    Any other search error is a real failure and still fails the load."""
+    info = failure.get("info") if isinstance(failure, dict) else None
+    if not isinstance(info, dict):
+        return False
+    primary = info.get("primaryStorage")
+    search = info.get("searchStorage")
+    return (
+        isinstance(primary, dict)
+        and isinstance(search, dict)
+        and primary.get("writeStatus") in _TRACE_WRITTEN_STATES
+        and search.get("writeStatus") == "ERROR"
+        and str(search.get("writeMessage") or "").startswith(
+            TRACE_SEARCH_PROCESSED_PAST_MESSAGE
+        )
+    )
+
+
+def _payload_contains(sent: object, stored: object) -> bool:
+    """Whether everything the pack sent is in what the server returns.
+
+    The server may add fields (defaults, server-written values); it must not
+    lose or change any sent value. Lists are compared element by element, in
+    order first and then as a multiset.
+    """
+    if isinstance(sent, dict):
+        return isinstance(stored, dict) and all(
+            k in stored and _payload_contains(v, stored[k])
+            for k, v in sent.items()
+            if v is not None
+        )
+    if isinstance(sent, list):
+        if not isinstance(stored, list) or len(sent) != len(stored):
+            return False
+        if all(_payload_contains(a, b) for a, b in zip(sent, stored, strict=True)):
+            return True
+        remaining = list(stored)
+        for item in sent:
+            match = next((x for x in remaining if _payload_contains(item, x)), None)
+            if match is None:
+                return False
+            remaining.remove(match)
+        return True
+    if isinstance(sent, bool) or isinstance(stored, bool):
+        return type(sent) is type(stored) and sent == stored
+    if isinstance(sent, (int, float)) and isinstance(stored, (int, float)):
+        return float(sent) == float(stored)
+    return sent == stored
+
+
+class RawEntityReader(Protocol):
+    """The part of DataHubGraph that confirm_records_written reads with."""
+
+    def get_entity_raw(
+        self, entity_urn: str, aspects: Optional[List[str]] = None
+    ) -> Mapping[str, object]: ...
+
+
+def confirm_records_written(
+    file_path: pathlib.Path,
+    graph: RawEntityReader,
+    timeout_s: float = CONFIRM_WRITTEN_TIMEOUT_S,
+) -> List[str]:
+    """Read every record of a file back from the server, retrying until timeout_s.
+
+    Returns the records that could not be confirmed, as "<urn> <aspect>". A
+    record counts as confirmed when its aspect is stored with every value the
+    pack sent. Timeseries values and MCE snapshots cannot be read back one by
+    one, so they are never confirmed this way. Each record is read at least
+    once, even with timeout_s=0.
+    """
+    with open(file_path) as f:
+        records = json.load(f)
+    if not isinstance(records, list):
+        # Nothing here can be read back, so nothing counts as confirmed.
+        return [f"{file_path.name} (not a list of records)"]
+    pending: List[Dict[str, object]] = []
+    unconfirmable: List[str] = []
+    for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get("entityUrn"), str):
+            unconfirmable.append("a record without entityUrn (MCE snapshot)")
+            continue
+        aspect_name = record.get("aspectName")
+        aspect_class = ASPECT_NAME_MAP.get(str(aspect_name))
+        if aspect_class is not None and aspect_class.get_aspect_type() == "timeseries":
+            unconfirmable.append(f"{record['entityUrn']} {aspect_name} (timeseries)")
+            continue
+        pending.append(record)
+    deadline = time.monotonic() + timeout_s
+    first_round = True
+    while True:
+        still: List[Dict[str, object]] = []
+        for i, record in enumerate(pending):
+            # Every record is read at least once; after that, a round over a
+            # large file stops at the deadline instead of running past it.
+            if not first_round and time.monotonic() >= deadline:
+                still.extend(pending[i:])
+                break
+            urn, aspect_name = str(record["entityUrn"]), str(record["aspectName"])
+            try:
+                body = graph.get_entity_raw(urn, aspects=[aspect_name])
+            except Exception:
+                logger.debug(
+                    "Reading %s %s back failed", urn, aspect_name, exc_info=True
+                )
+                still.append(record)
+                continue
+            stored_aspects = body.get("aspects")
+            entry = (
+                stored_aspects.get(aspect_name)
+                if isinstance(stored_aspects, dict)
+                else None
+            )
+            stored = entry.get("value") if isinstance(entry, dict) else None
+            if stored is None or not _payload_contains(
+                # Both in Rest.li shape: the server names union arms
+                # com.linkedin.X, the model com.linkedin.pegasus2avro.X.
+                pre_json_transform(aspect_payload(record)),
+                pre_json_transform(stored),
+            ):
+                still.append(record)
+        pending = still
+        first_round = False
+        if not pending or time.monotonic() >= deadline:
+            break
+        time.sleep(_CONFIRM_POLL_S)
+    return unconfirmable + [f"{r['entityUrn']} {r['aspectName']}" for r in pending]
+
+
 def _run_pipeline_for_file(
     file_path: pathlib.Path,
     run_id: str,
     sink_config: _DatapackSinkConfig,
     wait_for_completion: bool = False,
+    display_name: Optional[str] = None,
+    confirm_written: Optional[Callable[[pathlib.Path], List[str]]] = None,
 ) -> None:
-    """Run an ingestion pipeline for a single data file."""
+    """Run an ingestion pipeline for a single data file.
+
+    For a waited file, when every failure the sink reports is a record the
+    server stored but whose search index it could not confirm, the records of
+    the file are read back with ``confirm_written``. If all of them are on the
+    server, the load continues with a warning; otherwise it fails as before.
+    """
     pipeline_config = {
         "run_id": run_id,
         "source": {
             "type": "file",
-            "config": {"path": str(file_path)},
+            # Send MCP records exactly as written: parsing them into the SDK's
+            # classes would drop fields this CLI's model does not define. The
+            # pre-flight check has already parsed a copy of each record.
+            "config": {"path": str(file_path), "parse_aspects": False},
         },
         "sink": {
             "type": "datahub-rest",
@@ -1226,6 +1974,35 @@ def _run_pipeline_for_file(
         pipeline = Pipeline.create(pipeline_config, report_to=None)
         pipeline.run()
         pipeline.pretty_print_summary()
+        name = display_name or file_path.name
+        failures = pipeline.sink.get_report().failures
+        if (
+            wait_for_completion
+            and confirm_written is not None
+            and failures
+            # Past its limit the report keeps only a sample of failures, so a
+            # real search error could be among those it dropped.
+            and not failures.sampled
+            and not pipeline.source.get_report().failures
+            and all(_stored_but_search_unconfirmed(f) for f in failures)
+        ):
+            click.echo(
+                f"\nThe server stored the records of {name} but did not confirm "
+                "their search index in time. Reading them back to confirm..."
+            )
+            unconfirmed = confirm_written(file_path)
+            if not unconfirmed:
+                click.echo(
+                    f"Warning: every record of {name} is stored on the server; "
+                    "search and browse may show them a little later."
+                )
+                return
+            click.echo(
+                f"{len(unconfirmed)} records of {name} could not be confirmed on "
+                f"the server, e.g. {unconfirmed[0]}.",
+                err=True,
+            )
+        _report_sink_rejections(failures, name)
         pipeline.raise_from_status()
 
 
@@ -1457,10 +2234,10 @@ def _strip_stale_system_metadata_records(data: List[object]) -> int:
     )
 
 
-def _index_reference_timestamp(
+def _cached_index(
     pack: DataPackInfo, file_entries: Sequence[IndexFileEntry]
-) -> Optional[int]:
-    """Top-level reference_timestamp (epoch ms) of a cached index file, if any."""
+) -> Optional[Dict[str, object]]:
+    """The pack's cached index file as JSON, if the pack has one."""
     cache_path = _cached_path(pack)
     # A pack that is a single data file has no index to read; parsing the data
     # file here would only cost a full extra read.
@@ -1471,7 +2248,36 @@ def _index_reference_timestamp(
             content = json.load(f)
     except (json.JSONDecodeError, OSError):
         return None
-    if not isinstance(content, dict) or _REFERENCE_TIMESTAMP_FIELD not in content:
+    return content if isinstance(content, dict) else None
+
+
+def index_time_shift_paths(
+    pack: DataPackInfo, file_entries: Sequence[IndexFileEntry]
+) -> ParsedTimeShiftPaths:
+    """The extra timestamp paths the pack's index declares (time_shift_paths)."""
+    content = _cached_index(pack, file_entries)
+    return parse_time_shift_paths(
+        content.get(TIME_SHIFT_PATHS_FIELD) if content is not None else None
+    )
+
+
+def _report_time_shift_paths(parsed: ParsedTimeShiftPaths) -> None:
+    for problem in parsed.problems:
+        click.echo(f"Warning: ignoring an entry of {TIME_SHIFT_PATHS_FIELD}: {problem}")
+    if parsed.paths:
+        count = sum(len(p) for p in parsed.paths.values())
+        click.echo(
+            f"The pack declares {count} extra timestamp paths to time-shift, in "
+            f"{len(parsed.paths)} aspects."
+        )
+
+
+def _index_reference_timestamp(
+    pack: DataPackInfo, file_entries: Sequence[IndexFileEntry]
+) -> Optional[int]:
+    """Top-level reference_timestamp (epoch ms) of a cached index file, if any."""
+    content = _cached_index(pack, file_entries)
+    if content is None or _REFERENCE_TIMESTAMP_FIELD not in content:
         return None
     value = content[_REFERENCE_TIMESTAMP_FIELD]
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
@@ -1545,6 +2351,8 @@ class _FilePreparation:
     writer: Optional[str]
     # Renamed structured properties to point the pack's references at.
     remapper: Optional[UrnRemapper] = None
+    # Extra timestamp paths the pack's index declares, per aspect.
+    aspect_paths: Optional[AspectPaths] = None
 
 
 @dataclass
@@ -1577,7 +2385,9 @@ def _prepare_data(
             changed = preparation.remapper.remap_records(data) or changed
 
     if preparation.delta_ms:
-        data = shift_timestamps(data, preparation.delta_ms)
+        data = shift_timestamps(
+            data, preparation.delta_ms, aspect_paths=preparation.aspect_paths
+        )
         changed = True
 
     if isinstance(data, list) and preparation.writer is not None:
@@ -1633,11 +2443,17 @@ def ingest_datapack_file_entries(
     reference_timestamp: Optional[int] = None,
     rename_colliding_properties: bool = True,
     renamed_properties: Optional[Dict[str, str]] = None,
+    before_first_write: Optional[Callable[[], None]] = None,
 ) -> None:
     """Ingest datapack index files sequentially with per-file emit modes.
 
     Uses OpenAPI async_batch for all files. Index entries with wait_for_completion
-    use async_wait (trace blocking) before the next file starts.
+    use async_wait (trace blocking) before the next file starts. Files listed
+    for DataHub Cloud only are skipped unless the server is DataHub Cloud.
+
+    Every file is checked before the first write (see
+    ``_check_referential_integrity``); ``before_first_write`` runs after the
+    checks pass, so a caller can record the load only once it can write.
 
     The pack's structured property definitions that are not on the server yet
     are created first. One that cannot be re-created because its search field
@@ -1649,6 +2465,8 @@ def ingest_datapack_file_entries(
     client_config = _resolve_datapack_client_config(
         client_config, server=server, token=token
     )
+    has_cloud_files = any(e.requires_cloud for e in file_entries)
+    file_entries = _files_for_server(file_entries, client_config)
 
     sink_config = _build_datapack_sink_config(client_config)
     delta_ms = _time_shift_delta(
@@ -1665,14 +2483,30 @@ def ingest_datapack_file_entries(
             delta_ms,
         )
 
+    specs = _fetch_entity_aspect_specs(client_config)
     property_definitions = _check_referential_integrity(
-        file_entries, client_config=client_config
+        file_entries,
+        client_config=client_config,
+        specs=specs,
+        # _files_for_server already named the server kind when there are Cloud-only files.
+        on_records_dropped=None
+        if has_cloud_files
+        else lambda: click.echo(
+            server_kind_line(
+                detect_server_kind(client_config), str(client_config.server)
+            )
+        ),
     )
+    if before_first_write is not None:
+        before_first_write()
 
+    time_shift_paths = index_time_shift_paths(pack, file_entries)
+    _report_time_shift_paths(time_shift_paths)
     preparation = _FilePreparation(
-        specs=_fetch_entity_aspect_specs(client_config),
+        specs=specs,
         delta_ms=delta_ms,
         writer=actor_urn_from_client(client_config),
+        aspect_paths=time_shift_paths.paths,
     )
     if property_definitions:
         renames = _create_property_definitions(
@@ -1705,10 +2539,47 @@ def ingest_datapack_file_entries(
                     run_id,
                     sink_config,
                     wait_for_completion=entry.wait_for_completion,
+                    display_name=entry.display_name,
+                    confirm_written=lambda path: confirm_records_written(
+                        path, _graph_for(client_config)
+                    ),
                 )
             finally:
                 if effective_path != entry.path:
                     effective_path.unlink(missing_ok=True)
+
+
+def _graph_for(client_config: DatahubClientConfig) -> DataHubGraph:
+    return DataHubGraph(client_config)
+
+
+def _files_for_server(
+    entries: Sequence[IndexFileEntry], client_config: DatahubClientConfig
+) -> List[IndexFileEntry]:
+    """The pack's files to load here. The server kind is read only when needed."""
+    if not any(e.requires_cloud for e in entries):
+        return list(entries)
+    kind = detect_server_kind(client_config)
+    click.echo(server_kind_line(kind, str(client_config.server)))
+    if kind == ServerKind.UNKNOWN:
+        click.echo(
+            f"Warning: could not read the server config of {client_config.server} "
+            "to tell whether it is DataHub Cloud; loading only the files for "
+            "every server."
+        )
+    selection = select_files_for_server(entries, kind)
+    _report_skipped_files(selection.skipped, kind)
+    _require_files_to_load(selection, kind)
+    return selection.load
+
+
+def _require_files_to_load(selection: FileSelection, kind: ServerKind) -> None:
+    """Fail a load, or its dry run, that would load none of the pack's files."""
+    if not selection.load:
+        raise click.ClickException(
+            "Every file of this pack is for DataHub Cloud only, and "
+            f"{skip_reason(kind)}. Nothing was written."
+        )
 
 
 def _create_property_definitions(
@@ -1733,6 +2604,7 @@ class _ServerProbe:
     reachable: bool
     specs: Optional[EntityAspectSpecs] = None
     graph: Optional[DataHubGraph] = None
+    kind: ServerKind = ServerKind.UNKNOWN
 
 
 def _probe_server(client_config: DatahubClientConfig) -> _ServerProbe:
@@ -1743,8 +2615,17 @@ def _probe_server(client_config: DatahubClientConfig) -> _ServerProbe:
     except Exception:
         logger.debug("Dry run could not reach %s", client_config.server, exc_info=True)
         return _ServerProbe(reachable=False)
+    try:
+        kind = (
+            ServerKind.CLOUD
+            if graph.server_config.is_datahub_cloud
+            else ServerKind.OPEN_SOURCE
+        )
+    except Exception:
+        logger.debug("Dry run could not read the server config", exc_info=True)
+        kind = ServerKind.UNKNOWN
     return _ServerProbe(
-        reachable=True, specs=graph.get_entity_aspect_specs(), graph=graph
+        reachable=True, specs=graph.get_entity_aspect_specs(), graph=graph, kind=kind
     )
 
 
@@ -1765,8 +2646,8 @@ def _report_dry_run_file(
     records: List[object],
     entry: IndexFileEntry,
     specs: Optional[EntityAspectSpecs],
-) -> int:
-    """Report one file of a dry run. Returns how many records would be dropped."""
+) -> _RecordCheck:
+    """Report one file of a dry run."""
     entities_by_type: Dict[str, Set[str]] = {}
     for record in records:
         if not isinstance(record, dict):
@@ -1775,11 +2656,13 @@ def _report_dry_run_file(
         if urn is not None:
             entity_type = _record_entity_type(record, urn)
             entities_by_type.setdefault(entity_type, set()).add(urn)
+    check = _check_records(
+        records, entry.display_name, specs, requires_cloud=entry.requires_cloud
+    )
     # Records are a throwaway parse, so they can be cleaned in place.
     stale_system_metadata = _strip_stale_system_metadata_records(records)
 
-    wait = "  [wait_for_completion]" if entry.wait_for_completion else ""
-    click.echo(f"  {len(records)} records{wait}")
+    click.echo(f"  {len(records)} records{entry.markers}")
     for entity_type, urns in sorted(entities_by_type.items()):
         click.echo(f"  {entity_type}: {len(urns)} entities")
     if stale_system_metadata:
@@ -1787,17 +2670,28 @@ def _report_dry_run_file(
             f"  {stale_system_metadata} records carry stale systemMetadata "
             "that would be removed before ingest."
         )
-
-    if specs is None:
-        return 0
-    skipped = _split_by_schema(records, specs).skipped_counts
-    if not skipped:
-        return 0
-    dropped = sum(skipped.values())
-    click.echo(f"  {dropped} records would be dropped (unsupported):")
-    for key, count in sorted(skipped.items(), key=lambda x: -x[1]):
-        click.echo(f"    {key}: {count}")
-    return dropped
+    if check.unmodeled_fields or check.unvalidated:
+        _echo_sent_as_written(check, f"  {entry.display_name}")
+    if check.split is not None and check.split.dropped:
+        click.echo(f"  {check.split.dropped} records would be dropped (unsupported):")
+        _echo_dropped(check.split, indent="    ")
+    for title, problems in (
+        (
+            "reference an entity type the server does not register",
+            check.unregistered_references,
+        ),
+        ("cannot be parsed by this CLI", check.parse_failures),
+    ):
+        if problems:
+            click.echo(f"  {len(problems)} records {title} (the load would stop):")
+            for problem in problems[:_MAX_PROBLEMS_SHOWN]:
+                loc = problem.location
+                click.echo(
+                    f"    record {loc.index} ({loc.urn}, {loc.aspect}): {problem.detail}"
+                )
+            if len(problems) > _MAX_PROBLEMS_SHOWN:
+                click.echo(f"    ... and {len(problems) - _MAX_PROBLEMS_SHOWN} more")
+    return check
 
 
 def _report_time_shift(no_time_shift: bool, delta_ms: Optional[int]) -> None:
@@ -1894,11 +2788,19 @@ def _report_dry_run(
     probe = _probe_server(client_config)
     _report_probe(probe, str(client_config.server))
 
+    selection = select_files_for_server(file_entries, probe.kind)
+    if selection.skipped:
+        _report_skipped_files(selection.skipped, probe.kind)
+    _require_files_to_load(selection, probe.kind)
+
     references = _ReferenceIndex()
+    problems = _PreflightProblems()
     total_records = 0
     total_dropped = 0
-    for i, entry in enumerate(file_entries):
-        click.echo(f"\n--- File {i + 1}/{len(file_entries)}: {entry.display_name} ---")
+    for i, entry in enumerate(selection.load):
+        click.echo(
+            f"\n--- File {i + 1}/{len(selection.load)}: {entry.display_name} ---"
+        )
         records = _read_pack_records(entry.path, entry.display_name)
         if records is None:
             click.echo(
@@ -1907,11 +2809,16 @@ def _report_dry_run(
                 "applied."
             )
             continue
-        references.add(records)
         total_records += len(records)
-        total_dropped += _report_dry_run_file(records, entry, probe.specs)
+        check = _report_dry_run_file(records, entry, probe.specs)
+        references.add(check.kept)
+        problems.add(check)
+        if check.split is not None:
+            total_dropped += check.split.dropped
 
     click.echo("")
+    if total_dropped or any(e.requires_cloud for e in file_entries):
+        click.echo(server_kind_line(probe.kind, str(client_config.server)))
     _report_references(references.missing(), client_config if probe.reachable else None)
     _report_property_plan(
         probe,
@@ -1919,12 +2826,23 @@ def _report_dry_run(
         rename_colliding_properties,
     )
     _report_time_shift(shift.disabled, _time_shift_delta(pack, file_entries, shift))
+    _report_time_shift_paths(index_time_shift_paths(pack, file_entries))
 
+    skipped = (
+        f" ({len(selection.skipped)} Cloud-only files skipped)"
+        if selection.skipped
+        else ""
+    )
     click.echo(
-        f"\nDry run complete for {len(file_entries)} files: {total_records} "
-        f"records, {total_dropped} would be dropped."
+        f"\nDry run complete for {len(selection.load)} files{skipped}: "
+        f"{total_records} records, {total_dropped} would be dropped."
     )
     click.echo(f"Would ingest to {client_config.server}.")
+    if problems:
+        raise click.ClickException(
+            f"{problems.summary()} (listed per file above), so the load would "
+            "stop before writing anything. " + problems.advice()
+        )
 
 
 def load_pack_into_datahub(
@@ -1942,8 +2860,8 @@ def load_pack_into_datahub(
     Files marked with wait_for_completion=True use OpenAPI async_wait trace
     blocking before the next file is ingested.
 
-    The load record is written before ingestion starts, so a load that fails
-    partway can still be rolled back with ``datahub datapack unload``. A pack
+    The load record is written once the pre-flight checks pass and before the
+    first write, so a load that fails partway can still be rolled back with ``datahub datapack unload``. A pack
     already recorded for this server is reloaded under the run ID of its
     newest run there, so one rollback removes both loads. Runs of the same
     pack on other servers stay in the record, tagged with their server.
@@ -2003,7 +2921,13 @@ def load_pack_into_datahub(
             renamed_properties=renamed_properties,
         )
 
-    record_status(LoadStatus.IN_PROGRESS)
+    started = False
+
+    def start() -> None:
+        nonlocal started
+        record_status(LoadStatus.IN_PROGRESS)
+        started = True
+
     try:
         ingest_datapack_file_entries(
             pack,
@@ -2015,8 +2939,13 @@ def load_pack_into_datahub(
             reference_timestamp=reference_timestamp,
             rename_colliding_properties=rename_colliding_properties,
             renamed_properties=renamed_properties,
+            before_first_write=start,
         )
     except BaseException:
+        if not started:
+            # The pre-flight stopped the load: nothing was written, and an
+            # earlier record of the pack is left as it was.
+            raise
         record_status(LoadStatus.FAILED)
         click.echo(
             f"Load of '{pack.name}' failed (run_id={run_id}). Data written so "

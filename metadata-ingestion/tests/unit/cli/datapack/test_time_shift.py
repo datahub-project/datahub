@@ -3,10 +3,16 @@
 import json
 from typing import Dict
 
+import pytest
+
 from datahub.cli.datapack.time_shift import (
     _walk_and_shift,
     iter_shifted_timestamps,
+    parse_time_shift_path,
+    parse_time_shift_paths,
+    shift_timestamps,
 )
+from tests.unit.json_test_helpers import json_at
 
 ONE_DAY_MS = 86400 * 1000
 
@@ -295,3 +301,46 @@ class TestAspectTimestampPaths:
         assert deprecation["decommissionTime"] == 1500
         # The planned decommission time moves but is not a reference candidate.
         assert list(iter_shifted_timestamps([serialized, mce])) == [1000, 1000]
+
+
+def test_pack_declared_paths_shift_fields_the_table_does_not_know() -> None:
+    record = {
+        "aspectName": "exampleRunEvent",
+        "aspect": {
+            "json": {
+                "timestampMillis": 1_000,
+                "result": {"example": {"atMs": 2_000, "count": 3}},
+                "items": [{"example": {"atMs": 4_000}}],
+            }
+        },
+    }
+    paths = {
+        "exampleRunEvent": frozenset({"result.example.atMs", "items.example.atMs"})
+    }
+    without = shift_timestamps(record, 10)
+    with_paths = shift_timestamps(record, 10, aspect_paths=paths)
+    assert json_at(without, "aspect", "json", "result", "example", "atMs") == 2_000
+    shifted = json_at(with_paths, "aspect", "json")
+    assert json_at(shifted, "timestampMillis") == 1_010
+    assert json_at(shifted, "result", "example") == {"atMs": 2_010, "count": 3}
+    # List levels are skipped.
+    assert json_at(shifted, "items", 0, "example", "atMs") == 4_010
+    # Paths are per aspect: another aspect with the same field is untouched.
+    other = {**record, "aspectName": "otherAspect"}
+    other_shifted = shift_timestamps(other, 10, aspect_paths=paths)
+    assert (
+        json_at(other_shifted, "aspect", "json", "result", "example", "atMs") == 2_000
+    )
+
+
+def test_parse_time_shift_paths_reports_invalid_entries() -> None:
+    parsed = parse_time_shift_paths(
+        {"goodAspect": ["a.b", "bad path", 5], "worse": "a.b", "bad-name": ["a"]}
+    )
+    assert parsed.paths == {"goodAspect": frozenset({"a.b"})}
+    assert len(parsed.problems) == 4
+    assert parse_time_shift_paths(None).paths == {}
+    assert parse_time_shift_paths(["a"]).problems
+    assert parse_time_shift_path("exampleAspect:x.y") == ("exampleAspect", "x.y")
+    with pytest.raises(ValueError):
+        parse_time_shift_path("no-colon")

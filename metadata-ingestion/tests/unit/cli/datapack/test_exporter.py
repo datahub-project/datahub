@@ -4,7 +4,7 @@ import random
 import re
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple, Type, TypeVar
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple, TypeVar
 from unittest.mock import patch
 
 import pytest
@@ -12,6 +12,9 @@ from click.testing import CliRunner, Result
 
 from datahub.cli.datapack.datapack_cli import datapack
 from datahub.cli.datapack.exporter import (
+    CLOUD_DEFINITIONS_FILE,
+    CLOUD_FILE,
+    CLOUD_PREREQUISITES_FILE,
     DATA_FILE,
     DEFINITIONS_FILE,
     INDEX_FILE,
@@ -28,11 +31,17 @@ from datahub.cli.datapack.exporter import (
     JsonDict,
     SearchFilters,
     VersionRequirement,
+    _cloud_files,
     _prune_group_membership,
+    _replace_actors,
+    build_index,
     build_pack,
     default_entity_types,
     derive_reference_timestamp,
     find_missing_refs,
+    needs_cloud,
+    order_records,
+    serialize_raw_aspect,
     source_version_requirement,
     unmodeled_entity_types,
     write_pack,
@@ -40,6 +49,7 @@ from datahub.cli.datapack.exporter import (
 from datahub.cli.datapack.loader import _file_url_path
 from datahub.cli.datapack.models import DataPackInfo
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
 from datahub.ingestion.graph.filters import RawSearchFilter
 from datahub.ingestion.graph.openapi import ScrollResult
@@ -66,6 +76,7 @@ from datahub.metadata.schema_classes import (
     StatusClass,
     StructuredPropertiesClass,
     StructuredPropertyDefinitionClass,
+    StructuredPropertySettingsClass,
     StructuredPropertyValueAssignmentClass,
     SystemMetadataClass,
     TagAssociationClass,
@@ -252,6 +263,10 @@ class FakeGraph:
         self.repeat_scroll_id = repeat_scroll_id
         self.scrolled_types: List[str] = []
         self.server_config = _ServerConfig()
+        # Aspect name -> fields the server returns beyond this SDK's model;
+        # an aspect not in the entity yet is returned as given.
+        self.raw_extras: Dict[str, Dict[str, JsonDict]] = {}
+        self.raw_timeseries_extra: JsonDict = {}
         self.profiles = [
             DatasetProfileClass(timestampMillis=PROFILE_TIME, rowCount=2),
             DatasetProfileClass(timestampMillis=PROFILE_TIME - 1000, rowCount=1),
@@ -319,17 +334,39 @@ class FakeGraph:
             )
         ]
 
-    def get_timeseries_values(
+    def get_entity_raw(
+        self, entity_urn: str, aspects: Optional[List[str]] = None
+    ) -> JsonDict:
+        """The entitiesV2 response: Rest.li JSON per aspect, plus raw extras."""
+        body: Dict[str, JsonDict] = {}
+        for mcp in self.get_entity_as_mcps(entity_urn):
+            assert mcp.aspect is not None and mcp.aspectName is not None
+            body[mcp.aspectName] = {
+                "name": mcp.aspectName,
+                "value": pre_json_transform(mcp.aspect.to_obj()),
+                "systemMetadata": mcp.systemMetadata.to_obj()
+                if mcp.systemMetadata
+                else None,
+            }
+        for aspect_name, extra in self.raw_extras.get(entity_urn, {}).items():
+            entry = body.setdefault(aspect_name, {"name": aspect_name, "value": {}})
+            value = entry["value"]
+            assert isinstance(value, dict)
+            value.update(extra)
+        return {"urn": entity_urn, "aspects": body}
+
+    def get_timeseries_values_raw(
         self,
         entity_urn: str,
-        aspect_type: Type[AspectT],
-        filter: Dict[str, object],
+        aspect_name: str,
+        filter: Mapping[str, object],
         limit: int = 10,
-    ) -> List[AspectT]:
-        if entity_urn != DS or aspect_type is not DatasetProfileClass:
+    ) -> List[JsonDict]:
+        if entity_urn != DS or aspect_name != DatasetProfileClass.ASPECT_NAME:
             return []
         return [
-            aspect_type.from_obj(p.to_obj()) for p in self._shuffled(self.profiles)
+            {**p.to_obj(), **self.raw_timeseries_extra}
+            for p in self._shuffled(self.profiles)
         ][:limit]
 
     def exists(self, entity_urn: str) -> bool:
@@ -656,6 +693,146 @@ def test_written_pack_is_deterministic_and_versioned_by_content(
     assert _write(first, tmp_path / "d", version="7") == "7"
 
 
+@pytest.mark.parametrize("include_unmodeled", [False, True])
+def test_fields_and_aspects_the_sdk_does_not_model_are_kept(
+    include_unmodeled: bool,
+) -> None:
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {
+        "datasetProperties": {"exampleNewField": {"nested": [1, 2]}},
+        "exampleNewAspect": {"score": 3},
+    }
+    graph.raw_timeseries_extra = {"exampleNewMetric": 0.5}
+    result = build_pack(
+        graph,
+        ExportOptions(
+            explicit_urns=[DS],
+            include_timeseries=True,
+            include_unmodeled_aspects=include_unmodeled,
+        ),
+    )
+
+    by_key = {f"{r['entityUrn']}#{r['aspectName']}": r for r in _records(result)}
+    properties = by_key[f"{DS}#datasetProperties"]
+    assert json_at(properties, "aspect", "json", "name") == "events"
+    assert json_at(properties, "aspect", "json", "exampleNewField") == {
+        "nested": [1, 2]
+    }
+    ts_records = next(f for f in result.files if f.path == TIMESERIES_FILE).records
+    assert all(
+        json_at(r, "aspect", "json", "exampleNewMetric") == 0.5 for r in ts_records
+    )
+    assert result.report.unmodeled_aspects == {"exampleNewAspect": 1}
+    assert result.report.unmodeled_fields["datasetProperties"] == 1
+    unknown = by_key.get(f"{DS}#exampleNewAspect")
+    if include_unmodeled:
+        assert unknown is not None
+        assert json_at(unknown, "aspect", "json") == {"score": 3}
+        assert unknown["entityType"] == "dataset"
+    else:
+        assert unknown is None
+
+
+def test_cloud_entity_types_go_to_a_cloud_only_file(tmp_path: pathlib.Path) -> None:
+    # "tag" stands in for an entity type only DataHub Cloud registers.
+    result = build_pack(
+        FakeGraph(), ExportOptions(cloud_entity_types=frozenset({"tag"}))
+    )
+
+    cloud = next(f for f in result.files if f.path == CLOUD_FILE)
+    assert result.files[-1] is cloud
+    assert cloud.requires_cloud and cloud.wait_for_completion
+    cloud_keys = _keys(result, CLOUD_FILE)
+    # The type's own records first, then the records that reference it.
+    assert cloud_keys[:2] == [f"{TAG_KEY_ONLY}#tagKey", f"{TAG}#tagProperties"]
+    assert f"{DS}#globalTags" in cloud_keys
+    base = [
+        k for f in result.files if not f.requires_cloud for k in _keys(result, f.path)
+    ]
+    assert f"{DS}#datasetProperties" in base
+    assert not any(
+        k.startswith("urn:li:tag:") or k.endswith("#globalTags") for k in base
+    )
+
+    _write(result, tmp_path / "pk")
+    index = json.loads((tmp_path / "pk" / INDEX_FILE).read_text())
+    assert CLOUD_FILE not in [e["path"] for e in index["files"]]
+    assert index["cloud_files"] == [{"path": CLOUD_FILE, "wait_for_completion": True}]
+
+
+def test_cloud_records_keep_the_load_tiers() -> None:
+    def record(urn: str, aspect: str) -> Dict[str, object]:
+        return {
+            "entityType": guess_entity_type(urn),
+            "entityUrn": urn,
+            "changeType": "UPSERT",
+            "aspectName": aspect,
+            "aspect": {"json": {}},
+        }
+
+    files = _cloud_files(
+        [
+            record(DS, "structuredProperties"),
+            record(PROP, "propertyDefinition"),
+            record(CUSTOM_PLATFORM, "dataPlatformInfo"),
+            record(TAG, "tagProperties"),
+        ],
+        [],
+        frozenset({"tag"}),
+    )
+
+    # A definition and its assignments must not share an async file.
+    assert [(f.path, [r["entityUrn"] for r in f.records]) for f in files] == [
+        (CLOUD_PREREQUISITES_FILE, [CUSTOM_PLATFORM]),
+        (CLOUD_DEFINITIONS_FILE, [PROP]),
+        (CLOUD_FILE, [TAG, DS]),
+    ]
+    assert all(f.wait_for_completion and f.requires_cloud for f in files)
+
+
+def test_property_allowed_on_a_cloud_type_and_its_assignments_are_cloud_only() -> None:
+    graph = FakeGraph()
+    graph.entities[PROP] = [
+        _mcp(
+            PROP,
+            StructuredPropertyDefinitionClass(
+                qualifiedName="pk.tier",
+                valueType="urn:li:dataType:datahub.string",
+                entityTypes=[
+                    "urn:li:entityType:datahub.dataset",
+                    "urn:li:entityType:datahub.exampleCloudType",
+                ],
+            ),
+        ),
+        _mcp(PROP, StructuredPropertySettingsClass(isHidden=False)),
+        _mcp(PROP, StatusClass(removed=False)),
+    ]
+    result = build_pack(
+        graph,
+        ExportOptions(
+            explicit_urns=[DS, PROP],
+            cloud_entity_types=frozenset({"exampleCloudType"}),
+        ),
+    )
+
+    # The property moves whole: settings or status left in the base pack would
+    # keep its assignments there, which open source rejects without the
+    # definition.
+    assert _keys(result, CLOUD_DEFINITIONS_FILE) == [
+        f"{PROP}#propertyDefinition",
+        f"{PROP}#status",
+        f"{PROP}#structuredPropertySettings",
+    ]
+    assert f"{DS}#structuredProperties" in _keys(result, CLOUD_FILE)
+    base = [
+        k for f in result.files if not f.requires_cloud for k in _keys(result, f.path)
+    ]
+    assert not any(
+        k.startswith(PROP) or k.endswith("#structuredProperties") for k in base
+    )
+    assert f"{DS}#datasetProperties" in _keys(result, DATA_FILE)
+
+
 @pytest.mark.parametrize(
     "service_version, is_cloud, expected",
     [
@@ -771,6 +948,14 @@ def test_publish_output_dir_must_be_empty_unless_force(tmp_path: pathlib.Path) -
         pytest.param(["pk", "--urn-pattern", "("], id="invalid_regex"),
         pytest.param(["../pk", "--urn", TAG], id="path_in_name"),
         pytest.param(["pk", "--urn", TAG, "--min-server-version", "v1"], id="version"),
+        pytest.param(
+            ["pk", "--urn", TAG, "--replace-actor", "urn:li:corpuser:a"],
+            id="replace_actor_without_target",
+        ),
+        pytest.param(
+            ["pk", "--urn", TAG, "--time-shift-path", "noAspectSeparator"],
+            id="time_shift_path_without_aspect",
+        ),
     ],
 )
 def test_publish_rejects_invalid_flags(args: List[str]) -> None:
@@ -778,6 +963,52 @@ def test_publish_rejects_invalid_flags(args: List[str]) -> None:
     result = _publish(graph, args)
     assert result.exit_code == 2
     assert graph.scrolled_types == []
+
+
+def test_publish_wires_the_export_control_flags(tmp_path: pathlib.Path) -> None:
+    out = tmp_path / "pk"
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {"exampleNewAspect": {"score": 3}}
+    result = _publish(
+        graph,
+        [
+            "pk",
+            "--urn",
+            DS,
+            "--urn",
+            TAG,
+            "--output-dir",
+            str(out),
+            "--exclude-aspect",
+            "status",
+            "--replace-actor",
+            "urn:li:corpuser:pk.editor=urn:li:corpuser:pk.author",
+            "--time-shift-path",
+            "exampleRunEvent:result.example.atMs",
+            "--cloud-entity-type",
+            "tag",
+            "--include-unmodeled-aspects",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    index = json.loads((out / INDEX_FILE).read_text())
+    assert index["time_shift_paths"] == {"exampleRunEvent": ["result.example.atMs"]}
+    cloud_paths = [f["path"] for f in index["cloud_files"]]
+    cloud_records = [
+        r for path in cloud_paths for r in json.loads((out / path).read_text())
+    ]
+    assert {r["entityUrn"] for r in cloud_records} >= {TAG}
+    every_record = cloud_records + [
+        r for f in index["files"] for r in json.loads((out / f["path"]).read_text())
+    ]
+    assert all(r["aspectName"] != "status" for r in every_record)
+    assert any(r["aspectName"] == "exampleNewAspect" for r in every_record)
+    ownership = next(r for r in every_record if r["aspectName"] == "ownership")
+    assert (
+        json_at(ownership, "aspect", "json", "lastModified", "actor")
+        == "urn:li:corpuser:pk.author"
+    )
 
 
 def test_publish_confirms_unfiltered_export(tmp_path: pathlib.Path) -> None:
@@ -813,3 +1044,278 @@ def test_publish_reports_entities_found_but_all_skipped(
     assert "none were exported" in result.output
     assert "Skipped 1 entities: soft-deleted" in result.output
     assert not out.exists()
+
+
+def test_record_the_model_cannot_interpret_is_exported_to_the_cloud_only_file(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = FakeGraph()
+    # An enum value only a newer server defines.
+    graph.raw_extras[DS] = {
+        "ownership": {"owners": [{"owner": USER, "type": "EXAMPLE_NEW_TYPE"}]}
+    }
+    result = build_pack(graph, ExportOptions(explicit_urns=[DS]))
+
+    assert not result.report.errors
+    assert result.report.uninterpretable == [(DS, "ownership")]
+    assert _keys(result, CLOUD_FILE) == [f"{DS}#ownership"]
+    record = next(f for f in result.files if f.path == CLOUD_FILE).records[0]
+    assert json_at(record, "aspect", "json", "owners", 0, "type") == "EXAMPLE_NEW_TYPE"
+    assert all(len(r) == 5 for r in _records(result))  # no internal marker left
+    assert f"{DS}#datasetProperties" in _keys(result, DATA_FILE)
+    _write(result, tmp_path / "pk")
+    index = json.loads((tmp_path / "pk" / INDEX_FILE).read_text())
+    assert index["cloud_files"] == [{"path": CLOUD_FILE, "wait_for_completion": True}]
+
+
+def test_uninterpretable_record_moves_after_its_actor_is_replaced() -> None:
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {
+        "ownership": {
+            "owners": [{"owner": USER, "type": "EXAMPLE_NEW_TYPE"}],
+            "lastModified": {"time": 1, "actor": USER},
+        }
+    }
+    replacement = "urn:li:corpuser:pk.replacement"
+
+    result = build_pack(
+        graph,
+        ExportOptions(explicit_urns=[DS], replace_actors={USER: replacement}),
+    )
+
+    assert _keys(result, CLOUD_FILE) == [f"{DS}#ownership"]
+    assert f"{DS}#ownership" not in _keys(result, DATA_FILE)
+    record = next(f for f in result.files if f.path == CLOUD_FILE).records[0]
+    assert json_at(record, "aspect", "json", "lastModified", "actor") == replacement
+
+
+def test_one_uninterpretable_timeseries_value_moves_alone() -> None:
+    graph = FakeGraph()
+    good = DatasetProfileClass(timestampMillis=PROFILE_TIME, rowCount=2).to_obj()
+    # A partition type only a newer server defines.
+    bad = {
+        **DatasetProfileClass(timestampMillis=PROFILE_TIME - 1000, rowCount=1).to_obj(),
+        "partitionSpec": {"partition": "p", "type": "EXAMPLE_NEW_TYPE"},
+    }
+    graph.get_timeseries_values_raw = (  # type: ignore[method-assign]
+        lambda entity_urn, aspect_name, filter, limit=10: (
+            [good, bad]
+            if entity_urn == DS and aspect_name == DatasetProfileClass.ASPECT_NAME
+            else []
+        )
+    )
+
+    result = build_pack(
+        graph, ExportOptions(explicit_urns=[DS], include_timeseries=True)
+    )
+
+    assert result.report.uninterpretable == [(DS, "datasetProfile")]
+    base = next(f for f in result.files if f.path == TIMESERIES_FILE).records
+    assert [json_at(r, "aspect", "json", "timestampMillis") for r in base] == [
+        PROFILE_TIME
+    ]
+    moved = [
+        r
+        for f in result.files
+        if f.path != TIMESERIES_FILE
+        for r in f.records
+        if r["aspectName"] == "datasetProfile"
+    ]
+    assert [json_at(r, "aspect", "json", "timestampMillis") for r in moved] == [
+        PROFILE_TIME - 1000
+    ]
+
+
+@pytest.mark.parametrize("source_is_cloud", [True, False])
+def test_publish_warns_when_uninterpretable_records_come_from_open_source(
+    tmp_path: pathlib.Path, source_is_cloud: bool
+) -> None:
+    graph = FakeGraph()
+    graph.server_config.is_datahub_cloud = source_is_cloud
+    graph.raw_extras[DS] = {
+        "ownership": {"owners": [{"owner": USER, "type": "EXAMPLE_NEW_TYPE"}]}
+    }
+    result = _publish(graph, ["pk", "--output-dir", str(tmp_path / "pk"), "--urn", DS])
+
+    assert result.exit_code == 0, result.output
+    assert f"{DS} ownership" in result.output
+    assert ("source is not DataHub Cloud" in result.output) != source_is_cloud
+
+
+def test_excluded_aspects_are_never_exported() -> None:
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {"exampleNewAspect": {"score": 3}}
+    result = build_pack(
+        graph,
+        ExportOptions(
+            explicit_urns=[DS],
+            include_timeseries=True,
+            include_unmodeled_aspects=True,
+            exclude_aspects=frozenset(
+                {"exampleNewAspect", "globalTags", "datasetProfile"}
+            ),
+        ),
+    )
+    names = {r["aspectName"] for r in _records(result)}
+    assert not names & {"exampleNewAspect", "globalTags", "datasetProfile"}
+    assert "datasetProperties" in names
+    assert result.report.excluded_aspects == {"exampleNewAspect": 1, "globalTags": 1}
+    assert result.report.excluded_timeseries == {"datasetProfile": 1}
+
+
+def test_excluded_key_aspect_is_not_restored_for_a_key_only_entity() -> None:
+    result = build_pack(
+        FakeGraph(),
+        ExportOptions(
+            explicit_urns=[TAG_KEY_ONLY], exclude_aspects=frozenset({"tagKey"})
+        ),
+    )
+    assert _records(result) == []
+    assert result.report.excluded_aspects == {"tagKey": 1}
+
+
+def test_union_arms_from_the_server_are_not_duplicated() -> None:
+    # The server writes union arms with Rest.li names (com.linkedin.X).
+    value: JsonDict = {
+        "schemaName": "events",
+        "platform": HIVE,
+        "version": 0,
+        "hash": "",
+        "platformSchema": {"com.linkedin.schema.MySqlDDL": {"tableSchema": ""}},
+        "fields": [],
+    }
+    report = ExportReport()
+
+    record = serialize_raw_aspect(DS, "schemaMetadata", value, report)
+
+    platform_schema = json_at(record, "aspect", "json", "platformSchema")
+    assert isinstance(platform_schema, dict)
+    assert list(platform_schema) == ["com.linkedin.schema.MySqlDDL"]
+    assert not report.unmodeled_fields
+
+
+def test_replace_actor_rewrites_impersonators_too() -> None:
+    stamp: JsonDict = {
+        "time": 1,
+        "actor": "urn:li:corpuser:a",
+        "impersonator": "urn:li:corpuser:a",
+    }
+    report = ExportReport()
+
+    _replace_actors(stamp, {"urn:li:corpuser:a": "urn:li:corpuser:b"}, report)
+
+    assert stamp["actor"] == stamp["impersonator"] == "urn:li:corpuser:b"
+
+
+def test_dataset_on_a_cloud_only_platform_needs_cloud() -> None:
+    record: JsonDict = {
+        "entityType": "dataset",
+        "entityUrn": DS_CUSTOM,
+        "aspectName": "datasetProperties",
+        "aspect": {"json": {"name": "custom"}},
+    }
+    assert needs_cloud(record, frozenset({"dataPlatform"}))
+    assert not needs_cloud(record, frozenset({"exampleCloudType"}))
+
+
+def test_type_order_matches_entity_types_case_insensitively() -> None:
+    def record(entity_type: str, urn: str) -> JsonDict:
+        return {
+            "entityType": entity_type,
+            "entityUrn": urn,
+            "aspectName": "status",
+            "aspect": {"json": {"removed": False}},
+        }
+
+    user = record("corpUser", "urn:li:corpUser:pk.zed")
+    dataset = record("dataset", DS)
+
+    ordered = order_records([dataset, user], type_order=("corpuser", "dataset"))
+
+    assert ordered == [user, dataset]
+
+
+def test_unlisted_types_sort_after_a_type_order_with_case_variants() -> None:
+    def record(entity_type: str, urn: str) -> JsonDict:
+        return {
+            "entityType": entity_type,
+            "entityUrn": urn,
+            "aspectName": "status",
+            "aspect": {"json": {"removed": False}},
+        }
+
+    dataset = record("dataset", DS)
+    chart = record("chart", "urn:li:chart:(looker,pk.c)")
+
+    ordered = order_records(
+        [chart, dataset], type_order=("corpuser", "corpUser", "dataset")
+    )
+
+    assert ordered == [dataset, chart]
+
+
+def test_cloud_entity_types_match_case_insensitively() -> None:
+    # GMS resolves entity types regardless of case, so a pack may spell them
+    # either way.
+    record: JsonDict = {
+        "entityType": "corpUser",
+        "entityUrn": "urn:li:corpUser:pk.alice",
+        "aspectName": "corpUserInfo",
+        "aspect": {"json": {"active": True}},
+    }
+    assert needs_cloud(record, frozenset({"corpuser"}))
+    assert needs_cloud({**record, "entityType": "corpuser"}, frozenset({"corpUser"}))
+
+
+def test_excluded_aspects_apply_to_auto_included_prerequisites() -> None:
+    graph = FakeGraph()
+    graph.raw_extras[DS_CUSTOM] = {"exampleNewAspect": {"score": 3}}
+    graph.raw_extras[CUSTOM_PLATFORM] = {"exampleNewAspect": {"score": 3}}
+    result = build_pack(
+        graph,
+        ExportOptions(
+            explicit_urns=[DS_CUSTOM],
+            include_unmodeled_aspects=True,
+            exclude_aspects=frozenset({"exampleNewAspect"}),
+        ),
+    )
+
+    assert CUSTOM_PLATFORM in result.report.auto_included
+    assert result.report.excluded_aspects == {"exampleNewAspect": 2}
+    keys = {f"{r['entityUrn']}#{r['aspectName']}" for r in _records(result)}
+    assert f"{CUSTOM_PLATFORM}#dataPlatformInfo" in keys
+    assert not any(k.endswith("#exampleNewAspect") for k in keys)
+
+
+def test_replace_actor_rewrites_audit_stamps_only() -> None:
+    editor = "urn:li:corpuser:pk.editor"
+    result = build_pack(
+        FakeGraph(),
+        ExportOptions(
+            explicit_urns=[DS],
+            replace_actors={editor: "urn:li:corpuser:pk.author"},
+        ),
+    )
+    ownership = next(r for r in _records(result) if r["aspectName"] == "ownership")
+    assert json_at(ownership, "aspect", "json", "lastModified", "actor") == (
+        "urn:li:corpuser:pk.author"
+    )
+    assert json_at(ownership, "aspect", "json", "owners", 0, "owner") == USER
+    assert result.report.replaced_actors == {editor: 1}
+
+
+def test_time_shift_paths_go_to_the_index_and_count_for_the_reference() -> None:
+    record: Dict[str, object] = {
+        "aspectName": "exampleRunEvent",
+        "aspect": {"json": {"timestampMillis": 5, "result": {"example": {"atMs": 50}}}},
+    }
+    paths = {"exampleRunEvent": frozenset({"result.example.atMs"})}
+    assert derive_reference_timestamp([record]) == 5
+    assert derive_reference_timestamp([record], paths) == 50
+
+    result = build_pack(
+        FakeGraph(), ExportOptions(explicit_urns=[DS], time_shift_paths=paths)
+    )
+    index = build_index(result.files, "1", 5, time_shift_paths=result.time_shift_paths)
+    assert index["time_shift_paths"] == {"exampleRunEvent": ["result.example.atMs"]}
+    assert "time_shift_paths" not in build_index(result.files, "1", 5)
