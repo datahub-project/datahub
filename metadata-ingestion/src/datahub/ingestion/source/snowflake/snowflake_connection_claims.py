@@ -3,7 +3,10 @@ import logging
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from datahub.ingestion.connection_registry.claims import ConnectionClaim
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    ConnectionClaimReport,
+)
 from datahub.ingestion.connection_registry.namespace import (
     ConnectionKey,
     make_connection_key,
@@ -37,8 +40,13 @@ class _AccountIdentity:
     hosts: List[str] = field(default_factory=list)
 
 
-def _read_account_identity(connection: SnowflakeConnection) -> _AccountIdentity:
+def _read_account_identity(
+    connection: SnowflakeConnection, report: ConnectionClaimReport
+) -> _AccountIdentity:
+    """A read that fails leaves the claim set short of some account identifiers, so
+    the run is marked incomplete and retires nothing it did not present."""
     identity = _AccountIdentity()
+    problems: List[str] = []
     try:
         for row in connection.query(_ACCOUNT_IDENTITY_QUERY):
             identity.org = row["ORG_NAME"]
@@ -49,6 +57,10 @@ def _read_account_identity(connection: SnowflakeConnection) -> _AccountIdentity:
         # Older accounts and some roles cannot call the organization functions. The
         # claim still goes ahead for the account id the recipe connects with.
         logger.info(f"Could not read the Snowflake account identity: {e}")
+        problems.append(
+            "Could not read the account identity (CURRENT_ORGANIZATION_NAME, "
+            f"CURRENT_ACCOUNT_NAME): {e}"
+        )
     try:
         for row in connection.query(_ALLOWLIST_QUERY):
             entries: List[Dict[str, object]] = json.loads(row["ALLOWLIST"])
@@ -59,6 +71,9 @@ def _read_account_identity(connection: SnowflakeConnection) -> _AccountIdentity:
             ]
     except Exception as e:
         logger.info(f"Could not read the Snowflake account hosts: {e}")
+        problems.append(f"Could not read SYSTEM$ALLOWLIST: {e}")
+    if problems:
+        report.claims_incomplete = " ".join(problems)
     return identity
 
 
@@ -104,7 +119,9 @@ def _openlineage_account(account: str) -> str:
 
 
 def build_snowflake_connection_claims(
-    config: SnowflakeV2Config, connection: SnowflakeConnection
+    config: SnowflakeV2Config,
+    connection: SnowflakeConnection,
+    report: ConnectionClaimReport,
 ) -> List[ConnectionClaim]:
     """Claims every form of the account identifier a consumer may see.
 
@@ -112,7 +129,7 @@ def build_snowflake_connection_claims(
     form, and OpenLineage producers write either one in their own spelling. None of
     these match each other as strings, so the account claims each of them.
     """
-    identity = _read_account_identity(connection)
+    identity = _read_account_identity(connection, report)
     fingerprints = []
     if identity.org and identity.account_name:
         fingerprints.append(

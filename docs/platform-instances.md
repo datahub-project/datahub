@@ -144,7 +144,10 @@ text, readable by anyone who can read the entity.
 Claiming is on by default and is turned off with `claim_platform_instance_connections: false`. A
 claim is written through the recipe's DataHub connection (the `datahub-rest` sink or
 `datahub_api`), never through a Kafka or file sink, so a recipe that has neither claims nothing.
-The run report lists the claims written, unchanged, rejected and retired.
+A recipe must also set `pipeline_name`: a claim records the pipelines that present it, which is
+what lets it follow a recipe and be retired later. Ingestion sources created in the UI have one. A
+`--dry-run` or `--preview` run claims nothing. The run report lists the claims written, unchanged,
+rejected and retired, and a claim that could not be written is a run warning.
 
 The server id is a fingerprint: an identity that survives a change of address. Reading it needs
 a grant on some platforms; without it the claim is still made, and the run report says why it has
@@ -180,9 +183,11 @@ before.
 - **Two recipes, same server, different instances.** The first claim stays. The second run reports
   `Platform instance claim rejected`, and consumers keep resolving to the first.
 - **A recipe changes its `platform_instance` or `env`.** When that recipe is the only one on the
-  claim, the claim follows it on its next run.
-- **A recipe stops ingesting a server.** Its claim is released. When no recipe presents it any
-  more, the claim is retired. A retired claim still resolves, so consumers that still see the old
+  claim, the claim follows it on its next run. When other recipes share the claim, its run is
+  rejected and it leaves the claim; once every recipe on the claim has changed, the last one moves
+  it and the others join on their next run.
+- **A recipe stops ingesting a server**, or turns claiming off. Its claim is released. When no
+  recipe presents it any more, the claim is retired. A retired claim still resolves, so consumers that still see the old
   address keep matching, and a later active claim replaces it.
 - **An operator soft-deletes a claim.** Consumers stop resolving it and connectors do not claim it
   again. Hard-delete it to let the next run claim the address anew.

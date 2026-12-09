@@ -116,7 +116,12 @@ class ConnectionClaimReport(Report):
     # does not claim them again: undoing an operator's removal is the operator's call.
     claims_deleted: LossyList[str] = field(default_factory=LossyList)
     claims_failed: LossyList[str] = field(default_factory=LossyList)
+    # Why nothing was claimed when that is expected: no DataHub connection, a dry run,
+    # a recipe without a pipeline name, a server without the registry.
     claims_skipped: Optional[str] = None
+    # Why the claim set may be missing addresses it would normally hold. Nothing is
+    # retired on such a run, so a transient read failure cannot retire an alias.
+    claims_incomplete: Optional[str] = None
     # Local addresses (localhost, loopback IPs) that were not claimed, because every
     # local setup uses them. The source's other addresses are still claimed.
     addresses_not_claimed: LossyList[str] = field(default_factory=LossyList)
@@ -142,6 +147,13 @@ class _ClaimingSourceReport(Protocol):
     platform_instance_claims: ConnectionClaimReport
 
     def warning(
+        self,
+        message: LiteralString,
+        context: Optional[str] = None,
+        title: Optional[LiteralString] = None,
+    ) -> None: ...
+
+    def info(
         self,
         message: LiteralString,
         context: Optional[str] = None,
@@ -235,8 +247,19 @@ def claim_connections(
             "connector's platform instance automatically."
         )
         return
+    if (
+        pipeline_name is None
+        and origin != DataPlatformConnectionClaimOriginClass.MANUAL
+    ):
+        # claimedBy is what lets a recipe move its own claim and what retires it once
+        # no recipe presents it. A claim no pipeline is listed on could be neither.
+        report.claims_skipped = (
+            "The recipe sets no pipeline_name, so connections were not claimed. Set "
+            "pipeline_name to let consumers resolve this connector's platform instance."
+        )
+        return
     unique = _dedupe(claims)
-    if not unique or not _server_has_registry(graph, unique, report):
+    if unique and not _server_has_registry(graph, unique, report):
         return
     for claim in unique:
         try:
@@ -246,9 +269,10 @@ def claim_connections(
             report.claims_failed.append(f"{claim.key.namespace}: {e}")
 
     # Retiring is only safe when this run's claim set is complete: without a pipeline
-    # name nothing identifies this run's claims, and after a failed write a claim the
-    # run still presents could look abandoned.
-    if pipeline_name and not report.claims_failed:
+    # name nothing identifies this run's claims, and after a failed write or a partial
+    # read a claim the run still presents could look abandoned. A run that presents
+    # nothing at all (claiming turned off, only a local address) releases everything.
+    if pipeline_name and not report.claims_failed and not report.claims_incomplete:
         try:
             _release_unpresented(graph, unique, report, pipeline_name)
         except Exception as e:
@@ -267,11 +291,19 @@ def claim_platform_instance_connections(
     """What a source calls to claim its connections. ``enabled`` is the source's
     ``claim_platform_instance_connections`` option. ``build_claims`` may query the
     source system (e.g. for a fingerprint); it is not called without a DataHub
-    connection, and a claim it cannot build is reported, never raised."""
-    if not enabled:
+    connection, and a claim it cannot build is reported, never raised. A source with
+    claiming turned off still releases the claims an earlier run of its pipeline made."""
+    if ctx.dry_run_mode or ctx.preview_mode:
+        report.platform_instance_claims.claims_skipped = (
+            "Dry run or preview: connections were not claimed or released."
+        )
+        return
+    if not enabled and (ctx.graph is None or ctx.pipeline_name is None):
         return
     with report.new_stage(PLATFORM_INSTANCE_CLAIMS):
-        _claim_and_report(ctx, report, build_claims, platform_name)
+        _claim_and_report(
+            ctx, report, build_claims if enabled else lambda: [], platform_name
+        )
 
 
 def _claim_and_report(
@@ -281,15 +313,40 @@ def _claim_and_report(
     platform_name: str,
 ) -> None:
     claims_report = report.platform_instance_claims
-    claims: Sequence[ConnectionClaim] = []
+    claims: Optional[Sequence[ConnectionClaim]] = []
     if ctx.graph is not None:
         try:
             claims = build_claims()
         except Exception as e:
             logger.info(f"Could not build the {platform_name} connection claims: {e}")
             claims_report.claims_failed.append(str(e))
-            return
-    claim_connections(ctx.graph, claims, claims_report, pipeline_name=ctx.pipeline_name)
+            # Claiming nothing here would release every claim this pipeline holds.
+            claims = None
+    if claims is not None:
+        claim_connections(
+            ctx.graph, claims, claims_report, pipeline_name=ctx.pipeline_name
+        )
+    if claims_report.claims_failed:
+        report.warning(
+            title="Platform instance claim failed",
+            message=f"A {platform_name} connection claim could not be written or "
+            "retired, so consumers may not resolve this connector's platform instance. "
+            "Check that the ingestion token may edit dataPlatformConnection entities.",
+            context=str(list(claims_report.claims_failed)),
+        )
+    if claims_report.claims_incomplete:
+        report.info(
+            title="Platform instance claims incomplete",
+            message=f"Some {platform_name} addresses could not be read, so this run "
+            "claimed what it could and retired nothing.",
+            context=claims_report.claims_incomplete,
+        )
+    if claims_report.claims_skipped:
+        report.info(
+            title="Platform instance claims skipped",
+            message=f"This run did not claim its {platform_name} connections.",
+            context=claims_report.claims_skipped,
+        )
     if claims_report.claims_rejected:
         report.warning(
             title="Platform instance claim rejected",
@@ -393,7 +450,9 @@ def _server_has_registry(
             sorted({claim.key.platform for claim in claims})
         )
     except Exception as e:
-        report.claims_skipped = f"Could not reach the platform instance registry: {e}"
+        report.claims_failed.append(
+            f"Could not reach the platform instance registry: {e}"
+        )
         return False
     if snapshot is None:
         report.claims_skipped = (
@@ -459,6 +518,7 @@ def _claim_one(
     if status is not None and status.removed:
         report.claims_deleted.append(claim.key.namespace)
         return
+    listed_on_rejected = False
 
     def build(
         existing: Optional[DataPlatformConnectionInfoClass],
@@ -469,6 +529,10 @@ def _claim_one(
             and existing.instance != desired.instance
             and not _may_replace(existing, pipeline_name, origin)
         ):
+            nonlocal listed_on_rejected
+            listed_on_rejected = bool(pipeline_name) and (
+                pipeline_name in existing.claimedBy
+            )
             # The server would reject it too; checking first gives a clearer report.
             report.claims_rejected.append(
                 f"{claim.key.namespace}: already claimed for "
@@ -493,6 +557,13 @@ def _claim_one(
         report.claims_written.append(
             f"{claim.key.namespace} -> {claim.instance or 'no instance'}"
         )
+    elif listed_on_rejected and pipeline_name:
+        # This pipeline no longer presents the stored instance, so it stops holding
+        # the claim in place. When the recipes sharing a server all change instance,
+        # the last one still listed is the only claimant and moves the claim.
+        _release_one(
+            graph, claim.key.urn, {claim.key.platform_urn}, report, pipeline_name
+        )
 
 
 def _release_unpresented(
@@ -504,13 +575,17 @@ def _release_unpresented(
     """Removes this pipeline from the claims it no longer presents. A claim no pipeline
     presents becomes RETIRED: it still resolves, and an active claim for another
     instance may take it over. Never on a timer, so a paused pipeline keeps its claims.
-    Only the platforms this run claimed for are touched."""
+    Only the platforms this run claimed for are touched; a run that presents nothing
+    releases the pipeline's claims on every platform."""
     presented_urns = {claim.key.urn for claim in presented}
-    platforms = {claim.key.platform_urn for claim in presented}
+    platforms: Optional[Set[str]] = (
+        {claim.key.platform_urn for claim in presented} if presented else None
+    )
     # GMS answers from its registry cache, not the search index: the connection
     # entity has no GraphQL type to search by.
     candidates = graph.get_connections_claimed_by(
-        pipeline_name, sorted({claim.key.platform for claim in presented})
+        pipeline_name,
+        sorted({claim.key.platform for claim in presented}) if presented else None,
     )
     if candidates is None:
         return
@@ -522,7 +597,7 @@ def _release_unpresented(
 def _release_one(
     graph: ClaimsGraph,
     urn: str,
-    platforms: Set[str],
+    platforms: Optional[Set[str]],
     report: ConnectionClaimReport,
     pipeline_name: str,
 ) -> None:
@@ -535,7 +610,7 @@ def _release_one(
         # The registry cache can lag behind the claim, so re-check what it says.
         if (
             existing is None
-            or existing.platform not in platforms
+            or (platforms is not None and existing.platform not in platforms)
             or pipeline_name not in existing.claimedBy
         ):
             return None
