@@ -15,6 +15,26 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### MySQL: `performance_schema` usage counts executions per window, not lifetime totals
+
+**Affected:** MySQL, MariaDB and other MySQL-based sources with `include_usage_statistics: true` and
+the default `usage_source: performance_schema`.
+
+**Before:** every run reported each statement digest's lifetime execution count as that day's query
+count, so usage grew every day even when nothing ran. A digest that executed while ingestion was
+running was dropped from usage and lineage, as were statements run without a default database.
+
+**Now:** usage counts only the executions since the previous run, using a snapshot of the digest
+counters kept in stateful ingestion state. Those executions are spread evenly over the days since
+the previous run, because the digest table does not record when each one happened. A digest first
+seen before the usage window that has no earlier snapshot (the first run, or every run when
+stateful ingestion is off) still produces lineage and keeps its last execution time, but gets no
+usage count, and the run reports how many such digests there were. Daily usage figures will drop
+to the real per-day counts.
+
+**What to do:** keep stateful ingestion on (it is on by default with the `datahub-rest` sink and a
+`pipeline_name`). Usage counts are complete from the second run onwards.
+
 ### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 
 **Affected:** deployments that upgrade GMS to v1.10.0 without setting `MCP_SERVER_ENABLED`.
