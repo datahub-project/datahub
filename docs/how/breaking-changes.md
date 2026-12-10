@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Snowflake: no more synthetic stored-procedure lineage
+### Snowflake: no more synthetic stored-procedure lineage ([#22127](https://github.com/datahub-project/datahub/pull/22127))
 
 **Affected:** Snowflake ingestion with lineage or queries enabled, for accounts that run stored procedures.
 
