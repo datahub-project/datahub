@@ -56,6 +56,11 @@ on:
         required: false
         type: string
         default: ""
+      lane:
+        description: "E2E Tests lane (docker or docker-free) sent as the lane property on failure events; empty outside a lane"
+        required: false
+        type: string
+        default: ""
       docker_login:
         description: "Whether DockerHub credentials are available (callers compute this from their secrets; the secrets context is not usable in step-level if)."
         required: false
@@ -331,6 +336,7 @@ jobs:
           GH_WORKFLOW: ${{ inputs.workflow_name || github.workflow }}
           GH_RUN_ID: ${{ github.run_id }}
           GH_RUN_ATTEMPT: ${{ github.run_attempt }}
+          LANE: ${{ inputs.lane }}
           SHARD: ${{ inputs.shard }}
           SHARD_COUNT: ${{ inputs.shard_count }}
         run: |
@@ -350,7 +356,8 @@ jobs:
             --run-attempt "$GH_RUN_ATTEMPT" \
             --batch "$SHARD" \
             --batch-count "$SHARD_COUNT" \
-            --test-strategy "playwright"
+            --test-strategy "playwright" \
+            --lane "$LANE"
 
       - name: Store logs on failure
         if: failure()
