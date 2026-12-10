@@ -8,6 +8,8 @@ from unittest import mock
 from looker_sdk.error import SDKError
 from looker_sdk.sdk.api40.models import DBConnection
 
+from datahub.ingestion.connection_registry.namespace import make_connection_key
+from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
 from datahub.ingestion.source.looker.looker_connection import (
     get_connection_def_based_on_connection_string,
 )
@@ -116,3 +118,54 @@ def test_no_api_and_no_mapping_yields_none(tmp_path: pathlib.Path) -> None:
         )
         is None
     )
+
+
+def _registry(instance: str, env: str) -> PlatformInstanceResolver:
+    key = make_connection_key("acme-prod", platform="snowflake")
+    assert key is not None
+    return PlatformInstanceResolver.from_snapshot(
+        {
+            "entries": [
+                {
+                    "platform": "snowflake",
+                    "key": key.id,
+                    "instance": instance,
+                    "env": env,
+                }
+            ]
+        }
+    )
+
+
+def test_api_connection_resolves_instance_from_registry(tmp_path: pathlib.Path) -> None:
+    client = _client(
+        DBConnection(
+            name="warehouse",
+            dialect_name="snowflake",
+            host="acme-prod.snowflakecomputing.com",
+            database="analytics",
+        )
+    )
+    definition = get_connection_def_based_on_connection_string(
+        connection="warehouse",
+        source_config=_config(tmp_path, with_map=False),
+        looker_client=client,
+        reporter=LookMLSourceReport(),
+        platform_instance_resolver=_registry("prod_a", "DEV"),
+    )
+    assert definition is not None
+    assert definition.platform_instance == "prod_a"
+    # The recipe set no env, so the claim's env is used.
+    assert definition.platform_env == "DEV"
+
+
+def test_mapped_connection_ignores_registry(tmp_path: pathlib.Path) -> None:
+    definition = get_connection_def_based_on_connection_string(
+        connection="warehouse",
+        source_config=_config(tmp_path, with_map=True),
+        looker_client=_client(None),
+        reporter=LookMLSourceReport(),
+        platform_instance_resolver=_registry("prod_a", "PROD"),
+    )
+    assert definition is not None
+    assert definition.platform_instance is None
