@@ -301,12 +301,14 @@ _POSTGRES_TABLE = {
 }
 
 
-def _source_mapping_the_host(site_source: Any) -> TableauSiteSource:
+def _source_mapping_the_host(
+    site_source: Any, host: str = "db.example.com"
+) -> TableauSiteSource:
     source = site_source(
         ingest_initial_sql=True,
         initial_sql_as_lineage=True,
         platform_instance_map={},
-        database_hostname_to_platform_instance_map={"db.example.com": "pg_recipe"},
+        database_hostname_to_platform_instance_map={host: "pg_recipe"},
     )
     source.platform_instance_resolver = _postgres_resolver()
     return source
@@ -343,5 +345,36 @@ def test_hostname_mapping_wins_over_a_conflicting_claim_in_initial_sql(
         "urn:li:dataset:(urn:li:dataPlatform:postgres,"
         "pg_recipe.catalog.public.orders,PROD)"
     ]
+    assert source.platform_instance_resolver is not None
+    assert len(source.platform_instance_resolver.report.drift) == 1
+
+
+def test_mixed_case_hostname_mapping_wins_on_both_lineage_paths(
+    site_source: Any,
+) -> None:
+    source = _source_mapping_the_host(site_source, host="DB.Example.com")
+    # Tableau reports the bare host name as the recipe spells it.
+    source.database_server_hostname_map = {"pg-reporting": "DB.Example.com"}
+    source.database_server_address_map = {"pg-reporting": "DB.Example.com:5440"}
+
+    table_upstreams, _ = source.get_upstream_tables(
+        [_POSTGRES_TABLE], "ds", None, False
+    )
+    initial_sql = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(
+            _TDS_WITH_INITIAL_SQL_ON_A_PORT.replace(
+                b"server='db.example.com'", b"server='DB.Example.com'"
+            )
+        ),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    expected = (
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    )
+    assert [u.dataset for u in table_upstreams] == [expected]
+    assert [u.dataset for u in initial_sql.upstreams] == [expected]
+    # Both paths see the same connection, which the resolver reports once.
     assert source.platform_instance_resolver is not None
     assert len(source.platform_instance_resolver.report.drift) == 1
