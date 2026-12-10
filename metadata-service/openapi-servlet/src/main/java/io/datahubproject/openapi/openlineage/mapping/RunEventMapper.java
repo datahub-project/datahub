@@ -10,6 +10,7 @@ import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import io.openlineage.client.OpenLineage;
 import java.io.IOException;
 import java.net.URISyntaxException;
+import java.util.HashMap;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import lombok.Builder;
@@ -38,17 +39,22 @@ public class RunEventMapper {
   public static class MappingConfig {
     DatahubOpenlineageConfig datahubConfig;
 
-    /** This config for one sender: a registry claim applies only if {@code canRead} its URN. */
-    public MappingConfig readableBy(Predicate<Urn> canRead) {
+    /**
+     * This config for one request: a registry claim applies only if the sender {@code canRead} its
+     * URN. The converter records symlink aliases while it maps an event, and an alias can carry a
+     * claim's instance, so each request gets its own alias map, starting from the configured
+     * aliases. Sharing one would hand a URN resolved for one sender to the next.
+     */
+    public MappingConfig forSender(Predicate<Urn> canRead) {
       PlatformInstanceRegistry registry = datahubConfig.getPlatformInstanceRegistry();
-      if (registry == null) {
-        return this;
-      }
       return MappingConfig.builder()
           .datahubConfig(
               datahubConfig.toBuilder()
+                  .urnAliases(new HashMap<>(datahubConfig.getUrnAliases()))
                   .platformInstanceRegistry(
-                      new ReadAuthorizedPlatformInstanceRegistry(registry, canRead))
+                      registry == null
+                          ? null
+                          : new ReadAuthorizedPlatformInstanceRegistry(registry, canRead))
                   .build())
           .build();
     }

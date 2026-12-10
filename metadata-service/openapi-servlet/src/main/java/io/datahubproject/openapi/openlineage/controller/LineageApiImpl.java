@@ -86,9 +86,9 @@ public class LineageApiImpl implements LineageApi {
 
     RunEventMapper runEventMapper = new RunEventMapper();
     // The registry is read as the system, so a claim reaches the event only if the sender may read
-    // its connection.
+    // its connection. The config is per request: mapping writes to its URN aliases.
     RunEventMapper.MappingConfig mappingConfig =
-        _mappingConfig.readableBy(
+        _mappingConfig.forSender(
             urn ->
                 EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
                     opContext, ApiOperation.READ, List.of(urn)));
