@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertThrows;
 
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
@@ -249,6 +250,28 @@ public class PlatformInstanceRegistryCacheTest {
       cache.getClaims();
       verify(entityService, times(2))
           .listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt());
+    }
+  }
+
+  @Test
+  public void testFailedFirstLoadIsNotRetriedWithinTheBackoff() throws Exception {
+    OperationContext opContext = mock(OperationContext.class);
+    EntityService<?> entityService = storeWith(opContext);
+    when(entityService.listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt()))
+        .thenThrow(new IllegalStateException("storage unavailable"))
+        .thenReturn(page(List.of(info(), info()), List.of(LIVE, REMOVED), false, 0));
+    Clock clock = mock(Clock.class);
+    when(clock.millis()).thenReturn(0L, 1_000L, 20_000L);
+
+    try (PlatformInstanceRegistryCache cache =
+        new PlatformInstanceRegistryCache(entityService, opContext, 3600, 0, clock)) {
+      assertThrows(IllegalStateException.class, cache::getClaims);
+      assertThrows(IllegalStateException.class, cache::getClaims);
+      verify(entityService, times(1))
+          .listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt());
+
+      // Past the back-off the next lookup loads again.
+      assertEquals(cache.getClaims().stream().map(Claim::getUrn).toList(), List.of(LIVE));
     }
   }
 }

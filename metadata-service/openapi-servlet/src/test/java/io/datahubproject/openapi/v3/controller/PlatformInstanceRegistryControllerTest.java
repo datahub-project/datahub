@@ -21,6 +21,7 @@ import com.datahub.authorization.AuthorizationResult;
 import com.datahub.authorization.AuthorizerChain;
 import com.datahub.authorization.EntityFieldType;
 import com.datahub.authorization.EntitySpec;
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
@@ -253,7 +254,14 @@ public class PlatformInstanceRegistryControllerTest {
   @Test
   public void testOnlyAGrantOnEveryConnectionCoversEveryConnection() {
     DataHubPolicyInfo owners = readPolicy(null);
-    owners.getActors().setResourceOwners(true);
+    owners.setActors(new DataHubActorFilter().setResourceOwners(true));
+    DataHubPolicyInfo ownersAndNamedUser = readPolicy(null);
+    ownersAndNamedUser.setActors(
+        new DataHubActorFilter()
+            .setResourceOwners(true)
+            .setUsers(new UrnArray(UrnUtils.getUrn("urn:li:corpuser:reader"))));
+    DataHubPolicyInfo ownersAndAllUsers = readPolicy(null);
+    ownersAndAllUsers.getActors().setResourceOwners(true);
     DataHubPolicyInfo otherType =
         readPolicy(
             new DataHubResourceFilter()
@@ -267,6 +275,9 @@ public class PlatformInstanceRegistryControllerTest {
 
     assertTrue(PlatformInstanceRegistryController.coversEveryConnection(readPolicy(null)));
     assertFalse(PlatformInstanceRegistryController.coversEveryConnection(owners));
+    assertFalse(PlatformInstanceRegistryController.coversEveryConnection(ownersAndNamedUser));
+    // allUsers grants every actor, so the owner flag beside it narrows nothing.
+    assertTrue(PlatformInstanceRegistryController.coversEveryConnection(ownersAndAllUsers));
     assertFalse(PlatformInstanceRegistryController.coversEveryConnection(otherType));
     assertFalse(PlatformInstanceRegistryController.coversEveryConnection(byDomain));
   }

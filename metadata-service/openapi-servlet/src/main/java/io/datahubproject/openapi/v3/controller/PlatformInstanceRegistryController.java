@@ -17,6 +17,7 @@ import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
+import com.linkedin.policy.DataHubActorFilter;
 import com.linkedin.policy.DataHubPolicyInfo;
 import com.linkedin.policy.DataHubResourceFilter;
 import com.linkedin.policy.PolicyMatchCondition;
@@ -236,8 +237,14 @@ public class PlatformInstanceRegistryController {
   /** Mirrors how the policy engine matches resources: a filter, when present, replaces the rest. */
   @VisibleForTesting
   static boolean coversEveryConnection(DataHubPolicyInfo policy) {
-    if (!PoliciesConfig.ACTIVE_POLICY_STATE.equals(policy.getState())
-        || (policy.getActors() != null && policy.getActors().isResourceOwners())) {
+    if (!PoliciesConfig.ACTIVE_POLICY_STATE.equals(policy.getState())) {
+      return false;
+    }
+    // A policy for all users grants every actor whether or not it also names owners. With named
+    // users, groups or roles plus owners, the policy alone cannot tell whether this actor matched
+    // by name or only as the owner of some connections, so it does not count.
+    DataHubActorFilter actors = policy.getActors();
+    if (actors != null && actors.isResourceOwners() && !actors.isAllUsers()) {
       return false;
     }
     if (PoliciesConfig.PLATFORM_POLICY_TYPE.equals(policy.getType()) || !policy.hasResources()) {
