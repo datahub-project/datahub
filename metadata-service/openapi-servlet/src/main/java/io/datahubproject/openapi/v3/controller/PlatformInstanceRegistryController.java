@@ -84,13 +84,14 @@ public class PlatformInstanceRegistryController {
       @RequestParam(value = "platforms", required = false) String platforms,
       @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String ifNoneMatch) {
     List<Claim> claims = registryCache.getClaims();
-    List<Claim> readable = readableClaims(request, "getPlatformInstanceSnapshot", claims);
     Set<String> platformFilter = parsePlatforms(platforms);
-    // Only a caller who can read every claim shares the memoized snapshot.
+    List<Claim> candidates = candidates(claims, null, platformFilter);
+    List<Claim> readable = readableClaims(request, "getPlatformInstanceSnapshot", candidates);
+    // Only a caller who can read every requested claim shares the memoized snapshot.
     Snapshot snapshot =
-        readable == claims
+        readable == candidates
             ? snapshotFor(claims, platformFilter)
-            : buildSnapshot(toEntries(readable, platformFilter));
+            : buildSnapshot(toEntries(readable, null));
     String etag = "\"" + snapshot.getVersion() + "\"";
     if (etag.equals(ifNoneMatch)) {
       return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
@@ -107,9 +108,28 @@ public class PlatformInstanceRegistryController {
       HttpServletRequest request,
       @RequestParam(value = "claimedBy") String claimedBy,
       @RequestParam(value = "platforms", required = false) String platforms) {
+    Set<String> platformFilter = parsePlatforms(platforms);
     List<Claim> readable =
-        readableClaims(request, "getPlatformInstanceClaims", registryCache.getClaims());
-    return ResponseEntity.ok(claimedBy(readable, claimedBy, parsePlatforms(platforms)));
+        readableClaims(
+            request,
+            "getPlatformInstanceClaims",
+            candidates(registryCache.getClaims(), claimedBy, platformFilter));
+    return ResponseEntity.ok(claimedBy(readable, claimedBy, platformFilter));
+  }
+
+  /**
+   * The claims a request asks for. They are narrowed before authorization because a policy with a
+   * resource filter costs a read per URN it checks.
+   */
+  private static List<Claim> candidates(
+      List<Claim> claims, @Nullable String pipeline, @Nullable Set<String> platforms) {
+    if (pipeline == null && platforms == null) {
+      return claims;
+    }
+    return claims.stream()
+        .filter(c -> pipeline == null || c.getClaimedBy().contains(pipeline))
+        .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
+        .toList();
   }
 
   /**
@@ -140,7 +160,8 @@ public class PlatformInstanceRegistryController {
    * The claims the caller may read, each checked on its own connection URN, so a policy scoped to
    * some connections, or excluding some, applies per claim. Returns {@code claims} itself when
    * every claim is readable. The claims are read from the cache as the system, so this is the only
-   * check.
+   * check. The type-level check only decides between a 403 and an empty answer; it never makes a
+   * claim readable.
    */
   private List<Claim> readableClaims(
       HttpServletRequest request, String action, List<Claim> claims) {
