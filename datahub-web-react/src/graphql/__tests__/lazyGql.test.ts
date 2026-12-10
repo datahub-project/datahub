@@ -145,6 +145,34 @@ describe('lazyGql', () => {
         expect(() => query.definitions).toThrow(/SameNameFragment/);
     });
 
+    it('handles a fragment name in two documents as graphql-tag does in production', async () => {
+        const graphqlTag = (await vi.importActual<typeof import('graphql-tag')>('graphql-tag')).default;
+        vi.resetModules();
+        vi.stubEnv('NODE_ENV', 'production');
+        try {
+            const { gql } = await import('@graphql/lazyGql');
+            const fragmentText = (selection: string) => `fragment ProdNameFragment on Query { ${selection} }`;
+            const queryText = 'query ProdNameQuery { ...ProdNameFragment }';
+            const names = (d: DocumentNode) => d.definitions.map((def) => (def as FragmentDefinitionNode).name.value);
+            const build = (a: string, b: string) => [
+                gql([`${queryText} `, ' ', ''], gql(a), gql(b)),
+                graphqlTag([`${queryText} `, ' ', ''], a, b) as DocumentNode,
+            ];
+
+            const [sameText, sameTextExpected] = build(fragmentText('__typename'), fragmentText('__typename'));
+            expect(print(sameText)).toBe(print(sameTextExpected));
+            expect(names(sameText)).toEqual(['ProdNameQuery', 'ProdNameFragment']);
+
+            const [differentText, differentExpected] = build(fragmentText('__typename'), fragmentText('a: __typename'));
+            expect(print(differentText)).toBe(print(differentExpected));
+            expect(names(differentText)).toEqual(['ProdNameQuery', 'ProdNameFragment', 'ProdNameFragment']);
+            expect(Object.isFrozen(differentText.definitions)).toBe(false);
+        } finally {
+            vi.unstubAllEnvs();
+            vi.resetModules();
+        }
+    });
+
     it('freezes the shared AST so a consumer cannot mutate another document', async () => {
         const { gql } = await import('@graphql/lazyGql');
         const fragment = gql`

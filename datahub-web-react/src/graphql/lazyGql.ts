@@ -1,7 +1,6 @@
 import type { DefinitionNode, DocumentNode, FragmentDefinitionNode } from 'graphql';
 import parseGql from 'graphql-tag';
 import { Location, Token } from 'graphql/language/ast';
-import { print } from 'graphql/language/printer';
 import { Source } from 'graphql/language/source';
 
 const isDevelopment = process.env.NODE_ENV !== 'production';
@@ -30,24 +29,28 @@ function deepFreeze<T>(value: T): T {
 /**
  * Same document graphql-tag would return for the pasted-together text: this document's own
  * definitions, then each interpolated document's definitions in order, each fragment once.
- * graphql-tag drops a repeated fragment by its text after parsing it again; here the nested
- * documents are already parsed, so a repeated fragment is dropped by name. Fragment names are
- * unique across the app (graphql-tag warns otherwise), so the two agree; dev builds check it.
+ * graphql-tag drops a repeated fragment by its normalized text after parsing it again. Here each
+ * fragment document is parsed once, and graphql-tag's cache returns the same node for the same
+ * normalized text, so a repeated fragment arrives as the same node and is dropped by identity.
+ * Two different fragments with one name (graphql-tag only warns) throw outside production;
+ * production keeps both, as graphql-tag does, and the server rejects the query.
  */
 function compose(own: DocumentNode, nested: DocumentNode[]): DocumentNode {
     const definitions: DefinitionNode[] = [];
-    const fragmentsByName = new Map<string, FragmentDefinitionNode>();
+    const fragmentsByName = new Map<string, FragmentDefinitionNode[]>();
     const add = (definition: DefinitionNode) => {
         if (definition.kind === 'FragmentDefinition') {
             const name = definition.name.value;
             const seen = fragmentsByName.get(name);
-            if (seen) {
-                if (isDevelopment && seen !== definition && print(seen) !== print(definition)) {
+            if (!seen) {
+                fragmentsByName.set(name, [definition]);
+            } else {
+                if (seen.includes(definition)) return;
+                if (isDevelopment) {
                     throw new Error(`lazyGql: two different GraphQL fragments are named ${name}`);
                 }
-                return;
+                seen.push(definition);
             }
-            fragmentsByName.set(name, definition);
         }
         definitions.push(definition);
     };
@@ -63,7 +66,7 @@ function compose(own: DocumentNode, nested: DocumentNode[]): DocumentNode {
  * which is after first paint for almost all of those documents.
  *
  * Each document parses only its own text and reuses the already-parsed definitions of the
- * * fragment documents interpolated into it. graphql-tag would paste every nested
+ * fragment documents interpolated into it. graphql-tag would paste every nested
  * fragment's full text into each query and parse it again, so a search query re-parsed the
  * same few dozen fragments hundreds of times. The shared AST nodes are frozen outside
  * production builds, so any code that mutates them fails in tests and development.
