@@ -907,6 +907,7 @@ class OverriddenInfoFn(Protocol):
         database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
         platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
         database_server_address_map: Optional[Dict[str, str]] = None,
+        connection_address: Optional[str] = None,
     ) -> OverriddenInfo: ...
 
 
@@ -921,10 +922,12 @@ def get_overridden_info(
     database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
     platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
     database_server_address_map: Optional[Dict[str, str]] = None,
+    connection_address: Optional[str] = None,
 ) -> OverriddenInfo:
     """``database_server_hostname_map`` holds host names, the keys of the recipe's
     ``database_hostname_to_platform_instance_map``. The registry is keyed on the
-    server's address, port included, so it is looked up with the server's entry in
+    server's address, port included, so it is looked up with ``connection_address``
+    when the caller has one, else the server's entry in
     ``database_server_address_map``."""
     claim = UNRESOLVED
     original_platform = platform = get_platform(connection_type)
@@ -970,8 +973,8 @@ def get_overridden_info(
     # Last rung: the instance the upstream platform's own connector claimed for this
     # server. It only fills a gap; an instance configured above wins unless the recipe
     # sets registry_overrides_config.
-    address = None
-    if upstream_db_id is not None:
+    address = connection_address
+    if address is None and upstream_db_id is not None:
         # A caller without the address map still resolves, at the default port.
         for servers in (database_server_address_map, database_server_hostname_map):
             if servers is not None and upstream_db_id in servers:
