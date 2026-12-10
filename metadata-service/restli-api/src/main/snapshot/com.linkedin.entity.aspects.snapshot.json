@@ -5576,7 +5576,7 @@
       }, {
         "name" : "ingestProposalBatchReturningWritten",
         "javaMethodName" : "ingestProposalBatchReturningWritten",
-        "doc" : "Ingests the proposals synchronously and returns the aspects this call committed, so the caller\ndoes not have to read them back. Authorization and validation are the same as ingestProposalBatch.\nThe response only holds what the caller just proposed, as stored.",
+        "doc" : "Ingests the proposals synchronously and returns the aspects this call committed, so the caller\ndoes not have to read them back. Authorization and validation are the same as ingestProposalBatch.\nThe response only holds what the caller just proposed, as stored, filtered by the same read\nchecks as entity reads: entity READ, SQL-bearing aspects and sensitive aspects. A PATCH commits\nthe whole stored aspect, not just the fields it changed.",
         "parameters" : [ {
           "name" : "proposals",
           "type" : "{ \"type\" : \"array\", \"items\" : \"com.linkedin.mxe.MetadataChangeProposal\" }"
