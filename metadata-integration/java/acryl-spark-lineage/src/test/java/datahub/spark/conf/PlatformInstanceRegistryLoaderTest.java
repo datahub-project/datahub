@@ -4,15 +4,21 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.sun.net.httpserver.HttpServer;
 import com.typesafe.config.ConfigFactory;
+import datahub.client.rest.RestEmitter;
 import datahub.client.rest.RestEmitterConfig;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -103,6 +109,44 @@ class PlatformInstanceRegistryLoaderTest {
     PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
 
     assertTrue(registry.lookup(PG, "postgres").isEmpty());
+  }
+
+  @Test
+  void aServerWithoutTheRegistryIsNotPolledEveryMinute() throws InterruptedException {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    status = 404;
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
+
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+    registry.lookup(PG, "postgres");
+    awaitRequests(2);
+    // Let the refresh finish before moving the clock.
+    Thread.sleep(200);
+
+    // A second 404 is still a server without the registry, not a transient error.
+    now.addAndGet(PlatformInstanceRegistryLoader.RETRY_AFTER_MILLIS);
+    registry.lookup(PG, "postgres");
+    Thread.sleep(300);
+    assertEquals(2, requests.get());
+  }
+
+  @Test
+  void theEntryUsedLongestAgoIsEvictedAndItsClientClosed() throws IOException {
+    List<RestEmitter> created = new ArrayList<>();
+    PlatformInstanceRegistryLoader.emitterFactory =
+        emitterConfig -> {
+          RestEmitter emitter = spy(new RestEmitter(emitterConfig));
+          created.add(emitter);
+          return emitter;
+        };
+
+    for (int i = 0; i <= PlatformInstanceRegistryLoader.MAX_ENTRIES; i++) {
+      PlatformInstanceRegistryLoader.load(config("token-" + i));
+    }
+
+    verify(created.get(0)).close();
+    verify(created.get(1), never()).close();
   }
 
   @Test
