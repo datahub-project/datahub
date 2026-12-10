@@ -706,21 +706,26 @@ def test_populate_lineage_agg_drains_cursor_before_processing(monkeypatch):
     timed out by Redshift on large query histories.
 
     Pre-fix, fetch and process interleaved (fetch-0, process, fetch-1, ...),
-    keeping the cursor open for the whole parse. The fix drains into a local
+    keeping the cursor open for the whole parse. get_lineage_rows drains into a
     FileBackedList first, so all fetches complete before any processing.
     """
     lineage_extractor = get_lineage_extractor()
     events: List[str] = []
+    batches = iter([[("public", "t1")], [("public", "t2")], [("public", "t3")], []])
 
-    def fake_get_lineage_rows(conn, query):
-        for i in range(3):
-            events.append(f"fetch-{i}")
-            yield MagicMock()
+    def fetchmany():
+        batch = next(batches)
+        if batch:
+            events.append(f"fetch-{len(events)}")
+        return batch
 
+    cursor = MagicMock()
+    cursor.description = [("target_schema",), ("target_table",)]
+    cursor.fetchmany.side_effect = fetchmany
     monkeypatch.setattr(
         RedshiftDataDictionary,
-        "get_lineage_rows",
-        staticmethod(fake_get_lineage_rows),
+        "get_query_result",
+        staticmethod(lambda conn, query, parameters=None: cursor),
     )
 
     def processor(_row):

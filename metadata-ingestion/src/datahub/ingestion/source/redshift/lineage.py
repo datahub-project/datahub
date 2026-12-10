@@ -1,10 +1,19 @@
 import logging
-import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 from urllib.parse import urlparse
 
 import redshift_connector
@@ -23,6 +32,7 @@ from datahub.ingestion.source.redshift.query import (
     RedshiftProvisionedQuery,
     RedshiftServerlessQuery,
 )
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.redshift.redshift_schema import (
     LineageRow,
     RedshiftDataDictionary,
@@ -30,6 +40,7 @@ from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftTable,
     RedshiftView,
     TempTableRow,
+    drain_rows,
     unescape_stl_query_text,
 )
 from datahub.ingestion.source.redshift.report import RedshiftReport
@@ -48,22 +59,9 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
     TableRename,
 )
 from datahub.sql_parsing.sqlglot_utils import get_dialect, parse_statement
-from datahub.utilities.file_backed_collections import FileBackedList
 from datahub.utilities.perf_timer import PerfTimer
 
 logger = logging.getLogger(__name__)
-
-# Redshift aborts a query with "Insufficient memory to run query" (error 1020) when the
-# cluster cannot spare the memory at that moment, typically under concurrent load. The
-# same query usually succeeds once the load drops, so the lineage queries are retried
-# before that lineage is reported missing.
-_OUT_OF_MEMORY_RETRY_BACKOFF_SECONDS = (30, 60)
-
-
-def _is_out_of_memory(e: Exception) -> bool:
-    return isinstance(
-        e, redshift_connector.error.ProgrammingError
-    ) and "Insufficient memory to run query" in str(e)
 
 
 class LineageDatasetPlatform(Enum):
@@ -152,6 +150,7 @@ class RedshiftSqlLineage(Closeable):
         self.database = database
         self.known_urns: Set[str] = set()  # will be set later
         self.redundant_run_skip_handler = redundant_run_skip_handler
+        self.query_retry = RedshiftQueryRetry.from_config(config, report)
 
         self.generate_usage = (
             self.config.include_usage_statistics
@@ -459,7 +458,7 @@ class RedshiftSqlLineage(Closeable):
         )
 
         for rename_row in RedshiftDataDictionary.get_alter_table_commands(
-            connection, query
+            connection, query, retry=self.query_retry
         ):
             query_text = unescape_stl_query_text(rename_row.query_text)
 
@@ -512,6 +511,7 @@ class RedshiftSqlLineage(Closeable):
         for row in RedshiftDataDictionary.get_temporary_rows(
             conn=connection,
             query=ddl_query,
+            retry=self.query_retry,
         ):
             yield row
 
@@ -536,30 +536,24 @@ class RedshiftSqlLineage(Closeable):
 
         # Handle all the temp tables up front.
         if self.config.resolve_temp_table_in_lineage:
-            # Drain the temp-table rows into a local cache before feeding them to
-            # the aggregator: add_observed_query parses SQL (slow), and doing that
-            # inline while iterating the live Redshift cursor holds the cursor open
-            # for the whole aggregation, which Redshift can time out on large query
-            # histories. See _populate_lineage_agg for the same pattern.
-            with FileBackedList[TempTableRow]() as temp_rows:
-                for temp_row in self.get_temp_tables(connection=connection):
-                    temp_rows.append(temp_row)
-
-                for temp_row in temp_rows:
-                    self.aggregator.add_observed_query(
-                        ObservedQuery(
-                            query=temp_row.query_text,
-                            default_db=self.database,
-                            default_schema=self.config.default_schema,
-                            session_id=temp_row.session_id,
-                            timestamp=normalize_timestamp_to_utc(temp_row.start_time),
-                        ),
-                        # The "temp table" query actually returns all CREATE TABLE statements, even if they
-                        # aren't explicitly a temp table. As such, setting is_known_temp_table=True
-                        # would not be correct. We already have mechanisms to autodetect temp tables,
-                        # so we won't lose anything by not setting it.
-                        is_known_temp_table=False,
-                    )
+            # get_temporary_rows reads the whole result before yielding (see
+            # drain_rows), so the slow SQL parsing in add_observed_query does not
+            # hold the Redshift cursor open.
+            for temp_row in self.get_temp_tables(connection=connection):
+                self.aggregator.add_observed_query(
+                    ObservedQuery(
+                        query=temp_row.query_text,
+                        default_db=self.database,
+                        default_schema=self.config.default_schema,
+                        session_id=temp_row.session_id,
+                        timestamp=normalize_timestamp_to_utc(temp_row.start_time),
+                    ),
+                    # The "temp table" query actually returns all CREATE TABLE statements, even if they
+                    # aren't explicitly a temp table. As such, setting is_known_temp_table=True
+                    # would not be correct. We already have mechanisms to autodetect temp tables,
+                    # so we won't lose anything by not setting it.
+                    is_known_temp_table=False,
+                )
 
         populate_calls: List[Tuple[LineageCollectorType, str, Callable]] = []
 
@@ -687,42 +681,39 @@ class RedshiftSqlLineage(Closeable):
             self.end_time.strftime("%Y-%m-%d %H:%M:%S"),
             self.database,
         )
+
+        def to_observed_query(
+            field_names: List[str], row: Sequence
+        ) -> Optional[ObservedQuery]:
+            text = row[field_names.index("query_text")]
+            if not text:
+                return None
+            # STL_QUERYTEXT stores newlines/tabs as literal escape sequences;
+            # unescape so sqlglot can parse multi-line queries instead of
+            # silently dropping them.
+            return ObservedQuery(
+                query=unescape_stl_query_text(text),
+                default_db=self.database,
+                default_schema=self.config.default_schema,
+                timestamp=normalize_timestamp_to_utc(
+                    row[field_names.index("starttime")]
+                ),
+                user=self._user_urn(row[field_names.index("username")]),
+                session_id=str(row[field_names.index("session_id")]),
+            )
+
         timer = self.report.lineage_phases_timer.setdefault("ALL_QUERIES", PerfTimer())
         try:
-            with timer, FileBackedList[ObservedQuery]() as observed:
+            with timer:
                 with self.report.usage_query_fetch_timer:
-                    cursor = RedshiftDataDictionary.get_query_result(
-                        conn=connection, query=query, parameters=query_params
+                    observed = RedshiftDataDictionary.run_query(
+                        connection,
+                        query,
+                        read=lambda cursor: drain_rows(cursor, to_observed_query),
+                        parameters=query_params,
+                        retry=self.query_retry,
                     )
-                    field_names = [c[0] for c in cursor.description]
-                    idx_query_text = field_names.index("query_text")
-                    idx_starttime = field_names.index("starttime")
-                    idx_username = field_names.index("username")
-                    idx_session_id = field_names.index("session_id")
-                    rows = cursor.fetchmany()
-                    while rows:
-                        for row in rows:
-                            text = row[idx_query_text]
-                            if not text:
-                                continue
-                            # STL_QUERYTEXT stores newlines/tabs as literal escape
-                            # sequences; unescape so sqlglot can parse multi-line
-                            # queries instead of silently dropping them.
-                            text = unescape_stl_query_text(text)
-                            observed.append(
-                                ObservedQuery(
-                                    query=text,
-                                    default_db=self.database,
-                                    default_schema=self.config.default_schema,
-                                    timestamp=normalize_timestamp_to_utc(
-                                        row[idx_starttime]
-                                    ),
-                                    user=self._user_urn(row[idx_username]),
-                                    session_id=str(row[idx_session_id]),
-                                )
-                            )
-                        rows = cursor.fetchmany()
-                with self.report.usage_parsing_timer:
+                with observed, self.report.usage_parsing_timer:
                     for observed_query in observed:
                         self.aggregator.add_observed_query(observed_query)
         except Exception as e:
@@ -754,18 +745,13 @@ class RedshiftSqlLineage(Closeable):
                 lineage_type.name, PerfTimer()
             )
             with timer:
-                # Drain the cursor into a local cache first, then process. The
-                # processors call SqlParsingAggregator.add_observed_query, which
-                # parses SQL and is slow; running it inline while iterating the
-                # live Redshift cursor keeps the cursor open for the entire
-                # aggregation, which Redshift can time out on large query
-                # histories. Draining first releases the cursor quickly, and the
-                # FileBackedList keeps memory bounded for large result sets.
-                with self._fetch_lineage_rows(
-                    query, lineage_type, connection
-                ) as lineage_rows:
-                    for lineage_row in lineage_rows:
-                        processor(lineage_row)
+                # get_lineage_rows reads the whole result before yielding (see
+                # drain_rows), so the slow SQL parsing in the processors does not
+                # hold the Redshift cursor open.
+                for lineage_row in RedshiftDataDictionary.get_lineage_rows(
+                    conn=connection, query=query, retry=self.query_retry
+                ):
+                    processor(lineage_row)
         except Exception as e:
             self.report.warning(
                 title="Failed to extract some lineage",
@@ -774,33 +760,6 @@ class RedshiftSqlLineage(Closeable):
                 exc=e,
             )
             self.report_status(f"extract-{lineage_type.name}", False)
-
-    def _fetch_lineage_rows(
-        self,
-        query: str,
-        lineage_type: LineageCollectorType,
-        connection: redshift_connector.Connection,
-    ) -> FileBackedList[LineageRow]:
-        attempts = len(_OUT_OF_MEMORY_RETRY_BACKOFF_SECONDS) + 1
-        for attempt in range(1, attempts + 1):
-            lineage_rows = FileBackedList[LineageRow]()
-            try:
-                for lineage_row in RedshiftDataDictionary.get_lineage_rows(
-                    conn=connection, query=query
-                ):
-                    lineage_rows.append(lineage_row)
-                return lineage_rows
-            except Exception as e:
-                lineage_rows.close()
-                if attempt == attempts or not _is_out_of_memory(e):
-                    raise
-                delay = _OUT_OF_MEMORY_RETRY_BACKOFF_SECONDS[attempt - 1]
-                logger.warning(
-                    f"Redshift ran out of memory for the {lineage_type.name} lineage "
-                    f"query (attempt {attempt} of {attempts}); retrying in {delay}s"
-                )
-                time.sleep(delay)
-        raise AssertionError("unreachable")
 
     def _process_sql_parser_lineage(self, lineage_row: LineageRow) -> None:
         ddl = lineage_row.ddl

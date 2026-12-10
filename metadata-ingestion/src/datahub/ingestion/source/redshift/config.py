@@ -221,6 +221,29 @@ class RedshiftConfig(
         ),
     )
 
+    query_retry_max_attempts: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description=(
+            "Maximum attempts (the first run plus retries) for a query against Redshift "
+            "that fails because the cluster is short of resources: SQLSTATE class 53 "
+            "(for example out of memory or disk full) and Redshift error 1020 "
+            "('Insufficient memory to run query'). Permission, syntax and timeout errors "
+            "are never retried. Set to 1 to disable retries."
+        ),
+    )
+    query_retry_initial_backoff_seconds: float = Field(
+        default=30.0,
+        ge=0,
+        description=(
+            "Wait, in seconds, before the first retry of a query that failed for lack "
+            "of cluster resources. The wait doubles before each further retry, up to "
+            "300 seconds. With the defaults a query waits 30s and then 60s before the "
+            "run reports it failed."
+        ),
+    )
+
     @model_validator(mode="before")
     @classmethod
     def check_email_is_set_on_usage(cls, values):

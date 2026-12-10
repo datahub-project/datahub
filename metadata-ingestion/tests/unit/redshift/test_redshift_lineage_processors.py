@@ -630,7 +630,7 @@ def test_process_table_renames_counts_unparseable_statements(
     monkeypatch.setattr(
         RedshiftDataDictionary,
         "get_alter_table_commands",
-        staticmethod(lambda conn, query: iter(rows)),
+        staticmethod(lambda conn, query, retry=None: iter(rows)),
     )
     renames, _ = extractor._process_table_renames(DB, MagicMock(), {DB: {}})
     assert renames == {}

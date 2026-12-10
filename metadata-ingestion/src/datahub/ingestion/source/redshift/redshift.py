@@ -51,6 +51,7 @@ from datahub.ingestion.source.redshift.datashares import RedshiftDatasharesHelpe
 from datahub.ingestion.source.redshift.exception import handle_redshift_exceptions_yield
 from datahub.ingestion.source.redshift.lineage import RedshiftSqlLineage
 from datahub.ingestion.source.redshift.profile import RedshiftProfiler
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.redshift.redshift_data_reader import RedshiftDataReader
 from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftColumn,
@@ -312,6 +313,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
         self.data_dictionary = RedshiftDataDictionary(
             is_serverless=self.config.is_serverless
         )
+        self.query_retry = RedshiftQueryRetry.from_config(self.config, self.report)
 
         self.db: Optional[RedshiftDatabase] = None
         self.db_tables: Dict[str, Dict[str, List[RedshiftTable]]] = {}
@@ -427,7 +429,9 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
         database = self.config.database
         logger.info(f"Processing db {database}")
 
-        self.db = self.data_dictionary.get_database_details(connection, database)
+        self.db = self.data_dictionary.get_database_details(
+            connection, database, retry=self.query_retry
+        )
         self.report.is_shared_database = is_shared_database(self.db)
         with self.report.new_stage(METADATA_EXTRACTION):
             self.db_tables[database] = defaultdict()
@@ -534,6 +538,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
             conn=connection,
             database=database,
             extract_ownership=self.config.extract_ownership,
+            retry=self.query_retry,
         ):
             if not is_schema_allowed(
                 self.config.schema_pattern,
@@ -603,6 +608,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
                 database=database,
                 schema=schema,
                 is_shared_database=self.report.is_shared_database,
+                retry=self.query_retry,
             )
 
             if self.config.include_tables:
@@ -956,6 +962,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
             skip_external_tables=self.config.skip_external_tables,
             is_shared_database=self.report.is_shared_database,
             extract_ownership=self.config.extract_ownership,
+            retry=self.query_retry,
         )
         for schema in tables:
             if not is_schema_allowed(
@@ -1068,7 +1075,9 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
         lineage_extractor: RedshiftSqlLineage,
     ) -> Iterable[MetadataWorkUnit]:
         if self.config.include_share_lineage:
-            outbound_shares = self.data_dictionary.get_outbound_datashares(connection)
+            outbound_shares = self.data_dictionary.get_outbound_datashares(
+                connection, retry=self.query_retry
+            )
             yield from auto_workunit(
                 self.datashares_helper.to_platform_resource(list(outbound_shares))
             )
