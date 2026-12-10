@@ -307,22 +307,63 @@ public class ESUtilsTest {
     assertTrue(query.contains("isLatest"), query);
   }
 
-  @Test
-  public void testExplicitUrnBypassesLatestAndSnapshotClauses() {
-    String urn = "urn:li:dataset:(urn:li:dataPlatform:hive,my_table~1,PROD)";
-    Filter named = urnFilter(urn);
-    QueryBuilder clause =
-        ESUtils.buildLatestVersionClause(
-            TestOperationContexts.systemContextNoSearchAuthorization()
-                .withSearchFlags(flags -> flags.setFilterNonLatestVersions(true)),
-            QueryFilterRewriteChain.EMPTY,
-            new HashMap<>(),
-            named);
+  private static QueryBuilder latestVersionClause(Filter filter) {
+    return ESUtils.buildLatestVersionClause(
+        TestOperationContexts.systemContextNoSearchAuthorization()
+            .withSearchFlags(flags -> flags.setFilterNonLatestVersions(true)),
+        QueryFilterRewriteChain.EMPTY,
+        new HashMap<>(),
+        filter,
+        null);
+  }
 
-    // visible OR the named URN, so a snapshot named by URN is returned
-    BoolQueryBuilder bool = (BoolQueryBuilder) clause;
-    assertEquals(bool.should().size(), 2, clause.toString());
-    assertTrue(clause.toString().contains(urn), clause.toString());
+  @Test
+  public void testNamedSnapshotBypassesLatestAndSnapshotClauses() {
+    String urn = "urn:li:dataset:(urn:li:dataPlatform:hive,my_table~1,PROD)";
+    BoolQueryBuilder clause = (BoolQueryBuilder) latestVersionClause(urnFilter(urn));
+
+    // visible OR (named AND isSnapshot): only a snapshot named by URN is admitted
+    assertEquals(clause.should().size(), 2, clause.toString());
+    String admit = compact(clause.should().get(1).toString());
+    assertTrue(admit.contains(urn), admit);
+    assertTrue(admit.matches(".*\"filter\":\\[.*\"term\":\\{\"isSnapshot\".*"), admit);
+  }
+
+  @Test
+  public void testLineageStyleFilterAdmitsOnlySnapshots() {
+    // Lineage search puts a URN criterion on every OR branch; a superseded regular version or any
+    // other named non-snapshot must still meet the latest clause.
+    Filter lineageStyle =
+        new Filter()
+            .setOr(
+                new ConjunctiveCriterionArray(
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                buildCriterion(
+                                    "urn",
+                                    Condition.EQUAL,
+                                    "urn:li:mlModel:v1",
+                                    "urn:li:mlModel:v2"),
+                                buildCriterion(
+                                    "platform", Condition.EQUAL, "urn:li:dataPlatform:mlflow"))),
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                buildCriterion(
+                                    "schemaFieldAliases.keyword",
+                                    Condition.EQUAL,
+                                    "urn:li:schemaField:(urn:li:dataset:x,col)")))));
+    BoolQueryBuilder clause = (BoolQueryBuilder) latestVersionClause(lineageStyle);
+
+    assertEquals(clause.should().size(), 2, clause.toString());
+    BoolQueryBuilder admit = (BoolQueryBuilder) clause.should().get(1);
+    assertTrue(
+        admit.filter().stream().anyMatch(q -> q.toString().contains("\"isSnapshot\"")),
+        admit.toString());
+    String named = compact(admit.toString());
+    assertTrue(named.contains("urn:li:mlModel:v2"), named);
+    assertTrue(named.contains("schemaField:(urn:li:dataset:x,col)"), named);
   }
 
   @Test
@@ -334,7 +375,7 @@ public class ESUtilsTest {
             .setOr(
                 new ConjunctiveCriterionArray(
                     new ConjunctiveCriterion().setAnd(new CriterionArray(negated))));
-    assertTrue(ESUtils.explicitlyNamedUrns(negatedFilter).isEmpty());
+    assertTrue(ESUtils.explicitlyNamedUrnsByField(negatedFilter).isEmpty());
 
     Filter mixed =
         new Filter()
@@ -349,11 +390,13 @@ public class ESUtilsTest {
                             new CriterionArray(
                                 buildCriterion(
                                     "platform", Condition.EQUAL, "urn:li:dataPlatform:hive")))));
-    assertTrue(ESUtils.explicitlyNamedUrns(mixed).isEmpty());
+    assertTrue(ESUtils.explicitlyNamedUrnsByField(mixed).isEmpty());
+    assertTrue(latestVersionClause(mixed) instanceof BoolQueryBuilder);
+    assertFalse(latestVersionClause(mixed).toString().contains("urn:li:dataset:x"));
   }
 
   @Test
-  public void testExplicitUrnAlsoBypassesHiddenStageFilterButNotSoftDelete() {
+  public void testHiddenStageStillAppliesToNamedEntitiesExceptSnapshots() {
     String hiddenStage = "urn:li:lifecycleStageType:draft";
     OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
 
@@ -370,8 +413,12 @@ public class ESUtilsTest {
                 opContext, List.of("dataset"), null, QueryBuilders.boolQuery(), Set.of(hiddenStage))
             .toString();
 
-    assertFalse(named.contains(hiddenStage), named);
+    // A named entity in a hidden stage is still excluded unless it is a version snapshot.
+    assertTrue(named.contains(hiddenStage), named);
+    assertTrue(named.contains("isSnapshot"), named);
+    assertTrue(named.contains("urn:li:dataset:x"), named);
     assertTrue(unnamed.contains(hiddenStage), unnamed);
+    assertFalse(unnamed.contains("isSnapshot"), unnamed);
     assertTrue(named.contains("removed"), named);
   }
 

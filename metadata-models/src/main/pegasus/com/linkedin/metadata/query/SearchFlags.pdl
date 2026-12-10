@@ -171,10 +171,11 @@ record SearchFlags {
   searchTemplate: optional Urn
 
   /**
-   * Only meaningful while filterNonLatestVersions is on. When true (default) a version set is
-   * represented by its live entity (HEAD) only and version snapshots are hidden. When false, the
-   * latest clause applies as before: HEAD and the latest snapshot are visible. Explicit URN
-   * filters bypass this.
+   * When true (default) a version set is represented by its live entity (HEAD) only and version
+   * snapshots are hidden. When false, search applies the latest clause as before: HEAD and the
+   * latest snapshot are visible. Search applies it only while filterNonLatestVersions is on;
+   * browse (v1) applies it on its own. A version snapshot named by URN in the filter is returned
+   * either way. Analytics highlights always leave snapshots out.
    */
   useHeadInsteadOfLatestSnapshot: optional boolean = true
 }

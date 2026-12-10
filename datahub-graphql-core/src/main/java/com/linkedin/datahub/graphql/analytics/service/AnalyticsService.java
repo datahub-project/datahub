@@ -22,7 +22,6 @@ import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.elasticsearch.SearchClients;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.EntitySearchIndexResolver;
-import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.SearchUtil;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import io.datahubproject.metadata.context.OperationContext;
@@ -582,7 +581,7 @@ public class AnalyticsService {
             REMOVED,
             ImmutableList.of(TRUE),
             // Version snapshots are not counted: highlights describe live entities only.
-            ESUtils.IS_SNAPSHOT_FIELD_NAME,
+            Constants.IS_SNAPSHOT_FIELD_NAME,
             ImmutableList.of(TRUE)),
         Optional.empty());
   }
