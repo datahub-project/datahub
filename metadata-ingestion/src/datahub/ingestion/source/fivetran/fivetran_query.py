@@ -5,6 +5,7 @@ from datahub.ingestion.source.fivetran.config import (
     MAX_COLUMN_LINEAGE_PER_CONNECTOR_DEFAULT,
     MAX_JOBS_PER_CONNECTOR_DEFAULT,
     MAX_TABLE_LINEAGE_PER_CONNECTOR_DEFAULT,
+    Constant,
 )
 
 """
@@ -162,7 +163,8 @@ ORDER BY connection_id, end_time DESC
 
         return f"""\
 SELECT
-    *
+    *,
+    COUNT(*) OVER (PARTITION BY connection_id) as {Constant.TOTAL_TABLE_LINEAGE_ROWS}
 FROM (
     SELECT
         stm.connection_id as connection_id,
@@ -183,8 +185,11 @@ FROM (
 )
 -- Ensure that we only get back one entry per source and destination pair.
 WHERE table_combo_rn = 1
-QUALIFY ROW_NUMBER() OVER (PARTITION BY connection_id ORDER BY created_at DESC) <= {self.max_table_lineage_per_connector}
-ORDER BY connection_id, created_at DESC
+-- The total is counted over the same rows the limit ranks, before the cut,
+-- so the reader can tell exactly whether (and by how much) a connector was truncated.
+-- The table ids break ties on created_at so the same log always keeps the same rows.
+QUALIFY ROW_NUMBER() OVER (PARTITION BY connection_id ORDER BY created_at DESC, source_table_id, destination_table_id) <= {self.max_table_lineage_per_connector}
+ORDER BY connection_id, created_at DESC, source_table_id, destination_table_id
 """
 
     def get_column_lineage_query(self, connector_ids: List[str]) -> str:
@@ -193,15 +198,22 @@ ORDER BY connection_id, created_at DESC
 
         return f"""\
 SELECT
+    connection_id,
     source_table_id,
     destination_table_id,
+    source_column_id,
+    destination_column_id,
     source_column_name,
-    destination_column_name
+    destination_column_name,
+    created_at,
+    COUNT(*) OVER (PARTITION BY connection_id) as {Constant.TOTAL_COLUMN_LINEAGE_ROWS}
 FROM (
     SELECT
         stm.connection_id as connection_id,
         scm.table_id as source_table_id,
         dcm.table_id as destination_table_id,
+        cl.source_column_id as source_column_id,
+        cl.destination_column_id as destination_column_id,
         scm.name as source_column_name,
         dcm.name as destination_column_name,
         cl.created_at as created_at,
@@ -218,6 +230,9 @@ FROM (
 )
 -- Ensure that we only get back one entry per (connector, source column, destination column) pair.
 WHERE column_combo_rn = 1
-QUALIFY ROW_NUMBER() OVER (PARTITION BY connection_id ORDER BY created_at DESC) <= {self.max_column_lineage_per_connector}
-ORDER BY connection_id, created_at DESC
+-- The total is counted over the same rows the limit ranks, before the cut,
+-- so the reader can tell exactly whether (and by how much) a connector was truncated.
+-- The column ids break ties on created_at so the same log always keeps the same rows.
+QUALIFY ROW_NUMBER() OVER (PARTITION BY connection_id ORDER BY created_at DESC, source_column_id, destination_column_id) <= {self.max_column_lineage_per_connector}
+ORDER BY connection_id, created_at DESC, source_column_id, destination_column_id
 """

@@ -1018,14 +1018,9 @@ class FivetranSource(StatefulIngestionSourceBase):
         owner_email = self.log_reader.get_user_email(connector.user_id)
         owners = [CorpUserUrn(owner_email)] if owner_email else None
 
-        max_table_lineage = self.config.max_table_lineage_per_connector
-        if len(connector.lineage) >= max_table_lineage:
-            self.report.warning(
-                title="Table lineage truncated",
-                message="The connector had more table lineage entries than the configured limit. "
-                "Only the most recent entries were ingested.",
-                context=f"{connector.connector_name} (connector_id: {connector.connector_id}), max_table_lineage={max_table_lineage}",
-            )
+        # Lineage truncation by max_table_lineage_per_connector /
+        # max_column_lineage_per_connector is reported by the log reader that
+        # applied the limit, where the exact number of dropped entries is known.
 
         # Connector-level DataJob: anchors sync run-history and connector
         # metadata, with no dataset I/O (lineage lives on the per-table jobs).

@@ -107,12 +107,14 @@ def _db_query_handler(query: str) -> List[Dict]:
     if query == q.get_column_lineage_query(connector_ids=[CONNECTOR_ID]):
         return [
             {
+                "connection_id": CONNECTOR_ID,
                 "source_table_id": "10040",
                 "destination_table_id": "7779",
                 "source_column_name": "id",
                 "destination_column_name": "id",
             },
             {
+                "connection_id": CONNECTOR_ID,
                 "source_table_id": "10040",
                 "destination_table_id": "7779",
                 "source_column_name": "name",

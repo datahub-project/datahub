@@ -146,24 +146,28 @@ def _build_query_results_handler(database: str, schema: str) -> Callable[..., Li
         ):
             return [
                 {
+                    "connection_id": "calendar_elected",
                     "source_table_id": "10040",
                     "destination_table_id": "7779",
                     "source_column_name": "id",
                     "destination_column_name": "id",
                 },
                 {
+                    "connection_id": "calendar_elected",
                     "source_table_id": "10040",
                     "destination_table_id": "7779",
                     "source_column_name": "name",
                     "destination_column_name": "name",
                 },
                 {
+                    "connection_id": "calendar_elected",
                     "source_table_id": "10041",
                     "destination_table_id": "7780",
                     "source_column_name": "id",
                     "destination_column_name": "id",
                 },
                 {
+                    "connection_id": "calendar_elected",
                     "source_table_id": "10041",
                     "destination_table_id": "7780",
                     "source_column_name": "name",

@@ -66,6 +66,7 @@ _TABLE_LINEAGE_ROWS: List[Dict[str, object]] = [
 
 _COLUMN_LINEAGE_ROWS: List[Dict[str, object]] = [
     {
+        "connection_id": connection_id,
         "source_table_id": f"{connection_id}_st",
         "destination_table_id": f"{connection_id}_dt",
         "source_column_name": "id",
