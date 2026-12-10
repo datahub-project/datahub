@@ -121,6 +121,7 @@ from datahub.ingestion.source.tableau.tableau_common import (
     clean_table_name,
     custom_sql_graphql_query,
     dashboard_graphql_query,
+    database_server_address,
     database_servers_graphql_query,
     database_tables_graphql_query,
     datasource_upstream_fields_graphql_query,
@@ -1105,20 +1106,7 @@ def parse_database_server_address(server_connection: Optional[str]) -> Optional[
     """The server's address for a registry lookup: like
     parse_database_server_hostname, but a port in a URL is kept, so two servers on one
     host do not resolve to the same claim."""
-    if server_connection is None:
-        return None
-    parsed = urlparse(server_connection)
-    host = parsed.hostname
-    if host is None:
-        # Not a URL: a bare host or host:port, which the registry key reads as is.
-        return server_connection
-    try:
-        port = parsed.port
-    except ValueError:
-        port = None
-    if port is None:
-        return host
-    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    return database_server_address(server_connection)
 
 
 def report_user_role(report: TableauSourceReport, server: Server) -> None:
