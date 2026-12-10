@@ -86,9 +86,35 @@ def _misplaced(separators: tuple, schemes: tuple = _SCHEMES) -> st.SearchStrateg
     )
 
 
+# Keyword strings (libpq, ODBC) are not URLs: their @ sits in a value, and the text
+# before it holds the password's start.
+_keyword_strings = st.builds(
+    lambda prefix, host_key, user_key, password_key, separator, host, password: (
+        prefix
+        + separator.join(
+            [
+                f"{host_key}={host}",
+                f"{user_key}={USER_MARKER}",
+                f"{password_key}={password}",
+            ]
+        )
+    ),
+    st.sampled_from(("", "postgresql://", "jdbc:postgresql://")),
+    st.sampled_from(("host", "Server")),
+    st.sampled_from(("user", "Uid")),
+    st.sampled_from(("password", "Pwd")),
+    st.sampled_from((" ", ";", "  ")),
+    st.sampled_from(HOSTS),
+    st.sampled_from(
+        [f"{a}@{b}" for a in PASSWORD_MARKERS for b in PASSWORD_MARKERS]
+        + [f"{PASSWORD_MARKERS[0]}@db.example.com"]
+    ),
+)
+
 _servers = st.one_of(
     addresses(schemes=_SCHEMES, tails=_TAILS).map(lambda a: a.text),
     _misplaced(_SEPARATORS_WITH_AN_AT),
+    _keyword_strings,
 )
 
 
@@ -147,7 +173,9 @@ def test_a_plain_address_reads_as_its_host_or_not_at_all(address: Address) -> No
         (address.user_info is not None and address.scheme not in ("", *_SQL_SERVER))
         or (address.scheme not in ("", *_SQL_SERVER) and "{" in address.tail)
     )
-    if "@" not in address.tail and not foreign_property:
+    # SQL Server's grammar has no user info at all.
+    sql_server_user_info = sql_server and address.user_info is not None
+    if "@" not in address.tail and not foreign_property and not sql_server_user_info:
         assert got == expected, address.text
 
 
@@ -171,6 +199,23 @@ def test_a_sql_server_property_keeps_its_at(address: Address) -> None:
     )
 
     assert str(_registry_address(address.text)).lower() == expected, address.text
+
+
+@_SETTINGS
+@given(
+    st.sampled_from(HOSTS),
+    st.sampled_from((None, 1433)),
+    st.sampled_from(("", ";databaseName=app", ";user=me@corp.com")),
+)
+def test_a_sql_server_name_property_reads_as_its_host(
+    host: str, port: Optional[int], extra: str
+) -> None:
+    server = f"jdbc:sqlserver://;serverName={host}" + (
+        f";portNumber={port}" if port else ""
+    )
+    expected = host.lower() + (f":{port}" if port else "")
+
+    assert str(database_server_address(server + extra)).lower() == expected
 
 
 def _shown(source: Any, caplog: pytest.LogCaptureFixture) -> tuple:
@@ -297,6 +342,28 @@ def test_an_address_not_shown_still_resolves_and_reports_a_placeholder(
             "db.example.com:5432",
             True,
         ),
+        # Keyword strings, SQL Server's grammar, a trailing space.
+        ("host=db.example.com user=usrx password=pwa" + "@pwz", "pwz", False),
+        ("Server=db.example.com Uid=usrx Pwd=pwa" + "@pwz", "pwz", False),
+        (
+            "jdbc:sqlserver://;serverName=db.example.com;databaseName=x",
+            "db.example.com",
+            True,
+        ),
+        (
+            "jdbc:sqlserver://;serverName=[2001:db8::1];portNumber=1433",
+            "[2001:db8::1]:1433",
+            True,
+        ),
+        (
+            "jdbc:sqlserver://db.example.com:1433;integratedSecurity=true;"
+            "serverSpn=MSSQLSvc/db.example.com:1433@CORP.COM",
+            "db.example.com:1433",
+            False,
+        ),
+        ("jdbc:sqlserver://svc" + "@db.example.com", None, False),
+        ("jdbc:jtds:sqlserver://svc_user:12" + "34?db.example.com", None, False),
+        ("postgresql://db.example.com ", "db.example.com", True),
     ],
 )
 def test_tableau_addresses_from_reviews(
