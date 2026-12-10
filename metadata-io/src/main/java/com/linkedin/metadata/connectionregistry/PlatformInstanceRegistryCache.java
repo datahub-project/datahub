@@ -48,6 +48,9 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
 
   private static final int PAGE_SIZE = 1000;
 
+  /** Longest wait before a lookup retries a first load that failed. */
+  private static final Duration MAX_LOAD_RETRY_BACKOFF = Duration.ofSeconds(10);
+
   private final EntityService<?> entityService;
   private final OperationContext systemOperationContext;
   private final int refreshIntervalSeconds;
@@ -55,7 +58,13 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   @Nonnull private final Clock clock;
   @Nullable private final ScheduledExecutorService refreshExecutor;
 
+  @Nonnull private final Duration loadRetryBackoff;
+
   @Nullable private volatile List<Claim> claims;
+
+  // Guarded by this. Set while the first load keeps failing, so lookups in between fail fast.
+  @Nullable private RuntimeException lastLoadFailure;
+  private long lastLoadFailureMillis;
 
   /**
    * @param refreshIntervalSeconds how often to reload; 0 or less reads primary storage on every
@@ -74,6 +83,9 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     this.refreshIntervalSeconds = refreshIntervalSeconds;
     this.retiredClaimTtl = retiredClaimTtlDays > 0 ? Duration.ofDays(retiredClaimTtlDays) : null;
     this.clock = clock;
+    Duration interval = Duration.ofSeconds(Math.max(refreshIntervalSeconds, 0));
+    this.loadRetryBackoff =
+        interval.compareTo(MAX_LOAD_RETRY_BACKOFF) < 0 ? interval : MAX_LOAD_RETRY_BACKOFF;
     if (refreshIntervalSeconds > 0) {
       refreshExecutor =
           Executors.newSingleThreadScheduledExecutor(
@@ -89,7 +101,12 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     }
   }
 
-  /** The claims as of the last refresh. The first call loads them. */
+  /**
+   * The claims as of the last refresh. The first call loads them. When that load fails, calls
+   * within a short back-off rethrow the failure instead of reading storage again: every dataset
+   * lookup would otherwise run a full scan while storage is unavailable. Rethrowing, rather than
+   * answering with no claims, keeps an unloaded registry from looking like an empty one.
+   */
   @Nonnull
   public List<Claim> getClaims() {
     if (refreshIntervalSeconds <= 0) {
@@ -101,12 +118,29 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
       synchronized (this) {
         current = claims;
         if (current == null) {
-          current = load();
-          claims = current;
+          current = loadFirst();
         }
       }
     }
     return current;
+  }
+
+  private List<Claim> loadFirst() {
+    long now = clock.millis();
+    if (lastLoadFailure != null && now - lastLoadFailureMillis < loadRetryBackoff.toMillis()) {
+      throw new IllegalStateException(
+          "The platform instance registry is not loaded; the last load failed", lastLoadFailure);
+    }
+    try {
+      List<Claim> loaded = load();
+      claims = loaded;
+      lastLoadFailure = null;
+      return loaded;
+    } catch (RuntimeException e) {
+      lastLoadFailure = e;
+      lastLoadFailureMillis = now;
+      throw e;
+    }
   }
 
   public void refresh() {
