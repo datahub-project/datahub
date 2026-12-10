@@ -192,6 +192,9 @@ def _split_statements(text: str) -> List[str]:
             end = text.find(BLOCK_COMMENT_END, index + len(BLOCK_COMMENT_START))
             if end < 0:
                 raise ValueError("Unterminated block comment")
+            # M treats a comment as a token separator: without the space,
+            # shared/*x*/Name would read as the identifier sharedName.
+            current.append(" ")
             index = end + len(BLOCK_COMMENT_END)
             continue
         if char == STATEMENT_TERMINATOR:

@@ -1201,7 +1201,9 @@ class Mapper:
             if not first_sighting:
                 return None
             self.__reporter.dataflow_references_not_ingested += 1
-            context = f"{context}, advice={self._dataflow_not_ingested_advice(reference.dataflow_id)}"
+            context = (
+                f"{context}, advice={self._dataflow_not_ingested_advice(reference)}"
+            )
             if self.__config.extract_dataflows:
                 self.__reporter.warning(
                     title="Dataflow Not Ingested",
@@ -1238,7 +1240,10 @@ class Mapper:
             self.__reporter.dataflow_references_resolved += 1
         return self.make_dataset_urn_for_dataflow_entity(dataflow, entity)
 
-    def _dataflow_not_ingested_advice(self, dataflow_id: str) -> str:
+    def _dataflow_not_ingested_advice(
+        self,
+        reference: datahub.ingestion.source.powerbi.m_query.data_classes.DataflowReference,
+    ) -> str:
         if self.__config.metadata_api_mode != PowerBiMetadataApiMode.WORKSPACE_APIS:
             return (
                 "Dataflow ingestion needs metadata_api_mode: workspace_apis "
@@ -1248,11 +1253,21 @@ class Mapper:
             return "Enable extract_dataflows to ingest dataflows."
         if (
             self.__powerbi_client is not None
-            and self.__powerbi_client.was_dataflow_listed(dataflow_id)
+            and self.__powerbi_client.was_dataflow_listed(reference.dataflow_id)
         ):
             return (
                 "The dataflow was listed but its definition could not be fetched "
                 "or parsed; see the failure reported for it."
+            )
+        if (
+            self.__powerbi_client is not None
+            and self.__powerbi_client.was_dataflow_listing_failed(
+                reference.workspace_id
+            )
+        ):
+            return (
+                "The Fabric item listing of the dataflow's workspace failed; "
+                "see the Fabric Items Not Listed failure reported for it."
             )
         return (
             "Include the dataflow's workspace in workspace_id_pattern. Only "
