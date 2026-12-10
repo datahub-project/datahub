@@ -140,10 +140,10 @@ connection appears as a SHA-256 of its platform and namespace. The hash is a loo
 privacy control: host names are easy to guess, and the claim itself stores the namespace in plain
 text, readable by anyone who can read the entity.
 
-Each claim is served only to a caller with READ on its `dataPlatformConnection` entity. A token that
-may read some claims gets those, and the response says that others were left out. Their connections
-do not resolve, and a producer does not release or retire them: its run warns
-`Platform instance claims not readable`.
+Each claim is served only to a caller with READ on its `dataPlatformConnection` entity. A token whose
+READ names particular connections gets the claims it may read, and the response says claims may be
+missing, whether or not any are. Their connections do not resolve, and a producer does not release or
+retire them; its run report says `Platform instance claims may not be readable`.
 
 ### Producers: who claims
 

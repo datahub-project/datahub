@@ -100,28 +100,36 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
-  public void testHiddenClaimsAreLeftOutAndReported() {
-    // The caller may read A only, and asks for B's platform and pipeline: an empty answer that
-    // says it is incomplete, not a 403.
+  public void testHiddenClaimsAreLeftOutAndTheFlagSaysNothingAboutThem() {
+    // The caller may read A only. Asking for B's platform, which has a hidden claim, and for a
+    // platform with no claim at all gives the same answer: a 200 that may be missing claims.
     PlatformInstanceRegistryController controller =
         controller("only-a-asks-for-b", resource -> resource.equals(CLAIM_A.getUrn().toString()));
 
-    Snapshot snapshot =
+    Snapshot hidden =
         controller.getSnapshot(new MockHttpServletRequest(), "postgres", null).getBody();
-    ClaimedConnections claims =
+    Snapshot none = controller.getSnapshot(new MockHttpServletRequest(), "mysql", null).getBody();
+    ClaimedConnections hiddenClaims =
         controller
             .getClaimedConnections(new MockHttpServletRequest(), "pipeline", "postgres")
             .getBody();
-
-    assertEquals(snapshot.getEntries(), List.of());
-    assertFalse(snapshot.isComplete());
-    assertEquals(claims.getConnections(), List.of());
-    assertFalse(claims.isComplete());
-    assertTrue(
+    ClaimedConnections noClaims =
         controller
-            .getSnapshot(new MockHttpServletRequest(), "snowflake", null)
-            .getBody()
-            .isComplete());
+            .getClaimedConnections(new MockHttpServletRequest(), "pipeline", "mysql")
+            .getBody();
+
+    assertEquals(hidden, none);
+    assertEquals(hiddenClaims, noClaims);
+    assertFalse(hidden.isComplete());
+    assertEquals(hiddenClaims.getConnections(), List.of());
+  }
+
+  @Test
+  public void testReadOnTheWholeTypeIsComplete() {
+    PlatformInstanceRegistryController controller = controller("reads-all", resource -> true);
+
+    assertTrue(
+        controller.getSnapshot(new MockHttpServletRequest(), null, null).getBody().isComplete());
   }
 
   private static Claim claim(String platform, char key, List<String> claimedBy) {
