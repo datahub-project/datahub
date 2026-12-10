@@ -1,6 +1,7 @@
 """Tableau resolves an upstream table's platform instance from the registry when the
 recipe maps none for that database server."""
 
+import logging
 from typing import Any, Dict, Iterator, Optional
 from unittest import mock
 
@@ -462,6 +463,41 @@ def test_port_qualified_hostname_mapping_wins_on_both_lineage_paths(
     )
     assert [u.dataset for u in table_upstreams] == [expected]
     assert [u.dataset for u in initial_sql.upstreams] == [expected]
+
+
+def test_port_qualified_hostname_mapping_wins_when_the_port_is_its_own_field(
+    site_source: Any,
+) -> None:
+    source = _source_mapping_the_host(site_source, host="DB.Example.com:5440")
+    # hostName carries no port; the server's port field supplies it.
+    source.database_server_hostname_map = {"pg-reporting": "DB.Example.com"}
+    source.database_server_address_map = {"pg-reporting": "DB.Example.com:5440"}
+
+    upstreams, _ = source.get_upstream_tables([_POSTGRES_TABLE], "ds", None, False)
+
+    assert [u.dataset for u in upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    ]
+
+
+def test_server_credentials_stay_out_of_the_server_log(
+    site_source: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = site_source(platform_instance_map={})
+
+    def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+        yield {"id": "pg-1", "hostName": "svc_user:hunter2@db.example.com:5432"}
+
+    with (
+        mock.patch.object(source, "get_connection_objects", side_effect=servers),
+        caplog.at_level(logging.INFO),
+    ):
+        source._populate_database_server_hostname_map()
+
+    assert "db.example.com:5432" in caplog.text
+    assert "hunter2" not in caplog.text
+    assert "svc_user" not in caplog.text
 
 
 def test_unreadable_address_with_credentials_stays_out_of_the_report(

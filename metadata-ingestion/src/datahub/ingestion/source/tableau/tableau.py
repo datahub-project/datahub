@@ -1468,12 +1468,13 @@ class TableauSiteSource:
                     self.database_server_address_map[str(database_server_id)] = address
 
             # Log every server so users can find ids for the id routing map
-            # without hitting the Tableau Metadata API directly.
+            # without hitting the Tableau Metadata API directly. A hostName that is
+            # not a URL is kept as is, so drop any user:password@ before logging it.
             logger.info(
                 "Tableau database server: id=%s name=%r hostName=%s connectionType=%s",
                 database_server_id,
                 name,
-                host_name,
+                host_name.rsplit("@", 1)[-1] if host_name else host_name,
                 connection_type,
             )
 

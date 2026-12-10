@@ -1012,9 +1012,11 @@ def get_overridden_info(
     )
     hostnames: List[str] = []
     if upstream_db_id is not None:
-        if database_server_hostname_map is not None:
-            hostname = database_server_hostname_map.get(upstream_db_id)
-            if hostname is not None:
+        # The Metadata API may report the port in hostName or as its own field, so
+        # the server's host:port is tried before its host, as for a connection.
+        for servers in (database_server_address_map, database_server_hostname_map):
+            hostname = servers.get(upstream_db_id) if servers is not None else None
+            if hostname is not None and hostname not in hostnames:
                 hostnames.append(hostname)
     elif connection_address is not None:
         # Without a Tableau database id, the connection's own address names the
