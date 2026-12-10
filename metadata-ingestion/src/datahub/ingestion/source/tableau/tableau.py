@@ -88,14 +88,6 @@ from datahub.ingestion.api.source import (
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.connection_registry.config import (
-    PlatformInstanceRegistryConsumerConfigMixin,
-    PlatformInstanceRegistryOverrideConfigMixin,
-)
-from datahub.ingestion.connection_registry.resolver import (
-    PlatformInstanceRegistryReport,
-    PlatformInstanceResolver,
-)
 from datahub.ingestion.source.common.subtypes import (
     BIContainerSubTypes,
     DatasetSubTypes,
@@ -544,8 +536,6 @@ class TableauConfig(
     DatasetSourceConfigMixin,
     TableauConnectionConfig,
     TableauPageSizeConfig,
-    PlatformInstanceRegistryConsumerConfigMixin,
-    PlatformInstanceRegistryOverrideConfigMixin,
 ):
     projects: Optional[List[str]] = Field(
         default=["default"],
@@ -996,9 +986,6 @@ class SiteIdContentUrl:
 class TableauSourceReport(
     StaleEntityRemovalSourceReport,
 ):
-    platform_instance_registry: PlatformInstanceRegistryReport = dataclass_field(
-        default_factory=PlatformInstanceRegistryReport
-    )
     get_all_datasources_query_failed: bool = False
     num_get_datasource_query_failures: int = 0
     num_workbook_project_lookups: int = 0
@@ -1183,23 +1170,7 @@ class TableauSource(StatefulIngestionSourceBase, TestableSource):
         self.config: TableauConfig = config
         self.report: TableauSourceReport = TableauSourceReport()
         self.server: Optional[Server] = None
-        self._platform_instance_resolver: Optional[PlatformInstanceResolver] = None
         self._authenticate(self.config.site)
-
-    def _get_platform_instance_resolver(self) -> Optional[PlatformInstanceResolver]:
-        if not self.config.resolve_platform_instances_from_registry:
-            return None
-        if self._platform_instance_resolver is None:
-            self._platform_instance_resolver = PlatformInstanceResolver.from_graph(
-                self.ctx.graph,
-                report=self.report.platform_instance_registry,
-                registry_overrides_config=self.config.registry_overrides_config,
-            )
-        # Without claims nothing can resolve, so the extra database server query that
-        # resolution needs is not worth running.
-        if not self._platform_instance_resolver.has_claims:
-            return None
-        return self._platform_instance_resolver
 
     def _authenticate(self, site_content_url: str) -> None:
         try:
@@ -1260,7 +1231,6 @@ class TableauSource(StatefulIngestionSourceBase, TestableSource):
                         report=self.report,
                         server=self.server,
                         platform=self.platform,
-                        platform_instance_resolver=self._get_platform_instance_resolver(),
                     )
                     logger.info(f"Ingesting assets of site '{site.content_url}'.")
                     yield from site_source.ingest_tableau_site()
@@ -1287,7 +1257,6 @@ class TableauSource(StatefulIngestionSourceBase, TestableSource):
                     report=self.report,
                     server=self.server,
                     platform=self.platform,
-                    platform_instance_resolver=self._get_platform_instance_resolver(),
                 )
                 yield from site_source.ingest_tableau_site()
 
@@ -1322,11 +1291,9 @@ class TableauSiteSource:
         report: TableauSourceReport,
         server: Server,
         platform: str,
-        platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
     ):
         self.config: TableauConfig = config
         self.report = report
-        self.platform_instance_resolver = platform_instance_resolver
         self.server: Server = server
         self.ctx: PipelineContext = ctx
         self.platform = platform
@@ -2344,7 +2311,6 @@ class TableauSiteSource:
                 lineage_overrides=self.config.lineage_overrides,
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
-                platform_instance_resolver=self.platform_instance_resolver,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
             )
             table_id_to_urn[table[c.ID]] = table_urn
@@ -3067,7 +3033,6 @@ class TableauSiteSource:
                 lineage_overrides=self.config.lineage_overrides,
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
-                platform_instance_resolver=self.platform_instance_resolver,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
             )
 
@@ -3264,7 +3229,6 @@ class TableauSiteSource:
                 lineage_overrides=self.config.lineage_overrides,
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
-                platform_instance_resolver=self.platform_instance_resolver,
             )
             # Initial SQL may contain multiple statements (e.g. a session-level
             # `SET ...` followed by a temp-table `CREATE ... AS SELECT`), often without
@@ -4679,7 +4643,6 @@ class TableauSiteSource:
                 platform_instance_map=self.config.platform_instance_map,
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
-                platform_instance_resolver=self.platform_instance_resolver,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
             )
 
@@ -4803,7 +4766,6 @@ class TableauSiteSource:
             if (
                 self.config.database_hostname_to_platform_instance_map is not None
                 or self.config.database_id_to_platform_instance_map is not None
-                or self.platform_instance_resolver is not None
             ):
                 with PerfTimer() as timer:
                     self._populate_database_server_hostname_map()
