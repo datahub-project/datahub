@@ -320,11 +320,7 @@ export class LineageBasePage extends BasePage {
   }
 
   async selectColumn(nodeUrn: string, columnName: string): Promise<void> {
-    await this.page
-      .getByTestId(`lineage-node-${nodeUrn}`)
-      .getByTestId(`column-${columnName}`)
-      .first()
-      .click({ force: true });
+    await this.page.getByTestId(`lineage-node-${nodeUrn}`).getByTestId(`column-${columnName}`).first().click();
   }
 
   // ── Filtering node helpers ──────────────────────────────────────────────────
