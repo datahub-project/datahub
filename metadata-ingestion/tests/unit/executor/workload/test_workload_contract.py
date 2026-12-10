@@ -1,6 +1,9 @@
 import copy
 import json
+import os
 import pickle
+import subprocess
+import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any, Callable, Dict, Type
@@ -143,20 +146,44 @@ def test_out_of_range_values_are_rejected(
         model.model_validate({**V1_PAYLOADS[model], field: value})
 
 
-@pytest.mark.parametrize(
-    "model",
-    [
-        WorkloadRequest,
-        WorkloadError,
-        WorkloadOutput,
-        WorkloadResult,
-        WorkloadConfig,
-        WorkloadInfo,
-    ],
-    ids=lambda model: model.__name__,
-)
-def test_models_configure_hiding_input_in_errors(model: Type[BaseModel]) -> None:
-    assert "hide_input_in_errors" in model.model_config
+_SHOWS_INPUT = """
+import sys
+from pydantic import ValidationError
+from datahub.executor.workload import contract as c
+
+value = sys.argv[1]
+builds = [
+    lambda: c.WorkloadRequest(task="t", exec_id="e", attempt=value),
+    lambda: c.WorkloadError(code="X", message="x", layer="l", retry="r", details=value),
+    lambda: c.WorkloadOutput(details=value),
+    lambda: c.WorkloadResult(
+        exec_id="e", task="t", attempt=value, status="FAILED",
+        workload_version="1", duration_ms=0,
+    ),
+    lambda: c.WorkloadConfig(executor_id="d", options=value),
+    lambda: c.WorkloadInfo(name="n", version="1", tasks=["t"], details=value),
+    lambda: c.WorkloadException("X", "x", layer="l", retry="r", logs=[value]),
+]
+for build in builds:
+    try:
+        build()
+    except ValidationError as e:
+        print(value in str(e))
+"""
+
+
+def test_validation_errors_do_not_show_the_input_outside_debug_mode() -> None:
+    env = {k: v for k, v in os.environ.items() if k != "DATAHUB_DEBUG"}
+
+    shown = subprocess.run(
+        [sys.executable, "-c", _SHOWS_INPUT, "s3cret-input-value"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+
+    assert shown == ["False"] * 7
 
 
 @pytest.mark.parametrize("model", [WorkloadRequest, WorkloadOutput, WorkloadConfig])
