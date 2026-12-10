@@ -317,19 +317,23 @@ def _get_data_product_assets(graph: DataHubGraph, data_product_urn: str) -> List
 
 
 def _is_undefined_flag_error(message: str) -> bool:
-    # Servers from before the setting reject the whole query with graphql-java's
+    # Servers from before the setting keep one data product per asset. When
+    # query projection is unavailable they reject the query with graphql-java's
     # "Validation error (FieldUndefined@[...]) : Field '...' in type
-    # 'FeatureFlagsConfig' is undefined"; they keep one data product per asset.
+    # 'FeatureFlagsConfig' is undefined".
     return "'multipleDataProductsPerAsset'" in message and (
         "FieldUndefined" in message or "is undefined" in message
     )
 
 
 def _multiple_data_products_per_asset(graph: DataHubGraph) -> bool:
+    # readOnlyModeEnabled keeps featureFlags non-empty when projection strips the
+    # setting on servers that predate it; an empty selection is a query error.
     query = """
         query appConfigDataProducts {
             appConfig {
                 featureFlags {
+                    readOnlyModeEnabled
                     multipleDataProductsPerAsset
                 }
             }

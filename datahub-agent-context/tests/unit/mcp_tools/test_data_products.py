@@ -1,6 +1,7 @@
 from unittest.mock import Mock
 
 import pytest
+from graphql import build_schema, graphql_sync
 
 from datahub.configuration.common import GraphError
 from datahub.ingestion.graph.client import RelationshipDirection
@@ -11,6 +12,7 @@ from datahub.metadata.schema_classes import (
     DomainsClass,
     StatusClass,
 )
+from datahub.utilities.graphql_query_adapter import QueryProjector
 from datahub_agent_context.context import DataHubContext
 from datahub_agent_context.mcp_tools.data_products import (
     add_assets_to_data_product,
@@ -408,6 +410,104 @@ def test_add_assets_single_mode_uses_set_and_reports_replacement(mock_client, se
         "input"
     ]
     assert set_input == {"dataProductUrn": DP_URN, "resourceUrns": [ASSET_A, ASSET_B]}
+
+
+SERVER_WITHOUT_SETTING_SCHEMA = build_schema(
+    """
+    type Query { appConfig: AppConfig }
+    type AppConfig { featureFlags: FeatureFlagsConfig! }
+    type FeatureFlagsConfig { readOnlyModeEnabled: Boolean! }
+    """
+)
+
+SERVER_WITH_SETTING_SCHEMA = build_schema(
+    """
+    type Query { appConfig: AppConfig }
+    type AppConfig { featureFlags: FeatureFlagsConfig! }
+    type FeatureFlagsConfig {
+        readOnlyModeEnabled: Boolean!
+        multipleDataProductsPerAsset: Boolean!
+    }
+    """
+)
+
+
+def _app_config_through_projection(server, schema):
+    projector = QueryProjector()
+    projector._get_schema = lambda graph: schema
+    flags = {"readOnlyModeEnabled": False, "multipleDataProductsPerAsset": True}
+
+    def execute_graphql(**kwargs):
+        if kwargs["operation_name"] != "appConfigDataProducts":
+            return server.execute_graphql(**kwargs)
+        assert kwargs.get("strip_unsupported_fields") is True
+        query, _ = projector.adapt_query(kwargs["query"], Mock())
+        if "{}" in query.replace(" ", ""):
+            raise GraphError(
+                "Invalid syntax with offending token '}' at line 1 column "
+                f"{query.index('}') + 1}"
+            )
+        result = graphql_sync(
+            schema, query, root_value={"appConfig": {"featureFlags": flags}}
+        )
+        if result.errors:
+            raise GraphError(str([error.message for error in result.errors]))
+        return result.data
+
+    return execute_graphql
+
+
+def test_add_assets_projected_query_on_server_without_setting_uses_single_mode(
+    mock_client, server
+):
+    server.add(DP_URN, "Campaigns")
+    mock_client._graph.execute_graphql.side_effect = _app_config_through_projection(
+        server, SERVER_WITHOUT_SETTING_SCHEMA
+    )
+
+    with DataHubContext(mock_client):
+        result = add_assets_to_data_product(
+            data_product_urn=DP_URN, entity_urns=[ASSET_A]
+        )
+
+    assert result["replaced_existing"] is True
+    assert len(_calls(mock_client, "batchSetDataProduct")) == 1
+    assert _calls(mock_client, "batchAddToDataProducts") == []
+
+
+def test_remove_assets_projected_query_on_server_without_setting_uses_single_mode(
+    mock_client, server
+):
+    server.add(DP_URN, "Campaigns", assets=[ASSET_A])
+    mock_client._graph.execute_graphql.side_effect = _app_config_through_projection(
+        server, SERVER_WITHOUT_SETTING_SCHEMA
+    )
+
+    with DataHubContext(mock_client):
+        result = remove_assets_from_data_product(
+            data_product_urn=DP_URN, entity_urns=[ASSET_A]
+        )
+
+    assert result["removed"] == [ASSET_A]
+    assert _calls(mock_client, "batchRemoveFromDataProducts") == []
+    assert len(_calls(mock_client, "batchSetDataProduct")) == 1
+
+
+def test_add_assets_projected_query_on_server_with_setting_uses_multi_mode(
+    mock_client, server
+):
+    server.add(DP_URN, "Campaigns")
+    mock_client._graph.execute_graphql.side_effect = _app_config_through_projection(
+        server, SERVER_WITH_SETTING_SCHEMA
+    )
+
+    with DataHubContext(mock_client):
+        result = add_assets_to_data_product(
+            data_product_urn=DP_URN, entity_urns=[ASSET_A]
+        )
+
+    assert result["replaced_existing"] is False
+    assert len(_calls(mock_client, "batchAddToDataProducts")) == 1
 
 
 def _app_config_fails_with(error):
