@@ -3309,13 +3309,15 @@ class TableauSiteSource:
                 upstream_db=conn.database,
                 # Initial SQL is read from the workbook/datasource definition XML,
                 # which carries no Tableau database id, so neither id- nor
-                # hostname-keyed platform_instance routing can apply here.
+                # hostname-keyed platform_instance routing can apply here. The
+                # registry is keyed on the server address, which the XML does carry.
                 upstream_db_id=None,
                 platform_instance_map=self.config.platform_instance_map,
                 lineage_overrides=self.config.lineage_overrides,
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
                 platform_instance_resolver=self.platform_instance_resolver,
+                connection_address=conn.address,
             )
             upstream_db, platform_instance, platform = (
                 info.upstream_db,

@@ -13,6 +13,9 @@ from datahub.ingestion.source.tableau.tableau import (
 from datahub.ingestion.source.tableau.tableau_common import (
     get_overridden_info,
 )
+from datahub.ingestion.source.tableau.tableau_initial_sql import (
+    extract_initial_sql_connections,
+)
 
 _DB_ID = "db-1"
 _HOSTNAMES = {_DB_ID: "acme-prod.snowflakecomputing.com"}
@@ -203,3 +206,33 @@ def test_servers_on_one_host_resolve_to_the_claim_on_their_port(
         )
         assert info.platform_instance == instance
 
+
+_TDS_WITH_INITIAL_SQL_ON_A_PORT = b"""<?xml version='1.0' encoding='utf-8' ?>
+<datasource formatted-name='federated.test' inline='true' version='18.1'>
+  <connection class='federated'>
+    <named-connections>
+      <named-connection caption='example' name='postgres.test'>
+        <connection class='postgres' dbname='catalog' port='5440' schema='public' server='db.example.com' one-time-sql='CREATE TEMPORARY TABLE tmp AS SELECT * FROM catalog.public.orders' />
+      </named-connection>
+    </named-connections>
+  </connection>
+</datasource>"""
+
+
+def test_initial_sql_upstream_takes_the_claimed_instance_and_env(
+    site_source: Any,
+) -> None:
+    source = site_source(
+        ingest_initial_sql=True, initial_sql_as_lineage=True, platform_instance_map={}
+    )
+    source.platform_instance_resolver = _postgres_resolver()
+
+    result = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(_TDS_WITH_INITIAL_SQL_ON_A_PORT),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    assert [u.dataset for u in result.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_reporting.catalog.public.orders,DEV)"
+    ]
