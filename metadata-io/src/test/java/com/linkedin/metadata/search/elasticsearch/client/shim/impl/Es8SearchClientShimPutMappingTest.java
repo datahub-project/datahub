@@ -4,13 +4,17 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertTrue;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch.indices.ElasticsearchIndicesClient;
 import co.elastic.clients.elasticsearch.indices.PutMappingRequest;
 import co.elastic.clients.elasticsearch.indices.PutMappingResponse;
+import co.elastic.clients.json.JsonpUtils;
+import co.elastic.clients.json.jackson.JacksonJsonpMapper;
 import com.datahub.context.OperationFingerprint;
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import org.mockito.ArgumentCaptor;
@@ -48,6 +52,20 @@ public class Es8SearchClientShimPutMappingTest {
 
     assertEquals(sent.properties().keySet(), Set.of("urn"));
     assertFalse(sent.meta() != null && sent.meta().containsKey("urn"));
+  }
+
+  @Test
+  public void nullMetaEntriesSerializeCleanly() throws IOException {
+    Map<String, Object> meta = new LinkedHashMap<>();
+    meta.put("owner", null);
+    meta.put("migration", "complete");
+
+    PutMappingRequest sent = putMapping(Map.of("_meta", meta));
+
+    String serialized = JsonpUtils.toJsonString(sent, new JacksonJsonpMapper());
+    assertTrue(serialized.contains("\"_meta\""));
+    assertTrue(serialized.contains("\"owner\":null"));
+    assertTrue(serialized.contains("\"migration\":\"complete\""));
   }
 
   private static PutMappingRequest putMapping(Map<String, Object> body) throws IOException {
