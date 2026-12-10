@@ -110,19 +110,28 @@ public final class PlatformInstanceRegistryLoader {
     }
 
     private synchronized void refresh() {
-      boolean ok = fetch();
-      if (registry == null) {
+      Fetched fetched = fetch();
+      // The deadline is written before the registry is published, so whoever sees the result of
+      // this refresh also sees when the next one is due.
+      expiresAt = clock.getAsLong() + (fetched.ok() ? REFRESH_AFTER_MILLIS : RETRY_AFTER_MILLIS);
+      if (fetched.registry() != null) {
+        registry = fetched.registry();
+      } else if (registry == null) {
         registry = EMPTY;
       }
-      expiresAt = clock.getAsLong() + (ok ? REFRESH_AFTER_MILLIS : RETRY_AFTER_MILLIS);
     }
 
     /**
-     * Fetches the snapshot and stores it. Returns false when the fetch failed and should be retried
-     * soon. A timeout or server error keeps the last good snapshot, because a claim does not stop
-     * being true when GMS is briefly unreachable; a 401 or 403 drops it.
+     * What one fetch produced: the registry to publish, or null to keep the current one, and
+     * whether it succeeded (false means retry soon).
      */
-    private boolean fetch() {
+    private record Fetched(PlatformInstanceRegistry registry, boolean ok) {}
+
+    /**
+     * Fetches the snapshot. A timeout or server error keeps the last good snapshot, because a claim
+     * does not stop being true when GMS is briefly unreachable; a 401 or 403 drops it.
+     */
+    private Fetched fetch() {
       RestEmitter.ConditionalGetResponse response;
       try {
         if (emitter == null) {
@@ -131,37 +140,35 @@ public final class PlatformInstanceRegistryLoader {
         response = emitter.conditionalGet(SNAPSHOT_PATH, etag, FETCH_TIMEOUT_MILLIS);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
-        return false;
+        return new Fetched(null, false);
       } catch (ExecutionException | TimeoutException | RuntimeException e) {
         log.warn(
             "Could not load the platform instance registry; continuing without it: {}",
             e.toString());
-        return false;
+        return new Fetched(null, false);
       }
       switch (response.status()) {
         case 200:
           try {
             SnapshotPlatformInstanceRegistry loaded =
                 SnapshotPlatformInstanceRegistry.fromJson(response.body());
-            registry = loaded;
             etag = response.etag();
             log.info("Loaded {} platform instance registry claims", loaded.size());
-            return true;
+            return new Fetched(loaded, true);
           } catch (RuntimeException e) {
             log.warn(
                 "Could not read the platform instance registry; continuing without it: {}",
                 e.toString());
-            return false;
+            return new Fetched(null, false);
           }
         case 304:
-          return true;
+          return new Fetched(null, true);
         case 404:
           // An older server: nothing to retry soon, so it is kept like a loaded snapshot.
           log.info(
               "DataHub at {} does not serve the platform instance registry", config.getServer());
-          registry = EMPTY;
           etag = null;
-          return true;
+          return new Fetched(EMPTY, true);
         case 401:
         case 403:
           // A definite refusal: the token lost access, so claims it may no longer read stop
@@ -169,14 +176,13 @@ public final class PlatformInstanceRegistryLoader {
           log.warn(
               "DataHub refused the platform instance registry (HTTP {}); continuing without it",
               response.status());
-          registry = EMPTY;
           etag = null;
-          return false;
+          return new Fetched(EMPTY, false);
         default:
           log.warn(
               "Could not load the platform instance registry (HTTP {}); continuing without it",
               response.status());
-          return false;
+          return new Fetched(null, false);
       }
     }
   }
