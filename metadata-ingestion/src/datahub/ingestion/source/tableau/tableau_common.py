@@ -503,6 +503,7 @@ database_servers_graphql_query = """
     connectionType
     extendedConnectionType
     hostName
+    port
 }
 """
 

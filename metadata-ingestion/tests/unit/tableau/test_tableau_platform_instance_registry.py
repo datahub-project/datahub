@@ -228,6 +228,37 @@ def test_servers_on_one_host_resolve_to_the_claim_on_their_port(
         assert info.platform_instance == instance
 
 
+def _servers_with_a_port_field(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+    yield {"id": "pg-reporting", "hostName": "db.example.com", "port": 5440}
+    # A port in the address wins over the port field.
+    yield {"id": "pg-main", "hostName": "db.example.com:5432", "port": 5440}
+
+
+def test_server_port_field_is_used_when_the_host_name_has_none(
+    site_source: Any,
+) -> None:
+    source = site_source()
+    with mock.patch.object(
+        source, "get_connection_objects", side_effect=_servers_with_a_port_field
+    ):
+        source._populate_database_server_hostname_map_for_registry()
+
+    assert source.database_server_address_map == {
+        "pg-reporting": "db.example.com:5440",
+        "pg-main": "db.example.com:5432",
+    }
+    info = get_overridden_info(
+        connection_type="postgres",
+        upstream_db="catalog",
+        upstream_db_id="pg-reporting",
+        platform_instance_map=None,
+        database_server_hostname_map=source.database_server_hostname_map,
+        database_server_address_map=source.database_server_address_map,
+        platform_instance_resolver=_postgres_resolver(),
+    )
+    assert info.platform_instance == "pg_reporting"
+
+
 _TDS_WITH_INITIAL_SQL_ON_A_PORT = b"""<?xml version='1.0' encoding='utf-8' ?>
 <datasource formatted-name='federated.test' inline='true' version='18.1'>
   <connection class='federated'>

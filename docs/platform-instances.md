@@ -274,9 +274,9 @@ with get_default_graph() as graph:
   report warns about it.
 - **A manual claim needs no extra privilege.** Anyone who may edit a `dataPlatformConnection` entity
   can write a `MANUAL` claim and so outrank connectors.
-- **Tableau may report a host name without a port.** Tableau resolves a server at the port in the
-  address it reports, and at the platform's default port when it reports only a host name. For a
-  server on another port that Tableau reports without one, map the instance in the Tableau recipe.
+- **A Tableau server without a port resolves at the default port.** Tableau looks a server up at
+  the port it reports for it. When Tableau reports none, it uses the platform's default port; for
+  a server on another port, map the instance in the Tableau recipe.
 - **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60
   seconds (`PLATFORM_INSTANCE_REGISTRY_CACHE_REFRESH_INTERVAL_SECONDS`), so a new claim reaches a
   consumer on its next run.
