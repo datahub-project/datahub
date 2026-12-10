@@ -182,7 +182,7 @@ A plugin's tools can be offered on DataHub's own [MCP server](../mcp.md), next t
 An admin turns plugins on per server, on the **Plugins** tab under **Settings > AI > MCP Servers**. This works for the default server and for [scoped servers](../scoped-mcp-servers.md).
 
 <p align="center">
-  <img width="70%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/features/feature-guides/mcp/mcp-server-plugins.png" alt="Plugins tab of the Edit MCP Server dialog, with one plugin turned on"/>
+  <img width="70%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/features/feature-guides/mcp/mcp-server-plugins.png" alt="Plugins tab of the Edit MCP Server dialog, listing the available plugins"/>
 </p>
 
 Calls use the plugin's configured credentials: the shared API key, or the calling user's own key or OAuth connection. Users who haven't connected a per-user plugin under **Settings > My AI Settings** don't see its tools. See [Expose AI Plugin Tools](../scoped-mcp-servers.md#expose-ai-plugin-tools) for the full setup.

@@ -84,10 +84,10 @@ To expose a plugin:
 4. Save.
 
 <p align="center">
-  <img width="70%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/features/feature-guides/mcp/mcp-server-plugins.png" alt="Plugins tab of the Edit MCP Server dialog, with one plugin turned on"/>
+  <img width="70%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/features/feature-guides/mcp/mcp-server-plugins.png" alt="Plugins tab of the Edit MCP Server dialog, listing the available plugins"/>
 </p>
 
-_Screenshot: turning on a plugin for the Default MCP server._
+_Screenshot: the Plugins tab for the Default MCP server._
 
 Plugin tools appear to clients prefixed with the plugin's name, in the form `<plugin>__<tool>`, so they can't collide with DataHub's own tools or with another plugin's.
 
