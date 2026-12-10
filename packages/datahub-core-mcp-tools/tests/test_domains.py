@@ -675,3 +675,44 @@ def test_a_soft_deleted_ancestor_ends_the_descendant_walk(graph: MagicMock) -> N
 
     assert result["success"] is True
     assert _moves(graph) == [{"resourceUrn": CAMPAIGNS, "parentDomain": EMAIL}]
+
+
+MOVE_CONFLICT = GraphError(
+    [
+        {
+            "message": '"campaigns" already exists in the destination domain. Please '
+            "pick a unique name.",
+            "extensions": {"code": 409, "type": "CONFLICT"},
+        }
+    ]
+)
+
+
+def test_a_move_refused_over_the_domains_own_stale_listing_says_to_retry(
+    graph: MagicMock,
+) -> None:
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None})
+    graph.execute_graphql.side_effect = [
+        MOVE_CONFLICT,
+        _listed((CAMPAIGNS, "campaigns")),
+    ]
+
+    with pytest.raises(ToolError, match="again in a few seconds"):
+        move_domain(domain_urn=CAMPAIGNS)
+
+    lookup = graph.execute_graphql.call_args_list[1].kwargs
+    assert lookup["operation_name"] == "findDomainsByName"
+    assert lookup["variables"]["parentDomain"] is None
+
+
+def test_a_move_onto_another_domains_name_keeps_gms_reason(graph: MagicMock) -> None:
+    _hierarchy(
+        graph, {CAMPAIGNS: MARKETING, MARKETING: None, "urn:li:domain:other": None}
+    )
+    graph.execute_graphql.side_effect = [
+        MOVE_CONFLICT,
+        _listed(("urn:li:domain:other", "campaigns")),
+    ]
+
+    with pytest.raises(ToolError, match="already exists in the destination domain"):
+        move_domain(domain_urn=CAMPAIGNS)

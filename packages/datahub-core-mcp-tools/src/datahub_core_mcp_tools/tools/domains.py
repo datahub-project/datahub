@@ -442,6 +442,17 @@ def move_domain(
                 "own sub-domains. Pick a parent outside it, or leave "
                 "parent_domain_urn out for the top level."
             ) from e
+        if "already exists in the destination domain" in str(e):
+            properties = (live_aspects(domain) or {}).get("domainProperties")
+            name = properties.get("name") if isinstance(properties, dict) else None
+            # GMS's name check searches the lagging index and does not exclude the domain itself.
+            if isinstance(name, str) and _sibling_named(name, parent) in (None, domain):
+                raise ToolError(
+                    f"{tool}: DataHub's search index has not caught up with an "
+                    f"earlier move of {domain} and still lists it {destination}, "
+                    "so DataHub reports the domain's own name as taken there. Call "
+                    f"{tool} again in a few seconds."
+                ) from e
         raise
     if not result.get("moveDomain"):
         raise ToolError(
