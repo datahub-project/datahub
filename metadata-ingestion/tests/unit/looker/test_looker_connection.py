@@ -212,14 +212,14 @@ def test_mapped_connection_without_instance_is_filled_from_registry(
     client.connection.assert_called_once_with("warehouse")
 
 
-def test_mapped_instance_wins_without_asking_looker(tmp_path: pathlib.Path) -> None:
-    # The mapped instance wins whatever the registry says, so the host is not read.
-    client = _client(_WAREHOUSE)
+def test_mapped_instance_wins_and_a_disagreeing_claim_is_reported(
+    tmp_path: pathlib.Path,
+) -> None:
     resolver = _registry("prod_a", "DEV")
     definition = get_connection_def_based_on_connection_string(
         connection="warehouse",
         source_config=_mapped_config(tmp_path, platform_instance="legacy"),
-        looker_client=client,
+        looker_client=_client(_WAREHOUSE),
         reporter=LookMLSourceReport(),
         platform_instance_resolver=resolver,
         checked_connections=set(),
@@ -227,7 +227,7 @@ def test_mapped_instance_wins_without_asking_looker(tmp_path: pathlib.Path) -> N
     assert definition is not None
     assert definition.platform_instance == "legacy"
     assert definition.platform_env is None
-    client.connection.assert_not_called()
+    assert len(resolver.report.drift) == 1
 
 
 def test_registry_overrides_mapped_instance_when_asked(tmp_path: pathlib.Path) -> None:
