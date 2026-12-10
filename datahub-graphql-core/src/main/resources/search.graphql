@@ -222,8 +222,7 @@ input SearchFlags {
   true (default): a version set shows only its live entity (HEAD) and version snapshots are
   hidden. false: search applies the latest clause as before, so HEAD and the latest snapshot are
   visible. Search applies it only while filterNonLatestVersions is on; browse applies it on its
-  own. While entitySnapshotting is on, a version snapshot named by URN in every branch of the
-  filter is returned either way.
+  own. A version snapshot named by URN in the filter is returned either way.
   """
   useHeadInsteadOfLatestSnapshot: Boolean
 

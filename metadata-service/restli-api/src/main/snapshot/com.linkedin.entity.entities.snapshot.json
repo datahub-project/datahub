@@ -7948,7 +7948,7 @@
     }, {
       "name" : "useHeadInsteadOfLatestSnapshot",
       "type" : "boolean",
-      "doc" : "When true (default) a version set is represented by its live entity (HEAD) only and version\nsnapshots are hidden. When false, search applies the latest clause as before: HEAD and the\nlatest snapshot are visible. Search applies it only while filterNonLatestVersions is on;\nbrowse (v1) applies it on its own. While entitySnapshotting is on, a version snapshot named by\nURN in every branch of the filter is returned either way. Analytics highlights always leave\nsnapshots out.",
+      "doc" : "When true (default) a version set is represented by its live entity (HEAD) only and version\nsnapshots are hidden. When false, search applies the latest clause as before: HEAD and the\nlatest snapshot are visible. Search applies it only while filterNonLatestVersions is on;\nbrowse (v1) applies it on its own. A version snapshot named by URN in the filter is returned\neither way.",
       "default" : true,
       "optional" : true
     } ]
