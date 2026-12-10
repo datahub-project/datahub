@@ -17,9 +17,9 @@ the one you are on and the one you are moving to, not just the target.
 
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 
-The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`, `DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS` and `INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED` (all on by default) now read `true` or `1` as on and `false`, `0` or an empty value as off, ignoring case and surrounding spaces. Any other value, such as `no` or `off`, logs a warning and leaves the setting on. Before, only a case-insensitive exact `true` turned the setting on; other values, including values with surrounding spaces, turned it off.
+The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`, `DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS` and `INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED` (all on by default) now read `true` or `1` as on and `false` or `0` as off, ignoring case and surrounding spaces. An empty value counts as not set and leaves the setting on. Any other value, such as `no` or `off`, logs a warning and leaves the setting on. Before, only a case-insensitive exact `true` turned the setting on; other values, including an empty value and values with surrounding spaces, turned it off.
 
-**Action:** if you turn one of these settings off with a value other than `false` or `0`, change it to `false`.
+**Action:** if you turn one of these settings off with a value other than `false` or `0`, including an empty value, change it to `false`.
 
 ### Domain and glossary child listings are paged, and totals no longer hide restricted children
 

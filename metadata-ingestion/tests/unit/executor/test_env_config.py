@@ -22,9 +22,19 @@ def _unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(VAR, raising=False)
 
 
-def test_env_to_bool_falls_back_when_unset() -> None:
-    assert env_to_bool(VAR) is True
-    assert env_to_bool(VAR, False) is False
+@pytest.mark.parametrize("raw", [None, "", "  "])
+@pytest.mark.parametrize("default", [True, False])
+def test_env_to_bool_falls_back_quietly_when_unset_or_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    raw: Optional[str],
+    default: bool,
+) -> None:
+    if raw is not None:
+        monkeypatch.setenv(VAR, raw)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert env_to_bool(VAR, default) is default
+    assert not caplog.records
 
 
 @pytest.mark.parametrize(
@@ -36,7 +46,6 @@ def test_env_to_bool_falls_back_when_unset() -> None:
         ("false", False),
         ("False", False),
         ("0", False),
-        ("", False),
     ],
 )
 def test_env_to_bool_reads_true_and_false(
@@ -109,15 +118,20 @@ def test_env_to_float_parses_floats(
     assert env_to_float(VAR, 0.0) == expected
 
 
-def test_env_to_float_falls_back_quietly_when_unset(
+@pytest.mark.parametrize("raw", [None, "", "  "])
+def test_env_to_float_falls_back_quietly_when_unset_or_empty(
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    raw: Optional[str],
 ) -> None:
+    if raw is not None:
+        monkeypatch.setenv(VAR, raw)
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         assert env_to_float(VAR, 0.5) == 0.5
     assert not caplog.records
 
 
-@pytest.mark.parametrize("raw", ["", "  ", "not-a-number", "1,5", "nan", "inf", "-inf"])
+@pytest.mark.parametrize("raw", ["not-a-number", "1,5", "nan", "inf", "-inf"])
 def test_env_to_float_warns_and_falls_back_on_other_values(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str
 ) -> None:

@@ -30,7 +30,7 @@ def string_to_bool(string: str) -> bool:
 
 
 _TRUE_VALUES = frozenset({"true", "1"})
-_FALSE_VALUES = frozenset({"false", "0", ""})
+_FALSE_VALUES = frozenset({"false", "0"})
 
 
 def _warn_invalid(varname: str, val: str, default: Union[bool, int, float]) -> None:
@@ -38,10 +38,11 @@ def _warn_invalid(varname: str, val: str, default: Union[bool, int, float]) -> N
 
 
 def env_to_bool(varname: str, default: bool = True) -> bool:
-    """`true` or `1` is True; `false`, `0` or empty is False; any case, spaces
-    ignored. Anything else logs a warning and returns `default`."""
+    """`true` or `1` is True; `false` or `0` is False; any case, spaces ignored.
+    Unset or empty returns `default`. Anything else logs a warning and returns
+    `default`."""
     val = os.environ.get(varname)
-    if val is None:
+    if val is None or not val.strip():
         return default
     normalized = val.strip().lower()
     if normalized in _TRUE_VALUES:
@@ -53,8 +54,8 @@ def env_to_bool(varname: str, default: bool = True) -> bool:
 
 
 def env_to_int(varname: str, default_val: int) -> int:
-    """Digits 0-9 only, spaces ignored; empty is `default_val`. Anything else logs a
-    warning and returns `default_val`."""
+    """Digits 0-9 only, spaces ignored. Unset or empty returns `default_val`.
+    Anything else logs a warning and returns `default_val`."""
     val = os.environ.get(varname)
     if val is None or not val.strip():
         return default_val
@@ -69,10 +70,11 @@ def env_to_int(varname: str, default_val: int) -> int:
 
 
 def env_to_float(varname: str, default_val: float) -> float:
-    """A finite float, spaces ignored. Anything else, empty, `nan` and `inf`
-    included, logs a warning and returns `default_val`."""
+    """A finite float, spaces ignored. Unset or empty returns `default_val`.
+    Anything else, `nan` and `inf` included, logs a warning and returns
+    `default_val`."""
     val = os.environ.get(varname)
-    if val is None:
+    if val is None or not val.strip():
         return default_val
     try:
         value = float(val)
