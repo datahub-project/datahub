@@ -116,6 +116,7 @@ public class DefaultEntitySpecResolverTest {
     assertEquals(
         resolved.getFieldValues(EntityFieldType.RESOURCE_URN),
         Set.of(SNAPSHOT.toString(), HEAD.toString()));
+    assertEquals(resolved.getFieldValues(EntityFieldType.TYPE), Set.of("dataset"));
   }
 
   @Test
@@ -160,6 +161,8 @@ public class DefaultEntitySpecResolverTest {
     assertEquals(
         resolved.getFieldValues(EntityFieldType.URN),
         Set.of(VERSION_SET.toString(), HEAD.toString()));
+    // A type=versionSet policy still matches a set authorized through its HEAD.
+    assertEquals(resolved.getFieldValues(EntityFieldType.TYPE), Set.of("versionSet", "dataset"));
   }
 
   @Test
