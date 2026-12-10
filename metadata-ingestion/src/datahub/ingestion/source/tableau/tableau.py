@@ -138,6 +138,7 @@ from datahub.ingestion.source.tableau.tableau_common import (
     published_datasource_graphql_query,
     query_metadata_cursor_based_pagination,
     sheet_graphql_query,
+    split_server_address,
     tableau_field_to_schema_field,
     with_inherited_field_descriptions,
     workbook_graphql_query,
@@ -1096,10 +1097,22 @@ class TableauSourceReport(
 
 def parse_database_server_hostname(server_connection: Optional[str]) -> Optional[str]:
     """A connection string that is a URL is reduced to its host; anything else
-    is returned as is. The key database_hostname_to_platform_instance_map uses."""
+    is returned as is. The key database_hostname_to_platform_instance_map uses.
+    None for a URL whose host cannot be told apart from its user info."""
     if server_connection is None:
         return None
-    return urlparse(server_connection).hostname or server_connection
+    host_name = urlparse(server_connection).hostname
+    if host_name is None:
+        return server_connection
+    if "@" in server_connection:
+        # urlparse ends the user info at the first @ and the authority at the first
+        # / ? or #, so with an unencoded password its "host" can be the user name or
+        # a piece of the password. The host is read as the registry key reads it.
+        try:
+            return split_server_address(server_connection)[0]
+        except ValueError:
+            return None
+    return host_name
 
 
 _PLAIN_HOST = re.compile(r"[\w.\-]+(:\d+)?|\[[0-9A-Fa-f:.%\w]+\](:\d+)?")
@@ -1482,13 +1495,16 @@ class TableauSiteSource:
             # An id-less server gets no map entry: None is the only "absent id"
             # sentinel, so a placeholder key here could collide with a table whose
             # own database id is missing and misroute it to this server.
-            if database_server_id and host_name:
-                self.database_server_hostname_map[str(database_server_id)] = host_name
+            if database_server_id and server_connection:
                 address = self._registry_address(
                     server_connection,
                     database_server.get(c.PORT),
                     context=f"database_server_id={database_server_id}",
                 )
+                if host_name:
+                    self.database_server_hostname_map[str(database_server_id)] = (
+                        host_name
+                    )
                 if address:
                     self.database_server_address_map[str(database_server_id)] = address
 
@@ -1498,7 +1514,7 @@ class TableauSiteSource:
                 "Tableau database server: id=%s name=%r hostName=%s connectionType=%s",
                 database_server_id,
                 loggable_name(name),
-                loggable_host(host_name),
+                loggable_host(host_name or server_connection),
                 connection_type,
             )
 
