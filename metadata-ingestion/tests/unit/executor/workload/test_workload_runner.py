@@ -13,6 +13,7 @@ from typing_extensions import Self
 from datahub.executor.workload import runner as runner_module
 from datahub.executor.workload.contract import (
     CancelReason,
+    ContextControl,
     ErrorCode,
     ErrorLayer,
     RetryClass,
@@ -598,6 +599,24 @@ class _WaitSignal(threading.Condition):
     def wait(self, timeout: Optional[float] = None) -> bool:
         self.waiting.set()
         return super().wait(timeout)
+
+
+def test_a_run_is_released_even_if_ending_its_context_is_interrupted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def interrupted(self: ContextControl) -> NoReturn:
+        raise _Abort()
+
+    monkeypatch.setattr(ContextControl, "end", interrupted)
+    workload = _Workload()
+    runner = InProcessWorkloadRunner(workload)
+
+    with pytest.raises(_Abort):
+        runner.run_sync(_request())
+
+    assert runner.in_flight == 0
+    assert runner.close(TIMEOUT)
+    assert workload.closes == 1
 
 
 def test_close_waits_for_runs_then_closes_the_workload_once() -> None:

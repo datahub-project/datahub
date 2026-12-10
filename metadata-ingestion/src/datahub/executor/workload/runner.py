@@ -194,11 +194,13 @@ class InProcessWorkloadRunner(WorkloadRunner):
             return contextvars.copy_context().run(self._call, admitted)
         finally:
             if isinstance(admitted, _Run):
-                admitted.control.end()
                 try:
-                    _log_unexpected(self._name, admitted)
+                    admitted.control.end()
                 finally:
-                    self._release(admitted)
+                    try:
+                        _log_unexpected(self._name, admitted)
+                    finally:
+                        self._release(admitted)
 
     def cancel(self, exec_id: str, reason: str = CancelReason.REQUESTED) -> int:
         with self._cond:
