@@ -75,9 +75,21 @@ def _user_info_may_hold_the_host(uri: str, url: URL) -> bool:
     return end is not None and "@" in rest[end.start() :]
 
 
-# Query parameters that send the driver somewhere other than the URL's host and port.
+# Query parameters that send the driver somewhere other than the URL's host and port:
+# libpq's, pymysql's (an option file can set host and port), ODBC's connect string and
+# ClickHouse's failover hosts.
 _REDIRECTING_QUERY_KEYS = frozenset(
-    {"host", "hostaddr", "port", "service", "unix_socket", "odbc_connect"}
+    {
+        "alt_hosts",
+        "host",
+        "hostaddr",
+        "odbc_connect",
+        "port",
+        "read_default_file",
+        "read_default_group",
+        "service",
+        "unix_socket",
+    }
 )
 
 
