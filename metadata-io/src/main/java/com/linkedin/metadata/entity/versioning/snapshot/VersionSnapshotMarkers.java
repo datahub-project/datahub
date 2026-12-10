@@ -116,10 +116,8 @@ public final class VersionSnapshotMarkers {
           ctx.getAspectRetriever().getLatestSystemAspects(primary, request);
       for (Urn urn : entry.getValue()) {
         final SystemAspect key = stored.getOrDefault(urn, Map.of()).get(keyAspect);
-        // Every snapshot row is marked with its own URN; a marker naming another URN is not
-        // trusted,
-        // so a row carrying a copied or forged marker is never treated as some other HEAD's
-        // snapshot.
+        // Every snapshot row is marked with its own URN. A marker naming another URN is not
+        // trusted, so a row with a copied or forged marker never authorizes as another HEAD.
         final boolean markedAsItself =
             key != null && VersionSnapshotMarker.isSnapshotWrite(urn, key.getSystemMetadata());
         if (markedAsItself) {
