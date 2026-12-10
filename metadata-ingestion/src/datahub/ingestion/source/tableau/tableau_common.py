@@ -845,6 +845,7 @@ class TableauUpstreamReference:
         database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
         platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
         env_is_default: bool = False,
+        database_server_address_map: Optional[Dict[str, str]] = None,
     ) -> str:
         info = get_overridden_info(
             connection_type=self.connection_type,
@@ -856,6 +857,7 @@ class TableauUpstreamReference:
             database_server_hostname_map=database_server_hostname_map,
             database_id_to_platform_instance_map=database_id_to_platform_instance_map,
             platform_instance_resolver=platform_instance_resolver,
+            database_server_address_map=database_server_address_map,
         )
 
         # Name the table in the overridden platform's shape, not the source's, so it
@@ -904,6 +906,7 @@ class OverriddenInfoFn(Protocol):
         database_server_hostname_map: Optional[Dict[str, str]] = None,
         database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
         platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
+        database_server_address_map: Optional[Dict[str, str]] = None,
     ) -> OverriddenInfo: ...
 
 
@@ -917,7 +920,12 @@ def get_overridden_info(
     database_server_hostname_map: Optional[Dict[str, str]] = None,
     database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
     platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
+    database_server_address_map: Optional[Dict[str, str]] = None,
 ) -> OverriddenInfo:
+    """``database_server_hostname_map`` holds host names, the keys of the recipe's
+    ``database_hostname_to_platform_instance_map``. The registry is keyed on the
+    server's address, port included, so it is looked up with the server's entry in
+    ``database_server_address_map``."""
     claim = UNRESOLVED
     original_platform = platform = get_platform(connection_type)
     if (
@@ -962,15 +970,17 @@ def get_overridden_info(
     # Last rung: the instance the upstream platform's own connector claimed for this
     # server. It only fills a gap; an instance configured above wins unless the recipe
     # sets registry_overrides_config.
-    if (
-        platform_instance_resolver is not None
-        and database_server_hostname_map is not None
-        and upstream_db_id is not None
-        and upstream_db_id in database_server_hostname_map
-    ):
+    address = None
+    if upstream_db_id is not None:
+        # A caller without the address map still resolves, at the default port.
+        for servers in (database_server_address_map, database_server_hostname_map):
+            if servers is not None and upstream_db_id in servers:
+                address = servers[upstream_db_id]
+                break
+    if platform_instance_resolver is not None and address is not None:
         resolution = platform_instance_resolver.resolve(
             platform=platform,
-            connection=database_server_hostname_map[upstream_db_id],
+            connection=address,
             configured_instance=platform_instance,
         )
         if resolution.resolved:
