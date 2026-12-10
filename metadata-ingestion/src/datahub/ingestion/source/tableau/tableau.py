@@ -3301,9 +3301,9 @@ class TableauSiteSource:
                 connection_type=conn.connection_type,
                 upstream_db=conn.database,
                 # Initial SQL is read from the workbook/datasource definition XML,
-                # which carries no Tableau database id, so neither id- nor
-                # hostname-keyed platform_instance routing can apply here. The
-                # registry is keyed on the server address, which the XML does carry.
+                # which carries no Tableau database id, so id-keyed routing cannot
+                # apply. The XML does carry the server, which the recipe's hostname
+                # mapping and the registry are looked up with.
                 upstream_db_id=None,
                 platform_instance_map=self.config.platform_instance_map,
                 lineage_overrides=self.config.lineage_overrides,

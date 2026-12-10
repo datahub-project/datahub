@@ -960,9 +960,11 @@ def get_overridden_info(
     connection_address: Optional[str] = None,
 ) -> OverriddenInfo:
     """``database_server_hostname_map`` holds host names, the keys of the recipe's
-    ``database_hostname_to_platform_instance_map``. The registry is keyed on the
-    server's address, port included, so it is looked up with ``connection_address``
-    when the caller has one, else the server's entry in
+    ``database_hostname_to_platform_instance_map``. Without ``upstream_db_id`` the
+    host in ``connection_address`` is looked up there instead.
+
+    The registry is keyed on the server's address, port included, so it is looked up
+    with ``connection_address`` when the caller has one, else the server's entry in
     ``database_server_address_map``."""
     claim = UNRESOLVED
     original_platform = platform = get_platform(connection_type)
@@ -984,17 +986,20 @@ def get_overridden_info(
     platform_instance = (
         platform_instance_map.get(original_platform) if platform_instance_map else None
     )
+    hostname: Optional[str] = None
+    if upstream_db_id is not None:
+        if database_server_hostname_map is not None:
+            hostname = database_server_hostname_map.get(upstream_db_id)
+    else:
+        # Without a Tableau database id, the connection's own address names the
+        # server, so the recipe's hostname mapping still applies.
+        hostname, _ = split_server_address(connection_address)
     if (
-        database_server_hostname_map is not None
-        and upstream_db_id is not None
-        and upstream_db_id in database_server_hostname_map
+        hostname is not None
+        and database_hostname_to_platform_instance_map is not None
+        and hostname in database_hostname_to_platform_instance_map
     ):
-        hostname = database_server_hostname_map.get(upstream_db_id)
-        if (
-            database_hostname_to_platform_instance_map is not None
-            and hostname in database_hostname_to_platform_instance_map
-        ):
-            platform_instance = database_hostname_to_platform_instance_map.get(hostname)
+        platform_instance = database_hostname_to_platform_instance_map[hostname]
 
     # Applied after hostname so it wins: one id is one connection, whereas a hostname
     # can be shared (e.g. Athena workgroups behind a regional endpoint).

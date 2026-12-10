@@ -288,3 +288,60 @@ def test_initial_sql_upstream_takes_the_claimed_instance_and_env(
         "urn:li:dataset:(urn:li:dataPlatform:postgres,"
         "pg_reporting.catalog.public.orders,DEV)"
     ]
+
+
+_POSTGRES_TABLE = {
+    "id": "t2",
+    "name": "orders",
+    "schema": "public",
+    "fullName": "[public].[orders]",
+    "connectionType": "postgres",
+    "database": {"name": "catalog", "id": "pg-reporting"},
+    "columnsConnection": {"totalCount": 1},
+}
+
+
+def _source_mapping_the_host(site_source: Any) -> TableauSiteSource:
+    source = site_source(
+        ingest_initial_sql=True,
+        initial_sql_as_lineage=True,
+        platform_instance_map={},
+        database_hostname_to_platform_instance_map={"db.example.com": "pg_recipe"},
+    )
+    source.platform_instance_resolver = _postgres_resolver()
+    return source
+
+
+def test_hostname_mapping_wins_over_a_conflicting_claim_in_table_lineage(
+    site_source: Any,
+) -> None:
+    source = _source_mapping_the_host(site_source)
+    source.database_server_hostname_map = {"pg-reporting": "db.example.com"}
+    source.database_server_address_map = {"pg-reporting": "db.example.com:5440"}
+
+    upstreams, _ = source.get_upstream_tables([_POSTGRES_TABLE], "ds", None, False)
+
+    assert [u.dataset for u in upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    ]
+    assert source.platform_instance_resolver is not None
+    assert len(source.platform_instance_resolver.report.drift) == 1
+
+
+def test_hostname_mapping_wins_over_a_conflicting_claim_in_initial_sql(
+    site_source: Any,
+) -> None:
+    source = _source_mapping_the_host(site_source)
+
+    result = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(_TDS_WITH_INITIAL_SQL_ON_A_PORT),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    assert [u.dataset for u in result.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    ]
+    assert source.platform_instance_resolver is not None
+    assert len(source.platform_instance_resolver.report.drift) == 1
