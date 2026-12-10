@@ -5,12 +5,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 import static org.testng.Assert.fail;
 
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.schema.DataSchema;
 import com.linkedin.data.schema.PathSpec;
 import com.linkedin.data.schema.RecordDataSchema;
 import com.linkedin.data.schema.StringDataSchema;
@@ -187,6 +190,38 @@ public class UrnFieldReferenceMergeTest {
                     configRegistry(pluginYaml("datasetMetadata", "chartInfo", CHART_INPUTS_PATH))));
     assertTrue(thrown.getMessage().contains("union"));
     assertAssetsUnchanged(merged);
+  }
+
+  @Test
+  public void testFieldSchemaWalksUnionMembers() {
+    // A path steps into a union by member key. assertionInfo /customAssertion/entity goes through
+    // an optional record instead and is covered by testRelationshipAndUrnValidationAreBothWidened.
+    RecordDataSchema schema =
+        (RecordDataSchema)
+            DataTemplateUtil.parseSchema(
+                "{\"type\":\"record\",\"name\":\"Choice\",\"namespace\":\"test\",\"fields\":["
+                    + "{\"name\":\"choice\",\"type\":["
+                    + "{\"type\":\"record\",\"name\":\"Inner\",\"namespace\":\"test\",\"fields\":["
+                    + "{\"name\":\"target\",\"type\":{\"type\":\"typeref\",\"name\":\"Urn\","
+                    + "\"namespace\":\"com.linkedin.common\",\"ref\":\"string\","
+                    + "\"java\":{\"class\":\"com.linkedin.common.urn.Urn\"}}}]},"
+                    + "\"com.linkedin.common.Urn\"]}]}");
+
+    DataSchema throughRecord =
+        UrnFieldReferenceApplier.fieldSchema(schema, "/choice/test.Inner/target");
+    assertNotNull(throughRecord);
+    assertNull(UrnFieldReferenceApplier.urnTypeProblem(throughRecord));
+
+    // Pegasus keys a typeref union member by the type it refers to, so a URN member is "string".
+    DataSchema urnMember = UrnFieldReferenceApplier.fieldSchema(schema, "/choice/string");
+    assertNotNull(urnMember);
+    assertNull(UrnFieldReferenceApplier.urnTypeProblem(urnMember));
+
+    // The union itself is accepted because one member is a URN.
+    assertNull(
+        UrnFieldReferenceApplier.urnTypeProblem(
+            UrnFieldReferenceApplier.fieldSchema(schema, "/choice")));
+    assertNull(UrnFieldReferenceApplier.fieldSchema(schema, "/choice/test.Missing/target"));
   }
 
   @Test
