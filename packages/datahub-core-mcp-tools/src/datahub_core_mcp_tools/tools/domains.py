@@ -458,4 +458,5 @@ def move_domain(
         raise ToolError(
             f"{tool}: DataHub did not apply the move (moveDomain returned false)."
         )
-    return {"success": True, "message": f"Moved domain {domain} {destination}."}
+    where = f"under {parent}" if parent else "to the top level"
+    return {"success": True, "message": f"Moved domain {domain} {where}."}
