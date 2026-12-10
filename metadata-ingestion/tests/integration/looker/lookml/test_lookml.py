@@ -1595,3 +1595,58 @@ FETCH NEXT 1 ROWS ONLY""",
         golden_path=golden_path,
         fail_on_output_mces=True,
     )
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_lookml_semantic_models(pytestconfig, tmp_path, mock_time):
+    test_resources_dir = pytestconfig.rootpath / "tests/integration/looker/lookml"
+    mce_out_file = "lookml_semantic_models_golden.json"
+
+    pipeline = Pipeline.create(
+        {
+            "run_id": "lookml-test",
+            "source": {
+                "type": "lookml",
+                "config": {
+                    "base_folder": str(
+                        test_resources_dir / "lkml_semantic_model_samples"
+                    ),
+                    "connection_to_platform_map": {
+                        "my_connection": {
+                            "platform": "snowflake",
+                            "default_db": "default_db",
+                            "default_schema": "default_schema",
+                        }
+                    },
+                    "project_name": "lkml_semantic_model_samples",
+                    "emit_reachable_views_only": False,
+                    "emit_semantic_model_entities": True,
+                    "metric_tag": "datahub_metric",
+                },
+            },
+            "sink": {
+                "type": "file",
+                "config": {"filename": f"{tmp_path}/{mce_out_file}"},
+            },
+        }
+    )
+    pipeline.run()
+    pipeline.raise_from_status(raise_warnings=False)
+
+    report = pipeline.source.get_report()
+    assert isinstance(report, LookMLSourceReport)
+    # Two explores; the extending one adds `regions` to the parent's five views.
+    assert report.semantic_models_emitted == 2
+    assert report.semantic_model_datasets_emitted == 11
+    # Four tagged measures, emitted once per explore that exposes them.
+    assert report.metrics_emitted == 8
+    assert "LookML join not mapped to a relationship" in {
+        w.title for w in report.warnings
+    }
+
+    mce_helpers.check_golden_file(
+        pytestconfig,
+        output_path=tmp_path / mce_out_file,
+        golden_path=test_resources_dir / mce_out_file,
+        fail_on_output_mces=True,
+    )

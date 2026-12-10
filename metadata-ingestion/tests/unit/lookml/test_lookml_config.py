@@ -1,5 +1,6 @@
 import pathlib
 from copy import deepcopy
+from typing import Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -369,3 +370,65 @@ def test_git_clone_failure_reports_failure_not_pipeline_crash() -> None:
     assert workunits == []
     assert source.reporter.failures, "Expected a failure entry in the reporter"
     assert any("clone" in (f.title or "").lower() for f in source.reporter.failures)
+
+
+def test_metric_tag_is_rejected_only_when_semantic_models_are_forced_off(
+    minimal_lookml_config: dict,
+) -> None:
+    with pytest.raises(ValidationError):
+        LookMLSourceConfig.model_validate(
+            {
+                **minimal_lookml_config,
+                "emit_semantic_model_entities": False,
+                "metric_tag": "kpi",
+            }
+        )
+
+    # Unset can still resolve to on against the server.
+    config = LookMLSourceConfig.model_validate(
+        {**minimal_lookml_config, "metric_tag": "kpi"}
+    )
+    assert config.metric_tag == "kpi"
+
+
+# ---- emit_semantic_model_entities: the shared semantic-model gate ----
+
+
+def _source_with_graph(config: dict, graph: Optional[MagicMock]) -> LookMLSource:
+    ctx = PipelineContext(run_id="test-run-id")
+    ctx.graph = graph
+    return LookMLSource(LookMLSourceConfig.model_validate(config), ctx)
+
+
+def _cloud_graph() -> MagicMock:
+    graph = MagicMock()
+    graph.server_config.is_datahub_cloud = True
+    graph.server_config.service_version = "2.5.0"
+    graph.server_config.supports_feature.return_value = True
+    graph.execute_graphql.return_value = {"appConfig": {"featureFlags": {}}}
+    return graph
+
+
+def test_unset_semantic_models_follow_a_capable_cloud_server(
+    minimal_lookml_config: dict,
+) -> None:
+    source = _source_with_graph(minimal_lookml_config, _cloud_graph())
+
+    assert source._emit_semantic_model_entities()
+    assert source.reporter.semantic_model_emission_effective is True
+    assert not source.reporter.warnings
+
+
+def test_a_semantic_model_request_the_server_refuses_is_warned_about(
+    minimal_lookml_config: dict,
+) -> None:
+    graph = _cloud_graph()
+    graph.server_config.supports_feature.return_value = False
+    source = _source_with_graph(
+        {**minimal_lookml_config, "emit_semantic_model_entities": True}, graph
+    )
+
+    assert not source._emit_semantic_model_entities()
+    assert [w.title for w in source.reporter.warnings] == [
+        "emit_semantic_model_entities forced off"
+    ]

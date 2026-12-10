@@ -396,6 +396,11 @@ class ViewField:
     is_primary_key: bool = False
     tags: List[str] = dataclasses_field(default_factory=list)
     group_label: Optional[str] = None
+    # Raw LookML `sql:`; only populated when parsed from LookML files.
+    sql: Optional[str] = None
+    hidden: bool = False
+    # LookML text of a measure's `filters:`, kept verbatim for display.
+    filters: Optional[str] = None
 
     # It is the list of ColumnRef for derived view defined using SQL otherwise simple column name
     upstream_fields: Union[List[ColumnRef]] = dataclasses_field(default_factory=list)
@@ -424,6 +429,8 @@ class ViewField:
 
         label = field_dict.get("label", "")
         group_label = field_dict.get("group_label")
+        # lkml parses both `filters: [...]` and the legacy block form into filters__all.
+        raw_filters = field_dict.get("filters__all")
 
         return ViewField(
             name=name,
@@ -435,6 +442,9 @@ class ViewField:
             tags=field_dict.get("tags") or [],
             upstream_fields=upstream_column_ref,
             group_label=group_label,
+            sql=field_dict.get("sql"),
+            hidden=field_dict.get("hidden", "no") == "yes",
+            filters=lkml.dump({"filters__all": raw_filters}) if raw_filters else None,
         )
 
 

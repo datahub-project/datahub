@@ -6,7 +6,7 @@ import tempfile
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 from urllib.parse import urlparse
 
 import lkml
@@ -26,6 +26,9 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import SourceCapability
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.common.semantic_model_gate import (
+    resolve_and_report_emission,
+)
 from datahub.ingestion.source.common.subtypes import (
     BIContainerSubTypes,
     DatasetSubTypes,
@@ -46,7 +49,10 @@ from datahub.ingestion.source.looker.looker_common import (
 from datahub.ingestion.source.looker.looker_connection import (
     get_connection_def_based_on_connection_string,
 )
-from datahub.ingestion.source.looker.looker_dataclasses import LookerConstant
+from datahub.ingestion.source.looker.looker_dataclasses import (
+    LookerConstant,
+    ProjectInclude,
+)
 from datahub.ingestion.source.looker.looker_lib_wrapper import LookerAPI
 from datahub.ingestion.source.looker.looker_template_language import (
     load_and_preprocess_file,
@@ -69,6 +75,10 @@ from datahub.ingestion.source.looker.lookml_config import (
     LookMLSourceReport,
 )
 from datahub.ingestion.source.looker.lookml_refinement import LookerRefinementResolver
+from datahub.ingestion.source.looker.lookml_semantic_model import (
+    LookMLSemanticModelMapper,
+    LookMLSemanticView,
+)
 from datahub.ingestion.source.looker.view_upstream import (
     AbstractViewUpstream,
     create_view_upstream,
@@ -1043,6 +1053,15 @@ class LookMLSource(StatefulIngestionSourceBase):
         # Key: explore_name, Value: set of view_names
         explore_to_views: Dict[str, Set[str]] = defaultdict(set)
 
+        sm_mapper: Optional[LookMLSemanticModelMapper] = (
+            LookMLSemanticModelMapper(config=self.source_config, report=self.reporter)
+            if self._emit_semantic_model_entities()
+            else None
+        )
+        # Views keyed by the file declaring them, kept across models: a view file
+        # processed for one model is not loaded again for the next.
+        sm_views_by_file: Dict[str, Dict[str, LookMLSemanticView]] = {}
+
         # The ** means "this directory and all subdirectories", and hence should
         # include all the files we want.
         model_files = sorted(
@@ -1100,6 +1119,7 @@ class LookMLSource(StatefulIngestionSourceBase):
             )
 
             model_explores_map = {d["name"]: d for d in model.explores}
+            sm_explores: List[Dict[str, Any]] = []
             for explore_dict in model.explores:
                 try:
                     if LookerRefinementResolver.is_refinement(explore_dict["name"]):
@@ -1122,6 +1142,8 @@ class LookMLSource(StatefulIngestionSourceBase):
                         self.reporter,
                         model_explores_map,
                     )
+                    if sm_mapper is not None:
+                        sm_explores.append(explore_dict)
                     if explore.upstream_views:
                         for view_name in explore.upstream_views:
                             if self.source_config.emit_reachable_views_only:
@@ -1268,6 +1290,15 @@ class LookMLSource(StatefulIngestionSourceBase):
                                 view_urn = maybe_looker_view.id.get_urn(
                                     self.source_config
                                 )
+                                if sm_mapper is not None:
+                                    sm_views_by_file.setdefault(include.include, {})[
+                                        maybe_looker_view.id.view_name
+                                    ] = LookMLSemanticView(
+                                        name=maybe_looker_view.id.view_name,
+                                        urn=view_urn,
+                                        platform=maybe_looker_view.connection.platform,
+                                        fields=maybe_looker_view.fields,
+                                    )
                                 if self._is_owned_by_another_recipe(
                                     maybe_looker_view.id.project_name
                                 ):
@@ -1325,6 +1356,17 @@ class LookMLSource(StatefulIngestionSourceBase):
                                     str(maybe_looker_view.id)
                                 )
 
+            if sm_mapper is not None:
+                yield from self._emit_semantic_models(
+                    mapper=sm_mapper,
+                    project_name=project_name,
+                    model_name=model_name,
+                    explores=sm_explores,
+                    explores_by_name=model_explores_map,
+                    includes=model.resolved_includes,
+                    views_by_file=sm_views_by_file,
+                )
+
         if not self.source_config.emit_reachable_views_only:
             self.report_skipped_unreachable_views(viewfile_loader, processed_view_map)
 
@@ -1334,6 +1376,53 @@ class LookMLSource(StatefulIngestionSourceBase):
         ):
             # Emit tag definitions for measures and dimensions if we produced any metadata:
             yield from LookerUtil.gen_tag_workunits()
+
+    def _emit_semantic_model_entities(self) -> bool:
+        # The shared gate owns all three states: None follows the server, True is
+        # refused with a reported reason where the server cannot accept the
+        # entities, False never emits them.
+        return resolve_and_report_emission(
+            self.ctx.graph,
+            self.source_config.emit_semantic_model_entities,
+            self.reporter,
+            setting_name="emit_semantic_model_entities",
+            fallback_description="Explores were not emitted as semantic models",
+        ).enabled
+
+    def _emit_semantic_models(
+        self,
+        *,
+        mapper: LookMLSemanticModelMapper,
+        project_name: str,
+        model_name: str,
+        explores: List[Dict[str, Any]],
+        explores_by_name: Dict[str, Dict[str, Any]],
+        includes: List[ProjectInclude],
+        views_by_file: Dict[str, Dict[str, LookMLSemanticView]],
+    ) -> Iterable[Union[MetadataWorkUnit, Entity]]:
+        views: Dict[str, LookMLSemanticView] = {}
+        for include in includes:
+            views.update(views_by_file.get(include.include, {}))
+        if explores and project_name not in self.processed_projects:
+            yield from self.gen_project_containers(project_name)
+            self.processed_projects.append(project_name)
+        for explore_dict in explores:
+            try:
+                yield from mapper.emit(
+                    project_name=project_name,
+                    model_name=model_name,
+                    explore_dict=explore_dict,
+                    explores_by_name=explores_by_name,
+                    views=views,
+                )
+            except Exception as e:
+                self.reporter.num_semantic_models_skipped += 1
+                self.reporter.failure(
+                    title="Failed to emit LookML explore as a semantic model",
+                    message="Skipping semantic-model emission for this explore.",
+                    context=f"{model_name}.{explore_dict.get('name')}",
+                    exc=e,
+                )
 
     def _is_owned_by_another_recipe(self, project_name: str) -> bool:
         # A project mapped to another platform instance or env is ingested by
