@@ -152,7 +152,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   private void refreshQuietly() {
     try {
       refresh();
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | Error e) {
       log.warn("Failed to refresh the platform instance registry; keeping the previous copy", e);
     }
   }
