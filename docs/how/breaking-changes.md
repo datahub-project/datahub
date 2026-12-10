@@ -29,6 +29,12 @@ does not change a Helm install.
 `MCP_SERVER_ENABLED=false` on GMS, so the UI doesn't offer an MCP address that nothing serves. Admins
 can also turn MCP off without a restart in Settings.
 
+### Search V3 long queries run a no-fuzzy rung first
+
+System update now writes version 20 of the shipped search templates. With Search V3 keyword reads on, a full-text search of four or more tokens runs `urn:li:searchTemplate:fulltext-plain` before `urn:li:searchTemplate:fulltext`. That template is `fulltext` with zero fuzzy edits, so none of its words get a typo-tolerant clause. If it finds a hit, the page is served from it and the fuzzy query does not run. A long query that also matched a near spelling of one of its words can therefore return fewer results than before, and its total can be smaller. A long query with no hit continues to `fulltext`, which matches near spellings as before. Lineage pages follow the same ladder. Scroll, browse, and queries of fewer than four tokens are unchanged.
+
+**Action:** none for the shipped templates. A custom template whose ladder reaches `light` also runs `fulltext-plain` for long queries.
+
 ### Search V2 entity indices are rebuilt once to drop stored embeddings
 
 The V2 search indices (for example `datasetindex_v2` and `documentindex_v2`) no longer hold embedding vectors. Only the `*_semantic` indices do, and semantic search reads only those. Before, the vectors were also written to the V2 index. On Elasticsearch 8 that made writes fail with `doesn't support indexing multiple values` for entities whose text split into more than one chunk, and left those documents out of the V2 index. OpenSearch accepted the writes and kept the unused copy. If `ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX` is `true`, the upgrade rebuilds each V2 index that still holds the vectors, once, and removes them. You do not need to change anything, and semantic search is not affected. Plan the upgrade for a quiet period on large deployments. If the setting is `false`, new writes stop adding vectors, and the old ones stay until the index is rebuilt for another reason.
