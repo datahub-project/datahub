@@ -455,6 +455,10 @@ def test_unreadable_server_address_without_the_registry_is_not_reported(
         (("db.example.com:5432;user=me@corp.com", None), "db.example.com:5432"),
         (("svc:hunter2@db.example.com/app?password=x", 5432), "db.example.com:5432"),
         (("jdbc:postgresql://db.example.com:5432/app", None), "db.example.com:5432"),
+        (
+            ("jdbc:sqlserver://DB.example.com:1433;user=me@corp.com", None),
+            "db.example.com:1433",
+        ),
         # Oracle thin URLs have no :// and always put an @ before the host.
         (("jdbc:oracle:thin:@ORA.example.com:1521:ORCL", None), "ora.example.com:1521"),
         (
@@ -483,6 +487,8 @@ def test_server_address_takes_the_host_after_the_userinfo(
         # An @ after a / is a password's or the path's: the two readings disagree.
         "postgres://admin:1234/x@db.example.com:5432",
         "postgresql://db.example.com/tenant@archive",
+        # ... and so are a password and a property after a ;.
+        "postgres://svc_user;user=x@db.example.com/db",
     ],
 )
 def test_an_address_without_one_readable_host_is_unreadable(server: str) -> None:
@@ -707,6 +713,27 @@ def test_an_at_in_the_path_keeps_the_hostname_mapping(site_source: Any) -> None:
     ]
     assert source.platform_instance_resolver is not None
     assert not list(source.platform_instance_resolver.report.unresolved_namespaces)
+
+
+def test_an_at_in_the_path_keeps_the_hostname_mapping_in_initial_sql(
+    site_source: Any,
+) -> None:
+    source = _source_mapping_the_host(site_source)
+
+    result = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(
+            _TDS_WITH_INITIAL_SQL_ON_A_PORT.replace(
+                b"server='db.example.com'",
+                b"server='postgresql://db.example.com/tenant@archive'",
+            )
+        ),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    assert [u.dataset for u in result.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    ]
 
 
 def test_bracketed_ipv6_hostname_mapping_matches_a_server_with_a_port() -> None:

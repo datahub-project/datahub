@@ -942,12 +942,22 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
         host = authority
     if is_url:
         host = host.lower()
-        if cut > 0 and urlsplit(body).hostname not in (None, host):
-            # An @ after a / is either part of an unencoded password
-            # (admin:pa/ss@host) or part of the path (host/tenant@archive). Nothing
-            # tells the two apart, so neither reading is used.
+        if (
+            "@" in body
+            and not body.lower().startswith(_SEMICOLON_PROPERTY_SCHEMES)
+            and urlsplit(body).hostname not in (None, host)
+        ):
+            # urlparse and the user-info rule name different hosts. An @ after a / is
+            # part of an unencoded password (admin:pa/ss@host) or of the path
+            # (host/tenant@archive); one after a ; is part of a password or of a
+            # property. Nothing tells them apart, so neither reading is used.
             raise ValueError("user info and host cannot be told apart")
     return host or None, _positive_port(port_text)
+
+
+# JDBC URLs whose properties follow the host after a ;, where user=me@corp.com is
+# ordinary and urlparse misreads the host.
+_SEMICOLON_PROPERTY_SCHEMES = ("sqlserver:", "jtds:")
 
 
 def _is_ipv6(text: str) -> bool:
@@ -1029,6 +1039,7 @@ def _recipe_hostname_keys(
     connection_address: Optional[str],
     database_server_address_map: Optional[Dict[str, str]],
     database_server_hostname_map: Optional[Dict[str, str]],
+    connection_hostname: Optional[str] = None,
 ) -> List[str]:
     """The keys a recipe's ``database_hostname_to_platform_instance_map`` may use for
     the server, most specific first. A key may be host:port or the bare host, and the
@@ -1041,8 +1052,14 @@ def _recipe_hostname_keys(
             server = server_map.get(upstream_db_id) if server_map is not None else None
             if server is not None:
                 servers.append(server)
-    elif connection_address is not None:
-        servers.append(connection_address)
+    else:
+        # The connection's own address, then its host name as the hostname map would
+        # hold it for table lineage; the address is None when it cannot be read.
+        servers.extend(
+            server
+            for server in (connection_address, connection_hostname)
+            if server is not None
+        )
     hostnames: List[str] = []
     for server in servers:
         host = _host_of(server)
@@ -1066,10 +1083,12 @@ def get_overridden_info(
     platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
     database_server_address_map: Optional[Dict[str, str]] = None,
     connection_address: Optional[str] = None,
+    connection_hostname: Optional[str] = None,
 ) -> OverriddenInfo:
     """``database_server_hostname_map`` holds host names, the keys of the recipe's
     ``database_hostname_to_platform_instance_map``. Without ``upstream_db_id`` the
-    host in ``connection_address`` is looked up there instead.
+    host in ``connection_address`` is looked up there instead, then
+    ``connection_hostname``, the connection's host as the hostname map would hold it.
 
     The registry is keyed on the server's address, port included, so it is looked up
     with ``connection_address`` when the caller has one, else the server's entry in
@@ -1099,6 +1118,7 @@ def get_overridden_info(
         connection_address,
         database_server_address_map,
         database_server_hostname_map,
+        connection_hostname,
     )
     if database_hostname_to_platform_instance_map is not None:
         for hostname in hostnames:
