@@ -14,6 +14,7 @@ from datahub.ingestion.source.tableau.tableau import (
     parse_database_server_address,
 )
 from datahub.ingestion.source.tableau.tableau_common import (
+    database_server_address,
     get_overridden_info,
 )
 from datahub.ingestion.source.tableau.tableau_initial_sql import (
@@ -389,6 +390,7 @@ def test_unreadable_initial_sql_server_keeps_the_configured_lineage(
     source = site_source(
         ingest_initial_sql=True, initial_sql_as_lineage=True, platform_instance_map={}
     )
+    source.platform_instance_resolver = _postgres_resolver()
 
     result = source._initial_sql_result_from_connections(
         extract_initial_sql_connections(
@@ -416,6 +418,7 @@ def test_unreadable_server_address_does_not_stop_the_server_read(
     site_source: Any,
 ) -> None:
     source = site_source()
+    source.platform_instance_resolver = _postgres_resolver()
     with mock.patch.object(
         source, "get_connection_objects", side_effect=_server_with_an_unreadable_address
     ):
@@ -425,6 +428,48 @@ def test_unreadable_server_address_does_not_stop_the_server_read(
     assert any(
         w.title == "Unreadable database server address" for w in source.report.warnings
     )
+
+
+def test_unreadable_server_address_without_the_registry_is_not_reported(
+    site_source: Any,
+) -> None:
+    source = site_source(database_hostname_to_platform_instance_map={"x": "y"})
+    with mock.patch.object(
+        source, "get_connection_objects", side_effect=_server_with_an_unreadable_address
+    ):
+        source._populate_database_server_hostname_map()
+
+    assert source.database_server_address_map == {"pg-reporting": "db.example.com:5440"}
+    assert not source.report.warnings
+
+
+@pytest.mark.parametrize(
+    "server, expected",
+    [
+        # Tableau reports a missing port as -1.
+        (("db.example.com", -1), "db.example.com"),
+        (("db.example.com", 0), "db.example.com"),
+        (("db.example.com:5440", -1), "db.example.com:5440"),
+        # An @ in a property or query value is not userinfo.
+        (("db.example.com:5432;user=me@corp.com", None), "db.example.com:5432"),
+        (
+            ("db.example.com?user=me@corp.com&password=pa@ss", 5432),
+            "db.example.com:5432",
+        ),
+        # A / in an unencoded password does not end the userinfo.
+        (("postgres://admin:1234/x@DB.example.com:5432", None), "db.example.com:5432"),
+        (("svc:hunter2@db.example.com/app?password=x", 5432), "db.example.com:5432"),
+    ],
+)
+def test_server_address_takes_the_host_after_the_userinfo(
+    server: Any, expected: str
+) -> None:
+    assert database_server_address(*server) == expected
+
+
+def test_userinfo_followed_by_another_at_is_unreadable() -> None:
+    with pytest.raises(ValueError):
+        database_server_address("svc:pa@ss@db.example.com;password=x@y")
 
 
 @pytest.mark.parametrize(
@@ -531,6 +576,7 @@ def test_unreadable_address_with_credentials_stays_out_of_the_report(
     source = site_source(
         ingest_initial_sql=True, initial_sql_as_lineage=True, platform_instance_map={}
     )
+    source.platform_instance_resolver = _postgres_resolver()
     source._initial_sql_result_from_connections(
         extract_initial_sql_connections(
             _TDS_WITH_INITIAL_SQL_ON_A_PORT.replace(

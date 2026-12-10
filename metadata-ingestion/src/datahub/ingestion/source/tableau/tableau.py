@@ -1503,6 +1503,10 @@ class TableauSiteSource:
             # The address and the exception text stay out of the report: a malformed
             # address can carry credentials (user:password@host).
             logger.debug("Unreadable database server address for %s", context)
+            if self.platform_instance_resolver is None:
+                # Without the registry only a host:port recipe key is missed, which
+                # a run without the registry never warned about.
+                return None
             self.report.warning(
                 title="Unreadable database server address",
                 message="A server address is malformed, so its upstream tables are "

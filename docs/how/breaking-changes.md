@@ -53,6 +53,22 @@ resolving. The opt-outs below keep the old URNs throughout.
 and `DATAHUB_OPENLINEAGE_RESOLVE_PLATFORM_INSTANCES_FROM_REGISTRY=false` on GMS for the OpenLineage
 endpoint.
 
+### Tableau: Initial SQL lineage uses the recipe's hostname mapping ([#21972](https://github.com/datahub-project/datahub/pull/21972))
+
+**Affected:** Tableau recipes that set both `initial_sql_as_lineage` and
+`database_hostname_to_platform_instance_map`.
+
+**Before:** upstream tables found in a data source's Initial SQL ignored
+`database_hostname_to_platform_instance_map` and took the platform's instance from
+`platform_instance_map`, so the same table could get one URN from table lineage and another from
+Initial SQL.
+
+**Now:** Initial SQL upstreams take the instance the hostname mapping gives their server, as table
+lineage does. A mapping key may be the host or `host:port`. The next run writes these upstreams with
+the new URNs. The old upstream edges and datasets are not deleted.
+
+**What to do:** nothing, to take the new behavior. Edges to the old URNs stay until you remove them.
+
 ### Hard delete: deleting a form can fail on assets that keep it ([#22465](https://github.com/datahub-project/datahub/pull/22465))
 
 - **Affected:** deployments with `RELIABLE_HARD_DELETE_ENABLED` (`featureFlags.reliableHardDelete`) on, for form deletes; deployments on pgQueue, for async writes; and every deployment, for post-commit side effects.
