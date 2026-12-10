@@ -5,6 +5,7 @@ import static com.linkedin.metadata.connectionregistry.ConnectionKeys.NORMALIZER
 
 import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
+import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
@@ -84,12 +85,12 @@ public class PlatformInstanceRegistryController {
     List<Claim> claims = registryCache.getClaims();
     Set<String> platformFilter = parsePlatforms(platforms);
     List<Claim> candidates = candidates(claims, null, platformFilter);
-    List<Claim> readable = readableClaims(request, "getPlatformInstanceSnapshot", candidates);
-    // Only a caller who can read every requested claim shares the memoized snapshot.
+    Visible visible = readableClaims(request, "getPlatformInstanceSnapshot", candidates);
+    // Only a caller who can read every claim of the type shares the memoized snapshot.
     Snapshot snapshot =
-        readable == candidates
+        visible.complete() && visible.claims() == candidates
             ? snapshotFor(claims, platformFilter)
-            : buildSnapshot(toEntries(readable, null), false);
+            : buildSnapshot(toEntries(visible.claims(), null), visible.complete());
     String etag = "\"" + snapshot.getVersion() + "\"";
     if (etag.equals(ifNoneMatch)) {
       return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
@@ -108,9 +109,9 @@ public class PlatformInstanceRegistryController {
       @RequestParam(value = "platforms", required = false) String platforms) {
     Set<String> platformFilter = parsePlatforms(platforms);
     List<Claim> candidates = candidates(registryCache.getClaims(), claimedBy, platformFilter);
-    List<Claim> readable = readableClaims(request, "getPlatformInstanceClaims", candidates);
+    Visible visible = readableClaims(request, "getPlatformInstanceClaims", candidates);
     return ResponseEntity.ok(
-        claimedBy(readable, claimedBy, platformFilter, readable == candidates));
+        claimedBy(visible.claims(), claimedBy, platformFilter, visible.complete()));
   }
 
   /**
@@ -160,10 +161,13 @@ public class PlatformInstanceRegistryController {
    *
    * <p>A claim the caller may not read is left out rather than failing the request: a type-level
    * check cannot tell a caller with no access from one whose policy names other connections, so it
-   * would answer 403 to the second. The response says when something was left out instead.
+   * would answer 403 to the second.
+   *
+   * <p>{@code complete} says whether the caller may read connections as a type. It never depends on
+   * which claims exist, so a caller cannot use it to learn about a claim it may not read. A caller
+   * whose READ names particular connections always gets {@code false}: claims may be missing.
    */
-  private List<Claim> readableClaims(
-      HttpServletRequest request, String action, List<Claim> claims) {
+  private Visible readableClaims(HttpServletRequest request, String action, List<Claim> claims) {
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(
@@ -177,12 +181,17 @@ public class PlatformInstanceRegistryController {
             authorizationChain,
             authentication,
             true);
-    return readable(
-        claims,
-        urn ->
-            EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
-                opContext, ApiOperation.READ, List.of(urn)));
+    return new Visible(
+        readable(
+            claims,
+            urn ->
+                EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                    opContext, ApiOperation.READ, List.of(urn))),
+        AuthUtil.isAPIAuthorizedEntityType(
+            opContext, ApiOperation.READ, DATA_PLATFORM_CONNECTION_ENTITY_NAME));
   }
+
+  private record Visible(List<Claim> claims, boolean complete) {}
 
   private static List<Claim> readable(List<Claim> claims, Predicate<Urn> canRead) {
     List<Claim> readable = claims.stream().filter(c -> canRead.test(c.getUrn())).toList();
@@ -238,8 +247,7 @@ public class PlatformInstanceRegistryController {
         unsorted.stream()
             .sorted(Comparator.comparing(Entry::getPlatform).thenComparing(Entry::getKey))
             .toList();
-    // Completeness is part of the version, so a caller whose hidden claims change does not get a
-    // 304 for a body that says otherwise.
+    // Completeness is part of the version, so a 304 never answers for a body that says otherwise.
     StringBuilder canonical =
         new StringBuilder().append(NORMALIZER_VERSION).append(complete ? "" : "|partial");
     for (Entry e : entries) {
@@ -272,7 +280,7 @@ public class PlatformInstanceRegistryController {
     int normalizerVersion;
     List<Entry> entries;
 
-    /** False when claims the caller may not read were left out. */
+    /** False when the caller's READ names particular connections, so claims may be missing. */
     boolean complete;
   }
 
@@ -280,7 +288,7 @@ public class PlatformInstanceRegistryController {
   public static class ClaimedConnections {
     List<ClaimedConnection> connections;
 
-    /** False when claims the caller may not read were left out. */
+    /** False when the caller's READ names particular connections, so claims may be missing. */
     boolean complete;
   }
 

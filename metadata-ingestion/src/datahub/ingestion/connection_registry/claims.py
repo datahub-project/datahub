@@ -125,8 +125,8 @@ class ConnectionClaimReport(Report):
     # Why the claim set may be missing addresses it would normally hold. Nothing is
     # retired on such a run, so a transient read failure cannot retire an alias.
     claims_incomplete: Optional[str] = None
-    # Set when the ingestion token cannot read every claim that lists this pipeline.
-    # Those claims are neither released nor retired.
+    # Set when the ingestion token's READ names particular connections, so claims of
+    # this pipeline it may not read would be neither released nor retired.
     claims_not_readable: Optional[str] = None
     # Local addresses (localhost, loopback IPs) that were not claimed, because every
     # local setup uses them. The source's other addresses are still claimed.
@@ -349,11 +349,12 @@ def _claim_and_report(
             context=str(list(claims_report.claims_failed)),
         )
     if claims_report.claims_not_readable:
-        report.warning(
-            title="Platform instance claims not readable",
-            message=f"Some {platform_name} claims of this pipeline are hidden from the "
-            "ingestion token, so they were not released or retired. Grant the token "
-            "READ on dataPlatformConnection entities.",
+        report.info(
+            title="Platform instance claims may not be readable",
+            message="The ingestion token may read only some dataPlatformConnection "
+            f"entities, so {platform_name} claims of this pipeline that it cannot read "
+            "are not released or retired. Grant the token READ on all of them to retire "
+            "every claim this pipeline no longer presents.",
             context=claims_report.claims_not_readable,
         )
     if claims_report.claims_incomplete:
@@ -665,7 +666,7 @@ def _release_unpresented(
         return
     if not candidates.complete:
         report.claims_not_readable = (
-            f"The ingestion token cannot read every claim of pipeline {pipeline_name}."
+            f"The ingestion token may not read every claim of pipeline {pipeline_name}."
         )
     for urn in candidates.urns:
         if urn in presented_urns:
