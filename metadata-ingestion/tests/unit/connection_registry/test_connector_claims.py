@@ -7,6 +7,7 @@ from confluent_kafka.admin import BrokerMetadata, ClusterMetadata
 from sqlalchemy import create_engine
 from sqlalchemy.engine.url import make_url
 
+from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
@@ -175,6 +176,37 @@ def test_glue_claims_its_catalog_with_the_arn_as_fingerprint() -> None:
         "glue:catalog:arn:aws:glue:eu-west-1:123456789012:catalog",
     )
     assert claim.instance == "lake"
+
+
+def test_glue_claims_a_mapped_catalog_as_its_tables_are_emitted() -> None:
+    source = GlueSource(
+        config=GlueSourceConfig(
+            aws_region="eu-west-1",
+            catalog_id="123456789012",
+            platform_instance="ingestion_lake",
+            catalog_to_platform_instance={
+                "arn:aws:glue:eu-west-1:123456789012": {
+                    "platform_instance": "owner_lake",
+                    "env": "DEV",
+                }
+            },
+            extract_transforms=False,
+        ),
+        ctx=PipelineContext(run_id="t"),
+    )
+
+    [claim] = source._build_catalog_claims()
+
+    assert claim.env is not None
+    assert source._resource_link_owner_urn(
+        {"CatalogId": "123456789012", "DatabaseName": "sales", "Name": "orders"}
+    ) == make_dataset_urn_with_platform_instance(
+        platform="glue",
+        name="sales.orders",
+        platform_instance=claim.instance,
+        env=claim.env,
+    )
+    assert (claim.instance, claim.env) == ("owner_lake", "DEV")
 
 
 def test_glue_keeps_its_claim_when_the_account_cannot_be_read() -> None:
