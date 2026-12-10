@@ -2602,6 +2602,9 @@ class GlueSource(StatefulIngestionSourceBase):
             )
 
     def _build_catalog_claims(self) -> List[ConnectionClaim]:
+        # Claim the catalog under the instance and env its tables are emitted with, so a
+        # cross-account catalog mapped in catalog_to_platform_instance resolves to them.
+        target = self._resolve_platform_instance(self.source_config.catalog_id)
         return build_glue_catalog_claims(
             region=self.glue_client.meta.region_name,
             catalog_id=self.source_config.catalog_id,
@@ -2609,8 +2612,8 @@ class GlueSource(StatefulIngestionSourceBase):
                 self.source_config.get_sts_client().get_caller_identity().get("Account")
             ),
             arn_partition=_aws_partition_for_region,
-            platform_instance=self.source_config.platform_instance,
-            env=self.source_config.env,
+            platform_instance=target.platform_instance,
+            env=target.env,
             report=self.report.platform_instance_claims,
         )
 
