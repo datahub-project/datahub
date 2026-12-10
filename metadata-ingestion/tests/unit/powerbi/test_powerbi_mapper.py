@@ -422,13 +422,23 @@ def test_dashboard_patch_removes_filter_keys_this_run_does_not_emit() -> None:
         autospec=True,
         side_effect=DashboardPatchBuilder.remove_custom_property,
     ) as remove:
-        patched = source._get_dashboard_patch_work_unit(info_wu)
+        patched = source._get_dashboard_patch_work_unit(
+            info_wu, clears_report_filters=True
+        )
+        assert patched is not None
+        assert isinstance(patched.metadata, MetadataChangeProposalClass)
+        assert patched.metadata.changeType == "PATCH"
+        # The keys this run sets are added; only the one it does not set is removed.
+        assert [c.args[1] for c in remove.call_args_list] == ["filtersTruncated"]
 
-    assert patched is not None
-    assert isinstance(patched.metadata, MetadataChangeProposalClass)
-    assert patched.metadata.changeType == "PATCH"
-    # The keys this run sets are added; only the one it does not set is removed.
-    assert [c.args[1] for c in remove.call_args_list] == ["filtersTruncated"]
+        # A tile dashboard never gets filter properties from this connector,
+        # so its patch must not remove a value someone else set under them.
+        remove.reset_mock()
+        patched = source._get_dashboard_patch_work_unit(info_wu)
+        assert patched is not None
+        assert isinstance(patched.metadata, MetadataChangeProposalClass)
+        assert patched.metadata.changeType == "PATCH"
+        assert remove.call_args_list == []
 
 
 def test_unknown_dataset_type_mapping_platform_is_rejected() -> None:
