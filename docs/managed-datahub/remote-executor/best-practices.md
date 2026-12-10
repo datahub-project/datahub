@@ -135,10 +135,10 @@ Set these values on the `datahub-executor-worker` chart:
 securityContext:
   readOnlyRootFilesystem: true
 extraVolumes:
-  - name: tmp
+  - name: ingest-tmp
     emptyDir: {}
 extraVolumeMounts:
-  - name: tmp
+  - name: ingest-tmp
     mountPath: /tmp
 extraEnvs:
   - name: HOME
