@@ -216,7 +216,8 @@ def test_create_a_domain_under_a_parent(graph: MagicMock) -> None:
     )
 
     sent = graph.execute_graphql.call_args.kwargs["variables"]["input"]
-    assert result == {"urn": f"urn:li:domain:{sent['id']}", "created": True}
+    made = f"urn:li:domain:{sent['id']}"
+    assert result == {"success": True, "domain_urn": made, "urn": made, "created": True}
     assert sent["name"] == "Campaigns"
     assert sent["description"] == "Campaign data"
     assert sent["parentDomain"] == MARKETING
@@ -238,7 +239,12 @@ def test_a_repeated_create_finds_the_domain_by_its_id(graph: MagicMock) -> None:
 
     second = create_domain(name="Campaigns", parent_domain=MARKETING)
 
-    assert second == {"urn": first["urn"], "created": False}
+    assert second == {
+        "success": True,
+        "domain_urn": first["urn"],
+        "urn": first["urn"],
+        "created": False,
+    }
     assert graph.execute_graphql.call_count == 1
     graph.get_entity_semityped.assert_called_with(first["urn"])
 
@@ -301,7 +307,7 @@ def test_a_retry_after_a_moved_domain_returns_the_domain_it_made(
 
     retry = create_domain(name="Campaigns", parent_domain=MARKETING)
 
-    assert retry == {"urn": made, "created": False}
+    assert retry == {"success": True, "domain_urn": made, "urn": made, "created": False}
     assert graph.execute_graphql.call_count == calls
 
 
@@ -335,7 +341,12 @@ def test_a_refused_id_holding_this_domain_returns_it(graph: MagicMock) -> None:
 
     result = create_domain(name="Campaigns", parent_domain=MARKETING)
 
-    assert result == {"urn": sent[0], "created": False}
+    assert result == {
+        "success": True,
+        "domain_urn": sent[0],
+        "urn": sent[0],
+        "created": False,
+    }
 
 
 def test_a_refused_id_holding_another_domain_is_an_error(graph: MagicMock) -> None:
@@ -381,7 +392,12 @@ def test_a_top_level_duplicate_is_looked_up_among_top_level_domains(
 
     result = create_domain(name="Marketing")
 
-    assert result == {"urn": MARKETING, "created": False}
+    assert result == {
+        "success": True,
+        "domain_urn": MARKETING,
+        "urn": MARKETING,
+        "created": False,
+    }
     lookup = graph.execute_graphql.call_args_list[1].kwargs["variables"]
     assert lookup["parentDomain"] is None
 
@@ -392,7 +408,12 @@ def test_the_same_name_under_another_parent_is_a_new_domain(graph: MagicMock) ->
 
     result = create_domain(name="Campaigns", parent_domain="urn:li:domain:finance")
 
-    assert result == {"urn": "urn:li:domain:new", "created": True}
+    assert result == {
+        "success": True,
+        "domain_urn": "urn:li:domain:new",
+        "urn": "urn:li:domain:new",
+        "created": True,
+    }
     assert graph.execute_graphql.call_count == 1
 
 

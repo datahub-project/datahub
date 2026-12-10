@@ -233,7 +233,7 @@ def _holds(urn: str, name: str, parent: Optional[str]) -> Optional[bool]:
 
 
 def _existing(urn: str, *, description_given: bool) -> dict:
-    response: dict = {"urn": urn, "created": False}
+    response: dict = {"success": True, "domain_urn": urn, "urn": urn, "created": False}
     if description_given:
         response["note"] = (
             "The domain already existed, so its description was not applied."
@@ -282,7 +282,9 @@ def create_domain(
 
     Returns:
         Dictionary with:
-        - urn: The domain's URN, to pass to set_domains
+        - success: True when the domain exists
+        - domain_urn: The domain's URN, to pass to set_domains
+        - urn: The same URN, kept for older callers
         - created: True when this call made the domain, false when it already existed
         - note: When a description was given for an existing domain
     """
@@ -345,7 +347,8 @@ def create_domain(
                 f"it was not found. {_SEARCH_DOMAINS}."
             ) from e
         return _existing(existing, description_given=bool(description_text))
-    return {"urn": str(result.get("createDomain") or urn), "created": True}
+    created = str(result.get("createDomain") or urn)
+    return {"success": True, "domain_urn": created, "urn": created, "created": True}
 
 
 def _parent_of(domain_urn: str) -> Optional[str]:
