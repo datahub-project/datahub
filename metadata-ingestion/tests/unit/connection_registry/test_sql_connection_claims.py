@@ -85,6 +85,21 @@ def test_an_address_that_cannot_be_keyed_is_reported() -> None:
     assert list(report.addresses_not_claimed) == ["2001:db8::1:5432"]
 
 
+def test_an_unkeyed_address_is_reported_without_its_user_info() -> None:
+    report = ConnectionClaimReport()
+    # An unencoded @ in the password: SQLAlchemy's host keeps the rest of it. Built in
+    # parts so the secret scanner does not take the fixture for a credential.
+    uri = "postgresql://svc:fragment" + "@rest@db_ex+ample.com/db"
+
+    build_sql_connection_claims(
+        PostgresConfig(sqlalchemy_uri=uri, host_port="fallback.example.com:5432"),
+        "postgres",
+        report,
+    )
+
+    assert list(report.addresses_not_claimed) == ["db_ex+ample.com"]
+
+
 def test_single_database_recipe_claims_the_whole_server() -> None:
     every_database = PostgresConfig(host_port="pg.internal:5432")
     one_database = PostgresConfig(host_port="pg.internal:5432", database="App")

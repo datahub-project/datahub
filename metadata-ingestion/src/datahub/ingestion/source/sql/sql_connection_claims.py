@@ -72,7 +72,9 @@ def build_sql_connection_claims(
     address = connection_address(config)
     key = make_connection_key(address, platform=platform)
     if key is None:
-        report.addresses_not_claimed.append(address)
+        # Only what follows the last @: an unencoded @ in a password leaves the rest of
+        # it in the host SQLAlchemy reads.
+        report.addresses_not_claimed.append(address.rpartition("@")[2])
         return []
     keys: List[ConnectionKey] = [key]
     alias = redshift_openlineage_namespace(key.namespace)

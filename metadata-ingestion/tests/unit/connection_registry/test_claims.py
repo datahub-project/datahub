@@ -2,6 +2,9 @@ import json
 import pathlib
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Type
 
+import requests
+from requests import HTTPError
+
 from datahub.configuration.common import OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import EmitMode
@@ -9,6 +12,7 @@ from datahub.ingestion.connection_registry.claims import (
     _PRECEDENCE,
     ConnectionClaim,
     ConnectionClaimReport,
+    _is_authorization_error,
     claim_connections,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
@@ -483,6 +487,20 @@ def test_connector_with_another_env_keeps_an_active_manual_claims_env() -> None:
     assert list(report.claims_env_conflicts) == []
 
 
+def test_a_manual_claim_without_env_is_not_reported_as_an_env_conflict() -> None:
+    graph = _FakeGraph()
+    _manual_claim(graph, _claim("prod_a"))
+    graph.store[_claim("prod_a").key.urn][0].env = None
+
+    report = _run(graph, _claim("prod_a", env="PROD"))
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.env is None
+    assert stored.claimedBy == ["sf-prod"]
+    assert len(report.claims_outranked) == 1
+    assert list(report.claims_env_conflicts) == []
+
+
 def test_manual_claim_stays_active_when_its_connector_moves_on() -> None:
     graph = _FakeGraph()
     old = _claim("prod_a", host=_OLD_HOST)
@@ -546,6 +564,23 @@ def test_only_a_refused_write_is_reported_as_unauthorized() -> None:
     assert len(unavailable.claims_failed) == 1
     assert list(unavailable.claims_unauthorized) == []
     assert len(refused.claims_unauthorized) == 1
+
+
+def test_a_refusal_without_a_json_body_is_still_unauthorized() -> None:
+    response = requests.Response()
+    response.status_code = 403
+    error: Optional[Exception] = None
+    try:
+        try:
+            raise HTTPError(response=response)
+        except HTTPError as refused:
+            # As the emitter does when a proxy answers 403 with an HTML page.
+            raise ValueError("response is not JSON") from refused
+    except ValueError as e:
+        error = e
+
+    assert error is not None
+    assert _is_authorization_error(error)
 
 
 def test_connector_without_a_pipeline_name_claims_nothing() -> None:
