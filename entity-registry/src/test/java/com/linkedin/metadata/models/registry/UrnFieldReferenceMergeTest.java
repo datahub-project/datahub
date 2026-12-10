@@ -34,6 +34,7 @@ import com.linkedin.metadata.models.annotation.RelationshipAnnotation;
 import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import com.linkedin.metadata.models.annotation.SearchableRefAnnotation;
 import com.linkedin.metadata.models.annotation.UrnValidationAnnotation;
+import com.linkedin.metadata.models.registry.config.LoadStatus;
 import com.linkedin.metadata.utils.EntityRegistryUrnValidator;
 import com.linkedin.metadata.utils.RecordTemplateValidator;
 import java.io.ByteArrayInputStream;
@@ -446,9 +447,9 @@ public class UrnFieldReferenceMergeTest {
     MergedEntityRegistry merged =
         new MergedEntityRegistry(registryOf(List.of(holder), List.of())).sealCoreEntities();
 
-    RelationshipEdgeUniquenessException thrown =
+    UrnFieldReferenceException thrown =
         expectThrows(
-            RelationshipEdgeUniquenessException.class,
+            UrnFieldReferenceException.class,
             () ->
                 merged.apply(
                     registryOf(List.of(widget()), List.of(reference("holder", "/items/*")))));
@@ -459,7 +460,7 @@ public class UrnFieldReferenceMergeTest {
   }
 
   @Test
-  public void testPluginLoaderAlwaysFailsOnReferenceErrorEvenWhenIgnoringFailures()
+  public void testPluginLoaderSkipsPluginOnReferenceErrorWhenIgnoringFailures()
       throws Exception, EntityRegistryException {
     MergedEntityRegistry merged = mock(MergedEntityRegistry.class);
     when(merged.apply(any(EntityRegistry.class)))
@@ -467,6 +468,29 @@ public class UrnFieldReferenceMergeTest {
 
     PluginEntityRegistryLoader loader =
         new PluginEntityRegistryLoader(TestConstants.BASE_DIRECTORY, 60, true, null)
+            .withBaseRegistry(merged);
+    loader.start(true);
+
+    assertFalse(loader.getPatchRegistries().isEmpty());
+    loader.getPatchRegistries().values().stream()
+        .flatMap(versions -> versions.values().stream())
+        .forEach(
+            loaded ->
+                assertEquals(
+                    loaded.getSecond().getLoadResult(),
+                    LoadStatus.FAILURE,
+                    "Expected the plugin to be recorded as failed"));
+  }
+
+  @Test
+  public void testPluginLoaderFailsOnReferenceErrorWhenNotIgnoringFailures()
+      throws Exception, EntityRegistryException {
+    MergedEntityRegistry merged = mock(MergedEntityRegistry.class);
+    when(merged.apply(any(EntityRegistry.class)))
+        .thenThrow(new UrnFieldReferenceException("upstreamLineage is typed DatasetUrn"));
+
+    PluginEntityRegistryLoader loader =
+        new PluginEntityRegistryLoader(TestConstants.BASE_DIRECTORY, 60, false, null)
             .withBaseRegistry(merged);
     try {
       loader.start(true);

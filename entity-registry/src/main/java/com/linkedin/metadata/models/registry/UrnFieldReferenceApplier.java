@@ -101,7 +101,7 @@ final class UrnFieldReferenceApplier {
             registeredAspects,
             rewrittenEntities,
             rewrittenAspects);
-      } catch (UrnFieldReferenceException | RelationshipEdgeUniquenessException e) {
+      } catch (UrnFieldReferenceException e) {
         if (i >= priorReferences.size()) {
           throw e;
         }
@@ -125,7 +125,7 @@ final class UrnFieldReferenceApplier {
       @Nonnull final Map<String, AspectSpec> registeredAspects,
       @Nonnull final Map<String, EntitySpec> rewrittenEntities,
       @Nonnull final Map<String, AspectSpec> rewrittenAspects)
-      throws UrnFieldReferenceException, RelationshipEdgeUniquenessException {
+      throws UrnFieldReferenceException {
     // Every entity usually shares one spec instance per aspect; widen each instance once.
     Map<AspectSpec, AspectSpec> widened = new IdentityHashMap<>();
     boolean carried = false;
@@ -142,7 +142,17 @@ final class UrnFieldReferenceApplier {
         try {
           RelationshipEdgeUniquenessValidator.validate(rewritten);
         } catch (ModelValidationException e) {
-          throw new RelationshipEdgeUniquenessException(e.getMessage());
+          // Raised as a referenceableFrom error: the declaration caused the conflict, so it
+          // follows the plugin soft-ignore flag like any other invalid declaration.
+          throw new UrnFieldReferenceException(
+              "referenceableFrom of '"
+                  + reference.getEntityName()
+                  + "' on "
+                  + reference.getAspect()
+                  + " "
+                  + reference.getPath()
+                  + " creates a duplicate relationship edge: "
+                  + e.getMessage());
         }
         rewrittenEntities.put(key, rewritten);
       }

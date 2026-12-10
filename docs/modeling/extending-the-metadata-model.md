@@ -822,8 +822,7 @@ entities:
   `entityTypes` already accepts every type and stays as it is.
 - Only an entity the plugin defines can declare `referenceableFrom`; a core entity type cannot.
 
-Whether a field can take the type is read from the model. The plugin fails to load, even when
-`IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` is true, when:
+Whether a field can take the type is read from the model. The plugin fails to load when:
 
 - the aspect or the path does not exist;
 - the field's schema type names one entity type, such as `DatasetUrn` or `GlossaryTermUrn`, or is a union without a
@@ -837,6 +836,16 @@ Whether a field can take the type is read from the model. The plugin fails to lo
 
 A declaration also holds for plugins loaded after it. If a later plugin brings its own copy of the aspect and the field
 there cannot take the type, the later plugin fails to load, and the error names it.
+
+A plugin that fails to load is handled like any other plugin load error. When
+`IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` is true (the default), the whole plugin version is skipped: its
+entities, aspects, `referenceableFrom` entries, and hooks and validators. The error is logged, and GMS and the other
+services start without it. When it is false, startup fails.
+
+Outside a plugin, these mistakes would fail the build. Because plugins are loaded at runtime, they surface when GMS
+starts, and can also appear after a DataHub upgrade or next to another plugin. If the plugin's entities are critical to
+your deployment, set `IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` to false, or check after every start that
+the plugin loaded: GMS `/config` lists each plugin version under `models` with its load result.
 
 Some behaviour comes from convention, not from the annotations, and stays the plugin's responsibility:
 
