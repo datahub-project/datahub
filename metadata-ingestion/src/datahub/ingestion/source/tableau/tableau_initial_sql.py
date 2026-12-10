@@ -21,6 +21,7 @@ class InitialSqlConnection:
     schema: Optional[str]
     server: Optional[str]
     initial_sql: str
+    port: Optional[str] = None
 
     def __post_init__(self) -> None:
         # initial_sql is the whole reason this object exists, so guarantee it is
@@ -30,6 +31,13 @@ class InitialSqlConnection:
             raise ValueError("initial_sql must be a non-empty statement")
         # frozen=True forbids normal assignment; normalize via object.__setattr__.
         object.__setattr__(self, "initial_sql", stripped)
+
+    @property
+    def address(self) -> Optional[str]:
+        """The server and port, for a registry lookup."""
+        if not self.server:
+            return None
+        return f"{self.server}:{self.port}" if self.port else self.server
 
 
 def extract_definition_bytes(downloaded: bytes) -> Optional[bytes]:
@@ -83,6 +91,7 @@ def _connections_from_element(element: Element) -> List[InitialSqlConnection]:
                 schema=conn.get("schema"),
                 server=conn.get("server"),
                 initial_sql=initial_sql,
+                port=conn.get("port") or None,
             )
         )
     return connections
