@@ -664,6 +664,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                 self.platform,
                 self.report.platform_instance_claims,
                 fingerprints,
+                connected_url=inspector.engine.url if inspector is not None else None,
             )
 
         claim_platform_instance_connections(

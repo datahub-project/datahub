@@ -4,7 +4,7 @@ from typing import List, Optional, Sequence
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
-from sqlalchemy.engine.url import make_url
+from sqlalchemy.engine.url import URL
 
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
@@ -42,21 +42,7 @@ def read_fingerprint(engine: Engine, query: FingerprintQuery) -> str:
     return f"{query.kind}:{value}".lower()
 
 
-# Reported in place of an address whose user info and host cannot be told apart: any
-# part of it may be a piece of the password.
-UNREADABLE_URI_ADDRESS = "<sqlalchemy_uri: host not readable, not shown>"
-
-
-def _uri_address(config: BasicSQLAlchemyConfig) -> Optional[str]:
-    """The host and port SQLAlchemy connects to from ``sqlalchemy_uri``, or None when
-    the URI names no host."""
-    if not config.sqlalchemy_uri:
-        return None
-    try:
-        url = make_url(config.sqlalchemy_uri)
-    except Exception as e:
-        logger.debug(f"Cannot read the host from sqlalchemy_uri: {e}")
-        return None
+def _url_address(url: URL) -> Optional[str]:
     if not url.host:
         return None
     # SQLAlchemy strips the brackets from an IPv6 host, and without them the port
@@ -65,10 +51,12 @@ def _uri_address(config: BasicSQLAlchemyConfig) -> Optional[str]:
     return f"{host}:{url.port}" if url.port else host
 
 
-def connection_address(config: BasicSQLAlchemyConfig) -> str:
-    """The host and port the source connects to: ``sqlalchemy_uri`` takes precedence over
-    ``host_port`` for connecting, so it does for the claim too."""
-    return _uri_address(config) or config.host_port
+def _not_claimable(report: ConnectionClaimReport, shown: str) -> List[ConnectionClaim]:
+    report.addresses_not_claimed.append(shown)
+    # The run cannot tell which server it presents, so it must not retire the claim it
+    # made when the address could still be read.
+    report.claims_incomplete = "The connection address could not be read."
+    return []
 
 
 def build_sql_connection_claims(
@@ -76,29 +64,29 @@ def build_sql_connection_claims(
     platform: str,
     report: ConnectionClaimReport,
     fingerprints: Sequence[str] = (),
+    connected_url: Optional[URL] = None,
 ) -> List[ConnectionClaim]:
     """One claim for the whole server, whichever databases the recipe reads: a platform
     instance is the server, and dataset names already tell its databases apart. A
     local address is not claimed (see ``is_local_address``). A Redshift endpoint also
-    claims its OpenLineage spelling, which jobs report instead of the endpoint."""
-    uri_address = _uri_address(config)
-    address = uri_address or config.host_port
+    claims its OpenLineage spelling, which jobs report instead of the endpoint.
+
+    ``connected_url`` is the URL the source's engine connected with. Its host is the
+    claim: a server accepted that connection, which settles a ``sqlalchemy_uri`` whose
+    unencoded password or database name holds an ``@`` and could be read more than one
+    way. A source that connects to ``host_port`` without SQLAlchemy passes None."""
+    if connected_url is not None:
+        address = _url_address(connected_url) or config.host_port
+    elif config.sqlalchemy_uri:
+        # Nothing says which host the URI was read as.
+        return _not_claimable(report, "<sqlalchemy_uri without a connection>")
+    else:
+        address = config.host_port
     key = make_connection_key(address, platform=platform)
-    if (
-        uri_address is not None
-        and config.sqlalchemy_uri
-        and make_connection_key(config.sqlalchemy_uri, platform=platform) != key
-    ):
-        # SQLAlchemy ends the password at the first @, the claim rule at the last one.
-        # When they read different hosts from an unencoded password, either may be a
-        # piece of it, so neither is claimed or shown.
-        report.addresses_not_claimed.append(UNREADABLE_URI_ADDRESS)
-        return []
     if key is None:
         # Only what follows the last @: an unencoded @ in a password leaves the rest of
         # it in the host SQLAlchemy reads.
-        report.addresses_not_claimed.append(address.rpartition("@")[2])
-        return []
+        return _not_claimable(report, address.rpartition("@")[2])
     keys: List[ConnectionKey] = [key]
     alias = redshift_openlineage_namespace(key.namespace)
     alias_key = make_connection_key(alias) if alias else None
