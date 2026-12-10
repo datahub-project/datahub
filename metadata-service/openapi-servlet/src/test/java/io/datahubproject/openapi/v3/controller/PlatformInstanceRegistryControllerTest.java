@@ -202,6 +202,25 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
+  public void testTheSystemActorIsCompleteWithoutAReadPolicy() {
+    List<String> checked = new ArrayList<>();
+    PlatformInstanceRegistryController controller =
+        controller(
+            TestOperationContexts.TEST_SYSTEM_AUTH.getActor().getId(),
+            resource -> false,
+            checked,
+            Set.of(),
+            CLAIM_A,
+            CLAIM_B);
+
+    Snapshot snapshot = controller.getSnapshot(new MockHttpServletRequest(), null, null).getBody();
+
+    assertTrue(snapshot.isComplete());
+    assertEquals(snapshot.getEntries().size(), 2);
+    assertEquals(checked, List.of());
+  }
+
+  @Test
   public void testOnlyAGrantOnEveryConnectionCoversEveryConnection() {
     DataHubPolicyInfo owners = readPolicy(null);
     owners.getActors().setResourceOwners(true);
@@ -390,7 +409,11 @@ public class PlatformInstanceRegistryControllerTest {
             any(AuthorizationRequest.class), any(Map.class), any(OperationContext.class)))
         .thenAnswer(answer);
     PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
-    when(authorizer.getActorPolicies(any(Urn.class))).thenReturn(policies);
+    // The session resolves the caller's policies once, through the authorizer.
+    when(authorizer.getActorPolicies(
+            any(Urn.class), any(), any(), any(), any(OperationContext.class)))
+        .thenReturn(policies);
+    when(authorizer.getActorPolicies(any(Urn.class), any(), any())).thenReturn(policies);
     when(cache.getClaims()).thenReturn(List.of(claims));
 
     PlatformInstanceRegistryController controller = new PlatformInstanceRegistryController();

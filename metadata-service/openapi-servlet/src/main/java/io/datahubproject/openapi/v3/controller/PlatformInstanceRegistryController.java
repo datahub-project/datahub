@@ -10,7 +10,6 @@ import com.datahub.authorization.AuthorizerChain;
 import com.datahub.authorization.EntityFieldType;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.authorization.ApiGroup;
 import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
@@ -21,6 +20,7 @@ import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Cl
 import com.linkedin.policy.DataHubPolicyInfo;
 import com.linkedin.policy.DataHubResourceFilter;
 import com.linkedin.policy.PolicyMatchCondition;
+import io.datahubproject.metadata.context.ActorContext;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.swagger.v3.oas.annotations.Operation;
@@ -191,7 +191,7 @@ public class PlatformInstanceRegistryController {
             authorizationChain,
             authentication,
             true);
-    if (mayReadEveryConnection(authentication.getActor().toUrnStr())) {
+    if (mayReadEveryConnection(opContext.getSessionActorContext())) {
       return new Visible(claims, true);
     }
     Predicate<Urn> canRead =
@@ -206,14 +206,17 @@ public class PlatformInstanceRegistryController {
    * is granted entirely by policies whose resources are all connections. That is read from the
    * policies, not by checking claims, so it neither depends on nor reveals which claims exist.
    * Policies that grant to resource owners, or that filter resources by anything but the entity
-   * type, do not count.
+   * type, do not count. The system actor reads everything, as the authorizer allows it without a
+   * policy. The policies are the ones the session already resolved, so they are not looked up
+   * again.
    */
-  private boolean mayReadEveryConnection(String actor) {
-    if (!AuthUtil.isRestApiAuthorizationEnabled()) {
+  @VisibleForTesting
+  static boolean mayReadEveryConnection(ActorContext actor) {
+    if (!AuthUtil.isRestApiAuthorizationEnabled() || actor.isSystemAuth()) {
       return true;
     }
     Set<String> granted =
-        authorizationChain.getActorPolicies(UrnUtils.getUrn(actor)).stream()
+        actor.getPolicyInfoSet().stream()
             .filter(PlatformInstanceRegistryController::coversEveryConnection)
             .flatMap(policy -> policy.getPrivileges().stream())
             .collect(Collectors.toSet());
