@@ -455,6 +455,13 @@ def test_unreadable_server_address_without_the_registry_is_not_reported(
         # A / in an unencoded password does not end the userinfo.
         (("postgres://admin:1234/x@DB.example.com:5432", None), "db.example.com:5432"),
         (("svc:hunter2@db.example.com/app?password=x", 5432), "db.example.com:5432"),
+        (("jdbc:postgresql://db.example.com:5432/app", None), "db.example.com:5432"),
+        # Oracle thin URLs have no :// and always put an @ before the host.
+        (("jdbc:oracle:thin:@ORA.example.com:1521:ORCL", None), "ora.example.com:1521"),
+        (
+            ("jdbc:oracle:thin:svc/hunter2@//ora.example.com/svc", 1522),
+            "ora.example.com:1522",
+        ),
     ],
 )
 def test_server_address_takes_the_host_after_the_userinfo(
@@ -470,9 +477,13 @@ def test_server_address_takes_the_host_after_the_userinfo(
         # A password right before ? reads like host:port without the userinfo rules.
         "svc_user:1234?k=v@db.example.com",
         "db.example.com?user=me@corp.com&password=pa@ss",
+        # Neither names one host: host:port:SID is not IPv6, a TNS descriptor can
+        # list several addresses.
+        "ora.example.com:1521:ORCL",
+        "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(HOST=ora.example.com)))",
     ],
 )
-def test_an_at_the_userinfo_cannot_explain_is_unreadable(server: str) -> None:
+def test_an_address_without_one_readable_host_is_unreadable(server: str) -> None:
     with pytest.raises(ValueError):
         database_server_address(server)
 
@@ -561,7 +572,8 @@ def test_server_credentials_stay_out_of_the_server_log(
 
     def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
         yield {"id": "pg-1", "hostName": "db.example.com:5432"}
-        yield {"id": "pg-2", "hostName": host_name}
+        # Tableau often names a server after its address.
+        yield {"id": "pg-2", "hostName": host_name, "name": host_name}
 
     with (
         mock.patch.object(source, "get_connection_objects", side_effect=servers),
@@ -573,6 +585,24 @@ def test_server_credentials_stay_out_of_the_server_log(
     assert "id=pg-2" in caplog.text
     assert "hunter2" not in caplog.text
     assert "svc_user" not in caplog.text
+
+
+def test_initial_sql_uses_the_hostname_mapping_without_the_registry(
+    site_source: Any,
+) -> None:
+    source = _source_mapping_the_host(site_source, host="db.example.com:5440")
+    source.platform_instance_resolver = None
+
+    result = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(_TDS_WITH_INITIAL_SQL_ON_A_PORT),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    assert [u.dataset for u in result.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    ]
+    assert not source.report.warnings
 
 
 def test_unreadable_address_with_credentials_stays_out_of_the_report(
