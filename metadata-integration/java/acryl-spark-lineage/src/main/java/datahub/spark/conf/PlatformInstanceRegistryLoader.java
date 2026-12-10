@@ -18,6 +18,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -50,7 +51,8 @@ public final class PlatformInstanceRegistryLoader {
   // A few credentials per JVM at most; a cluster that brings a new token with every job would
   // otherwise keep an entry and an HTTP client per token for the life of the JVM.
   static final int MAX_ENTRIES = 8;
-  // Guarded by itself. Access-ordered, so the entry used longest ago is evicted first.
+  // Guarded by itself. Access-ordered on load(), so the entry loaded longest ago is evicted
+  // first; an application keeps using its entry after eviction through the view it holds.
   private static final Map<String, Entry> LOADED = new LinkedHashMap<>(16, 0.75f, true);
   private static final PlatformInstanceRegistry EMPTY = (platform, connectionId) -> null;
   // Exception messages can carry the server URL, which may hold credentials.
@@ -91,7 +93,15 @@ public final class PlatformInstanceRegistryLoader {
         }
       }
     }
-    evicted.forEach(Entry::closeEmitter);
+    // Closed on the refresh thread: an evicted entry may be mid-fetch, and this application's
+    // start should not wait for it.
+    for (Entry old : evicted) {
+      try {
+        REFRESHER.execute(old::closeEmitter);
+      } catch (RuntimeException e) {
+        log.debug("Could not schedule closing an evicted registry client: {}", redact(e));
+      }
+    }
     entry.ensureLoaded();
     return entry.view;
   }
@@ -128,7 +138,8 @@ public final class PlatformInstanceRegistryLoader {
     final PlatformInstanceRegistry view =
         (platform, connectionId) -> current().get(platform, connectionId);
     // Closed only when the entry is evicted; its HTTP client runs on daemon threads, so it does
-    // not keep a finished driver alive. Created again if an application still holds the entry.
+    // not keep a finished driver alive. If an application still holds an evicted entry, its next
+    // refresh creates a client that is never closed: one per such entry, not one per refresh.
     private RestEmitter emitter;
     // Whether this server has served a snapshot, which tells a transient 404 from a server that
     // has no registry.
@@ -275,6 +286,11 @@ public final class PlatformInstanceRegistryLoader {
           return new Fetched(null, false);
       }
     }
+  }
+
+  /** Waits until every refresh and close queued so far has run. */
+  static void awaitRefresherForTesting() throws Exception {
+    REFRESHER.submit(() -> {}).get(10, TimeUnit.SECONDS);
   }
 
   static void clearForTesting() {
