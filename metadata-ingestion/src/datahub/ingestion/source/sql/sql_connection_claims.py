@@ -1,6 +1,6 @@
 import logging
 from dataclasses import dataclass
-from typing import List, Sequence
+from typing import List, Optional, Sequence
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
@@ -42,21 +42,33 @@ def read_fingerprint(engine: Engine, query: FingerprintQuery) -> str:
     return f"{query.kind}:{value}".lower()
 
 
+# Reported in place of an address whose user info and host cannot be told apart: any
+# part of it may be a piece of the password.
+UNREADABLE_URI_ADDRESS = "<sqlalchemy_uri: host not readable, not shown>"
+
+
+def _uri_address(config: BasicSQLAlchemyConfig) -> Optional[str]:
+    """The host and port SQLAlchemy connects to from ``sqlalchemy_uri``, or None when
+    the URI names no host."""
+    if not config.sqlalchemy_uri:
+        return None
+    try:
+        url = make_url(config.sqlalchemy_uri)
+    except Exception as e:
+        logger.debug(f"Cannot read the host from sqlalchemy_uri: {e}")
+        return None
+    if not url.host:
+        return None
+    # SQLAlchemy strips the brackets from an IPv6 host, and without them the port
+    # cannot be told apart from the address.
+    host = f"[{url.host}]" if ":" in url.host else url.host
+    return f"{host}:{url.port}" if url.port else host
+
+
 def connection_address(config: BasicSQLAlchemyConfig) -> str:
     """The host and port the source connects to: ``sqlalchemy_uri`` takes precedence over
     ``host_port`` for connecting, so it does for the claim too."""
-    if config.sqlalchemy_uri:
-        try:
-            url = make_url(config.sqlalchemy_uri)
-        except Exception as e:
-            logger.debug(f"Cannot read the host from sqlalchemy_uri: {e}")
-            return config.host_port
-        if url.host:
-            # SQLAlchemy strips the brackets from an IPv6 host, and without them the
-            # port cannot be told apart from the address.
-            host = f"[{url.host}]" if ":" in url.host else url.host
-            return f"{host}:{url.port}" if url.port else host
-    return config.host_port
+    return _uri_address(config) or config.host_port
 
 
 def build_sql_connection_claims(
@@ -69,8 +81,19 @@ def build_sql_connection_claims(
     instance is the server, and dataset names already tell its databases apart. A
     local address is not claimed (see ``is_local_address``). A Redshift endpoint also
     claims its OpenLineage spelling, which jobs report instead of the endpoint."""
-    address = connection_address(config)
+    uri_address = _uri_address(config)
+    address = uri_address or config.host_port
     key = make_connection_key(address, platform=platform)
+    if (
+        uri_address is not None
+        and config.sqlalchemy_uri
+        and make_connection_key(config.sqlalchemy_uri, platform=platform) != key
+    ):
+        # SQLAlchemy ends the password at the first @, the claim rule at the last one.
+        # When they read different hosts from an unencoded password, either may be a
+        # piece of it, so neither is claimed or shown.
+        report.addresses_not_claimed.append(UNREADABLE_URI_ADDRESS)
+        return []
     if key is None:
         # Only what follows the last @: an unencoded @ in a password leaves the rest of
         # it in the host SQLAlchemy reads.
