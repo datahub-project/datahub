@@ -652,8 +652,14 @@ def _release_unpresented(
     if candidates is None:
         return
     for urn in candidates:
-        if urn not in presented_urns:
+        if urn in presented_urns:
+            continue
+        # One claim that cannot be read must not leave the rest active.
+        try:
             _release_one(graph, urn, platforms, report, pipeline_name)
+        except Exception as e:
+            logger.warning(f"Failed to retire {urn}: {e}")
+            report.claims_failed.append(f"retiring {urn}: {e}")
 
 
 def _release_one(
