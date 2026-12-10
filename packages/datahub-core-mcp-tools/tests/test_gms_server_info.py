@@ -40,6 +40,16 @@ def test_from_config(
     assert info.is_cloud == is_cloud
 
 
+def test_server_type() -> None:
+    config = {
+        **_config("v1.9.0"),
+        "datahub": {"serverEnv": "core", "serverType": "quickstart"},
+    }
+
+    assert GmsServerInfo.from_config(config).server_type == "quickstart"
+    assert GmsServerInfo.from_config(_config("v1.9.0")).server_type is None
+
+
 def test_from_empty_config() -> None:
     info = GmsServerInfo.from_config({})
 
@@ -64,6 +74,18 @@ def test_mcp_server_enabled(mcp_server: object, expected: bool | None) -> None:
     config = {**_config("v1.9.0"), "mcpServer": mcp_server}
 
     assert GmsServerInfo.from_config(config).mcp_server_enabled is expected
+
+
+@pytest.mark.parametrize(
+    ("entity_versioning", "expected"),
+    [({"enabled": True}, True), ({"enabled": False}, False), ({}, None), (None, None)],
+)
+def test_entity_versioning_enabled(
+    entity_versioning: object, expected: bool | None
+) -> None:
+    config = {**_config("v1.9.0"), "entityVersioning": entity_versioning}
+
+    assert GmsServerInfo.from_config(config).entity_versioning_enabled is expected
 
 
 class _FakeGms:

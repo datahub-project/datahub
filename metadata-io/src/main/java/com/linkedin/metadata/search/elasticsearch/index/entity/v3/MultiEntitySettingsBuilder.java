@@ -13,6 +13,7 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettin
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -126,6 +127,27 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
     Map<String, Object> config =
         BaseConfigurationLoader.loadConfigurationFromResource(resourcePath);
     return BaseConfigurationLoader.extractAnalysisSection(config, resourcePath);
+  }
+
+  /**
+   * The longest word the V3 analyzers keep: the {@code max} of the {@code v3_max_token_length}
+   * filter in the analyzer configuration this builder loads, which drops a longer word whole. With
+   * no analyzer configuration, or no such filter in it, the analyzers drop no word for its length.
+   *
+   * @param analyzerConfig the {@code entityIndex.v3.analyzerConfig} resource the constructor loads
+   */
+  public static int maxTokenLength(@Nullable String analyzerConfig) {
+    if (analyzerConfig == null || analyzerConfig.trim().isEmpty()) {
+      return Integer.MAX_VALUE;
+    }
+    try {
+      Object filters = loadAnalyzerConfigurationFromResource(analyzerConfig).get("filter");
+      Object filter = filters instanceof Map<?, ?> named ? named.get("v3_max_token_length") : null;
+      Object max = filter instanceof Map<?, ?> settings ? settings.get("max") : null;
+      return max instanceof Number length ? length.intValue() : Integer.MAX_VALUE;
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
   }
 
   /**

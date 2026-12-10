@@ -81,6 +81,17 @@ jobs:
       - name: run markdown checks
         run: ./gradlew :datahub-web-react:mdPrettierCheck :datahub-web-react:docusaurusMarkdownLint
 
+  # Unconditional: a dead path in an AGENTS.md can be caused by deleting or
+  # renaming any file, so no path filter can scope this. It takes seconds.
+  agent-docs-lint:
+    name: agent_docs_lint
+    runs-on: ${{ needs.setup.outputs.default-gh-runner }}
+    needs: setup
+    steps:
+      - uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
+      - name: Check agent-instruction files (chain budget, shims, dead paths)
+        run: python3 .github/scripts/check_agent_docs.py
+
   github-actions-format:
     name: github_actions_format_check
     runs-on: ${{ needs.setup.outputs.default-gh-runner }}
@@ -301,6 +312,9 @@ jobs:
       - name: Check p0 test dependencies
         run: python ./.github/scripts/check_p0_dependencies.py
 
+      - name: Check smoke test backend markers
+        run: python ./.github/scripts/check_backend_markers.py
+
       # Restore-only: this workflow is pull_request-only, so a save here would be
       # ref-scoped to the PR and never shared. The entry is written by
       # ci-cache-warmup.yml (push to master) on both cache backends under this exact key.
@@ -517,6 +531,13 @@ jobs:
       - name: Install dependencies
         working-directory: e2e-test/ui/playwright
         run: yarn install --frozen-lockfile
+      # Every test must carry a DomainTag. Playwright's own listing (no browser, no
+      # server) sees tests declared in loops too, which a static scan cannot.
+      - name: Check every Playwright test has a domain tag
+        working-directory: e2e-test/ui/playwright
+        run: |
+          npx playwright test --list --reporter=json > "$RUNNER_TEMP/playwright-list.json"
+          python3 ../../../.github/scripts/check_playwright_p0.py --playwright-list "$RUNNER_TEMP/playwright-list.json"
       - name: Prettier format check
         working-directory: e2e-test/ui/playwright
         run: yarn format:check

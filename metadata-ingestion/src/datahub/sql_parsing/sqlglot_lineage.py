@@ -766,7 +766,7 @@ def _resolve_clickhouse_bare_dictionary_table(
     return qualified_urn, qualified_schema_info
 
 
-def _clickhouse_extract_to_tables(
+def clickhouse_extract_to_tables(
     statement: sqlglot.exp.Expression,
     dialect: sqlglot.Dialect,
 ) -> OrderedSet[_TableName]:
@@ -998,7 +998,7 @@ def _table_level_lineage(
 
     # Generate table-level lineage.
     # ClickHouse: Extract TO tables from materialized view definitions (empty for other dialects)
-    clickhouse_to_tables = _clickhouse_extract_to_tables(statement, dialect)
+    clickhouse_to_tables = clickhouse_extract_to_tables(statement, dialect)
 
     modified = (
         _extract_table_names(
@@ -3128,6 +3128,7 @@ def create_lineage_from_sql_statements(
     graph: Optional[DataHubGraph] = None,
     schema_aware: bool = True,
     is_temp_table: Optional[Callable[[str], bool]] = None,
+    schema_resolver: Optional[SchemaResolver] = None,
 ) -> SqlParsingResult:
     """Parse multiple SQL statements and return merged lineage with temp table resolution.
 
@@ -3156,6 +3157,10 @@ def create_lineage_from_sql_statements(
                        ``CREATE VOLATILE TABLE`` parsed under another platform's
                        dialect); such tables are then collapsed so lineage flows
                        through to the real base tables.
+        schema_resolver: Optional resolver to use instead of building one per
+                         call. The caller keeps ownership (it is not closed
+                         here), so a resolver shared across many calls keeps
+                         its schema cache and fetches each table at most once.
 
     Returns:
         SqlParsingResult containing merged lineage from all statements
@@ -3173,17 +3178,19 @@ def create_lineage_from_sql_statements(
             ValueError("No SQL statements provided")
         )
 
-    schema_resolver = create_schema_resolver(
-        platform=platform,
-        platform_instance=platform_instance,
-        env=env,
-        schema_aware=schema_aware,
-        graph=graph,
-    )
-
     needs_close: bool = True
-    if graph and schema_aware:
+    if schema_resolver is not None:
         needs_close = False
+    else:
+        schema_resolver = create_schema_resolver(
+            platform=platform,
+            platform_instance=platform_instance,
+            env=env,
+            schema_aware=schema_aware,
+            graph=graph,
+        )
+        if graph and schema_aware:
+            needs_close = False
 
     try:
         aggregator = SqlParsingAggregator(

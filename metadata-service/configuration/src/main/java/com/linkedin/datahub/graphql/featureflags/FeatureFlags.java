@@ -59,6 +59,7 @@ public class FeatureFlags {
   private boolean dataProcessInstanceEntityEnabled = true;
   private boolean entityVersioning = false;
   private boolean showHasSiblingsFilter = false;
+  private boolean showIngestionSourceLastRunControls = false;
   private boolean showSearchBarAutocompleteRedesign = false;
   private boolean showManageTags = false;
   private boolean showIntroducePage = false;
@@ -99,6 +100,10 @@ public class FeatureFlags {
   private boolean unknownEntityAspectToleranceEnabled = false;
   // Enum symbols and union members this version's schemas don't define.
   private boolean unknownEnumToleranceEnabled = false;
+  // Custom environment names (customFabricType entities) beyond the built-in FabricType values.
+  // Off: only built-in envs are accepted, and creating a customFabricType is refused. Meant to be
+  // turned on once: turning it off after custom envs are in use rejects writes to those entities.
+  private boolean customFabricTypesEnabled = false;
   private boolean i18nEnabled = true;
   private boolean timeseriesAspectBatchLoadEnabled = true;
   private boolean timeseriesAspectAggBatchLoadEnabled = true;
@@ -109,6 +114,9 @@ public class FeatureFlags {
   // Gates browser Core Web Vitals (LCP/CLS/FID/FCP/TTFB) emission as OTel spans. Independent of
   // browserTracingEnabled so vitals can stay off while browser request tracing is validated.
   private boolean browserWebVitalsEnabled = false;
+  // Lets admins create scoped MCP servers (/mcp/:slug) next to the default one. Off: only servers
+  // already stored in mcpSettings, and the default server's overrides, can be changed.
+  private boolean createMcpServersEnabled = false;
   private boolean datasetStatsSummaryBatchLoadEnabled = true;
   private boolean entityHealthBatchLoadEnabled = true;
   private boolean siblingsSearchBatchLoadEnabled = true;
@@ -127,8 +135,8 @@ public class FeatureFlags {
   // set in application.yaml (featureFlags.reliableHardDelete).
   private boolean reliableHardDelete;
   // Turns on DataHub's built-in MCP server: /mcp on the datahub-ai-service, and the MCP settings
-  // page and home page module in the UI. Off until the feature is released.
-  private boolean mcpServerEnabled = false;
+  // page and home page module in the UI. On by default from v1.10.0.
+  private boolean mcpServerEnabled = true;
 
   /** Per-operation read: the operation's resolved value, else the bound one. */
   public boolean isMetricsEnabled(@Nonnull final OperationFingerprint operation) {

@@ -26,6 +26,7 @@ export function DatePicker({
     label,
     showTime,
     format,
+    showClear,
 }: DatePickerProps) {
     const [internalValue, setInternalValue] = useState<DatePickerValue | undefined>(value);
 
@@ -48,6 +49,7 @@ export function DatePicker({
                 ...props,
                 datePickerProps: {
                     disabled,
+                    showClear,
                 },
                 datePickerState: {
                     open: isOpen,
@@ -55,7 +57,7 @@ export function DatePicker({
                 },
                 placeholder,
             });
-    }, [disabled, placeholder, isOpen, inputRender]);
+    }, [disabled, showClear, placeholder, isOpen, inputRender]);
 
     // rc-picker 4 renders the custom input as a component type, so its identity must stay stable or the
     // input remounts (and loses focus) on every render. It reads the latest render function from a ref.

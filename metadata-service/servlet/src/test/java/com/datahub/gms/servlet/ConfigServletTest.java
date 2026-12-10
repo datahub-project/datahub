@@ -15,6 +15,7 @@ import com.datahub.authentication.AuthenticationContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.data.schema.annotation.PathSpecBasedSchemaAnnotationVisitor;
+import com.linkedin.datahub.graphql.featureflags.FeatureFlags;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
@@ -358,6 +359,18 @@ public class ConfigServletTest extends AbstractTestNGSpringContextTests {
     assertEquals(mcpServerConfig.path("enabled").asBoolean(!mcpServerEnabled), mcpServerEnabled);
     assertEquals(mcpServerConfig.size(), 1);
 
+    // Entity versioning section: whether the flag is on, nothing else
+    JsonNode entityVersioningConfig = config.path("entityVersioning");
+    boolean entityVersioningEnabled =
+        webApplicationContext
+            .getBean("configurationProvider", ConfigurationProvider.class)
+            .getFeatureFlags()
+            .isEntityVersioning();
+    assertEquals(
+        entityVersioningConfig.path("enabled").asBoolean(!entityVersioningEnabled),
+        entityVersioningEnabled);
+    assertEquals(entityVersioningConfig.size(), 1);
+
     // Telemetry section
     assertTrue(config.has("telemetry"));
     JsonNode telemetryConfig = config.path("telemetry");
@@ -383,6 +396,31 @@ public class ConfigServletTest extends AbstractTestNGSpringContextTests {
 
     // Dataset URN name casing
     assertTrue(config.has("datasetUrnNameCasing"));
+  }
+
+  @Test
+  public void testDoGet_EntityVersioningFollowsFeatureFlag() throws Exception {
+    FeatureFlags featureFlags =
+        webApplicationContext
+            .getBean("configurationProvider", ConfigurationProvider.class)
+            .getFeatureFlags();
+    boolean original = featureFlags.isEntityVersioning();
+    try {
+      for (boolean enabled : new boolean[] {true, false}) {
+        featureFlags.setEntityVersioning(enabled);
+        StringWriter writer = new StringWriter();
+        when(response.getWriter()).thenReturn(new PrintWriter(writer));
+
+        // A new servlet each time, so the 60 s cache doesn't hide the flag change
+        new Config().doGet(request, response);
+
+        JsonNode config =
+            operationContext.getObjectMapper().readValue(writer.toString(), JsonNode.class);
+        assertEquals(config.path("entityVersioning").path("enabled").asBoolean(!enabled), enabled);
+      }
+    } finally {
+      featureFlags.setEntityVersioning(original);
+    }
   }
 
   // =================================

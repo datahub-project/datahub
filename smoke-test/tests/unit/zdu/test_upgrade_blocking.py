@@ -406,8 +406,8 @@ class TestTokenServiceSecretsInComposeEnv:
         self, phase: UpgradeBlockingPhase, docker: MagicMock, mysql: MagicMock
     ) -> None:
         """G20a — both ZDU reindex flags must reach the system-update JVM as
-        -e env_overrides (the system-update compose service has no env_file
-        directive, so zdu-test.env doesn't propagate to it). Selects
+        -e env_overrides (they are kept out of the ZDU job layer so the
+        initial system-update at stack startup does not see them). Selects
         BuildIndicesIncrementalStep (persists state) over the legacy path.
         """
         docker.run_upgrade_job.return_value = _popen_with_lines(

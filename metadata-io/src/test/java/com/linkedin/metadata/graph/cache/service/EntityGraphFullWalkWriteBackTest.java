@@ -1105,6 +1105,43 @@ public class EntityGraphFullWalkWriteBackTest {
         FullWalkPublishResult.PUBLISHED);
   }
 
+  @Test
+  public void publishFullWalkOntoWatermarkSupersededSnapshotDropsStaleEdgesOutsideWalkedClosure() {
+    useDeferredGlossary();
+    String cacheKey = EntityGraphCacheKeys.componentCacheKey(GLOSSARY, SOURCE, "fp-initial");
+    long now = System.currentTimeMillis();
+    store.publish(initialSnapshot(cacheKey, now - 5_000L), CacheStatus.ACTIVE);
+    store.recordVisibilityWatermark(GLOSSARY, now - 1_000L);
+
+    assertEquals(
+        service.publishFullWalk(
+            writeBackStartedAt(Set.of(SEED), List.of(walkEdge(CHILD, SEED)), now)),
+        FullWalkPublishResult.PUBLISHED);
+
+    EntityGraphSnapshot updated = store.getSnapshot(cacheKey);
+    assertTrue(hasEdge(updated, CHILD, SEED));
+    assertFalse(hasEdge(updated, GRANDCHILD, SEED));
+    assertFalse(hasEdge(updated, SEED, PARENT));
+    assertFalse(hasEdge(updated, BRANCH, PARENT));
+    assertFalse(updated.getTraversalCoverage().canSatisfy(TraversalDirection.FORWARD));
+  }
+
+  @Test
+  public void zeroEdgeFullWalkOntoWatermarkSupersededSnapshotEvictsStaleEntry() {
+    useDeferredGlossary();
+    String cacheKey = EntityGraphCacheKeys.componentCacheKey(GLOSSARY, SOURCE, "fp-initial");
+    long now = System.currentTimeMillis();
+    store.publish(initialSnapshot(cacheKey, now - 5_000L), CacheStatus.ACTIVE);
+    store.recordVisibilityWatermark(GLOSSARY, now - 1_000L);
+
+    assertEquals(
+        service.publishFullWalk(writeBackStartedAt(Set.of(SEED), List.of(), now)),
+        FullWalkPublishResult.REJECTED_EMPTY_CREATE);
+
+    assertEquals(store.getStatus(cacheKey), CacheStatus.ABSENT);
+    assertTrue(store.findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED)).isEmpty());
+  }
+
   private void useDeferredGlossary() {
     when(registry.getDefinition(GLOSSARY))
         .thenReturn(partialDefinition(GLOSSARY, 1, 100, 100, InvalidationVisibility.SUBMIT_BOUND));

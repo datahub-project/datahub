@@ -1,11 +1,12 @@
 import pathlib
 from dataclasses import dataclass
-from typing import Optional, Tuple, Type, Union
+from typing import Callable, List, Optional, Tuple, Type, Union
 from unittest.mock import Mock, patch
 
 import pytest
 
 import datahub.metadata.schema_classes as models
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import DatabaseKey, SchemaKey
 from datahub.emitter.mcp_patch_builder import MetadataPatchProposal
 from datahub.emitter.rest_emitter import EmitMode
@@ -15,6 +16,7 @@ from datahub.metadata.urns import DatasetUrn, TagUrn, Urn
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.main_client import DataHubClient
+from datahub.sdk.metric import Metric
 from datahub.testing import mce_helpers
 
 _GOLDEN_DIR = pathlib.Path(__file__).parent / "entity_client_goldens"
@@ -443,3 +445,57 @@ def test_create_without_emit_mode(client: DataHubClient, mock_graph: Mock) -> No
     assert (
         "emit_mode" not in call_args.kwargs or call_args.kwargs.get("emit_mode") is None
     )
+
+
+_SEMANTIC_MODEL = (
+    "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)"
+)
+
+
+def _new_metric() -> Metric:
+    return Metric(
+        platform="snowflake",
+        path="analytics",
+        id="revenue",
+        semantic_model=_SEMANTIC_MODEL,
+        description="Updated description.",
+    )
+
+
+def _relationship_mcps(
+    mock_graph: Mock,
+) -> List[Union[MetadataChangeProposalWrapper, models.MetadataChangeProposalClass]]:
+    mcps = mock_graph.emit_mcps.call_args[0][0]
+    return [m for m in mcps if m.aspectName == "metricRelationships"]
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda client, metric: client.entities.upsert(metric),
+        lambda client, metric: client.entities.update(
+            Metric._new_from_graph(metric.urn, dict(metric._aspects))
+        ),
+    ],
+    ids=["upsert", "update"],
+)
+def test_metric_write_sends_relationships_patch(
+    client: DataHubClient,
+    mock_graph: Mock,
+    write: Callable[[DataHubClient, Metric], None],
+) -> None:
+    # A metric with no relationships set sends the no-op patch from
+    # _extra_mcps, not a whole aspect that would replace DataHub's.
+    write(client, _new_metric())
+    (mcp,) = _relationship_mcps(mock_graph)
+    assert isinstance(mcp, models.MetadataChangeProposalClass)
+    assert mcp.changeType == models.ChangeTypeClass.PATCH
+
+
+def test_metric_create_sends_default_relationships(
+    client: DataHubClient, mock_graph: Mock
+) -> None:
+    client.entities.create(_new_metric())
+    (mcp,) = _relationship_mcps(mock_graph)
+    assert mcp.changeType == models.ChangeTypeClass.CREATE
+    assert mcp.aspect == models.MetricRelationshipsClass()

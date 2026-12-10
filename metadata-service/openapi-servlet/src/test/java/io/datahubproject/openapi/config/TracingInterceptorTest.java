@@ -49,16 +49,17 @@ public class TracingInterceptorTest {
     when(systemTelemetryContext.getTextMapPropagator()).thenReturn(propagator);
     when(propagator.extract(any(Context.class), any(), any(TextMapGetter.class)))
         .thenAnswer(inv -> inv.getArgument(0));
-    interceptorWithTracer = new TracingInterceptor(systemTelemetryContext);
+    interceptorWithTracer = new TracingInterceptor(systemTelemetryContext, "link");
 
     SystemTelemetryContext noTracerContext = mock(SystemTelemetryContext.class);
     when(noTracerContext.getTracer()).thenReturn(null);
     when(noTracerContext.getTextMapPropagator()).thenReturn(null);
-    interceptorNoTracer = new TracingInterceptor(noTracerContext);
+    interceptorNoTracer = new TracingInterceptor(noTracerContext, "link");
 
     when(tracer.spanBuilder(anyString())).thenReturn(spanBuilder);
     when(spanBuilder.setAttribute(anyString(), anyString())).thenReturn(spanBuilder);
     when(spanBuilder.setParent(any())).thenReturn(spanBuilder);
+    when(spanBuilder.setNoParent()).thenReturn(spanBuilder);
     when(spanBuilder.startSpan()).thenReturn(span);
 
     when(span.storeInContext(any(Context.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -127,7 +128,9 @@ public class TracingInterceptorTest {
     interceptorWithTracer.preHandle(request, response, new Object());
 
     verify(propagator).extract(any(Context.class), eq(request), any(TextMapGetter.class));
-    verify(spanBuilder).setParent(any(Context.class));
+    // No inbound trace context: the request starts its own trace, never the ambient span.
+    verify(spanBuilder).setNoParent();
+    verify(spanBuilder, never()).setParent(any(Context.class));
   }
 
   @Test
@@ -135,7 +138,7 @@ public class TracingInterceptorTest {
     SystemTelemetryContext noPropagatorContext = mock(SystemTelemetryContext.class);
     when(noPropagatorContext.getTracer()).thenReturn(tracer);
     when(noPropagatorContext.getTextMapPropagator()).thenReturn(null);
-    TracingInterceptor interceptor = new TracingInterceptor(noPropagatorContext);
+    TracingInterceptor interceptor = new TracingInterceptor(noPropagatorContext, "link");
 
     when(spanContext.isValid()).thenReturn(false);
 
@@ -143,6 +146,7 @@ public class TracingInterceptorTest {
 
     assertTrue(result);
     verify(request).setAttribute(eq("span"), eq(span));
+    verify(spanBuilder).setNoParent();
   }
 
   @Test

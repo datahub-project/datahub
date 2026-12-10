@@ -1,410 +1,397 @@
 [
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,SamplePlaywrightGlossaryDataset,PROD)",
-        "aspects": [
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,SamplePlaywrightGlossaryDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "description": "Dataset used for glossary term tests",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,SamplePlaywrightGlossaryDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePaths",
+    "aspect": {
+      "json": {
+        "paths": [
+          "/prod/hdfs/SamplePlaywrightGlossaryDataset"
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossaryBatchAddDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "description": "Dataset used in Playwright glossary batch-add test",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossaryBatchAddDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePaths",
+    "aspect": {
+      "json": {
+        "paths": [
+          "/prod/hdfs/PlaywrightGlossaryBatchAddDataset"
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "glossaryNode",
+    "entityUrn": "urn:li:glossaryNode:PlaywrightNavPropsTest",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryNodeInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "definition": "Node for Properties-tab-persistence navigation test",
+        "name": "PlaywrightNavPropsTest"
+      }
+    }
+  },
+  {
+    "entityType": "glossaryTerm",
+    "entityUrn": "urn:li:glossaryTerm:PlaywrightNavPropsTest.PlaywrightNavTerm1",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTermInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "PlaywrightNavTerm1",
+        "definition": "First term for Properties-tab-persistence navigation test",
+        "parentNode": "urn:li:glossaryNode:PlaywrightNavPropsTest",
+        "termSource": "INTERNAL"
+      }
+    }
+  },
+  {
+    "entityType": "glossaryTerm",
+    "entityUrn": "urn:li:glossaryTerm:PlaywrightNavPropsTest.PlaywrightNavTerm2",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTermInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "PlaywrightNavTerm2",
+        "definition": "Second term for Properties-tab-persistence navigation test",
+        "parentNode": "urn:li:glossaryNode:PlaywrightNavPropsTest",
+        "termSource": "INTERNAL"
+      }
+    }
+  },
+  {
+    "entityType": "glossaryNode",
+    "entityUrn": "urn:li:glossaryNode:PlaywrightNode",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryNodeInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "definition": "Playwright test parent node",
+        "name": "PlaywrightNode"
+      }
+    }
+  },
+  {
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:PlaywrightGlossarySearchTag",
+    "changeType": "UPSERT",
+    "aspectName": "tagProperties",
+    "aspect": {
+      "json": {
+        "name": "PlaywrightGlossarySearchTag",
+        "description": "Tag used in Playwright glossary search-by-query test"
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossarySearchDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "description": "Dataset used in Playwright glossary search-by-query test",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossarySearchDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "globalTags",
+    "aspect": {
+      "json": {
+        "tags": [
           {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "description": "Dataset used for glossary term tests",
-              "customProperties": {}
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.BrowsePaths": {
-              "paths": ["/prod/hdfs/SamplePlaywrightGlossaryDataset"]
-            }
+            "tag": "urn:li:tag:PlaywrightGlossarySearchTag"
           }
         ]
       }
     }
   },
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossaryBatchAddDataset,PROD)",
-        "aspects": [
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossarySearchDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTerms",
+    "aspect": {
+      "json": {
+        "terms": [
           {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "description": "Dataset used in Playwright glossary batch-add test",
-              "customProperties": {}
-            }
-          },
+            "urn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightSearchRelated"
+          }
+        ],
+        "auditStamp": {
+          "time": 1581407189000,
+          "actor": "urn:li:corpuser:datahub"
+        }
+      }
+    }
+  },
+  {
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:PlaywrightGlossaryFilterTag",
+    "changeType": "UPSERT",
+    "aspectName": "tagProperties",
+    "aspect": {
+      "json": {
+        "name": "PlaywrightGlossaryFilterTag",
+        "description": "Tag used in Playwright glossary facet-filter test"
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossaryFilterDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "description": "Dataset used in Playwright glossary facet-filter test",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossaryFilterDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "globalTags",
+    "aspect": {
+      "json": {
+        "tags": [
           {
-            "com.linkedin.pegasus2avro.common.BrowsePaths": {
-              "paths": ["/prod/hdfs/PlaywrightGlossaryBatchAddDataset"]
-            }
+            "tag": "urn:li:tag:PlaywrightGlossaryFilterTag"
           }
         ]
       }
     }
   },
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.GlossaryNodeSnapshot": {
-        "urn": "urn:li:glossaryNode:PlaywrightNavPropsTest",
-        "aspects": [
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossaryFilterDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTerms",
+    "aspect": {
+      "json": {
+        "terms": [
           {
-            "com.linkedin.pegasus2avro.glossary.GlossaryNodeInfo": {
-              "definition": "Node for Properties-tab-persistence navigation test",
-              "name": "PlaywrightNavPropsTest"
-            }
+            "urn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightFilterRelated"
+          }
+        ],
+        "auditStamp": {
+          "time": 1581407189000,
+          "actor": "urn:li:corpuser:datahub"
+        }
+      }
+    }
+  },
+  {
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:PlaywrightGlossaryTag",
+    "changeType": "UPSERT",
+    "aspectName": "tagProperties",
+    "aspect": {
+      "json": {
+        "name": "PlaywrightGlossaryTag",
+        "description": "Tag used in Playwright glossary advanced-search tests"
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossaryTaggedDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "description": "Dataset used in Playwright glossary advanced-search tests",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossaryTaggedDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "globalTags",
+    "aspect": {
+      "json": {
+        "tags": [
+          {
+            "tag": "urn:li:tag:PlaywrightGlossaryTag"
           }
         ]
       }
     }
   },
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.GlossaryTermSnapshot": {
-        "urn": "urn:li:glossaryTerm:PlaywrightNavPropsTest.PlaywrightNavTerm1",
-        "aspects": [
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossaryTaggedDataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTerms",
+    "aspect": {
+      "json": {
+        "terms": [
           {
-            "com.linkedin.pegasus2avro.glossary.GlossaryTermInfo": {
-              "definition": "First term for Properties-tab-persistence navigation test",
-              "name": "PlaywrightNavTerm1",
-              "parentNode": "urn:li:glossaryNode:PlaywrightNavPropsTest",
-              "termSource": "INTERNAL"
-            }
+            "urn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightTaggedRelated"
           }
-        ]
+        ],
+        "auditStamp": {
+          "time": 1581407189000,
+          "actor": "urn:li:corpuser:datahub"
+        }
       }
     }
   },
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.GlossaryTermSnapshot": {
-        "urn": "urn:li:glossaryTerm:PlaywrightNavPropsTest.PlaywrightNavTerm2",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.glossary.GlossaryTermInfo": {
-              "definition": "Second term for Properties-tab-persistence navigation test",
-              "name": "PlaywrightNavTerm2",
-              "parentNode": "urn:li:glossaryNode:PlaywrightNavPropsTest",
-              "termSource": "INTERNAL"
-            }
-          }
-        ]
+    "entityType": "glossaryNode",
+    "entityUrn": "urn:li:glossaryNode:PlaywrightGlossaryTermTests",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryNodeInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "definition": "Parent node for Playwright glossary term entity tests",
+        "name": "PlaywrightGlossaryTermTests"
       }
     }
   },
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.GlossaryNodeSnapshot": {
-        "urn": "urn:li:glossaryNode:PlaywrightNode",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.glossary.GlossaryNodeInfo": {
-              "definition": "Playwright test parent node",
-              "name": "PlaywrightNode"
-            }
-          }
-        ]
+    "entityType": "glossaryTerm",
+    "entityUrn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightSearchRelated",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTermInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "PlaywrightSearchRelated",
+        "definition": "Term for glossary search-by-query test",
+        "parentNode": "urn:li:glossaryNode:PlaywrightGlossaryTermTests",
+        "termSource": "INTERNAL"
       }
     }
   },
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.TagSnapshot": {
-        "urn": "urn:li:tag:PlaywrightGlossarySearchTag",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.tag.TagProperties": {
-              "name": "PlaywrightGlossarySearchTag",
-              "description": "Tag used in Playwright glossary search-by-query test"
-            }
-          }
-        ]
+    "entityType": "glossaryTerm",
+    "entityUrn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightFilterRelated",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTermInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "PlaywrightFilterRelated",
+        "definition": "Term for glossary facet-filter test",
+        "parentNode": "urn:li:glossaryNode:PlaywrightGlossaryTermTests",
+        "termSource": "INTERNAL"
       }
     }
   },
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossarySearchDataset,PROD)",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "description": "Dataset used in Playwright glossary search-by-query test",
-              "customProperties": {}
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.GlobalTags": {
-              "tags": [
-                {
-                  "tag": "urn:li:tag:PlaywrightGlossarySearchTag"
-                }
-              ]
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.GlossaryTerms": {
-              "terms": [
-                {
-                  "urn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightSearchRelated"
-                }
-              ],
-              "auditStamp": {
-                "time": 1581407189000,
-                "actor": "urn:li:corpuser:datahub"
-              }
-            }
-          }
-        ]
+    "entityType": "glossaryTerm",
+    "entityUrn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightTaggedRelated",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTermInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "PlaywrightTaggedRelated",
+        "definition": "Term for glossary advanced tag-filter test",
+        "parentNode": "urn:li:glossaryNode:PlaywrightGlossaryTermTests",
+        "termSource": "INTERNAL"
       }
     }
   },
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.TagSnapshot": {
-        "urn": "urn:li:tag:PlaywrightGlossaryFilterTag",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.tag.TagProperties": {
-              "name": "PlaywrightGlossaryFilterTag",
-              "description": "Tag used in Playwright glossary facet-filter test"
-            }
-          }
-        ]
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:PlaywrightGlossaryTermProfileTag",
+    "changeType": "UPSERT",
+    "aspectName": "tagProperties",
+    "aspect": {
+      "json": {
+        "name": "PlaywrightGlossaryTermProfileTag",
+        "description": "Tag used to assign/unassign on a glossary term profile in Playwright"
       }
     }
   },
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossaryFilterDataset,PROD)",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "description": "Dataset used in Playwright glossary facet-filter test",
-              "customProperties": {}
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.GlobalTags": {
-              "tags": [
-                {
-                  "tag": "urn:li:tag:PlaywrightGlossaryFilterTag"
-                }
-              ]
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.GlossaryTerms": {
-              "terms": [
-                {
-                  "urn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightFilterRelated"
-                }
-              ],
-              "auditStamp": {
-                "time": 1581407189000,
-                "actor": "urn:li:corpuser:datahub"
-              }
-            }
-          }
-        ]
+    "entityType": "glossaryTerm",
+    "entityUrn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightTaggableTerm",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTermInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "PlaywrightTaggableTerm",
+        "definition": "Term used to verify tagging on glossary term profile",
+        "parentNode": "urn:li:glossaryNode:PlaywrightGlossaryTermTests",
+        "termSource": "INTERNAL"
       }
     }
   },
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.TagSnapshot": {
-        "urn": "urn:li:tag:PlaywrightGlossaryTag",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.tag.TagProperties": {
-              "name": "PlaywrightGlossaryTag",
-              "description": "Tag used in Playwright glossary advanced-search tests"
-            }
-          }
-        ]
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:PlaywrightGlossaryNodeProfileTag",
+    "changeType": "UPSERT",
+    "aspectName": "tagProperties",
+    "aspect": {
+      "json": {
+        "name": "PlaywrightGlossaryNodeProfileTag",
+        "description": "Tag used to assign/unassign on a glossary node profile in Playwright"
       }
     }
   },
   {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:hdfs,PlaywrightGlossaryTaggedDataset,PROD)",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "description": "Dataset used in Playwright glossary advanced-search tests",
-              "customProperties": {}
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.GlobalTags": {
-              "tags": [
-                {
-                  "tag": "urn:li:tag:PlaywrightGlossaryTag"
-                }
-              ]
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.GlossaryTerms": {
-              "terms": [
-                {
-                  "urn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightTaggedRelated"
-                }
-              ],
-              "auditStamp": {
-                "time": 1581407189000,
-                "actor": "urn:li:corpuser:datahub"
-              }
-            }
-          }
-        ]
-      }
-    }
-  },
-  {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.GlossaryNodeSnapshot": {
-        "urn": "urn:li:glossaryNode:PlaywrightGlossaryTermTests",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.glossary.GlossaryNodeInfo": {
-              "definition": "Parent node for Playwright glossary term entity tests",
-              "name": "PlaywrightGlossaryTermTests"
-            }
-          }
-        ]
-      }
-    }
-  },
-  {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.GlossaryTermSnapshot": {
-        "urn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightSearchRelated",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.glossary.GlossaryTermInfo": {
-              "definition": "Term for glossary search-by-query test",
-              "name": "PlaywrightSearchRelated",
-              "parentNode": "urn:li:glossaryNode:PlaywrightGlossaryTermTests",
-              "termSource": "INTERNAL"
-            }
-          }
-        ]
-      }
-    }
-  },
-  {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.GlossaryTermSnapshot": {
-        "urn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightFilterRelated",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.glossary.GlossaryTermInfo": {
-              "definition": "Term for glossary facet-filter test",
-              "name": "PlaywrightFilterRelated",
-              "parentNode": "urn:li:glossaryNode:PlaywrightGlossaryTermTests",
-              "termSource": "INTERNAL"
-            }
-          }
-        ]
-      }
-    }
-  },
-  {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.GlossaryTermSnapshot": {
-        "urn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightTaggedRelated",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.glossary.GlossaryTermInfo": {
-              "definition": "Term for glossary advanced tag-filter test",
-              "name": "PlaywrightTaggedRelated",
-              "parentNode": "urn:li:glossaryNode:PlaywrightGlossaryTermTests",
-              "termSource": "INTERNAL"
-            }
-          }
-        ]
-      }
-    }
-  },
-  {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.TagSnapshot": {
-        "urn": "urn:li:tag:PlaywrightGlossaryTermProfileTag",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.tag.TagProperties": {
-              "name": "PlaywrightGlossaryTermProfileTag",
-              "description": "Tag used to assign/unassign on a glossary term profile in Playwright"
-            }
-          }
-        ]
-      }
-    }
-  },
-  {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.GlossaryTermSnapshot": {
-        "urn": "urn:li:glossaryTerm:PlaywrightGlossaryTermTests.PlaywrightTaggableTerm",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.glossary.GlossaryTermInfo": {
-              "definition": "Term used to verify tagging on glossary term profile",
-              "name": "PlaywrightTaggableTerm",
-              "parentNode": "urn:li:glossaryNode:PlaywrightGlossaryTermTests",
-              "termSource": "INTERNAL"
-            }
-          }
-        ]
-      }
-    }
-  },
-  {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.TagSnapshot": {
-        "urn": "urn:li:tag:PlaywrightGlossaryNodeProfileTag",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.tag.TagProperties": {
-              "name": "PlaywrightGlossaryNodeProfileTag",
-              "description": "Tag used to assign/unassign on a glossary node profile in Playwright"
-            }
-          }
-        ]
-      }
-    }
-  },
-  {
-    "auditHeader": null,
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.GlossaryNodeSnapshot": {
-        "urn": "urn:li:glossaryNode:PlaywrightGlossaryTermTests.PlaywrightTaggableTermGroup",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.glossary.GlossaryNodeInfo": {
-              "definition": "Term group used to verify tagging on glossary node profile",
-              "name": "PlaywrightTaggableTermGroup",
-              "parentNode": "urn:li:glossaryNode:PlaywrightGlossaryTermTests"
-            }
-          }
-        ]
+    "entityType": "glossaryNode",
+    "entityUrn": "urn:li:glossaryNode:PlaywrightGlossaryTermTests.PlaywrightTaggableTermGroup",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryNodeInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "definition": "Term group used to verify tagging on glossary node profile",
+        "parentNode": "urn:li:glossaryNode:PlaywrightGlossaryTermTests",
+        "name": "PlaywrightTaggableTermGroup"
       }
     }
   }

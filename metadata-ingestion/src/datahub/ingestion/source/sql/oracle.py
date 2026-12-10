@@ -65,7 +65,6 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.sql.sql_common import (
     SQLAlchemySource,
     SQLCommonConfig,
-    SqlWorkUnit,
     get_schema_metadata,
     make_sqlalchemy_type,
     register_custom_type,
@@ -829,6 +828,7 @@ class OracleConfig(BasicSQLAlchemyConfig, BaseUsageConfig):
         # whole V$ family (V$SQL, V$SQLTEXT hold executed SQL). Qualifying with
         # `sys.` is refused too, since permitting the SYS schema would reach both.
         return CatalogScope(
+            unquoted_case="upper",
             schemas=frozenset(),
             relations=frozenset(
                 {
@@ -1766,11 +1766,15 @@ class OracleSource(SQLAlchemySource):
         inspector: Inspector,
         schema: str,
         database: str,
-    ) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         yield from super().get_schema_level_workunits(inspector, schema, database)
 
         # Process materialized views if enabled
         if self.config.include_materialized_views:
+            if not self.recover_lost_connection(
+                inspector, context=f"{database}.{schema}"
+            ):
+                return
             try:
                 yield from self.loop_materialized_views(inspector, schema, self.config)
             except Exception as e:
@@ -2154,7 +2158,7 @@ class OracleSource(SQLAlchemySource):
         inspector: Inspector,
         schema: str,
         sql_config: OracleConfig,
-    ) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         """Loop through materialized views in the schema."""
         # isinstance, not hasattr: SA 2.0's Inspector has its own
         # get_materialized_view_names, which doesn't exclude system schemas.
@@ -2175,6 +2179,11 @@ class OracleSource(SQLAlchemySource):
                 self.report.report_dropped(dataset_name)
                 continue
 
+            if not self.recover_lost_connection(inspector, context=dataset_name):
+                self.report_skipped_after_connection_loss()
+                continue
+            # _process_materialized_view reports its own errors, so one view that
+            # fails (including over a dropped connection) doesn't stop the rest.
             yield from self._process_materialized_view(
                 dataset_name=dataset_name,
                 inspector=inspector,
@@ -2563,7 +2572,7 @@ class OracleSource(SQLAlchemySource):
         # Deferred: called explicitly after V$SQL population in get_workunits_internal.
         return iter([])
 
-    def get_workunits_internal(self) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         # Schema first: registers table/view schemas into the resolver so that
         # V$SQL queries and view definitions can resolve column-level lineage.
         with self.report.new_stage(METADATA_EXTRACTION):

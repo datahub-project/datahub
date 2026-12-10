@@ -346,22 +346,6 @@
     "entityType": "semanticModel",
     "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:cube,cube_demo,orders_view)",
     "changeType": "UPSERT",
-    "aspectName": "container",
-    "aspect": {
-        "json": {
-            "container": "urn:li:container:0a6e8bb4a1a1ce147774695a6169b004"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1787776835273,
-        "runId": "cube-test",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "semanticModel",
-    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:cube,cube_demo,orders_view)",
-    "changeType": "UPSERT",
     "aspectName": "dataPlatformInstance",
     "aspect": {
         "json": {

@@ -39,6 +39,7 @@ fragment entityPreview on Entity {
     }
     ... on Dataset {
         origin
+        env
         uri
         platform {
             ...platformFields
@@ -220,14 +221,28 @@ fragment entityPreview on Entity {
     }
     ... on MLModel {
         origin
+        env
         platform {
             ...platformFields
+        }
+        properties {
+            propertiesName: name
         }
     }
     ... on MLModelGroup {
         origin
+        env
         platform {
             ...platformFields
+        }
+        properties {
+            propertiesName: name
+        }
+    }
+    ... on StructuredPropertyEntity {
+        definition {
+            displayName
+            qualifiedName
         }
     }
     ... on Tag {
