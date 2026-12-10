@@ -245,6 +245,17 @@ public class AuthorizerChain
     return authorizers.contains(defaultAuthorizer);
   }
 
+  /**
+   * Whether the chain allows every request: the default authorizer runs with policies disabled
+   * ({@link DataHubAuthorizer.AuthorizationMode#ALLOW_ALL}), and the chain allows what any
+   * authorizer allows.
+   */
+  public boolean allowsEveryRequest() {
+    return isDefaultAuthorizerEnabled()
+        && defaultAuthorizer instanceof DataHubAuthorizer dataHubAuthorizer
+        && DataHubAuthorizer.AuthorizationMode.ALLOW_ALL.equals(dataHubAuthorizer.mode());
+  }
+
   @Override
   public Set<DataHubPolicyInfo> getActorPolicies(@Nonnull Urn actorUrn) {
     return authorizers.stream()

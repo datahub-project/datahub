@@ -244,6 +244,22 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
+  public void testEveryCallerIsCompleteWhenPoliciesAreDisabled() {
+    List<String> checked = new ArrayList<>();
+    PlatformInstanceRegistryController controller =
+        controller("policies-off", resource -> false, checked, Set.of(), CLAIM_A, CLAIM_B);
+    AuthorizerChain chain =
+        (AuthorizerChain) ReflectionTestUtils.getField(controller, "authorizationChain");
+    when(chain.allowsEveryRequest()).thenReturn(true);
+
+    Snapshot snapshot = controller.getSnapshot(new MockHttpServletRequest(), null, null).getBody();
+
+    assertTrue(snapshot.isComplete());
+    assertEquals(snapshot.getEntries().size(), 2);
+    assertEquals(checked, List.of());
+  }
+
+  @Test
   public void testOnlyAGrantOnEveryConnectionCoversEveryConnection() {
     DataHubPolicyInfo owners = readPolicy(null);
     owners.getActors().setResourceOwners(true);
