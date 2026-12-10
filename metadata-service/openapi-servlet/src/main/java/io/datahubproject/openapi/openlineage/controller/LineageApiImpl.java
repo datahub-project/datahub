@@ -100,7 +100,7 @@ public class LineageApiImpl implements LineageApi {
    */
   private record PreparedEvent(
       @Nullable String missingField,
-      Function<RunEventMapper, Stream<MetadataChangeProposal>> conversion) {}
+      Function<RunEventMapper.MappingConfig, Stream<MetadataChangeProposal>> conversion) {}
 
   @Override
   public ResponseEntity<Void> postRunEventRaw(String body) {
@@ -147,13 +147,14 @@ public class LineageApiImpl implements LineageApi {
               + _properties.getMaxBatchSize());
     }
 
+    OperationContext opContext = newOperationContext("postEventBatchRaw");
     // Keyed by the event's index in the request, which is the producer's only handle on an event.
     SortedMap<Integer, List<MetadataChangeProposal>> converted = new TreeMap<>();
     SortedMap<Integer, LineageBatchResult.FailedEvent> failures = new TreeMap<>();
     List<Integer> unconvertible = new ArrayList<>();
     for (int i = 0; i < received; i++) {
       List<MetadataChangeProposal> proposals = new ArrayList<>();
-      BatchEventRejection rejection = convertBatchEvent(parsed.get(i), proposals);
+      BatchEventRejection rejection = convertBatchEvent(opContext, parsed.get(i), proposals);
       if (rejection == null) {
         converted.put(i, proposals);
       } else {
@@ -165,7 +166,6 @@ public class LineageApiImpl implements LineageApi {
       }
     }
 
-    OperationContext opContext = newOperationContext("postEventBatchRaw");
     // A reported conversion failure says how an event converts, which a caller with no write access
     // must not learn. The type-level check cannot tell such a caller from one whose access is
     // scoped by domain or URN, so it only hides the detail; the per-URN check below still decides
@@ -297,7 +297,7 @@ public class LineageApiImpl implements LineageApi {
    */
   @Nullable
   private BatchEventRejection convertBatchEvent(
-      JsonNode event, List<MetadataChangeProposal> proposals) {
+      OperationContext opContext, JsonNode event, List<MetadataChangeProposal> proposals) {
     if (!event.isObject()) {
       return new BatchEventRejection("Malformed OpenLineage event: expected a JSON object", false);
     }
@@ -313,7 +313,7 @@ public class LineageApiImpl implements LineageApi {
     }
     List<MetadataChangeProposal> converted;
     try {
-      converted = prepared.conversion().apply(new RunEventMapper()).collect(Collectors.toList());
+      converted = prepared.conversion().apply(configFor(opContext)).collect(Collectors.toList());
     } catch (IllegalArgumentException e) {
       return new BatchEventRejection(
           "OpenLineage event could not be converted: " + e.getMessage(), true);
@@ -354,13 +354,13 @@ public class LineageApiImpl implements LineageApi {
             deserialize(body, kind, new TypeReference<OpenLineage.DatasetEvent>() {});
         return new PreparedEvent(
             firstMissingRequiredField(datasetEvent),
-            mapper -> mapper.map(datasetEvent, this._mappingConfig.forRequest()));
+            config -> new RunEventMapper().map(datasetEvent, config));
       case JOB:
         OpenLineage.JobEvent jobEvent =
             deserialize(body, kind, new TypeReference<OpenLineage.JobEvent>() {});
         return new PreparedEvent(
             firstMissingRequiredField(jobEvent.getJob()),
-            mapper -> mapper.map(jobEvent, this._mappingConfig.forRequest()));
+            config -> new RunEventMapper().map(jobEvent, config));
       case RUN:
       default:
         OpenLineage.RunEvent runEvent;
@@ -377,7 +377,7 @@ public class LineageApiImpl implements LineageApi {
   private PreparedEvent prepare(OpenLineage.RunEvent runEvent) {
     return new PreparedEvent(
         firstMissingRequiredField(runEvent),
-        mapper -> mapper.map(runEvent, this._mappingConfig.forRequest()));
+        config -> new RunEventMapper().map(runEvent, config));
   }
 
   private static <T> T deserialize(String body, EventKind kind, TypeReference<T> type) {
@@ -483,7 +483,7 @@ public class LineageApiImpl implements LineageApi {
     // an aspect serialization failure) is a server fault and is left to surface as a 500.
     List<MetadataChangeProposal> proposals;
     try {
-      proposals = event.conversion().apply(new RunEventMapper()).collect(Collectors.toList());
+      proposals = event.conversion().apply(configFor(opContext)).collect(Collectors.toList());
     } catch (IllegalArgumentException e) {
       throw rejectUnconvertible(
           opContext, "OpenLineage event could not be converted: " + e.getMessage(), e);
@@ -495,6 +495,17 @@ public class LineageApiImpl implements LineageApi {
 
     write(opContext, proposals);
     return new ResponseEntity<>(HttpStatus.CREATED);
+  }
+
+  /**
+   * The config to convert one event with. The registry is read as the system, so a claim reaches
+   * the event only if the sender may read its connection.
+   */
+  private RunEventMapper.MappingConfig configFor(OperationContext opContext) {
+    return _mappingConfig.forSender(
+        urn ->
+            EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                opContext, ApiOperation.READ, List.of(urn)));
   }
 
   private OperationContext newOperationContext(String operationName) {
