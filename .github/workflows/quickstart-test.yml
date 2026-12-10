@@ -13,6 +13,7 @@ on:
       - "metadata-ingestion/src/datahub/cli/quickstart_versioning.py"
       - ".github/workflows/quickstart-test.yml"
       - "docker/quickstart/*"
+      - "docker/profiles/**"
   pull_request:
     paths:
       - "metadata-ingestion/src/datahub/cli/docker_cli.py"
@@ -20,12 +21,16 @@ on:
       - "metadata-ingestion/src/datahub/cli/quickstart_versioning.py"
       - ".github/workflows/quickstart-test.yml"
       - "docker/quickstart/*"
+      - "docker/profiles/**"
 
 jobs:
+  # Runs the PR's CLI and compose file against images built from the same commit, so
+  # a change that only breaks with the new images fails here and not after merge.
   test-quickstart-pr:
     name: Quickstart Smoke Tests
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - name: Free up disk space
         run: |
@@ -36,25 +41,80 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - name: Set up Python
+      - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
-        with:
-          java: false
-          gradle: false
+
+      - name: Compute image tag
+        id: tag
+        env:
+          GITHUB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          source .github/scripts/docker_helpers.sh
+          {
+            echo "tag=${SHA_TAG}"
+            echo "python_release_version=$(get_python_docker_release_v)"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
         run: |
           ./gradlew :metadata-ingestion:install
 
+      # The tag exists only on this runner; it is never pushed.
+      - name: Build images from this commit
+        timeout-minutes: 60
+        env:
+          DOCKER_CACHE: GITHUB
+        run: |
+          ./gradlew --max-workers="$(nproc)" :docker:buildImagesquickstartCLI \
+            -Ptag=${{ steps.tag.outputs.tag }} \
+            -PpythonDockerVersion=${{ steps.tag.outputs.python_release_version }} \
+            -PdockerRegistry=acryldata
+          docker images
+
       - name: Run quickstart
+        env:
+          IMAGE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           source metadata-ingestion/venv/bin/activate
-          # Use compose and version mapping from PR. Pull pinned release images (default key);
-          # the :quickstart tag is not on Docker Hub until after a green master build publishes it.
-          # head→quickstart mapping is covered by unit tests in test_quickstart_version_mapping.py.
           export FORCE_LOCAL_QUICKSTART_MAPPING=docker/quickstart/quickstart_version_mapping.yaml
-          datahub docker quickstart -f docker/quickstart/docker-compose.quickstart-profile.yml --version default
-          docker images
+          # sha-* is a passthrough version: DataHub images use that tag. --no-pull-images
+          # keeps the locally built images; compose still pulls missing third-party images.
+          datahub docker quickstart -f docker/quickstart/docker-compose.quickstart-profile.yml \
+            --version "$IMAGE_TAG" --no-pull-images
+          datahub docker check
+
+      - name: Verify containers run the PR images
+        env:
+          IMAGE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          docker ps -a --format '{{.Names}} {{.Image}}'
+          for svc in datahub-gms-quickstart frontend-quickstart system-update-quickstart; do
+            image=$(docker ps -a --filter "label=com.docker.compose.service=${svc}" --format '{{.Image}}' | head -1)
+            if [[ "$image" != *":${IMAGE_TAG}" ]]; then
+              echo "::error::${svc} runs '${image}', expected tag ${IMAGE_TAG}"
+              exit 1
+            fi
+          done
+
+      - name: Backup, nuke, restart and restore
+        env:
+          IMAGE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          source metadata-ingestion/venv/bin/activate
+          export FORCE_LOCAL_QUICKSTART_MAPPING=docker/quickstart/quickstart_version_mapping.yaml
+          datahub docker ingest-sample-data
+          datahub docker check
+          echo "Running backup"
+          datahub docker quickstart --backup
+          echo "Running nuke"
+          datahub docker nuke
+          echo "Running quickstart"
+          datahub docker quickstart -f docker/quickstart/docker-compose.quickstart-profile.yml \
+            --version "$IMAGE_TAG" --no-pull-images
+          echo "Running restore"
+          # Restore runs datahub-upgrade with DATAHUB_VERSION; point it at the local build.
+          echo "y" | DATAHUB_VERSION="$IMAGE_TAG" datahub docker quickstart --restore
+          datahub docker check
 
       - name: Store logs
         if: failure()
@@ -72,16 +132,7 @@ jobs:
           path: docker_logs/${{ github.job }}/
           retention-days: 5
 
-      - name: Run quickstart check
-        run: |
-          source metadata-ingestion/venv/bin/activate
-          datahub docker check
-
-      - name: Run quickstart check
-        run: |
-          source metadata-ingestion/venv/bin/activate
-          datahub docker check
-
+  # Tests CLI upgrade/refusal behavior, so it runs on published release images.
   test-quickstart-pr-compatiblity-checks:
     name: Quickstart compatiliby Tests
     if: ${{ github.event_name == 'pull_request' }}
