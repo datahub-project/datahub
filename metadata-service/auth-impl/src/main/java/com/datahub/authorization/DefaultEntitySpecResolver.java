@@ -8,6 +8,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.util.Pair;
@@ -60,18 +61,26 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
   public ResolvedEntitySpec resolve(
       @Nonnull EntitySpec entitySpec, @Nonnull OperationContext opContext) {
     final VersionLookup lookup = lookupVersion(opContext, entitySpec.getEntity());
-    if (lookup == VersionLookup.NOT_VERSIONED) {
-      return new ResolvedEntitySpec(entitySpec, getFieldResolvers(opContext, entitySpec));
+    switch (lookup.state()) {
+      case NOT_VERSIONED:
+        return new ResolvedEntitySpec(entitySpec, getFieldResolvers(opContext, entitySpec));
+      case UNRESOLVABLE:
+        // Fail closed: no field values, and PolicyEngine matches no resource criterion on this
+        // spec, so only policies without resource criteria can apply.
+        return new VersionedResolvedEntitySpec(entitySpec, Map.of(), null);
+      default:
+        return resolveAsHead(opContext, entitySpec, lookup.head());
     }
-    if (lookup == VersionLookup.UNRESOLVABLE) {
-      // Fail closed: no field resolvers, so only policies that apply to every resource can match.
-      return new VersionedResolvedEntitySpec(entitySpec, Map.of(), null);
-    }
-    // Version snapshots, their column copies and version sets are authorized as their HEAD: every
-    // field resolver reads HEAD, while URN-based policies match on both the original and HEAD URN.
-    // HEAD is taken as recorded and never chased further, so a snapshot cannot grant more than the
-    // entity it points at.
-    final Urn head = lookup.head;
+  }
+
+  /**
+   * Version snapshots, their column copies and version sets are authorized as their HEAD: every
+   * field resolver reads HEAD, while URN- and type-based policies match on both the original and
+   * HEAD (a {@code type=versionSet} policy still matches a set). HEAD is taken as recorded and
+   * never chased further, so a snapshot cannot grant more than the entity it points at.
+   */
+  private ResolvedEntitySpec resolveAsHead(
+      @Nonnull OperationContext opContext, @Nonnull EntitySpec entitySpec, @Nonnull Urn head) {
     final EntitySpec headSpec = new EntitySpec(head.getEntityType(), head.toString());
     final Map<EntityFieldType, FieldResolver> resolvers =
         new HashMap<>(getFieldResolvers(opContext, headSpec));
@@ -79,45 +88,66 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
         FieldResolver.getResolverFromValues(Set.of(entitySpec.getEntity(), head.toString()));
     resolvers.put(EntityFieldType.URN, bothUrns);
     resolvers.put(EntityFieldType.RESOURCE_URN, bothUrns);
+    // A snapshot has HEAD's type, so the two can be equal; Set.of would reject the duplicate.
+    final FieldResolver bothTypes =
+        FieldResolver.getResolverFromValues(
+            Set.copyOf(List.of(entitySpec.getType(), head.getEntityType())));
+    resolvers.put(EntityFieldType.TYPE, bothTypes);
+    resolvers.put(EntityFieldType.RESOURCE_TYPE, bothTypes);
     return new VersionedResolvedEntitySpec(entitySpec, resolvers, head);
   }
 
-  /** Outcome of looking up whether a spec is a snapshot, a column copy or a version set. */
-  private static final class VersionLookup {
-    static final VersionLookup NOT_VERSIONED = new VersionLookup(null);
-    static final VersionLookup UNRESOLVABLE = new VersionLookup(null);
+  private enum VersionState {
+    NOT_VERSIONED,
+    UNRESOLVABLE,
+    HAS_HEAD
+  }
 
-    @Nullable final Urn head;
+  /**
+   * Outcome of looking up whether a spec is a snapshot, a column copy or a version set; {@code
+   * head} is set only for {@code HAS_HEAD}.
+   */
+  private record VersionLookup(@Nonnull VersionState state, @Nullable Urn head) {
+    static final VersionLookup NOT_VERSIONED = new VersionLookup(VersionState.NOT_VERSIONED, null);
+    static final VersionLookup UNRESOLVABLE = new VersionLookup(VersionState.UNRESOLVABLE, null);
 
-    VersionLookup(@Nullable Urn head) {
-      this.head = head;
+    static VersionLookup of(@Nonnull Urn head) {
+      return new VersionLookup(VersionState.HAS_HEAD, head);
     }
   }
 
   /**
    * Looks up the HEAD of a snapshot, snapshot column copy or version set. Snapshots are only
    * written server-side (the write validator keeps {@code versionSnapshot} and {@code
-   * versionSnapshotHead} server-only on every API path), so a marked row's head pointer is trusted.
-   * A marked row with a missing or unparseable head, or a failed lookup, is {@code UNRESOLVABLE}
-   * and denied rather than authorized as itself.
+   * versionSnapshotHead} server-only on every API path), and only a key row whose marker names its
+   * own URN counts, so a marked row's head pointer is trusted. A marked row with a missing or
+   * unparseable head, or a failed lookup, is {@code UNRESOLVABLE} and denied rather than authorized
+   * as itself.
    *
-   * <p>A version set is authorized as its current head. Changing the head requires edit access on
-   * the set itself. A set whose recorded head no longer exists (hard-deleted) is authorized as
-   * itself, so a dead head can never widen access to the set.
+   * <p>Markers are read through {@link VersionSnapshotMarkers}, whose per-pod positive cache is
+   * bounded by {@link VersionSnapshotMarkers#MAX_CACHE_ENTRIES} entries and is invalidated only on
+   * the pod that hard-deletes. If a snapshot is hard-deleted and a live entity is later created at
+   * the same URN, other pods keep authorizing it as the old HEAD until the entry is evicted or the
+   * pod restarts.
+   *
+   * <p>A version set is authorized as its current head. The head is server-managed: only the
+   * snapshot service sets it ({@code VersionSetPropertiesValidator} rejects user changes). A set
+   * whose recorded head no longer exists (hard-deleted) is authorized as itself, so a dead head can
+   * never widen access to the set.
    */
   private VersionLookup lookupVersion(@Nonnull OperationContext opContext, @Nonnull String raw) {
     if (raw.isEmpty()) {
-      return VersionLookup.NOT_VERSIONED;
-    }
-    final boolean isVersionSet =
-        raw.startsWith("urn:li:" + Constants.VERSION_SET_ENTITY_NAME + ":");
-    if (!isVersionSet && !raw.contains("~")) {
       return VersionLookup.NOT_VERSIONED;
     }
     final Urn urn;
     try {
       urn = UrnUtils.getUrn(raw);
     } catch (RuntimeException e) {
+      return VersionLookup.NOT_VERSIONED;
+    }
+    final boolean isVersionSet = Constants.VERSION_SET_ENTITY_NAME.equals(urn.getEntityType());
+    final boolean mightBeSnapshot = raw.contains(VersionSnapshotMarker.URN_SEPARATOR);
+    if (!isVersionSet && !mightBeSnapshot) {
       return VersionLookup.NOT_VERSIONED;
     }
     try {
@@ -128,7 +158,7 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
         return VersionLookup.NOT_VERSIONED;
       }
       return VersionSnapshotMarkers.headOf(opContext, urn)
-          .map(VersionLookup::new)
+          .map(VersionLookup::of)
           .orElse(VersionLookup.UNRESOLVABLE);
     } catch (Exception e) {
       log.warn("Failed to resolve HEAD for {}, denying: {}", raw, e.toString());
@@ -162,7 +192,7 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
     }
     final Urn head = props.getHead();
     final boolean headExists = headRowExists(primaryContext, head);
-    return headExists ? new VersionLookup(head) : VersionLookup.NOT_VERSIONED;
+    return headExists ? VersionLookup.of(head) : VersionLookup.NOT_VERSIONED;
   }
 
   /**

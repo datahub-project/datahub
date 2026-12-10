@@ -394,6 +394,10 @@ public class PolicyEngine {
 
   private boolean checkCriterion(
       final PolicyMatchCriterion criterion, final ResolvedEntitySpec resource) {
+    if (isUnresolvableVersion(resource)) {
+      // Its field values are unknown, not empty: a NOT_EQUALS criterion must not match on them.
+      return false;
+    }
     EntityFieldType entityFieldType;
     try {
       entityFieldType = EntityFieldType.valueOf(criterion.getField().toUpperCase());
@@ -410,6 +414,11 @@ public class PolicyEngine {
 
     Set<String> fieldValues = resource.getFieldValues(entityFieldType);
     return checkCondition(fieldValues, criterion.getValues(), criterion.getCondition());
+  }
+
+  /** A snapshot, column copy or version set whose HEAD could not be determined. */
+  private static boolean isUnresolvableVersion(final ResolvedEntitySpec resource) {
+    return resource instanceof VersionedResolvedEntitySpec versioned && versioned.isUnresolvable();
   }
 
   private boolean checkCondition(
