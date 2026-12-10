@@ -116,8 +116,9 @@ Configs". On top of that:
   as `register_sqlalchemy_uri_secrets` (`source/sql/sql_config.py`) and
   `register_artifact_url_secrets` (`source/dbt/dbt_core.py`) do, using `sqlalchemy_uri_secrets`
   (`source/sql/sqlalchemy_uri.py`) or `http_url_secrets` (`source/common/object_store_files.py`).
-  SQLAlchemy URLs register their password-bearing parts; an http(s) URL registers the whole
-  query string, because a presigned signature is a bearer credential in itself.
+  SQLAlchemy URLs register their password-bearing parts; an http(s) URL registers its userinfo
+  password, a user name of token length (`https://<token>@host/...`), and the whole query
+  string, because a presigned signature is a bearer credential in itself.
 - A `redact_*` helper at a `report.*` call site is a deterministic floor for strings we
   build and the only thing keeping the in-memory report clean. Use it in addition to
   registration, never instead of it.
