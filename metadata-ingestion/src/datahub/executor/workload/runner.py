@@ -1,7 +1,7 @@
 """Runners: they run a `Workload` for a host and report each run as a `WorkloadResult`.
 
 `WorkloadRunner` is the role a host codes against. `InProcessWorkloadRunner` runs the
-workload in this process.
+workload in this process. Provisional, as `datahub.executor.workload.contract` is.
 """
 
 import asyncio
@@ -53,6 +53,10 @@ class WorkloadRunner(ABC):
     `WorkloadException` is not logged. All
     methods are thread-safe. Hosts call `run_sync` and `close` only on a thread that
     runs no event loop.
+
+    A runner does not mask secrets: a host that calls it directly masks
+    `error.message`, `logs`, `report` and progress text before it stores or shows
+    them.
     """
 
     @property

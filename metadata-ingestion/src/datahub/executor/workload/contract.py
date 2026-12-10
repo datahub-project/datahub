@@ -7,6 +7,9 @@ itself: it hands the workload to a `datahub.executor.workload.runner.WorkloadRun
 which reports each run as a `WorkloadResult`: a status and, unless the run succeeded,
 a classified error.
 
+This contract is provisional: it may change in minor releases until ingestion runs on
+it.
+
 Example, run in this process with `InProcessWorkloadRunner`::
 
     class Echo(Workload):
@@ -33,8 +36,7 @@ produces; the fields stay typed `str`, so a value outside them is still accepted
 Inputs (`WorkloadRequest`, `WorkloadConfig`) reject unknown fields; the types that can
 cross a process to a reader (`WorkloadResult`, `WorkloadError`, `WorkloadInfo`) ignore
 them. A field added to an input later has a default, and a writer sends it only to a
-reader that supports it. The names `WorkloadInfo.features` and
-`WorkloadRequest.required_features` are reserved for a later capability check.
+reader that supports it.
 """
 
 import logging
@@ -125,7 +127,7 @@ class ErrorCode(StrEnum):
     UNHANDLED_ERROR = "UNHANDLED_ERROR"
     """FAILED: `run` raised an exception that is not a `WorkloadException`.
     Layer workload, retry if_idempotent. The message is the exception's `str()`, not
-    masked or truncated."""
+    truncated and not masked: a host masks it before it stores or shows it."""
     INVALID_OUTPUT = "INVALID_OUTPUT"
     """FAILED: `run` returned something that is not a `WorkloadOutput`.
     Layer workload, retry never."""
