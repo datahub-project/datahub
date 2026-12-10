@@ -23,6 +23,7 @@ import NavBarMenu from '@app/homeV2/layout/navBarRedesign/NavBarMenu';
 import { NavBarMenuItemTypes, NavBarMenuItems } from '@app/homeV2/layout/navBarRedesign/types';
 import { getPlacementRoutes, useMFEConfigFromBackend } from '@app/mfeframework/mfeConfigLoader';
 import { getMfeMenuItems } from '@app/mfeframework/mfeNavBarMenuUtils';
+import { getFirstVisibleSettingsLink, getHiddenSettingsPaths } from '@app/settingsV2/SettingsPage.utils';
 import { useCanManageMcpServers } from '@app/settingsV2/platform/ai/mcpServers/hooks/useCanManageMcpServers';
 import { DEFAULT_PATH, PATHS } from '@app/settingsV2/settingsPaths';
 import { SuspenseBlock } from '@app/sharedV2/SuspenseBlock';
@@ -121,12 +122,14 @@ const fillIcon = (icon: React.ReactElement) => React.cloneElement(icon, { weight
 const SettingsPageContent = () => {
     const { t } = useTranslation('settings.page');
     const { path, url } = useRouteMatch();
+    // At `/settings/` the match keeps the slash; without trimming it, links would read `/settings//views`.
+    const settingsUrl = url.replace(/\/+$/, '');
     const { pathname } = useLocation();
     const [isCollapsed, setIsCollapsed] = useState(false);
     const subscriptionsEnabled = false;
     const me = useUserContext();
     const isShowNavBarRedesign = useShowNavBarRedesign();
-    const { config } = useAppConfig();
+    const { config, loaded: configLoaded } = useAppConfig();
 
     const mfeConfig = useMFEConfigFromBackend();
     const extensionRoutes = getPlacementRoutes(mfeConfig, 'settings');
@@ -168,7 +171,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.views'),
                         key: 'views',
-                        link: `${url}/views`,
+                        link: `${settingsUrl}/views`,
                         isHidden: !showViews,
                         icon: <Funnel />,
                         selectedIcon: fillIcon(<Funnel />),
@@ -177,7 +180,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.myNotifications'),
                         key: 'personal-notifications',
-                        link: `${url}/personal-notifications`,
+                        link: `${settingsUrl}/personal-notifications`,
                         isHidden: !subscriptionsEnabled,
                         icon: <Bell />,
                         selectedIcon: fillIcon(<Bell />),
@@ -186,7 +189,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.mySubscriptions'),
                         key: 'personal-subscriptions',
-                        link: `${url}/personal-subscriptions`,
+                        link: `${settingsUrl}/personal-subscriptions`,
                         isHidden: !subscriptionsEnabled,
                         icon: <Star />,
                         selectedIcon: fillIcon(<Star />),
@@ -203,7 +206,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.accessTokens'),
                         key: 'tokens',
-                        link: `${url}/tokens`,
+                        link: `${settingsUrl}/tokens`,
                         isHidden: !showAccessTokens,
                         icon: <ShieldCheck />,
                         selectedIcon: fillIcon(<ShieldCheck />),
@@ -220,7 +223,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.usersGroups'),
                         key: 'identities',
-                        link: `${url}/identities`,
+                        link: `${settingsUrl}/identities`,
                         isHidden: !showUsersGroups,
                         icon: <UsersThree />,
                         selectedIcon: fillIcon(<UsersThree />),
@@ -229,7 +232,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.permissions'),
                         key: 'permissions',
-                        link: `${url}/permissions`,
+                        link: `${settingsUrl}/permissions`,
                         isHidden: !showPolicies,
                         icon: <Bank />,
                         selectedIcon: fillIcon(<Bank />),
@@ -246,7 +249,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.ai'),
                         key: 'ai',
-                        link: `${url}/ai`,
+                        link: `${settingsUrl}/ai`,
                         isHidden: !showAiSettings,
                         icon: <Sparkle />,
                         selectedIcon: fillIcon(<Sparkle />),
@@ -263,7 +266,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.features'),
                         key: 'features',
-                        link: `${url}/features`,
+                        link: `${settingsUrl}/features`,
                         isHidden: !showFeatures,
                         icon: <ToggleRight />,
                         selectedIcon: fillIcon(<ToggleRight />),
@@ -272,7 +275,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.homePage'),
                         key: 'posts',
-                        link: `${url}/posts`,
+                        link: `${settingsUrl}/posts`,
                         isHidden: !showHomePagePosts,
                         icon: <House />,
                         selectedIcon: fillIcon(<House />),
@@ -281,7 +284,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.ownershipTypes'),
                         key: 'ownership',
-                        link: `${url}/ownership`,
+                        link: `${settingsUrl}/ownership`,
                         isHidden: !showOwnershipTypes,
                         icon: <Users />,
                         selectedIcon: fillIcon(<Users />),
@@ -290,7 +293,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.environments'),
                         key: 'environments',
-                        link: `${url}/environments`,
+                        link: `${settingsUrl}/environments`,
                         isHidden: !showEnvironments,
                         icon: <Stack />,
                         selectedIcon: fillIcon(<Stack />),
@@ -307,7 +310,7 @@ const SettingsPageContent = () => {
                         type: NavBarMenuItemTypes.Item,
                         title: t('nav.appearance'),
                         key: 'preferences',
-                        link: `${url}/preferences`,
+                        link: `${settingsUrl}/preferences`,
                         icon: <Wrench />,
                         selectedIcon: fillIcon(<Wrench />),
                     },
@@ -315,6 +318,19 @@ const SettingsPageContent = () => {
             },
         ],
     };
+
+    // Until the user and the app config load, the sidebar hides every gated page, so a redirect
+    // before then would send an admin away from a page they can open.
+    const accessLoaded = me.loaded && configLoaded;
+    const hiddenPaths = getHiddenSettingsPaths(
+        PATHS.map((p) => p.path),
+        menuItems,
+    );
+    // Micro frontend entries lead the sidebar but load on their own schedule, so landing on the first
+    // of them would depend on which loaded first. Land on the first built-in page instead.
+    const extensionKeys = new Set(extensionItems.map((item) => item.key));
+    const builtInMenuItems = { items: menuItems.items.filter((item) => !extensionKeys.has(item.key)) };
+    const landingLink = getFirstVisibleSettingsLink(builtInMenuItems) ?? `${settingsUrl}/${DEFAULT_PATH.path}`;
 
     const handleLogout = useGetLogoutHandler();
     const handleToggleCollapse = () => {
@@ -375,13 +391,19 @@ const SettingsPageContent = () => {
             <ContentContainer>
                 <Switch>
                     <Route exact path={path}>
-                        <Redirect to={`${pathname}${pathname.endsWith('/') ? '' : '/'}${DEFAULT_PATH.path}`} />
+                        {accessLoaded ? <Redirect to={landingLink} /> : <SuspenseBlock />}
                     </Route>
                     {PATHS.map((p) => (
                         <Route
                             path={`${path}/${p.path}`}
                             key={p.path}
-                            render={() => <Suspense fallback={<SuspenseBlock />}>{p.content}</Suspense>}
+                            render={() => {
+                                // A page the sidebar hides stays closed when its URL is typed.
+                                if (hiddenPaths.has(p.path)) {
+                                    return accessLoaded ? <Redirect to={landingLink} /> : <SuspenseBlock />;
+                                }
+                                return <Suspense fallback={<SuspenseBlock />}>{p.content}</Suspense>;
+                            }}
                         />
                     ))}
                     {extensionRoutes}
