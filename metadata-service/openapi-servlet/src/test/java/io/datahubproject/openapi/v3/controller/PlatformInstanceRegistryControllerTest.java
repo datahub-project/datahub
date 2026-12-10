@@ -85,6 +85,19 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
+  public void testUnrequestedClaimsAreNotAuthorized() {
+    List<String> checked = new ArrayList<>();
+    controller("snapshot-for-snowflake", resource -> true, checked)
+        .getSnapshot(new MockHttpServletRequest(), "snowflake", null);
+    controller("claims-on-postgres", resource -> true, checked)
+        .getClaimedConnections(new MockHttpServletRequest(), "pipeline", "postgres");
+    controller("claims-of-other-pipeline", resource -> true, checked)
+        .getClaimedConnections(new MockHttpServletRequest(), "other", null);
+
+    assertEquals(checked, List.of(CLAIM_A.getUrn().toString(), CLAIM_B.getUrn().toString()));
+  }
+
+  @Test
   public void testNoAccessIsDenied() {
     PlatformInstanceRegistryController controller = controller("no-access", resource -> false);
 
@@ -188,6 +201,12 @@ public class PlatformInstanceRegistryControllerTest {
    */
   private static PlatformInstanceRegistryController controller(
       String actor, Predicate<String> allowed) {
+    return controller(actor, allowed, new ArrayList<>());
+  }
+
+  /** As above, adding each connection URN the authorizer is asked about to {@code checked}. */
+  private static PlatformInstanceRegistryController controller(
+      String actor, Predicate<String> allowed, List<String> checked) {
     AuthenticationContext.setAuthentication(
         new Authentication(new Actor(ActorType.USER, actor), ""));
     AuthorizerChain authorizer = mock(AuthorizerChain.class);
@@ -195,6 +214,9 @@ public class PlatformInstanceRegistryControllerTest {
         invocation -> {
           AuthorizationRequest request = invocation.getArgument(0);
           String resource = request.getResourceSpec().map(EntitySpec::getEntity).orElse("");
+          if (!resource.isEmpty()) {
+            checked.add(resource);
+          }
           return new AuthorizationResult(
               request,
               allowed.test(resource)
