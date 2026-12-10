@@ -1101,6 +1101,26 @@ def parse_database_server_hostname(server_connection: Optional[str]) -> Optional
     return urlparse(server_connection).hostname or server_connection
 
 
+def parse_database_server_address(server_connection: Optional[str]) -> Optional[str]:
+    """The server's address for a registry lookup: like
+    parse_database_server_hostname, but a port in a URL is kept, so two servers on one
+    host do not resolve to the same claim."""
+    if server_connection is None:
+        return None
+    parsed = urlparse(server_connection)
+    host = parsed.hostname
+    if host is None:
+        # Not a URL: a bare host or host:port, which the registry key reads as is.
+        return server_connection
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if port is None:
+        return host
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
 def report_user_role(report: TableauSourceReport, server: Server) -> None:
     title: str = "Insufficient Permissions"
     message: str = "The user must have the `Site Administrator Explorer` role to perform metadata ingestion."
@@ -1362,6 +1382,8 @@ class TableauSiteSource:
 
         # This map keeps track of the database server connection hostnames.
         self.database_server_hostname_map: Dict[str, str] = {}
+        # The same servers with their port, for the registry lookup.
+        self.database_server_address_map: Dict[str, str] = {}
         # This list keeps track of sheets in workbooks so that we retrieve those
         # when emitting sheets.
         self.sheet_ids: List[str] = []
@@ -1446,6 +1468,9 @@ class TableauSiteSource:
             # own database id is missing and misroute it to this server.
             if database_server_id and host_name:
                 self.database_server_hostname_map[str(database_server_id)] = host_name
+                address = parse_database_server_address(server_connection)
+                if address:
+                    self.database_server_address_map[str(database_server_id)] = address
 
             # Log every server so users can find ids for the id routing map
             # without hitting the Tableau Metadata API directly.
@@ -1465,6 +1490,7 @@ class TableauSiteSource:
         except Exception as e:
             # A partial map would resolve some servers and not others.
             self.database_server_hostname_map.clear()
+            self.database_server_address_map.clear()
             self.report.warning(
                 title="Platform instances not resolved from the registry",
                 message="Reading the Tableau database servers failed, so upstream "
@@ -2363,6 +2389,7 @@ class TableauSiteSource:
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
                 platform_instance_resolver=self.platform_instance_resolver,
+                database_server_address_map=self.database_server_address_map,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
                 env_is_default=self._env_is_default,
             )
@@ -3087,6 +3114,7 @@ class TableauSiteSource:
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
                 platform_instance_resolver=self.platform_instance_resolver,
+                database_server_address_map=self.database_server_address_map,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
             )
             upstream_db = info.upstream_db
@@ -4703,6 +4731,7 @@ class TableauSiteSource:
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
                 platform_instance_resolver=self.platform_instance_resolver,
+                database_server_address_map=self.database_server_address_map,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
             )
 
