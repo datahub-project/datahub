@@ -548,6 +548,47 @@ public class SearchClientShimElasticsearchIntegrationTest extends AbstractTestNG
   }
 
   @Test(dependsOnMethods = "testIndexOperations")
+  public void testPutIndexMappingKeepsMeta() throws IOException {
+    String index = TEST_INDEX_2 + "_meta";
+    CreateIndexRequest createRequest = new CreateIndexRequest(index);
+    createRequest.mapping(
+        XContentHelper.convertToMap(
+            JsonXContent.jsonXContent,
+            "{\"_meta\":{\"docIdScheme\":\"sha256-urn\"},"
+                + "\"properties\":{\"title\":{\"type\":\"text\"}}}",
+            true));
+    assertTrue(
+        searchClientShim
+            .createIndex(OperationFingerprint.EMPTY, createRequest, RequestOptions.DEFAULT)
+            .isAcknowledged());
+
+    // A put-mapping that carries only _meta, as the Search V3 migration mark does.
+    PutMappingRequest putMappingRequest = new PutMappingRequest(index);
+    putMappingRequest.source(
+        "{\"_meta\":{\"docIdScheme\":\"sha256-urn\",\"migration\":\"complete\"}}",
+        XContentType.JSON);
+    assertTrue(
+        searchClientShim
+            .putIndexMapping(OperationFingerprint.EMPTY, putMappingRequest, RequestOptions.DEFAULT)
+            .isAcknowledged());
+
+    GetMappingsRequest getMappingsRequest = new GetMappingsRequest();
+    getMappingsRequest.indices(index);
+    Map<String, Object> source =
+        searchClientShim
+            .getIndexMapping(OperationFingerprint.EMPTY, getMappingsRequest, RequestOptions.DEFAULT)
+            .mappings()
+            .get(index)
+            .getSourceAsMap();
+    Map<String, Object> meta = (Map<String, Object>) source.get("_meta");
+    assertNotNull(meta);
+    assertEquals(meta.get("migration"), "complete");
+    assertEquals(meta.get("docIdScheme"), "sha256-urn");
+    // Fields are untouched.
+    assertNotNull(((Map<String, Object>) source.get("properties")).get("title"));
+  }
+
+  @Test(dependsOnMethods = "testIndexOperations")
   public void testIndexSettingsOperations() throws IOException {
     log.info("Testing index settings operations");
 

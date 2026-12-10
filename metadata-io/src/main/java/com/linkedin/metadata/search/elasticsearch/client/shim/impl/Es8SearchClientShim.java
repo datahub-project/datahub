@@ -1264,6 +1264,18 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       throws IOException {
     Map<String, Object> mappings =
         objectMapper.readValue(putMappingRequest.source().utf8ToString(), new TypeReference<>() {});
+    // _meta is not a field. Send it as the request's meta, as the OpenSearch client does, or a
+    // put-mapping that carries only _meta is acknowledged without changing anything.
+    Map<String, JsonData> meta = null;
+    if (mappings.get("_meta") instanceof Map<?, ?> metaMap) {
+      meta = new HashMap<>();
+      for (Map.Entry<?, ?> entry : metaMap.entrySet()) {
+        meta.put(String.valueOf(entry.getKey()), JsonData.of(entry.getValue()));
+      }
+      Map<String, Object> withoutMeta = new HashMap<>(mappings);
+      withoutMeta.remove("_meta");
+      mappings = withoutMeta;
+    }
     if (mappings.containsKey("properties")) {
       Object props = mappings.get("properties");
       if (props instanceof Map) {
@@ -1290,11 +1302,15 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                                 throw new RuntimeException(e);
                               }
                             })));
-    co.elastic.clients.elasticsearch.indices.PutMappingRequest esPutMappingRequest =
+    co.elastic.clients.elasticsearch.indices.PutMappingRequest.Builder esPutMappingBuilder =
         new co.elastic.clients.elasticsearch.indices.PutMappingRequest.Builder()
             .index(Arrays.asList(putMappingRequest.indices()))
-            .properties(propertyMap)
-            .build();
+            .properties(propertyMap);
+    if (meta != null) {
+      esPutMappingBuilder.meta(meta);
+    }
+    co.elastic.clients.elasticsearch.indices.PutMappingRequest esPutMappingRequest =
+        esPutMappingBuilder.build();
     PutMappingResponse esPutMappingsResponse =
         withTransportOptions(options).indices().putMapping(esPutMappingRequest);
     return new AcknowledgedResponse(esPutMappingsResponse.acknowledged());
