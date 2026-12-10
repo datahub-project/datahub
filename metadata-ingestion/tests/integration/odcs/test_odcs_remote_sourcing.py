@@ -86,6 +86,16 @@ def _emitted_contract_ids(mces: List[Dict[str, Any]]) -> Set[str]:
     return ids
 
 
+def _external_urls(mces: List[Dict[str, Any]]) -> Dict[str, Set[str]]:
+    """The externalUrl of each assertion and dataset properties aspect."""
+    urls: Dict[str, Set[str]] = {}
+    for mce in mces:
+        name = mce.get("aspectName")
+        if name in ("assertionInfo", "datasetProperties"):
+            urls.setdefault(name, set()).add(mce["aspect"]["json"].get("externalUrl"))
+    return urls
+
+
 def _put(client: Any, key: str, body: str) -> None:
     client.put_object(Bucket=_BUCKET, Key=key, Body=body.encode("utf-8"))
 
@@ -207,6 +217,11 @@ def test_http_single_file(
     assert report.remote_files_scanned == 1
     assert report.contracts_parsed == 1
     assert _emitted_contract_ids(mces) == {_ID_A}
+    link = f"{base_url}/a.odcs.yaml"
+    assert _external_urls(mces) == {
+        "assertionInfo": {link},
+        "datasetProperties": {link},
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +232,8 @@ def test_http_single_file(
 def test_git_clone_and_walk(tmp_path: pathlib.Path) -> None:
     repo_dir = tmp_path / "repo"
     repo_dir.mkdir()
-    repo = git.Repo.init(repo_dir)
+    # Not `main`: with no `branch` set, links use the branch the clone checked out.
+    repo = git.Repo.init(repo_dir, initial_branch="trunk")
     with repo.config_writer() as cw:
         cw.set_value("user", "email", "test@example.com")
         cw.set_value("user", "name", "Test")
@@ -245,3 +261,12 @@ def test_git_clone_and_walk(tmp_path: pathlib.Path) -> None:
     assert report.git_checkout is not None
     assert report.contracts_parsed == 2
     assert _emitted_contract_ids(mces) == {_ID_A, _ID_B}
+    # The template is inferred for GitHub.
+    links = {
+        f"https://github.com/acme/contracts/blob/trunk/contracts/{name}.odcs.yaml"
+        for name in ("a", "b")
+    }
+    assert _external_urls(mces) == {
+        "assertionInfo": links,
+        "datasetProperties": links,
+    }

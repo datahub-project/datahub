@@ -3,6 +3,7 @@
 from datahub.cli.datapack.models import (
     DataPackInfo,
     LoadRecord,
+    LoadStatus,
     RegistryManifest,
     TrustTier,
 )
@@ -79,3 +80,34 @@ class TestLoadRecord:
             pack_sha256="abc123",
         )
         assert record.run_id == "datapack-bootstrap-123"
+
+    def test_record_written_before_status_tracking_parses_as_complete(self) -> None:
+        record = LoadRecord.model_validate(
+            {
+                "pack_name": "bootstrap",
+                "run_id": "datapack-bootstrap-123",
+                "loaded_at": "2026-03-21T12:00:00Z",
+                "pack_url": "https://example.com/data.json",
+                "pack_sha256": None,
+            }
+        )
+        assert record.status == LoadStatus.COMPLETE
+        assert [run.run_id for run in record.all_runs] == ["datapack-bootstrap-123"]
+
+    def test_record_from_newer_cli_still_parses(self) -> None:
+        record = LoadRecord.model_validate(
+            {
+                "pack_name": "bootstrap",
+                "run_id": "run-2",
+                "loaded_at": "2026-03-21T12:00:00Z",
+                "pack_url": "https://example.com/data.json",
+                "status": "paused",
+                "server": "http://gms:8080",
+                "previous_runs": [
+                    {"run_id": "run-1", "status": "complete", "later_field": 2}
+                ],
+                "some_future_field": 1,
+            }
+        )
+        assert record.status == LoadStatus.UNKNOWN
+        assert [run.run_id for run in record.all_runs] == ["run-2", "run-1"]

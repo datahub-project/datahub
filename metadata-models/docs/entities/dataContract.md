@@ -116,6 +116,16 @@ The `dataContractStatus` aspect tracks the current state of the contract. A cont
 
 The contract status can also include custom properties for additional metadata about the contract's state.
 
+### Lifecycle Stage
+
+Like documents and glossary terms, a contract can have a lifecycle stage in its `status` aspect. The built-in Draft, In Review, Deprecated and Archived stages apply to data contracts:
+
+- A **Draft** or **In Review** contract is being written or reviewed. Like other entities in those stages, it's hidden from default search.
+- A **Deprecated** contract is still in force, but due to be replaced.
+- An **Archived** contract is retired. It's hidden from default search and browse, and never the contract a dataset is shown with, but it's kept. Clearing its stage restores it, unless it's also soft-deleted.
+
+When a dataset has several contracts, it's shown with the most current one: an active contract before a pending one, and within each, no stage (or Published) before Deprecated before any other stage. Soft-deleted and archived contracts are skipped. The `upsertDataContract` GraphQL mutation edits that same contract; when there is none, it writes the contract with the given id, or a new one.
+
 <details>
 <summary>Python SDK: Update the status of a Data Contract</summary>
 
