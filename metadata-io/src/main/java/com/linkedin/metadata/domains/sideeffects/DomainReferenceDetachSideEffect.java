@@ -27,7 +27,6 @@ import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
-import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -157,7 +156,7 @@ public class DomainReferenceDetachSideEffect extends MCPSideEffect {
               .collect(Collectors.toList());
       // This scan sees every version; version snapshots are immutable and must not be patched.
       candidates.removeAll(
-          VersionSnapshotMarkers.snapshotsAmong((OperationContext) operationContext, candidates));
+          VersionSnapshotMarkers.snapshotsAmongForPlugin(operationContext, candidates));
       Map<Urn, Map<String, Aspect>> persisted =
           latestDomains(operationContext, candidates, retrieverContext);
 

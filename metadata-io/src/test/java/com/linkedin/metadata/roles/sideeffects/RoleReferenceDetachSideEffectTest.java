@@ -33,6 +33,7 @@ import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
+import com.linkedin.metadata.entity.versioning.snapshot.SnapshotMarkerTestContexts;
 import com.linkedin.metadata.key.RoleKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.filter.Filter;
@@ -206,6 +207,25 @@ public class RoleReferenceDetachSideEffectTest {
     assertNotEquals(written.getRunId(), DELETED_RUN_ID);
     // The cascade id is attached after the header is added; it must reach the written proposal.
     assertNotNull(written.getProperties().get(SYSTEM_METADATA_CASCADE_ID_KEY));
+  }
+
+  @Test
+  public void testSnapshotsFoundByTheAllVersionsScanAreNotPatched() {
+    Urn snapshot = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table~1,PROD)");
+    searchReturns(DATASET_URN, snapshot);
+    persistedAccess(Map.of(DATASET_URN, accessAspect(ROLE_URN), snapshot, accessAspect(ROLE_URN)));
+    RoleReferenceDetachSideEffect sideEffect = new RoleReferenceDetachSideEffect();
+    sideEffect.setConfig(sideEffect.keyDeleteConfig());
+
+    List<MCPItem> output =
+        sideEffect
+            .postApply(
+                SnapshotMarkerTestContexts.withSnapshotDatasets(snapshot),
+                List.of(roleKeyMcl(ChangeType.DELETE)),
+                retrieverContext)
+            .toList();
+
+    assertEquals(patchedUrns(output), Set.of(DATASET_URN));
   }
 
   @Test
