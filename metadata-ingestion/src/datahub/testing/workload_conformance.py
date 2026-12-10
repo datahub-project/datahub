@@ -82,7 +82,9 @@ class WorkloadConformance:
     when the case fails, so a workload that allows one live instance per process can
     use the suite; a run that outlives a failed case keeps its workload open until it
     returns. The ok and failure cases also check that the request's task is one of
-    `describe().tasks`, and that the info and each result survive a JSON round trip.
+    `describe().tasks` and that the info serializes to JSON. The ok, failure and
+    cancel cases check that the result, with its report and logs, comes back
+    unchanged from a JSON round trip.
     """
 
     def make_workload(self) -> Workload:
@@ -142,6 +144,7 @@ class WorkloadConformance:
             result.status == WorkloadStatus.CANCELLED,
             f"blocking_request was not cancelled: {result}",
         )
+        _expect_unchanged_by_json(result)
 
     def test_concurrent_ok_requests(self) -> None:
         """Runs two copies of `ok_request` on one instance from two threads.
@@ -184,7 +187,7 @@ class WorkloadConformance:
         result = _Thread(functools.partial(run_in_sync_host, workload, copy)).result(
             _TIMEOUT_SECONDS
         )
-        WorkloadResult.model_validate_json(result.model_dump_json())
+        _expect_unchanged_by_json(result)
         return result
 
 
@@ -222,6 +225,11 @@ def _close(runner: WorkloadRunner) -> None:
     """Close the runner now, or, while a run is still in flight, once it returns."""
     if not runner.close(0):
         _Thread(runner.close)
+
+
+def _expect_unchanged_by_json(result: WorkloadResult) -> None:
+    back = WorkloadResult.model_validate_json(result.model_dump_json())
+    _expect(back == result, f"result changes in a JSON round trip: {back}")
 
 
 def _expect(condition: bool, message: str) -> None:

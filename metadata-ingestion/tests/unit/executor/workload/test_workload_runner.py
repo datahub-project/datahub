@@ -34,7 +34,9 @@ Behaviour = Callable[[WorkloadRequest, WorkloadContext], Any]
 
 
 def _ok(request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
-    return WorkloadOutput(outcome="done", report={"rows": 1}, details={"k": "v"})
+    return WorkloadOutput(
+        outcome="done", report={"rows": 1}, logs="log", details={"k": "v"}
+    )
 
 
 def _ok_unless_cancelled(
@@ -217,12 +219,111 @@ def test_how_a_run_ends_maps_to_one_result(
     assert (result.exec_id, result.task, result.attempt) == ("exec-1", "task", 2)
     assert result.workload_version == "1.0"
     if status == WorkloadStatus.SUCCEEDED:
-        assert (result.outcome, result.report, result.details) == (
+        assert (result.outcome, result.report, result.logs, result.details) == (
             "done",
             {"rows": 1},
+            "log",
             {"k": "v"},
         )
+    else:
+        assert (result.outcome, result.report, result.logs, result.details) == (
+            None,
+            None,
+            None,
+            {},
+        )
     assert runner.in_flight == 0
+
+
+@pytest.mark.parametrize(
+    "exc, status",
+    [
+        (
+            WorkloadException(
+                "DOWN",
+                "down",
+                layer="workload",
+                retry="safe",
+                details={"host": "db"},
+                report={"rows": 3},
+                logs="line 1",
+            ),
+            WorkloadStatus.FAILED,
+        ),
+        (
+            WorkloadCancelled(report={"rows": 3}, logs="line 1"),
+            WorkloadStatus.CANCELLED,
+        ),
+        (
+            WorkloadException(
+                "BAD_ARGS",
+                "bad",
+                layer="request",
+                retry="never",
+                rejected=True,
+                report={"rows": 3},
+                logs="line 1",
+            ),
+            WorkloadStatus.REJECTED,
+        ),
+    ],
+    ids=["failed", "cancelled", "rejected"],
+)
+def test_a_raised_workload_exception_puts_its_report_and_logs_on_the_result(
+    exc: WorkloadException, status: str
+) -> None:
+    result = InProcessWorkloadRunner(_Workload(_raises(exc))).run_sync(_request())
+
+    assert (result.status, result.error) == (status, exc.error)
+    assert (result.report, result.logs) == ({"rows": 3}, "line 1")
+    assert (result.outcome, result.details) == (None, {})
+
+
+def test_a_report_the_result_cannot_hold_is_dropped_and_the_error_kept(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    exc = WorkloadException("DOWN", "down", layer="workload", retry="never")
+    exc.report = {1: "x"}  # type: ignore[dict-item]
+
+    result = InProcessWorkloadRunner(_Workload(_raises(exc))).run_sync(_request())
+
+    assert (result.status, result.error, result.report) == (
+        WorkloadStatus.FAILED,
+        exc.error,
+        None,
+    )
+    records = [r for r in _runner_logs(caplog) if r.levelno > logging.DEBUG]
+    assert [(r.levelno, r.exc_info is not None) for r in records] == [
+        (logging.ERROR, True)
+    ]
+
+
+def test_a_workload_exception_without_its_fields_fails_as_unhandled(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _Bare(WorkloadException):
+        def __init__(self) -> None:
+            Exception.__init__(self, "bare")
+
+    result = InProcessWorkloadRunner(_Workload(_raises(_Bare()))).run_sync(_request())
+
+    assert result.status == WorkloadStatus.FAILED
+    assert result.error is not None
+    assert result.error.code == ErrorCode.UNHANDLED_ERROR
+    records = [r for r in _runner_logs(caplog) if r.levelno > logging.DEBUG]
+    assert [r.levelno for r in records] == [logging.ERROR]
+
+
+def test_the_end_of_a_failed_run_is_logged_at_debug_with_its_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=runner_module.logger.name)
+    exc = WorkloadException("DOWN", "down", layer="workload", retry="never")
+
+    InProcessWorkloadRunner(_Workload(_raises(exc))).run_sync(_request())
+
+    (ended,) = [r for r in _runner_logs(caplog) if "ended" in r.getMessage()]
+    assert "DOWN" in ended.getMessage()
 
 
 def test_a_returned_coroutine_is_closed() -> None:

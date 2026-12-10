@@ -1,5 +1,6 @@
 import threading
 import unittest
+from datetime import datetime
 from typing import ClassVar, List, Optional
 
 import pytest
@@ -32,6 +33,9 @@ class _Abort(BaseException):
 
 _TASKS = {"ok", "fail", "block", "not_json", "second_fails"} | {
     "fail_not_json",
+    "fail_report_not_json",
+    "report_not_plain_json",
+    "block_then_report_not_json",
     "cancelled",
     "block_then_fail",
     "abort",
@@ -82,11 +86,19 @@ class _OneInstanceWorkload(Workload):
                 retry=RetryClass.NEVER,
                 details={"value": object()},
             )
+        if task == "fail_report_not_json":
+            raise WorkloadException(
+                "BAD_INPUT",
+                "bad input",
+                layer=ErrorLayer.REQUEST,
+                retry=RetryClass.NEVER,
+                report={"value": object()},
+            )
         if task == "cancelled":
             raise WorkloadCancelled()
         if task == "abort":
             raise _Abort()
-        if task in ("block", "block_then_fail"):
+        if task in ("block", "block_then_fail", "block_then_report_not_json"):
             poll = threading.Event()
             while not ctx.is_cancelled():
                 poll.wait(0.01)
@@ -94,6 +106,8 @@ class _OneInstanceWorkload(Workload):
                 raise WorkloadException(
                     "STOPPED", "stopped", layer=ErrorLayer.WORKLOAD, retry="never"
                 )
+            if task == "block_then_report_not_json":
+                raise WorkloadCancelled(report={"value": object()})
             ctx.raise_if_cancelled()
         if task == "second_fails":
             with self._lock:
@@ -102,6 +116,8 @@ class _OneInstanceWorkload(Workload):
                     raise RuntimeError("only one run per instance")
         if task == "not_json":
             return WorkloadOutput(details={"value": object()})
+        if task == "report_not_plain_json":
+            return WorkloadOutput(report={"at": datetime(2026, 1, 1)})
         return WorkloadOutput(outcome=task)
 
     def close(self) -> None:
@@ -145,13 +161,16 @@ def test_optional_cases_are_skipped_without_their_request(case: str) -> None:
         ("ok_request", "fail", "test_ok_request_succeeds"),
         ("ok_request", "not_json", "test_ok_request_succeeds"),
         ("ok_request", "abort", "test_ok_request_succeeds"),
+        ("ok_request", "report_not_plain_json", "test_ok_request_succeeds"),
         ("ok_request", "second_fails", "test_concurrent_ok_requests"),
         ("failing_request", "ok", "test_failing_request_fails"),
         ("failing_request", "not_a_task", "test_failing_request_fails"),
         ("failing_request", "fail_not_json", "test_failing_request_fails"),
+        ("failing_request", "fail_report_not_json", "test_failing_request_fails"),
         ("failing_request", "cancelled", "test_failing_request_fails"),
         ("blocking_request", "ok", "test_cancel_during_run"),
         ("blocking_request", "block_then_fail", "test_cancel_during_run"),
+        ("blocking_request", "block_then_report_not_json", "test_cancel_during_run"),
     ],
 )
 def test_a_wrong_workload_fails_the_case_and_is_closed(

@@ -75,7 +75,8 @@ class WorkloadStatus(StrEnum):
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
     REJECTED = "REJECTED"
-    """Refused before any work started; the run had no side effects."""
+    """Refused before any work started; the run had no side effects. A workload that
+    rejects a request may still return a report and logs."""
     CANCELLED = "CANCELLED"
 
 
@@ -229,6 +230,9 @@ class WorkloadOutput(BaseModel):
         default=None,
         description="The run's structured report, for the host to store or show.",
     )
+    logs: Optional[str] = Field(
+        default=None, description="The run's log text, for the host to store or show."
+    )
     details: JsonDict = Field(
         default_factory=dict,
         description="Other workload-defined values, under keys the workload documents.",
@@ -244,6 +248,8 @@ class WorkloadResult(BaseModel):
     """What `WorkloadRunner` reports for one run.
 
     For the known statuses, `error` is set exactly when the run did not succeed.
+    `outcome` and `details` come from a successful run's `WorkloadOutput`; `report`
+    and `logs` come from it or from the `WorkloadException` that ended the run.
     Unknown fields are ignored.
     """
 
@@ -258,6 +264,7 @@ class WorkloadResult(BaseModel):
     outcome: Optional[str] = None
     error: Optional[WorkloadError] = None
     report: Optional[JsonDict] = None
+    logs: Optional[str] = None
     details: JsonDict = Field(default_factory=dict)
     workload_version: str
     duration_ms: int
@@ -279,9 +286,10 @@ class WorkloadException(Exception):
     """Raise from `Workload.run` or `Workload.create` to fail with a classified error.
 
     `rejected=True` means the request was refused before any work started; the run
-    is then REJECTED instead of FAILED. Raises pydantic's `ValidationError` if the
-    fields do not make a valid `WorkloadError`. `code`, `message`, `layer`, `retry` and
-    `details` read from `error`.
+    is then REJECTED instead of FAILED. `report` and `logs` go on the run's result, as
+    a successful output's do. Raises pydantic's `ValidationError` if the fields do not
+    make a valid `WorkloadError`, or if `report` or `logs` is not valid. `code`,
+    `message`, `layer`, `retry` and `details` read from `error`.
     """
 
     def __init__(
@@ -293,6 +301,8 @@ class WorkloadException(Exception):
         retry: str,
         details: Optional[Mapping[str, Any]] = None,
         rejected: bool = False,
+        report: Optional[Mapping[str, Any]] = None,
+        logs: Optional[str] = None,
     ) -> None:
         super().__init__(message)
         self.error = WorkloadError(
@@ -303,6 +313,9 @@ class WorkloadException(Exception):
             details=dict(details or {}),
         )
         self.rejected = rejected
+        checked = _ReportAndLogs(report=report, logs=logs)
+        self.report = checked.report
+        self.logs = checked.logs
 
     def __reduce__(self) -> Tuple[Any, ...]:
         return _new_exception, (type(self), self.args), self.__dict__
@@ -328,6 +341,15 @@ class WorkloadException(Exception):
         return self.error.details
 
 
+class _ReportAndLogs(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=not get_debug()
+    )
+
+    report: Optional[JsonDict] = None
+    logs: Optional[str] = None
+
+
 def _new_exception(cls: Type[Exception], args: Tuple[Any, ...]) -> Exception:
     """An exception of type `cls` with `args`, built without calling `__init__`."""
     return cls.__new__(cls, *args)
@@ -338,15 +360,24 @@ class WorkloadCancelled(WorkloadException):
 
     CANCELLED is safe to retry, so raise this only while the run has made no writes,
     or only idempotent ones. After other writes, raise a `WorkloadException` with the
-    retry class that fits instead.
+    retry class that fits instead. It takes no `details`: put what the run reached in
+    `report`.
     """
 
-    def __init__(self, message: str = "cancelled") -> None:
+    def __init__(
+        self,
+        message: str = "cancelled",
+        *,
+        report: Optional[Mapping[str, Any]] = None,
+        logs: Optional[str] = None,
+    ) -> None:
         super().__init__(
             ErrorCode.CANCELLED,
             message,
             layer=ErrorLayer.PLATFORM,
             retry=RetryClass.SAFE,
+            report=report,
+            logs=logs,
         )
 
 

@@ -50,7 +50,8 @@ V1_PAYLOADS: Dict[Type[BaseModel], Dict[str, Any]] = {
         "status": "FAILED",
         "outcome": None,
         "error": V1_ERROR,
-        "report": None,
+        "report": {"rows": 3},
+        "logs": "line 1\n",
         "details": {},
         "workload_version": "1.0.0",
         "duration_ms": 12,
@@ -201,6 +202,20 @@ def test_workload_exception_validates_its_error_when_raised() -> None:
         WorkloadException(404, "not found", layer="request", retry="never")  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [{"report": {1: "x"}}, {"logs": ["line 1"]}],
+    ids=["report", "logs"],
+)
+def test_a_report_or_logs_that_is_not_valid_is_refused_where_it_is_raised(
+    fields: Dict[str, Any],
+) -> None:
+    with pytest.raises(ValidationError):
+        WorkloadException("DOWN", "down", layer="workload", retry="safe", **fields)
+    with pytest.raises(ValidationError):
+        WorkloadCancelled(**fields)
+
+
 def test_workload_exception_carries_its_error() -> None:
     exc = WorkloadException(
         "BAD_CREDENTIALS",
@@ -209,10 +224,13 @@ def test_workload_exception_carries_its_error() -> None:
         retry=RetryClass.NEVER,
         details={"source": "gms"},
         rejected=True,
+        report={"rows": 3},
+        logs="line 1",
     )
 
     assert str(exc) == "token expired"
     assert exc.rejected
+    assert (exc.report, exc.logs) == ({"rows": 3}, "line 1")
     assert (exc.code, exc.layer, exc.details) == (
         "BAD_CREDENTIALS",
         ErrorLayer.WORKLOAD,
@@ -248,8 +266,10 @@ def test_workload_exception_carries_its_error() -> None:
             retry=RetryClass.NEVER,
             details={"source": "gms"},
             rejected=True,
+            report={"rows": 3},
+            logs="line 1",
         ),
-        WorkloadCancelled("cancelled (shutdown)"),
+        WorkloadCancelled("cancelled (shutdown)", report={"rows": 3}, logs="line 1"),
     ],
     ids=["exception", "cancelled"],
 )
@@ -265,6 +285,7 @@ def test_workload_exception_survives_copy_and_pickle(
         exc.rejected,
         exc.args,
     )
+    assert (copied.report, copied.logs) == ({"rows": 3}, "line 1")
 
 
 def test_context_reports_its_run_and_keeps_the_first_cancel_reason() -> None:

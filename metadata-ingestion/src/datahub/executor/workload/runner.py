@@ -106,7 +106,8 @@ class InProcessWorkloadRunner(WorkloadRunner):
     and the workload decides when to stop.
 
     `run` returning a `WorkloadOutput` is SUCCEEDED. Raising `WorkloadCancelled` is
-    CANCELLED, `WorkloadException` is REJECTED or FAILED with its error, any other
+    CANCELLED, `WorkloadException` is REJECTED or FAILED; both put their error, report
+    and logs on the result. Any other
     exception (including `asyncio.CancelledError`) is FAILED with UNHANDLED_ERROR and
     logged at ERROR with its traceback, and returning anything else is FAILED with
     INVALID_OUTPUT. A `BaseException` that is not an `Exception` (e.g.
@@ -269,7 +270,9 @@ class InProcessWorkloadRunner(WorkloadRunner):
             self._name,
             request.exec_id,
             request.task,
-            result.status,
+            result.status
+            if result.error is None
+            else f"{result.status} {result.error.code}",
             result.duration_ms,
         )
         return result
@@ -290,6 +293,21 @@ class InProcessWorkloadRunner(WorkloadRunner):
         try:
             return self._result(request, duration_ms, *_classify(output, exc))
         except Exception as e:
+            if isinstance(exc, WorkloadException):
+                logger.error(
+                    "%s: run %s (%s): could not build the result of its %s; dropped "
+                    "its report and logs",
+                    self._name,
+                    request.exec_id,
+                    request.task,
+                    _type_name(exc),
+                    exc_info=True,
+                )
+                try:
+                    status, error, _ = _classify(None, exc)
+                    return self._result(request, duration_ms, status, error, None)
+                except Exception:
+                    pass
             error = _error(
                 ErrorCode.UNHANDLED_ERROR,
                 f"could not build the result: {_type_name(e)}",
@@ -304,8 +322,9 @@ class InProcessWorkloadRunner(WorkloadRunner):
         duration_ms: int,
         status: str,
         error: Optional[WorkloadError],
-        output: Optional[WorkloadOutput],
+        source: Union[WorkloadOutput, WorkloadException, None],
     ) -> WorkloadResult:
+        output = source if isinstance(source, WorkloadOutput) else None
         return WorkloadResult(
             exec_id=request.exec_id,
             task=request.task,
@@ -313,7 +332,8 @@ class InProcessWorkloadRunner(WorkloadRunner):
             status=status,
             outcome=output.outcome if output else None,
             error=error,
-            report=output.report if output else None,
+            report=source.report if source is not None else None,
+            logs=source.logs if source is not None else None,
             details=output.details if output else {},
             workload_version=self._info.version,
             duration_ms=duration_ms,
@@ -322,12 +342,14 @@ class InProcessWorkloadRunner(WorkloadRunner):
 
 def _classify(
     output: object, exc: Optional[BaseException]
-) -> Tuple[str, Optional[WorkloadError], Optional[WorkloadOutput]]:
+) -> Tuple[
+    str, Optional[WorkloadError], Union[WorkloadOutput, WorkloadException, None]
+]:
     if isinstance(exc, WorkloadCancelled):
-        return WorkloadStatus.CANCELLED, exc.error, None
+        return WorkloadStatus.CANCELLED, exc.error, exc
     if isinstance(exc, WorkloadException):
         status = WorkloadStatus.REJECTED if exc.rejected else WorkloadStatus.FAILED
-        return status, exc.error, None
+        return status, exc.error, exc
     if exc is not None:
         error = _error(
             ErrorCode.UNHANDLED_ERROR, str(exc), exception_type=_type_name(exc)
