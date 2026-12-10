@@ -242,7 +242,9 @@ public class PluginEntityRegistryLoader {
       PrintWriter pw = new PrintWriter(sw);
       e.printStackTrace(pw);
       loadResultBuilder.loadResult(LoadStatus.FAILURE).failureReason(sw.toString()).failureCount(1);
-      // Always rethrow — soft-ignore must not swallow edge ownership conflicts
+      // Record before rethrowing so a hot-loaded plugin counts toward the retry cap and shows as
+      // failed. Always rethrow — soft-ignore must not swallow edge ownership conflicts.
+      addLoadResult(registryName, registryVersion, loadResultBuilder.build(), entityRegistry);
       throw e;
     } catch (Exception | EntityRegistryException e) {
       log.error("{}: Failed to load registry {} with {}", this, registryName, e.getMessage(), e);
@@ -251,6 +253,7 @@ public class PluginEntityRegistryLoader {
       e.printStackTrace(pw);
       loadResultBuilder.loadResult(LoadStatus.FAILURE).failureReason(sw.toString()).failureCount(1);
       if (!ignoreFailureWhenLoadingRegistry) {
+        addLoadResult(registryName, registryVersion, loadResultBuilder.build(), entityRegistry);
         throw e;
       }
     }

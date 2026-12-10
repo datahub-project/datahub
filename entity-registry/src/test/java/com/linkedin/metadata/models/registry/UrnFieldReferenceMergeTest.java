@@ -471,15 +471,7 @@ public class UrnFieldReferenceMergeTest {
             .withBaseRegistry(merged);
     loader.start(true);
 
-    assertFalse(loader.getPatchRegistries().isEmpty());
-    loader.getPatchRegistries().values().stream()
-        .flatMap(versions -> versions.values().stream())
-        .forEach(
-            loaded ->
-                assertEquals(
-                    loaded.getSecond().getLoadResult(),
-                    LoadStatus.FAILURE,
-                    "Expected the plugin to be recorded as failed"));
+    assertAllLoadsFailed(loader);
   }
 
   @Test
@@ -500,6 +492,21 @@ public class UrnFieldReferenceMergeTest {
           e.getCause() instanceof UrnFieldReferenceException,
           "Expected referenceableFrom cause, got: " + e.getCause());
     }
+    // Recorded even though the error is rethrown, so a hot-loaded plugin counts toward the retry
+    // cap instead of being rebuilt on every scan.
+    assertAllLoadsFailed(loader);
+  }
+
+  static void assertAllLoadsFailed(@Nonnull final PluginEntityRegistryLoader loader) {
+    assertFalse(loader.getPatchRegistries().isEmpty());
+    loader.getPatchRegistries().values().stream()
+        .flatMap(versions -> versions.values().stream())
+        .forEach(
+            loaded ->
+                assertEquals(
+                    loaded.getSecond().getLoadResult(),
+                    LoadStatus.FAILURE,
+                    "Expected the plugin to be recorded as failed"));
   }
 
   private MergedEntityRegistry newMerged() {
