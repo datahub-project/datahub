@@ -28,22 +28,13 @@ CUSTOMER_360 = "urn:li:dataProduct:customer_360"
 USERS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.users,PROD)"
 ORDERS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.orders,PROD)"
 DASHBOARD = "urn:li:dashboard:(looker,sales)"
-NO_FIELD = GraphError(
-    [
-        {
-            "message": "Validation error (FieldUndefined@[appConfig/featureFlags/"
-            "multipleDataProductsPerAsset]) : Field 'multipleDataProductsPerAsset' "
-            "in type 'FeatureFlagsConfig' is undefined"
-        }
-    ]
-)
 
 
 class FakeDataHub:
     def __init__(self, graph: Any) -> None:
         self.domains = {MARKETING, FINANCE}
         self.products: dict[str, tuple[str, str, Optional[str], list[str]]] = {}
-        self.multiple_per_asset: object = True
+        self.multiple_per_asset = True
         self.searchable: list[str] = []
         self.deleted: set[str] = set()
         self.writes: list[tuple[str, dict]] = []
@@ -119,8 +110,6 @@ class FakeDataHub:
                 }
             }
         if operation == "dataProductMembershipMode":
-            if isinstance(self.multiple_per_asset, Exception):
-                raise self.multiple_per_asset
             return {
                 "appConfig": {
                     "featureFlags": {
@@ -427,12 +416,11 @@ def test_add_keeps_other_memberships_when_assets_may_have_several(
     ]
 
 
-@pytest.mark.parametrize("mode", [False, NO_FIELD])
 def test_add_moves_assets_when_the_server_keeps_one_data_product_per_asset(
-    datahub: FakeDataHub, mode: object
+    datahub: FakeDataHub,
 ) -> None:
     datahub.product(CUSTOMER_360, "Customer 360")
-    datahub.multiple_per_asset = mode
+    datahub.multiple_per_asset = False
 
     result = add_assets_to_data_product(
         data_product_urn=CUSTOMER_360, entity_urns=[ORDERS]

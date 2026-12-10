@@ -251,24 +251,11 @@ def _distinct(urns: list[str]) -> list[str]:
 
 
 def _multiple_per_asset() -> bool:
-    try:
-        result = graphql_helpers.execute_graphql(
-            graphql_helpers.get_datahub_client()._graph,
-            query=graphql_helpers.load_gql_document("data_products.gql"),
-            operation_name="dataProductMembershipMode",
-            format_exception=False,
-        )
-    except GraphError as e:
-        if any(
-            "Field 'multipleDataProductsPerAsset'" in m and "is undefined" in m
-            for m in _graph_error_messages(e)
-        ):
-            return False
-        raise ToolError(graphql_helpers.describe_datahub_error(e)) from e
-    except ToolError:
-        raise
-    except Exception as e:
-        raise ToolError(graphql_helpers.describe_datahub_error(e)) from e
+    result = graphql_helpers.execute_graphql(
+        graphql_helpers.get_datahub_client()._graph,
+        query=graphql_helpers.load_gql_document("data_products.gql"),
+        operation_name="dataProductMembershipMode",
+    )
     flags = (result.get("appConfig") or {}).get("featureFlags") or {}
     return flags.get("multipleDataProductsPerAsset") is True
 
@@ -356,16 +343,16 @@ def add_assets_to_data_product(
 ) -> dict:
     """Add assets to a data product.
 
-    Assets already in it are skipped. If the server allows several data
-    products per asset, other memberships are kept (replaced_existing=false);
-    otherwise each asset moves here from any other data product
-    (replaced_existing=true). The data product must exist: find it with
+    Assets already in it are skipped, and other data products the assets belong
+    to are kept. When the server keeps one data product per asset, each asset
+    instead moves here from any other data product (replaced_existing=true).
+    The data product must exist: find it with
     search(filter="entity_type = dataProduct") or make it with
     create_data_product.
 
-    Requires the Manage Data Products privilege on the data product's domain,
-    or the privilege to edit data products on each asset, depending on that
-    server setting.
+    Requires the privilege to edit data products on each asset, or, when the
+    server keeps one data product per asset, Manage Data Products on the data
+    product's domain.
 
     Args:
         data_product_urn: Data product URN, e.g. "urn:li:dataProduct:customer_360"
@@ -443,13 +430,11 @@ def remove_assets_from_data_product(
     """Remove assets from a data product.
 
     Other data products the assets belong to are left alone; assets not in
-    this one are skipped. On a server with one data product per asset, the
-    call removes nothing and says why if an asset is also linked to another
-    data product.
+    this one are skipped. When the server keeps one data product per asset,
+    the call removes nothing and says why if an asset is also linked to
+    another data product.
 
-    Requires the Manage Data Products privilege on the data product's domain,
-    or the privilege to edit data products on each asset, depending on whether
-    the server allows several data products per asset.
+    Requires the privilege to edit data products on each asset.
 
     Args:
         data_product_urn: Data product URN, e.g. "urn:li:dataProduct:customer_360"
