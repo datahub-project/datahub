@@ -125,8 +125,9 @@ class ConnectionClaimReport(Report):
     # Why the claim set may be missing addresses it would normally hold. Nothing is
     # retired on such a run, so a transient read failure cannot retire an alias.
     claims_incomplete: Optional[str] = None
-    # Set when the ingestion token's READ names particular connections, so claims of
-    # this pipeline it may not read would be neither released nor retired.
+    # Set when the ingestion token may not read every claim (its READ names particular
+    # connections or excludes some), so claims of this pipeline it cannot read would be
+    # neither released nor retired.
     claims_not_readable: Optional[str] = None
     # Local addresses (localhost, loopback IPs) that were not claimed, because every
     # local setup uses them. The source's other addresses are still claimed.

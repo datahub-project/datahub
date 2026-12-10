@@ -88,12 +88,14 @@ public class PlatformInstanceRegistryControllerTest {
 
   @Test
   public void testUnrequestedClaimsAreNotAuthorized() {
+    // READ on every connection by URN but not on the type, so no registry-wide check runs.
+    Predicate<String> byUrn = resource -> !resource.isEmpty();
     List<String> checked = new ArrayList<>();
-    controller("snapshot-for-snowflake", resource -> true, checked)
+    controller("snapshot-for-snowflake", byUrn, checked)
         .getSnapshot(new MockHttpServletRequest(), "snowflake", null);
-    controller("claims-on-postgres", resource -> true, checked)
+    controller("claims-on-postgres", byUrn, checked)
         .getClaimedConnections(new MockHttpServletRequest(), "pipeline", "postgres");
-    controller("claims-of-other-pipeline", resource -> true, checked)
+    controller("claims-of-other-pipeline", byUrn, checked)
         .getClaimedConnections(new MockHttpServletRequest(), "other", null);
 
     assertEquals(checked, List.of(CLAIM_A.getUrn().toString(), CLAIM_B.getUrn().toString()));
@@ -122,6 +124,24 @@ public class PlatformInstanceRegistryControllerTest {
     assertEquals(hiddenClaims, noClaims);
     assertFalse(hidden.isComplete());
     assertEquals(hiddenClaims.getConnections(), List.of());
+  }
+
+  @Test
+  public void testAPolicyExcludingAConnectionIsNeverComplete() {
+    // The type check passes for a policy that excludes B, but B is hidden, whichever platform is
+    // asked for.
+    PlatformInstanceRegistryController controller =
+        controller(
+            "excludes-b-complete", resource -> !resource.equals(CLAIM_B.getUrn().toString()));
+
+    Snapshot snowflake =
+        controller.getSnapshot(new MockHttpServletRequest(), "snowflake", null).getBody();
+    Snapshot postgres =
+        controller.getSnapshot(new MockHttpServletRequest(), "postgres", null).getBody();
+
+    assertEquals(snowflake.getEntries().size(), 1);
+    assertFalse(snowflake.isComplete());
+    assertFalse(postgres.isComplete());
   }
 
   @Test
