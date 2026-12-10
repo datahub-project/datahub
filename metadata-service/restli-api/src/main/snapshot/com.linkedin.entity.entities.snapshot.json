@@ -7945,6 +7945,12 @@
       "type" : "com.linkedin.common.Urn",
       "doc" : "Caller-selected search template URN. When set, selection skips classification, sub-intent,\nand engine lookup. The resolved template is not written back onto this field.",
       "optional" : true
+    }, {
+      "name" : "useHeadInsteadOfLatestSnapshot",
+      "type" : "boolean",
+      "doc" : "When true (default) a version set is represented by its live entity (HEAD) only and version\nsnapshots are hidden. When false, search applies the latest clause as before: HEAD and the\nlatest snapshot are visible. Search applies it only while filterNonLatestVersions is on;\nbrowse (v1) applies it on its own. A version snapshot named by URN in the filter is returned\neither way. Analytics highlights always leave snapshots out.",
+      "default" : true,
+      "optional" : true
     } ]
   }, "com.linkedin.metadata.query.SliceOptions", {
     "type" : "enum",
