@@ -2099,6 +2099,10 @@ class DataflowLineage(AbstractLineage):
         dataflow_id = items.get(_DATAFLOW_KEY_DATAFLOW_ID)
         entity = items.get(_DATAFLOW_KEY_ENTITY)
         if not dataflow_id or not entity:
+            if not self.config.extract_dataflows:
+                # No dataflow is ingested by choice, so there is nothing to
+                # resolve to; unchanged recipes must not gain a warning.
+                return Lineage.empty()
             self.reporter.dataflow_references_unresolved += 1
             self.reporter.warning(
                 title="Dataflow Reference Not Resolved",
