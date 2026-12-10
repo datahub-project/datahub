@@ -236,6 +236,16 @@ public class DefaultEntitySpecResolverTest {
   }
 
   @Test
+  public void testSnapshotWhoseHeadIsItselfResolvesWithoutError() {
+    VersionSnapshotMarkers.remember(SNAPSHOT, SNAPSHOT);
+
+    final ResolvedEntitySpec resolved = resolve(SNAPSHOT);
+
+    assertEquals(resolved.getOwners(), Set.of(SNAPSHOT_OWNER));
+    assertEquals(resolved.getFieldValues(EntityFieldType.URN), Set.of(SNAPSHOT.toString()));
+  }
+
+  @Test
   public void testUnmarkedEntityIsUnchangedAndCausesNoMarkerLookup() {
     final ResolvedEntitySpec resolved = resolve(HEAD);
 
