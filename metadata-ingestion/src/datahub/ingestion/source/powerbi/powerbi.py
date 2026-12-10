@@ -3271,14 +3271,16 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             for work_unit in self.mapper.report_to_datahub_work_units(
                 report, workspace
             ):
-                wu = self._get_dashboard_patch_work_unit(work_unit)
+                wu = self._get_dashboard_patch_work_unit(
+                    work_unit, clears_report_filters=True
+                )
                 if wu is not None:
                     yield wu
 
         yield from self.extract_independent_datasets(workspace)
 
     def _get_dashboard_patch_work_unit(
-        self, work_unit: MetadataWorkUnit
+        self, work_unit: MetadataWorkUnit, clears_report_filters: bool = False
     ) -> Optional[MetadataWorkUnit]:
         dashboard_info_aspect: Optional[DashboardInfoClass] = (
             work_unit.get_aspect_of_type(DashboardInfoClass)
@@ -3286,7 +3288,12 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
 
         if not (dashboard_info_aspect and self.source_config.patch_metadata):
             return work_unit
-        if not self.source_config.extract_report_field_usage:
+        # Only reports carry filter properties; a tile dashboard never gets
+        # them from this connector, so a value under one of those keys there
+        # is not ours to remove.
+        if not (
+            clears_report_filters and self.source_config.extract_report_field_usage
+        ):
             return convert_dashboard_info_to_patch(
                 work_unit.get_urn(),
                 dashboard_info_aspect,
