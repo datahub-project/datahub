@@ -91,16 +91,11 @@ def _check_mapped_connection(
     env_is_default: bool,
 ) -> None:
     """Compares a connection the recipe maps itself with the registry. The mapping
-    names no host, so the Looker API is asked for it when there is a client. Without
-    one, or when the call fails (it needs admin credentials), the mapping is used as
-    it is: it already answers the question, so this is never an error."""
-    if (
-        connection_def.platform_instance is not None
-        and not resolver.registry_overrides_config
-    ):
-        # The mapped instance wins whatever the registry says, so the only thing the
-        # API call could add is a drift report. Not worth an admin API call.
-        return
+    names no host, so the Looker API is asked for it when there is a client. A mapped
+    instance still wins unless registry_overrides_config is set, but a claim that
+    disagrees with it is reported as drift. Without a client, or when the call fails,
+    the mapping is used as it is: it already answers the question, so this is never
+    an error."""
     looker_connection: Optional[DBConnection] = None
     if looker_client is not None:
         try:
