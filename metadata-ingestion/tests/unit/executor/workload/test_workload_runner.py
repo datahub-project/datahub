@@ -1,14 +1,12 @@
 import asyncio
 import contextvars
-import gc
 import inspect
 import logging
+import signal
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Coroutine, Dict, Iterator, List, NoReturn, Optional
 
-import anyio
-import anyio.to_thread
 import pytest
 from typing_extensions import Self
 
@@ -27,13 +25,11 @@ from datahub.executor.workload.contract import (
     WorkloadOutput,
     WorkloadRequest,
     WorkloadResources,
-    WorkloadResult,
     WorkloadStatus,
 )
-from datahub.executor.workload.runner import InProcessWorkloadRunner, WorkloadRunner
+from datahub.executor.workload.runner import InProcessWorkloadRunner
 
 TIMEOUT = 30.0
-HOSTS = ["sync", "async"]
 Behaviour = Callable[[WorkloadRequest, WorkloadContext], Any]
 
 
@@ -108,18 +104,8 @@ def _request(exec_id: str = "exec-1", task: str = "task") -> WorkloadRequest:
     return WorkloadRequest(task=task, exec_id=exec_id, attempt=2)
 
 
-def _run(runner: WorkloadRunner, request: WorkloadRequest, host: str) -> WorkloadResult:
-    if host == "sync":
-        return runner.run_sync(request)
-    return asyncio.run(runner.run_async(request))
-
-
 def _error(code: str, layer: str, retry: str, **fields: object) -> Dict[str, object]:
     return {"code": code, "layer": layer, "retry": retry, **fields}
-
-
-async def _off_loop(wait: Callable[[float], object]) -> None:
-    await anyio.to_thread.run_sync(wait, TIMEOUT)
 
 
 def _runner_logs(caplog: pytest.LogCaptureFixture) -> List[logging.LogRecord]:
@@ -127,10 +113,6 @@ def _runner_logs(caplog: pytest.LogCaptureFixture) -> List[logging.LogRecord]:
 
 
 class _Abort(BaseException):
-    pass
-
-
-class _Rejected(Exception):
     pass
 
 
@@ -224,14 +206,13 @@ ROWS = [
 ]
 
 
-@pytest.mark.parametrize("host", HOSTS)
 @pytest.mark.parametrize("behaviour, status, error", ROWS)
 def test_how_a_run_ends_maps_to_one_result(
-    host: str, behaviour: Behaviour, status: str, error: Optional[Dict[str, object]]
+    behaviour: Behaviour, status: str, error: Optional[Dict[str, object]]
 ) -> None:
     runner = InProcessWorkloadRunner(_Workload(behaviour))
 
-    result = _run(runner, _request(), host)
+    result = runner.run_sync(_request())
 
     assert result.status == status
     if error is None:
@@ -250,8 +231,7 @@ def test_how_a_run_ends_maps_to_one_result(
     assert runner.in_flight == 0
 
 
-@pytest.mark.parametrize("host", HOSTS)
-def test_a_returned_coroutine_is_closed(host: str) -> None:
+def test_a_returned_coroutine_is_closed() -> None:
     returned: List[Coroutine[Any, Any, None]] = []
 
     async def forgotten_await() -> None:
@@ -261,24 +241,28 @@ def test_a_returned_coroutine_is_closed(host: str) -> None:
         returned.append(forgotten_await())
         return returned[0]
 
-    result = _run(InProcessWorkloadRunner(_Workload(behaviour)), _request(), host)
+    result = InProcessWorkloadRunner(_Workload(behaviour)).run_sync(_request())
 
     assert result.error is not None
     assert result.error.code == ErrorCode.INVALID_OUTPUT
     assert inspect.getcoroutinestate(returned[0]) == inspect.CORO_CLOSED
 
 
-@pytest.mark.parametrize("host", HOSTS)
-def test_base_exception_propagates_with_the_slot_released(host: str) -> None:
+def test_base_exception_is_logged_and_propagates_with_the_slot_released(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     runner = InProcessWorkloadRunner(_Workload(_raises(_Abort())))
 
     with pytest.raises(_Abort):
-        _run(runner, _request(), host)
+        runner.run_sync(_request())
 
-    assert (runner.in_flight, runner.abandoned) == (0, 0)
+    assert runner.in_flight == 0
+    records = [r for r in _runner_logs(caplog) if r.levelno > logging.DEBUG]
+    assert [
+        (r.levelno, type(r.exc_info[1]) if r.exc_info else None) for r in records
+    ] == [(logging.ERROR, _Abort)]
 
 
-@pytest.mark.parametrize("host", HOSTS)
 @pytest.mark.parametrize(
     "exc, logged",
     [
@@ -289,11 +273,11 @@ def test_base_exception_propagates_with_the_slot_released(host: str) -> None:
     ],
 )
 def test_only_an_unexpected_exception_is_logged_once_with_its_traceback(
-    host: str, exc: Exception, logged: bool, caplog: pytest.LogCaptureFixture
+    exc: Exception, logged: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG, logger=runner_module.logger.name)
 
-    _run(InProcessWorkloadRunner(_Workload(_raises(exc))), _request(), host)
+    InProcessWorkloadRunner(_Workload(_raises(exc))).run_sync(_request())
 
     records = [r for r in _runner_logs(caplog) if r.levelno > logging.DEBUG]
     assert [(r.levelno, r.exc_info[1] if r.exc_info else None) for r in records] == (
@@ -301,9 +285,8 @@ def test_only_an_unexpected_exception_is_logged_once_with_its_traceback(
     )
 
 
-@pytest.mark.parametrize("host", HOSTS)
 @pytest.mark.usefixtures("raising_log_filter")
-def test_a_log_call_that_raises_still_frees_the_slot(host: str) -> None:
+def test_a_log_call_that_raises_still_frees_the_slot() -> None:
     def fail_first(request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
         if request.exec_id == "exec-1":
             raise ValueError("boom")
@@ -313,60 +296,21 @@ def test_a_log_call_that_raises_still_frees_the_slot(host: str) -> None:
     runner = InProcessWorkloadRunner(workload)
 
     with pytest.raises(_FilterFailed):
-        _run(runner, _request("exec-1"), host)
+        runner.run_sync(_request("exec-1"))
 
     assert runner.in_flight == 0
-    assert _run(runner, _request("exec-2"), host).succeeded
+    assert runner.run_sync(_request("exec-2")).succeeded
     assert runner.close(TIMEOUT)
     assert workload.closes == 1
 
 
-@pytest.mark.usefixtures("raising_log_filter")
-async def test_a_log_call_that_raises_keeps_the_callers_cancel() -> None:
-    gate = _Gate(then=_raises(ValueError("late")))
-    workload = _Workload(gate)
-    runner = InProcessWorkloadRunner(workload)
-
-    await _cancel_task(lambda: runner.run_async(_request()), gate.entered.wait)
-    gate.release.set()
-
-    assert await runner.aclose(TIMEOUT)
-    assert (runner.in_flight, runner.abandoned, workload.closes) == (0, 0, 1)
-
-
-async def test_an_abandoned_run_logs_the_workloads_error_when_a_log_call_raises(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    def raise_on_run_ended(record: logging.LogRecord) -> bool:
-        if record.msg == "%s: run %s (%s) ended %s in %d ms":
-            raise _FilterFailed()
-        return True
-
-    gate = _Gate(then=_raises(ValueError("late")))
-    runner = InProcessWorkloadRunner(_Workload(gate))
-    runner_module.logger.addFilter(raise_on_run_ended)
-    try:
-        with caplog.at_level(logging.DEBUG, logger=runner_module.logger.name):
-            await _cancel_task(lambda: runner.run_async(_request()), gate.entered.wait)
-            gate.release.set()
-            assert await runner.aclose(TIMEOUT)
-    finally:
-        runner_module.logger.removeFilter(raise_on_run_ended)
-
-    (record,) = [r for r in caplog.records if "abandoned run" in r.getMessage()]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None
-    assert isinstance(record.exc_info[1], ValueError)
-
-
-@pytest.mark.parametrize("host", HOSTS)
-def test_admission_rejects_without_calling_the_workload(host: str) -> None:
+def test_admission_rejects_without_calling_the_workload() -> None:
     workload = _Workload()
     runner = InProcessWorkloadRunner(workload)
 
-    unknown = _run(runner, _request(task="other"), host)
+    unknown = runner.run_sync(_request(task="other"))
     assert runner.close()
-    closed = _run(runner, _request(task="other"), host)
+    closed = runner.run_sync(_request(task="other"))
 
     assert unknown.status == closed.status == WorkloadStatus.REJECTED
     assert unknown.error is not None and closed.error is not None
@@ -383,15 +327,14 @@ def test_admission_rejects_without_calling_the_workload(host: str) -> None:
     assert workload.calls == 0
 
 
-@pytest.mark.parametrize("host", HOSTS)
-def test_full_runner_rejects_at_once(host: str) -> None:
+def test_full_runner_rejects_at_once() -> None:
     gate = _Gate()
     runner = InProcessWorkloadRunner(_Workload(gate))
 
     with ThreadPoolExecutor(1) as pool:
-        first = pool.submit(_run, runner, _request("first"), host)
+        first = pool.submit(runner.run_sync, _request("first"))
         gate.entered.wait(TIMEOUT)
-        second = _run(runner, _request("second"), host)
+        second = runner.run_sync(_request("second"))
         gate.release.set()
 
         assert first.result(TIMEOUT).succeeded
@@ -412,7 +355,6 @@ async def test_blocking_calls_are_refused_inside_a_running_loop() -> None:
         runner.close()
 
     assert runner.in_flight == 0
-    assert await runner.aclose()
 
 
 class _AsyncRun(_Workload):
@@ -477,232 +419,6 @@ def test_context_vars_are_copied_into_a_sync_run() -> None:
         assert (result.outcome, _VAR.get()) == ("host", "host")
     finally:
         _VAR.reset(token)
-
-
-async def test_runs_do_not_use_anyios_default_limiter() -> None:
-    gate = _Gate()
-    runner = InProcessWorkloadRunner(_Workload(gate))
-    run = asyncio.create_task(runner.run_async(_request()))
-    await _off_loop(gate.entered.wait)
-
-    assert anyio.to_thread.current_default_thread_limiter().borrowed_tokens == 0
-    gate.release.set()
-    assert (await run).succeeded
-    assert await runner.aclose()
-
-
-def test_a_run_never_waits_for_another_loops_run_to_hand_back(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runner = InProcessWorkloadRunner(_Workload())
-    released, proceed = threading.Event(), threading.Event()
-    release = runner._release
-
-    def release_then_hold(run: runner_module._Run) -> None:
-        release(run)
-        if run.request.exec_id == "first":
-            released.set()
-            assert proceed.wait(TIMEOUT)
-
-    monkeypatch.setattr(runner, "_release", release_then_hold)
-    with ThreadPoolExecutor(1) as pool:
-        first = pool.submit(_run, runner, _request("first"), "async")
-        assert released.wait(TIMEOUT)
-        try:
-            second = asyncio.run(
-                asyncio.wait_for(runner.run_async(_request("second")), TIMEOUT)
-            )
-        finally:
-            proceed.set()
-
-        assert second.succeeded
-        assert first.result(TIMEOUT).succeeded
-
-
-async def test_a_rejected_run_yields_to_the_loop() -> None:
-    runner = InProcessWorkloadRunner(_Workload())
-    assert await runner.aclose()
-    other_callback_ran = asyncio.Event()
-    asyncio.get_running_loop().call_soon(other_callback_ran.set)
-
-    result = await runner.run_async(_request())
-
-    assert result.status == WorkloadStatus.REJECTED
-    assert other_callback_ran.is_set()
-
-
-Call = Callable[[], Coroutine[Any, Any, object]]
-Leave = Callable[[Call, Callable[[float], object]], Coroutine[Any, Any, None]]
-
-
-async def _cancel_task(call: Call, started: Callable[[float], object]) -> None:
-    task = asyncio.create_task(call())
-    await _off_loop(started)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-
-async def _cancel_anyio_scope(call: Call, started: Callable[[float], object]) -> None:
-    scope = anyio.CancelScope()
-
-    async def caller() -> None:
-        with scope:
-            await call()
-
-    task = asyncio.create_task(caller())
-    await _off_loop(started)
-    scope.cancel()
-    await asyncio.wait_for(task, TIMEOUT)
-    assert scope.cancelled_caught
-
-
-async def _close_the_coroutine(call: Call, started: Callable[[float], object]) -> None:
-    coro = call()
-    # Relies on the first Future anyio yields being the worker thread's result.
-    while not isinstance(coro.send(None), asyncio.Future):
-        pass
-    await _off_loop(started)
-    coro.close()
-
-
-LEAVE = [_cancel_task, _cancel_anyio_scope, _close_the_coroutine]
-
-
-@pytest.mark.parametrize("leave", LEAVE)
-async def test_a_caller_that_goes_away_abandons_the_run(
-    leave: Leave, caplog: pytest.LogCaptureFixture
-) -> None:
-    reasons: List[Optional[str]] = []
-
-    def record_reason(request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
-        reasons.append(ctx.cancel_reason)
-        return _ok(request, ctx)
-
-    gate = _Gate(then=record_reason)
-    runner = InProcessWorkloadRunner(_Workload(gate))
-
-    await leave(lambda: runner.run_async(_request()), gate.entered.wait)
-
-    assert (runner.in_flight, runner.abandoned) == (1, 1)
-    gate.release.set()
-    assert await runner.aclose(TIMEOUT)
-    assert (runner.in_flight, runner.abandoned) == (0, 0)
-    assert reasons == [CancelReason.ABANDONED]
-    gc.collect()
-    assert not [
-        r for r in caplog.records if r.name == "asyncio" and r.levelno >= logging.ERROR
-    ]
-
-
-@pytest.mark.parametrize("leave", LEAVE)
-@pytest.mark.parametrize(
-    "error", [ValueError("late"), _Abort()], ids=["exception", "base-exception"]
-)
-async def test_an_abandoned_run_that_raises_logs_its_traceback_once(
-    leave: Leave, error: BaseException, caplog: pytest.LogCaptureFixture
-) -> None:
-    gate = _Gate(then=_raises(error))
-    runner = InProcessWorkloadRunner(_Workload(gate))
-
-    await leave(lambda: runner.run_async(_request()), gate.entered.wait)
-    gate.release.set()
-    assert await runner.aclose(TIMEOUT)
-
-    traced = [r for r in _runner_logs(caplog) if r.exc_info]
-    assert [(r.levelno, r.exc_info[1] if r.exc_info else None) for r in traced] == [
-        (logging.ERROR, error)
-    ]
-    gc.collect()
-    assert not [
-        r for r in caplog.records if r.name == "asyncio" and r.levelno >= logging.ERROR
-    ]
-
-
-async def test_a_caller_cancelled_before_the_handoff_frees_the_slot() -> None:
-    workload = _Workload()
-    runner = InProcessWorkloadRunner(workload)
-
-    with anyio.CancelScope() as scope:
-        scope.cancel()
-        await runner.run_async(_request())
-
-    assert scope.cancelled_caught
-    assert (runner.in_flight, runner.abandoned, workload.calls) == (0, 0, 0)
-    assert await runner.aclose()
-
-
-async def test_a_failed_handoff_frees_the_slot(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def no_thread(*args: object, **kwargs: object) -> NoReturn:
-        raise RuntimeError("can't start new thread")
-
-    workload = _Workload()
-    runner = InProcessWorkloadRunner(workload)
-    monkeypatch.setattr(anyio.to_thread, "run_sync", no_thread)
-
-    with pytest.raises(RuntimeError):
-        await runner.run_async(_request())
-
-    assert (runner.in_flight, workload.calls) == (0, 0)
-
-
-async def test_a_thread_that_starts_after_the_caller_left_skips_the_run(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    handed_off: List[Callable[[], object]] = []
-    waiting = asyncio.Event()
-
-    async def never_starts(
-        func: Callable[[Any], object], arg: object, **kwargs: object
-    ) -> NoReturn:
-        handed_off.append(lambda: func(arg))
-        waiting.set()
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable")
-
-    workload = _Workload()
-    runner = InProcessWorkloadRunner(workload)
-    monkeypatch.setattr(anyio.to_thread, "run_sync", never_starts)
-    run = asyncio.create_task(runner.run_async(_request()))
-    await asyncio.wait_for(waiting.wait(), TIMEOUT)
-
-    run.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await run
-
-    assert runner.in_flight == 0
-    assert handed_off[0]() is None
-    assert (runner.in_flight, workload.calls) == (0, 0)
-
-
-def test_close_never_closes_the_workload_under_an_admitted_run(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    real_run_sync = anyio.to_thread.run_sync
-    handed_off, go = threading.Event(), threading.Event()
-
-    async def slow_handoff(*args: Any, **kwargs: Any) -> Any:
-        handed_off.set()
-        await real_run_sync(go.wait, TIMEOUT)
-        return await real_run_sync(*args, **kwargs)
-
-    def report_closed(request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
-        return WorkloadOutput(outcome=f"closed={workload.closed.is_set()}")
-
-    workload = _Workload(report_closed)
-    runner = InProcessWorkloadRunner(workload)
-    monkeypatch.setattr(anyio.to_thread, "run_sync", slow_handoff)
-
-    with ThreadPoolExecutor(1) as pool:
-        pending = pool.submit(_run, runner, _request(), "async")
-        assert handed_off.wait(TIMEOUT)
-        assert not runner.close(timeout=0)
-        go.set()
-        result = pending.result(TIMEOUT)
-
-    assert result.outcome == "closed=False"
-    assert runner.close(TIMEOUT)
-    assert workload.closes == 1
 
 
 class _WaitSignal(threading.Condition):
@@ -774,23 +490,26 @@ def test_a_second_close_returns_once_the_first_has_closed_the_workload() -> None
     assert (second, workload.closes) == ([True], 1)
 
 
-def test_a_close_reentered_on_the_closing_thread_does_not_wait_for_itself() -> None:
+@pytest.mark.skipif(not hasattr(signal, "SIGUSR1"), reason="needs SIGUSR1")
+def test_a_close_from_a_signal_handler_during_close_does_not_wait_for_itself() -> None:
     inner: List[bool] = []
 
-    class _ClosesItsRunner(_Workload):
+    class _SignalledWhileClosing(_Workload):
         def close(self) -> None:
-            inner.append(runner.close())
+            signal.raise_signal(signal.SIGUSR1)
             super().close()
 
-    workload = _ClosesItsRunner()
+    workload = _SignalledWhileClosing()
     runner = InProcessWorkloadRunner(workload)
-    outer: List[bool] = []
-    thread = threading.Thread(target=lambda: outer.append(runner.close()), daemon=True)
+    previous = signal.signal(
+        signal.SIGUSR1, lambda signum, frame: inner.append(runner.close())
+    )
+    try:
+        outer = runner.close()
+    finally:
+        signal.signal(signal.SIGUSR1, previous)
 
-    thread.start()
-    thread.join(TIMEOUT)
-
-    assert (outer, inner, workload.closes) == ([True], [False], 1)
+    assert (outer, inner, workload.closes) == (True, [False], 1)
 
 
 def test_a_failing_workload_close_is_logged(caplog: pytest.LogCaptureFixture) -> None:
@@ -801,64 +520,6 @@ def test_a_failing_workload_close_is_logged(caplog: pytest.LogCaptureFixture) ->
     assert InProcessWorkloadRunner(_FailingClose()).close()
 
     assert [r.levelno for r in _runner_logs(caplog)] == [logging.ERROR]
-
-
-@pytest.mark.parametrize("leave", LEAVE)
-async def test_a_cancelled_aclose_leaves_at_once_and_the_close_carries_on(
-    leave: Leave, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    gate = _Gate()
-    workload = _Workload(gate)
-    runner = InProcessWorkloadRunner(workload)
-    run = asyncio.create_task(runner.run_async(_request()))
-    await _off_loop(gate.entered.wait)
-    closing = threading.Event()
-    close = runner.close
-
-    def signal_then_close(timeout: Optional[float] = None) -> bool:
-        closing.set()
-        return close(timeout)
-
-    monkeypatch.setattr(runner, "close", signal_then_close)
-
-    await leave(lambda: runner.aclose(TIMEOUT), closing.wait)
-
-    assert workload.closes == 0
-    gate.release.set()
-    assert (await run).succeeded
-    await _off_loop(workload.closed.wait)
-    assert workload.closes == 1
-
-
-async def test_aclose_cancelled_before_it_starts_still_stops_admission() -> None:
-    workload = _Workload()
-    runner = InProcessWorkloadRunner(workload)
-
-    with anyio.CancelScope() as scope:
-        scope.cancel()
-        await runner.aclose()
-
-    assert scope.cancelled_caught
-    result = await runner.run_async(_request())
-    assert result.error is not None
-    assert result.error.code == ErrorCode.RUNTIME_UNAVAILABLE
-    assert (workload.calls, workload.closes) == (0, 0)
-    assert await runner.aclose()
-    assert workload.closes == 1
-
-
-async def test_aclose_times_out_while_every_slot_is_held() -> None:
-    gate = _Gate(runs=2)
-    runner = InProcessWorkloadRunner(_Workload(gate, slots=2))
-    runs = [
-        asyncio.create_task(runner.run_async(_request(f"exec-{i}"))) for i in range(2)
-    ]
-    await _off_loop(gate.entered.wait)
-
-    assert not await runner.aclose(timeout=0)
-    gate.release.set()
-    assert all(r.succeeded for r in await asyncio.gather(*runs))
-    assert await runner.aclose()
 
 
 def test_cancel_flags_every_run_with_the_exec_id() -> None:
@@ -882,121 +543,3 @@ def test_cancel_flags_every_run_with_the_exec_id() -> None:
         CancelReason.SHUTDOWN,
     ]
     assert (runner.cancel("dup"), runner.cancel_all()) == (0, 0)
-
-
-async def test_astart_builds_the_workload_off_the_loop() -> None:
-    built_on: List[threading.Thread] = []
-
-    def factory() -> Workload:
-        built_on.append(threading.current_thread())
-        return _Workload()
-
-    runner = await InProcessWorkloadRunner.astart(factory)
-
-    [thread] = built_on
-    assert thread is not threading.current_thread()
-    assert (await runner.run_async(_request())).succeeded
-    assert await runner.aclose()
-
-
-async def test_astart_propagates_factory_errors() -> None:
-    def factory() -> Workload:
-        raise _Rejected()
-
-    with pytest.raises(_Rejected):
-        await InProcessWorkloadRunner.astart(factory)
-
-
-@pytest.mark.parametrize("leave", LEAVE)
-async def test_astart_cancelled_mid_build_closes_the_workload(leave: Leave) -> None:
-    building, release = threading.Event(), threading.Event()
-    workload = _Workload()
-
-    def factory() -> _Workload:
-        building.set()
-        assert release.wait(TIMEOUT)
-        return workload
-
-    await leave(lambda: InProcessWorkloadRunner.astart(factory), building.wait)
-
-    release.set()
-    await _off_loop(workload.closed.wait)
-    await asyncio.sleep(0.2)
-    assert workload.closes == 1
-    assert workload.closed_on is not threading.current_thread()
-
-
-async def test_astart_closes_a_workload_built_after_its_caller_left(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    workload = _Workload()
-
-    async def built_then_cancelled(
-        func: Callable[[], object], **kwargs: object
-    ) -> NoReturn:
-        func()
-        raise asyncio.CancelledError()
-
-    monkeypatch.setattr(anyio.to_thread, "run_sync", built_then_cancelled)
-    with pytest.raises(asyncio.CancelledError):
-        await InProcessWorkloadRunner.astart(lambda: workload)
-    monkeypatch.undo()
-
-    await _off_loop(workload.closed.wait)
-    assert workload.closes == 1
-    assert workload.closed_on is not threading.current_thread()
-
-
-async def test_astart_keeps_the_callers_cancel_when_no_close_thread_can_start(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def built_then_cancelled(
-        func: Callable[[], object], **kwargs: object
-    ) -> NoReturn:
-        func()
-        raise asyncio.CancelledError()
-
-    def no_thread(self: threading.Thread) -> NoReturn:
-        raise RuntimeError("can't start new thread")
-
-    monkeypatch.setattr(anyio.to_thread, "run_sync", built_then_cancelled)
-    monkeypatch.setattr(threading.Thread, "start", no_thread)
-
-    with pytest.raises(asyncio.CancelledError):
-        await InProcessWorkloadRunner.astart(_Workload)
-
-
-async def test_astart_left_by_a_closed_coroutine_leaves_no_unretrieved_exception(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    building, release, raised = threading.Event(), threading.Event(), threading.Event()
-
-    def factory() -> _Workload:
-        building.set()
-        try:
-            assert release.wait(TIMEOUT)
-            raise _Rejected()
-        finally:
-            raised.set()
-
-    await _close_the_coroutine(
-        lambda: InProcessWorkloadRunner.astart(factory), building.wait
-    )
-    release.set()
-    await _off_loop(raised.wait)
-    await asyncio.sleep(0.1)
-    gc.collect()
-
-    assert not [
-        r for r in caplog.records if r.name == "asyncio" and r.levelno >= logging.ERROR
-    ]
-
-
-async def test_astart_closes_a_refused_workload_off_the_loop() -> None:
-    workload = _AsyncRun()
-
-    with pytest.raises(TypeError):
-        await InProcessWorkloadRunner.astart(lambda: workload)
-
-    assert workload.closes == 1
-    assert workload.closed_on is not threading.current_thread()

@@ -1,8 +1,7 @@
 import threading
 import unittest
-from typing import Callable, ClassVar, List, Optional
+from typing import ClassVar, List, Optional
 
-import anyio.from_thread
 import pytest
 from typing_extensions import Self
 
@@ -18,33 +17,20 @@ from datahub.executor.workload.contract import (
     WorkloadOutput,
     WorkloadRequest,
     WorkloadResources,
-    WorkloadResult,
 )
 from datahub.testing import workload_conformance
 from datahub.testing.workload_conformance import (
     WorkloadConformance,
     make_context,
-    run_in_async_host,
     run_in_sync_host,
 )
-
-HOSTS = ("sync", "async")
 
 
 class _Abort(BaseException):
     pass
 
 
-def _host() -> str:
-    try:
-        anyio.from_thread.check_cancelled()
-    except RuntimeError:
-        return "sync"
-    return "async"
-
-
-_TASKS = {"ok", "fail", "block", "host", "not_json", "second_fails"} | {
-    "fail_by_host",
+_TASKS = {"ok", "fail", "block", "not_json", "second_fails"} | {
     "fail_not_json",
     "cancelled",
     "block_then_fail",
@@ -56,7 +42,6 @@ class _OneInstanceWorkload(Workload):
     """Allows one live instance per process, so a suite that leaks one fails.
 
     The tasks ok, fail and block are right; each other task is wrong in one way.
-    `<task>@sync` and `<task>@async` are wrong only in that host.
     """
 
     _lock: ClassVar[threading.Lock] = threading.Lock()
@@ -77,20 +62,18 @@ class _OneInstanceWorkload(Workload):
         return WorkloadInfo(
             name="one-instance",
             version="1.0",
-            tasks=frozenset(
-                _TASKS | {f"{task}@{host}" for task in _TASKS for host in HOSTS}
-            ),
+            tasks=frozenset(_TASKS),
             max_concurrency=2,
         )
 
     def run(self, request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
-        task, _, only_in = request.task.partition("@")
-        if only_in and only_in != _host():
-            task = "block" if task.startswith("block") else "ok"
-        if task in ("fail", "fail_by_host"):
-            code = "BAD_INPUT" if task == "fail" else f"BAD_INPUT_{_host()}"
+        task = request.task
+        if task == "fail":
             raise WorkloadException(
-                code, "bad input", layer=ErrorLayer.REQUEST, retry=RetryClass.NEVER
+                "BAD_INPUT",
+                "bad input",
+                layer=ErrorLayer.REQUEST,
+                retry=RetryClass.NEVER,
             )
         if task == "fail_not_json":
             raise WorkloadException(
@@ -120,7 +103,7 @@ class _OneInstanceWorkload(Workload):
                     raise RuntimeError("only one run per instance")
         if task == "not_json":
             return WorkloadOutput(details={"value": object()})
-        return WorkloadOutput(outcome=_host() if task == "host" else task)
+        return WorkloadOutput(outcome=task)
 
     def close(self) -> None:
         with self._lock:
@@ -150,7 +133,7 @@ class TestOneInstanceWorkload(_MinimalConformance):
 
 
 @pytest.mark.parametrize(
-    "case", ["test_failure_matches_in_both_hosts", "test_cancel_during_run"]
+    "case", ["test_failing_request_fails", "test_cancel_during_run"]
 )
 def test_optional_cases_are_skipped_without_their_request(case: str) -> None:
     with pytest.raises(unittest.SkipTest):
@@ -160,23 +143,16 @@ def test_optional_cases_are_skipped_without_their_request(case: str) -> None:
 @pytest.mark.parametrize(
     "method, task, case",
     [
-        ("ok_request", "fail", "test_ok_request_succeeds_in_both_hosts"),
-        ("ok_request", "host", "test_ok_request_succeeds_in_both_hosts"),
-        ("ok_request", "not_json", "test_ok_request_succeeds_in_both_hosts"),
-        ("ok_request", "abort", "test_ok_request_succeeds_in_both_hosts"),
-        ("ok_request", "abort@async", "test_ok_request_succeeds_in_both_hosts"),
+        ("ok_request", "fail", "test_ok_request_succeeds"),
+        ("ok_request", "not_json", "test_ok_request_succeeds"),
+        ("ok_request", "abort", "test_ok_request_succeeds"),
         ("ok_request", "second_fails", "test_concurrent_ok_requests"),
-        ("failing_request", "ok", "test_failure_matches_in_both_hosts"),
-        ("failing_request", "fail_by_host", "test_failure_matches_in_both_hosts"),
-        ("failing_request", "not_a_task", "test_failure_matches_in_both_hosts"),
-        ("failing_request", "fail_not_json", "test_failure_matches_in_both_hosts"),
-        ("failing_request", "cancelled", "test_failure_matches_in_both_hosts"),
+        ("failing_request", "ok", "test_failing_request_fails"),
+        ("failing_request", "not_a_task", "test_failing_request_fails"),
+        ("failing_request", "fail_not_json", "test_failing_request_fails"),
+        ("failing_request", "cancelled", "test_failing_request_fails"),
         ("blocking_request", "ok", "test_cancel_during_run"),
         ("blocking_request", "block_then_fail", "test_cancel_during_run"),
-        ("blocking_request", "block_then_fail@sync", "test_cancel_during_run"),
-        ("blocking_request", "block_then_fail@async", "test_cancel_during_run"),
-        ("ok_request", "second_fails@sync", "test_concurrent_ok_requests"),
-        ("ok_request", "second_fails@async", "test_concurrent_ok_requests"),
     ],
 )
 def test_a_wrong_workload_fails_the_case_and_is_closed(
@@ -203,7 +179,7 @@ def test_info_that_is_not_json_fails_the_case_and_is_closed(
     )
 
     with pytest.raises(ValueError):
-        _MinimalConformance().test_ok_request_succeeds_in_both_hosts()
+        _MinimalConformance().test_ok_request_succeeds()
 
     assert not _OneInstanceWorkload._live
 
@@ -217,7 +193,7 @@ class _UncopyableRequest(_MinimalConformance):
 
 def test_a_request_that_cannot_be_copied_fails_the_case_without_a_workload() -> None:
     with pytest.raises(TypeError):
-        _UncopyableRequest().test_ok_request_succeeds_in_both_hosts()
+        _UncopyableRequest().test_ok_request_succeeds()
 
     assert not _OneInstanceWorkload._live
 
@@ -235,13 +211,12 @@ class _HangingWorkload(Workload):
         return WorkloadInfo(
             name="hang",
             version="1.0",
-            tasks=frozenset({"hang", "hang@async"}),
+            tasks=frozenset({"hang"}),
             max_concurrency=1,
         )
 
     def run(self, request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
-        if request.task == "hang" or _host() == "async":
-            self.release.wait(30)
+        self.release.wait(30)
         return WorkloadOutput()
 
     def close(self) -> None:
@@ -249,8 +224,7 @@ class _HangingWorkload(Workload):
 
 
 class _OkRequestHangs(WorkloadConformance):
-    def __init__(self, task: str) -> None:
-        self.task = task
+    def __init__(self) -> None:
         self.workloads: List[_HangingWorkload] = []
 
     def make_workload(self) -> Workload:
@@ -258,18 +232,17 @@ class _OkRequestHangs(WorkloadConformance):
         return self.workloads[-1]
 
     def ok_request(self) -> WorkloadRequest:
-        return WorkloadRequest(task=self.task, exec_id="exec-ok")
+        return WorkloadRequest(task="hang", exec_id="exec-ok")
 
 
-@pytest.mark.parametrize("task, workloads", [("hang", 1), ("hang@async", 2)])
 @pytest.mark.parametrize(
-    "case", ["test_ok_request_succeeds_in_both_hosts", "test_concurrent_ok_requests"]
+    "case", ["test_ok_request_succeeds", "test_concurrent_ok_requests"]
 )
 def test_a_run_that_does_not_return_fails_the_case_and_its_workload_closes_later(
-    case: str, task: str, workloads: int, monkeypatch: pytest.MonkeyPatch
+    case: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(workload_conformance, "_TIMEOUT_SECONDS", 0.1)
-    suite = _OkRequestHangs(task)
+    suite = _OkRequestHangs()
     try:
         with pytest.raises(AssertionError):
             getattr(suite, case)()
@@ -278,16 +251,11 @@ def test_a_run_that_does_not_return_fails_the_case_and_its_workload_closes_later
         for workload in suite.workloads:
             workload.release.set()
 
-    assert [workload.closed.wait(10) for workload in suite.workloads] == [
-        True
-    ] * workloads
+    assert [workload.closed.wait(10) for workload in suite.workloads] == [True]
 
 
-@pytest.mark.parametrize("run_in_host", [run_in_sync_host, run_in_async_host])
-async def test_the_run_helpers_work_from_a_running_loop(
-    run_in_host: Callable[[Workload, WorkloadRequest], WorkloadResult],
-) -> None:
-    result = run_in_host(_make(), WorkloadRequest(task="ok", exec_id="exec-1"))
+async def test_the_run_helper_works_from_a_running_loop() -> None:
+    result = run_in_sync_host(_make(), WorkloadRequest(task="ok", exec_id="exec-1"))
 
     assert result.succeeded
     assert not _OneInstanceWorkload._live

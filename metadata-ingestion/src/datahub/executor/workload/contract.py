@@ -141,8 +141,6 @@ class CancelReason(StrEnum):
     """`WorkloadRunner.cancel` was called for the run."""
     SHUTDOWN = "shutdown"
     """`WorkloadRunner.cancel_all` was called."""
-    ABANDONED = "abandoned"
-    """The caller awaiting `WorkloadRunner.run_async` left after the run started."""
 
 
 class WorkloadRequest(BaseModel):

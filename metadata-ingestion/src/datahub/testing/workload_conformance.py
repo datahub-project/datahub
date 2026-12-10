@@ -1,8 +1,7 @@
 """Helpers for testing a `Workload`, provided for workload authors.
 
 - `make_context` gives a real `WorkloadContext` for calling `Workload.run` directly.
-- `run_in_sync_host` and `run_in_async_host` run one request through a real
-  `InProcessWorkloadRunner` in each kind of host.
+- `run_in_sync_host` runs one request through a real `InProcessWorkloadRunner`.
 - `WorkloadConformance` is a suite of tests that every workload should pass.
 
 This module does not import pytest, so it loads from the base install. Run
@@ -10,7 +9,6 @@ This module does not import pytest, so it loads from the base install. Run
 provisional and may change in minor releases.
 """
 
-import asyncio
 import functools
 import threading
 import time
@@ -23,7 +21,6 @@ from datahub.executor.workload.contract import (
     ContextControl,
     Workload,
     WorkloadContext,
-    WorkloadError,
     WorkloadInfo,
     WorkloadRequest,
     WorkloadResult,
@@ -65,25 +62,8 @@ def run_in_sync_host(workload: Workload, request: WorkloadRequest) -> WorkloadRe
     return _Thread(host).result(None)
 
 
-def run_in_async_host(workload: Workload, request: WorkloadRequest) -> WorkloadResult:
-    """Run `request` with `InProcessWorkloadRunner.run_async`, then close the runner.
-
-    The run gets its own event loop on a new thread, so this works from any thread.
-    Closing the runner closes `workload`.
-    """
-
-    async def host() -> WorkloadResult:
-        runner = InProcessWorkloadRunner(workload)
-        try:
-            return await runner.run_async(request)
-        finally:
-            await runner.aclose()
-
-    return _Thread(lambda: asyncio.run(host())).result(None)
-
-
 class WorkloadConformance:
-    """Tests a `Workload` in a sync and an async host.
+    """Tests a `Workload` through a real `InProcessWorkloadRunner`.
 
     Subclass it in a test module; pytest collects the inherited `test_*` methods::
 
@@ -97,8 +77,7 @@ class WorkloadConformance:
 
     Implement `failing_request` and `blocking_request` to enable the optional cases;
     without them those cases are reported as skipped. A case that waits on a run fails
-    after 30 seconds; in the async host the run's worker thread still delays
-    interpreter exit until the run returns. Every workload a case makes is closed, also
+    after 30 seconds. Every workload a case makes is closed, also
     when the case fails, so a workload that allows one live instance per process can
     use the suite; a run that outlives a failed case keeps its workload open until it
     returns. The ok and failure cases also check that the request's task is one of
@@ -124,104 +103,85 @@ class WorkloadConformance:
         `WorkloadCancelled`. None skips the cancel case."""
         return None
 
-    def test_ok_request_succeeds_in_both_hosts(self) -> None:
-        results = self._run_in_both_hosts(self.ok_request())
-        for result in results:
-            _expect(result.succeeded, f"ok_request did not succeed: {result}")
-        _expect(
-            results[0].outcome == results[1].outcome,
-            f"outcomes differ between hosts: {[r.outcome for r in results]}",
-        )
+    def test_ok_request_succeeds(self) -> None:
+        result = self._run_in_host(self.ok_request())
+        _expect(result.succeeded, f"ok_request did not succeed: {result}")
 
-    def test_failure_matches_in_both_hosts(self) -> None:
+    def test_failing_request_fails(self) -> None:
         request = self.failing_request()
         if request is None:
             raise unittest.SkipTest("failing_request() returned None")
-        ends = []
-        for result in self._run_in_both_hosts(request):
-            _expect(
-                result.status in (WorkloadStatus.FAILED, WorkloadStatus.REJECTED),
-                f"failing_request did not fail: {result}",
-            )
-            error = _error_of(result)
-            ends.append((result.status, error.code, error.layer, error.retry))
-        _expect(ends[0] == ends[1], f"failures differ between hosts: {ends}")
+        result = self._run_in_host(request)
+        _expect(
+            result.status in (WorkloadStatus.FAILED, WorkloadStatus.REJECTED),
+            f"failing_request did not fail: {result}",
+        )
 
     def test_cancel_during_run(self) -> None:
         request = self.blocking_request()
         if request is None:
             raise unittest.SkipTest("blocking_request() returned None")
-        for in_async_host in (False, True):
-            runner = InProcessWorkloadRunner(self.make_workload())
-            try:
-                pending = _Thread(
-                    functools.partial(
-                        _run_all,
-                        runner,
-                        [request.model_copy(deep=True)],
-                        in_async_host,
-                    )
-                )
-                deadline = time.monotonic() + _TIMEOUT_SECONDS
-                while not (runner.in_flight or pending.done()):
-                    _expect(time.monotonic() < deadline, "blocking_request never ran")
-                    time.sleep(0.001)
-                if not runner.cancel(request.exec_id):
-                    raise AssertionError(
-                        "blocking_request ended before it was cancelled: "
-                        f"{pending.result(_TIMEOUT_SECONDS)}"
-                    )
-                [result] = pending.result(_TIMEOUT_SECONDS)
-            finally:
-                _close(runner)
-            _expect(
-                result.status == WorkloadStatus.CANCELLED,
-                f"blocking_request was not cancelled: {result}",
+        runner = InProcessWorkloadRunner(self.make_workload())
+        try:
+            pending = _Thread(
+                functools.partial(_run_all, runner, [request.model_copy(deep=True)])
             )
+            deadline = time.monotonic() + _TIMEOUT_SECONDS
+            while not (runner.in_flight or pending.done()):
+                _expect(time.monotonic() < deadline, "blocking_request never ran")
+                time.sleep(0.001)
+            if not runner.cancel(request.exec_id):
+                raise AssertionError(
+                    "blocking_request ended before it was cancelled: "
+                    f"{pending.result(_TIMEOUT_SECONDS)}"
+                )
+            [result] = pending.result(_TIMEOUT_SECONDS)
+        finally:
+            _close(runner)
+        _expect(
+            result.status == WorkloadStatus.CANCELLED,
+            f"blocking_request was not cancelled: {result}",
+        )
 
     def test_concurrent_ok_requests(self) -> None:
         request = self.ok_request()
-        for in_async_host in (False, True):
-            runner = InProcessWorkloadRunner(self.make_workload())
-            try:
-                requests = [
-                    request.model_copy(
-                        update={"exec_id": f"{request.exec_id}-{i}"}, deep=True
-                    )
-                    for i in range(runner.info.max_concurrency)
-                ]
-                results = _Thread(
-                    functools.partial(_run_all, runner, requests, in_async_host)
-                ).result(_TIMEOUT_SECONDS)
-            finally:
-                _close(runner)
-            for result in results:
-                _expect(
-                    result.succeeded,
-                    f"concurrent ok_request did not succeed: {result}",
+        runner = InProcessWorkloadRunner(self.make_workload())
+        try:
+            requests = [
+                request.model_copy(
+                    update={"exec_id": f"{request.exec_id}-{i}"}, deep=True
                 )
-
-    def _run_in_both_hosts(self, request: WorkloadRequest) -> List[WorkloadResult]:
-        results = []
-        for run in (run_in_sync_host, run_in_async_host):
-            copy = request.model_copy(deep=True)
-            workload = self.make_workload()
-            try:
-                info = workload.describe()
-                WorkloadInfo.model_validate_json(info.model_dump_json())
-                _expect(
-                    copy.task in info.tasks,
-                    f"task {copy.task!r} is not one of {sorted(info.tasks)}",
-                )
-            except BaseException:
-                workload.close()
-                raise
-            result = _Thread(functools.partial(run, workload, copy)).result(
+                for i in range(runner.info.max_concurrency)
+            ]
+            results = _Thread(functools.partial(_run_all, runner, requests)).result(
                 _TIMEOUT_SECONDS
             )
-            WorkloadResult.model_validate_json(result.model_dump_json())
-            results.append(result)
-        return results
+        finally:
+            _close(runner)
+        for result in results:
+            _expect(
+                result.succeeded,
+                f"concurrent ok_request did not succeed: {result}",
+            )
+
+    def _run_in_host(self, request: WorkloadRequest) -> WorkloadResult:
+        copy = request.model_copy(deep=True)
+        workload = self.make_workload()
+        try:
+            info = workload.describe()
+            WorkloadInfo.model_validate_json(info.model_dump_json())
+            _expect(
+                copy.task in info.tasks,
+                f"task {copy.task!r} is not one of {sorted(info.tasks)}",
+            )
+        except BaseException:
+            workload.close()
+            raise
+        result = _Thread(functools.partial(run_in_sync_host, workload, copy)).result(
+            _TIMEOUT_SECONDS
+        )
+        WorkloadResult.model_validate_json(result.model_dump_json())
+        return result
 
 
 class _Thread(Generic[_T]):
@@ -248,16 +208,8 @@ class _Thread(Generic[_T]):
 
 
 def _run_all(
-    runner: WorkloadRunner,
-    requests: Sequence[WorkloadRequest],
-    in_async_host: bool,
+    runner: WorkloadRunner, requests: Sequence[WorkloadRequest]
 ) -> List[WorkloadResult]:
-    if in_async_host:
-
-        async def host() -> List[WorkloadResult]:
-            return list(await asyncio.gather(*map(runner.run_async, requests)))
-
-        return asyncio.run(host())
     calls = [_Thread(functools.partial(runner.run_sync, r)) for r in requests]
     return [call.result(_TIMEOUT_SECONDS) for call in calls]
 
@@ -266,12 +218,6 @@ def _close(runner: WorkloadRunner) -> None:
     """Close the runner now, or, while a run is still in flight, once it returns."""
     if not runner.close(0):
         _Thread(runner.close)
-
-
-def _error_of(result: WorkloadResult) -> WorkloadError:
-    if result.error is None:
-        raise AssertionError(f"result has no error: {result}")
-    return result.error
 
 
 def _expect(condition: bool, message: str) -> None:

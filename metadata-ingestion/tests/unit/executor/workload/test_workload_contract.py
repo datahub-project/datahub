@@ -86,11 +86,7 @@ WIRE_STRINGS: Dict[Type[StrEnum], Dict[str, str]] = {
         "UNHANDLED_ERROR": "UNHANDLED_ERROR",
         "INVALID_OUTPUT": "INVALID_OUTPUT",
     },
-    CancelReason: {
-        "REQUESTED": "requested",
-        "SHUTDOWN": "shutdown",
-        "ABANDONED": "abandoned",
-    },
+    CancelReason: {"REQUESTED": "requested", "SHUTDOWN": "shutdown"},
 }
 
 
