@@ -2,6 +2,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from datahub.configuration.common import GraphError
 from datahub.ingestion.graph.client import RelationshipDirection
 from datahub.ingestion.graph.openapi import RelatedEntity
 from datahub.metadata.schema_classes import (
@@ -409,15 +410,28 @@ def test_add_assets_single_mode_uses_set_and_reports_replacement(mock_client, se
     assert set_input == {"dataProductUrn": DP_URN, "resourceUrns": [ASSET_A, ASSET_B]}
 
 
-def test_add_assets_older_server_without_flag_uses_single_mode(mock_client, server):
-    server.add(DP_URN, "Campaigns")
-
-    def no_flag(**kwargs):
+def _app_config_fails_with(error):
+    def execute_graphql(server, **kwargs):
         if kwargs["operation_name"] == "appConfigDataProducts":
-            return {"appConfig": {"featureFlags": {}}}
+            raise error
         return server.execute_graphql(**kwargs)
 
-    mock_client._graph.execute_graphql.side_effect = no_flag
+    return execute_graphql
+
+
+UNDEFINED_FLAG_ERROR = GraphError(
+    "Error executing graphql query: [{'message': \"Validation error "
+    "(FieldUndefined@[appConfig/featureFlags/multipleDataProductsPerAsset]) : "
+    "Field 'multipleDataProductsPerAsset' in type 'FeatureFlagsConfig' is "
+    "undefined\", 'locations': [{'line': 1, 'column': 47}], "
+    "'extensions': {'classification': 'ValidationError'}}]"
+)
+
+
+def test_add_assets_server_without_flag_falls_back_to_single_mode(mock_client, server):
+    server.add(DP_URN, "Campaigns")
+    fail = _app_config_fails_with(UNDEFINED_FLAG_ERROR)
+    mock_client._graph.execute_graphql.side_effect = lambda **kw: fail(server, **kw)
 
     with DataHubContext(mock_client):
         result = add_assets_to_data_product(
@@ -426,6 +440,37 @@ def test_add_assets_older_server_without_flag_uses_single_mode(mock_client, serv
 
     assert result["replaced_existing"] is True
     assert len(_calls(mock_client, "batchSetDataProduct")) == 1
+    assert _calls(mock_client, "batchAddToDataProducts") == []
+
+
+def test_remove_assets_server_without_flag_falls_back_to_single_mode(
+    mock_client, server
+):
+    server.add(DP_URN, "Campaigns", assets=[ASSET_A])
+    fail = _app_config_fails_with(UNDEFINED_FLAG_ERROR)
+    mock_client._graph.execute_graphql.side_effect = lambda **kw: fail(server, **kw)
+
+    with DataHubContext(mock_client):
+        result = remove_assets_from_data_product(
+            data_product_urn=DP_URN, entity_urns=[ASSET_A]
+        )
+
+    assert result["removed"] == [ASSET_A]
+    assert _calls(mock_client, "batchRemoveFromDataProducts") == []
+    assert len(_calls(mock_client, "batchSetDataProduct")) == 1
+
+
+def test_add_assets_other_settings_error_raises(mock_client, server):
+    server.add(DP_URN, "Campaigns")
+    fail = _app_config_fails_with(GraphError("401 Unauthorized"))
+    mock_client._graph.execute_graphql.side_effect = lambda **kw: fail(server, **kw)
+
+    with DataHubContext(mock_client):
+        with pytest.raises(RuntimeError, match="Unauthorized"):
+            add_assets_to_data_product(data_product_urn=DP_URN, entity_urns=[ASSET_A])
+
+    assert _calls(mock_client, "batchSetDataProduct") == []
+    assert _calls(mock_client, "batchAddToDataProducts") == []
 
 
 def test_add_assets_all_present_makes_no_mutation(mock_client, server):

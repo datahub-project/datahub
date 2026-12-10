@@ -316,6 +316,15 @@ def _get_data_product_assets(graph: DataHubGraph, data_product_urn: str) -> List
     return [str(asset.destinationUrn) for asset in properties.assets or []]
 
 
+def _is_undefined_flag_error(message: str) -> bool:
+    # Servers from before the setting reject the whole query with graphql-java's
+    # "Validation error (FieldUndefined@[...]) : Field '...' in type
+    # 'FeatureFlagsConfig' is undefined"; they keep one data product per asset.
+    return "'multipleDataProductsPerAsset'" in message and (
+        "FieldUndefined" in message or "is undefined" in message
+    )
+
+
 def _multiple_data_products_per_asset(graph: DataHubGraph) -> bool:
     query = """
         query appConfigDataProducts {
@@ -331,6 +340,8 @@ def _multiple_data_products_per_asset(graph: DataHubGraph) -> bool:
             graph, query=query, operation_name="appConfigDataProducts"
         )
     except Exception as e:
+        if _is_undefined_flag_error(str(e)):
+            return False
         raise RuntimeError(
             f"Error reading DataHub data product settings: {str(e)}"
         ) from e
@@ -344,8 +355,8 @@ def add_assets_to_data_product(
 ) -> dict:
     """Add data assets (datasets, dashboards, charts, pipelines, ...) to a data product.
 
-    Assets already in the data product are skipped. If this DataHub allows only
-    one data product per asset, adding an asset moves it out of any other data
+    Assets already in the data product are skipped. When the server keeps one
+    data product per asset, adding an asset moves it out of any other data
     product it was in.
 
     Args:
@@ -357,8 +368,8 @@ def add_assets_to_data_product(
         - success: True
         - added: URNs that were added
         - already_present: URNs already in the data product, skipped
-        - replaced_existing: True if assets were added on a DataHub that allows
-          one data product per asset, so any other membership was replaced
+        - replaced_existing: True if assets were added while the server keeps one
+          data product per asset, so any other membership was replaced
         - message: Summary of what happened
     """
     graph = get_graph()
@@ -423,7 +434,7 @@ def add_assets_to_data_product(
         message += f"; {len(already_present)} were already in it"
     if not multiple:
         message += (
-            ". This DataHub allows one data product per asset, so the added "
+            ". This DataHub keeps one data product per asset, so the added "
             "assets were moved out of any other data product they were in"
         )
     return {
@@ -473,8 +484,8 @@ def remove_assets_from_data_product(
 ) -> dict:
     """Remove data assets from a data product, leaving their other data products alone.
 
-    Assets not in the data product are skipped. If this DataHub allows only one
-    data product per asset, the call fails without changes when an asset also
+    Assets not in the data product are skipped. When the server keeps one data
+    product per asset, the call fails without changes when an asset also
     appears in another data product, and can fail after a recent add while
     DataHub catches up; retrying is safe.
 
