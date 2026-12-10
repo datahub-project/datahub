@@ -1,6 +1,7 @@
 import type { DefinitionNode, DocumentNode, FragmentDefinitionNode } from 'graphql';
 import parseGql from 'graphql-tag';
 import { Location, Token } from 'graphql/language/ast';
+import { print } from 'graphql/language/printer';
 import { Source } from 'graphql/language/source';
 
 const isDevelopment = process.env.NODE_ENV !== 'production';
@@ -30,10 +31,12 @@ function deepFreeze<T>(value: T): T {
  * Same document graphql-tag would return for the pasted-together text: this document's own
  * definitions, then each interpolated document's definitions in order, each fragment once.
  * graphql-tag drops a repeated fragment by its normalized text after parsing it again. Here each
- * fragment document is parsed once, and graphql-tag's cache returns the same node for the same
- * normalized text, so a repeated fragment arrives as the same node and is dropped by identity.
- * Two different fragments with one name (graphql-tag only warns) throw outside production;
- * production keeps both, as graphql-tag does, and the server rejects the query.
+ * fragment document is parsed once, so a repeated fragment usually arrives as the same node and
+ * is dropped by identity, at no cost. A fragment parsed separately as part of another document
+ * (a multi-definition or plain graphql-tag document) arrives as a different node with the same
+ * name; it is compared by printed text and dropped if identical. Two different fragments with one
+ * name (graphql-tag only warns) throw outside production; production keeps both, as graphql-tag
+ * does, and the server rejects the query.
  */
 function compose(own: DocumentNode, nested: DocumentNode[]): DocumentNode {
     const definitions: DefinitionNode[] = [];
@@ -46,6 +49,8 @@ function compose(own: DocumentNode, nested: DocumentNode[]): DocumentNode {
                 fragmentsByName.set(name, [definition]);
             } else {
                 if (seen.includes(definition)) return;
+                const text = print(definition);
+                if (seen.some((other) => print(other) === text)) return;
                 if (isDevelopment) {
                     throw new Error(`lazyGql: two different GraphQL fragments are named ${name}`);
                 }

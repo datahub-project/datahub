@@ -140,6 +140,70 @@ describe('lazyGql', () => {
         expect(() => query.definitions).toThrow(/SameNameFragment/);
     });
 
+    it('keeps one copy of a fragment that is also parsed inside another document, in development and production', async () => {
+        const graphqlTag = (await vi.importActual<typeof import('graphql-tag')>('graphql-tag'))
+            .default as unknown as typeof gql;
+        const leafText = 'fragment RepeatLeaf on Query { __typename }';
+        const multiText = `query RepeatMulti { ...RepeatMiddle ...RepeatLeaf } ${leafText} `;
+        const plainQueryText = 'query RepeatPlain { ...RepeatMiddle ...RepeatOther } ';
+        // Pairs of [lazyGql document, graphql-tag document] built from the same template.
+        const cases = (lazy: typeof gql): [string, DocumentNode, DocumentNode][] => {
+            const leaf = lazy([leafText]);
+            const middle = lazy(['fragment RepeatMiddle on Query { ...RepeatLeaf } ', ''], leaf);
+            // A plain graphql-tag document that carries the same fragment next to another definition.
+            const plain = graphqlTag([`fragment RepeatOther on Query { __typename } ${leafText}`]);
+            return [
+                ['multi-definition document', lazy([multiText, ''], middle), graphqlTag([multiText, ''], middle)],
+                [
+                    'plain graphql-tag document',
+                    lazy([plainQueryText, ' ', ''], middle, plain),
+                    graphqlTag([plainQueryText, ' ', ''], middle, plain),
+                ],
+            ];
+        };
+        // One labelled row per case, so a failure names the mode and document that broke.
+        const check = (mode: string, lazy: typeof gql) => {
+            const rows = cases(lazy).map(([label, doc, expected]) => {
+                let actual: { error?: string; leafCopies?: number; printed?: string; definitions?: string };
+                try {
+                    const { definitions } = doc;
+                    actual = {
+                        leafCopies: definitions.filter(
+                            (d) => d.kind === 'FragmentDefinition' && d.name.value === 'RepeatLeaf',
+                        ).length,
+                        printed: print(doc),
+                        definitions: JSON.stringify(definitions),
+                    };
+                } catch (error) {
+                    actual = { error: String(error) };
+                }
+                return {
+                    actual: { mode, label, ...actual },
+                    expected: {
+                        mode,
+                        label,
+                        leafCopies: 1,
+                        printed: print(expected),
+                        definitions: JSON.stringify(expected.definitions),
+                    },
+                };
+            });
+            expect(rows.map((row) => row.actual)).toEqual(rows.map((row) => row.expected));
+        };
+
+        check('development', gql);
+
+        vi.resetModules();
+        vi.stubEnv('NODE_ENV', 'production');
+        try {
+            const { gql: productionGql } = await import('@graphql/lazyGql');
+            check('production', productionGql);
+        } finally {
+            vi.unstubAllEnvs();
+            vi.resetModules();
+        }
+    });
+
     it('handles a fragment name in two documents as graphql-tag does in production', async () => {
         const graphqlTag = (await vi.importActual<typeof import('graphql-tag')>('graphql-tag')).default;
         vi.resetModules();
