@@ -3,6 +3,7 @@ import copy
 import json
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Any,
     Dict,
     Iterable,
@@ -109,6 +110,9 @@ from tests.unit.glue.test_glue_source_stubs import (
     target_database_tables,
     test_database,
 )
+
+if TYPE_CHECKING:
+    from mypy_boto3_glue.type_defs import TableIdentifierTypeDef
 
 FROZEN_TIME = "2020-04-14 07:00:00"
 GMS_PORT = 8080
@@ -1433,15 +1437,44 @@ def test_glue_moto_cross_account_and_resource_link_lineage() -> None:
     assert source.report.num_resource_link_schema_from_glue == 1
 
 
+_LINK_VIEW_OWNER_ACCOUNT = "222222222222"
+
+
+@pytest.mark.parametrize(
+    "target_table, expected_upstream",
+    [
+        pytest.param(
+            {
+                "CatalogId": _LINK_VIEW_OWNER_ACCOUNT,
+                "DatabaseName": "owner_db",
+                "Name": "events_v",
+            },
+            (
+                "urn:li:dataset:(urn:li:dataPlatform:glue,owner_inst.owner_db.events_v,PROD)",
+                models.DatasetLineageTypeClass.COPY,
+            ),
+            id="owner_resolved_copy_edge_only",
+        ),
+        pytest.param(
+            {"DatabaseName": "owner_db", "Name": "events_v"},
+            (
+                "urn:li:dataset:(urn:li:dataPlatform:glue,owner_db.events,PROD)",
+                models.DatasetLineageTypeClass.VIEW,
+            ),
+            id="owner_unresolved_keeps_parsed_lineage",
+        ),
+    ],
+)
 @mock_aws
-def test_resource_link_to_view_keeps_owner_lineage() -> None:
-    # Glue returns a resource link to a view with the owner's VIRTUAL_VIEW definition. Its
-    # SQL must not be parsed for the link: the parsed UpstreamLineage would be a second
-    # whole-aspect write that overwrites the COPY edge to the owner, and its upstream would
-    # resolve under the consumer's instance (a table that does not exist).
+def test_resource_link_to_view_lineage(
+    target_table: "TableIdentifierTypeDef",
+    expected_upstream: Tuple[str, str],
+) -> None:
+    # A link to a view carries the owner's SQL. With a COPY edge to the owner, parsing it
+    # would overwrite that edge; without one, the parsed lineage is all the link has.
     region = "us-east-1"
     consumer_account = "123456789012"
-    owner_account = "222222222222"
+    owner_account = _LINK_VIEW_OWNER_ACCOUNT
     view_sql = "SELECT event_id, amount FROM owner_db.events"
 
     glue = boto3.client("glue", region_name=region)
@@ -1458,11 +1491,7 @@ def test_resource_link_to_view_keeps_owner_lineage() -> None:
                     {"Name": "amount", "Type": "double"},
                 ]
             },
-            "TargetTable": {
-                "CatalogId": owner_account,
-                "DatabaseName": "owner_db",
-                "Name": "events_v",
-            },
+            "TargetTable": target_table,
         },
     )
 
@@ -1489,15 +1518,10 @@ def test_resource_link_to_view_keeps_owner_lineage() -> None:
     wus = list(source.get_workunits())
 
     link_urn = "urn:li:dataset:(urn:li:dataPlatform:glue,consumer_inst.consumer_db.events_v,PROD)"
-    owner_urn = (
-        "urn:li:dataset:(urn:li:dataPlatform:glue,owner_inst.owner_db.events_v,PROD)"
-    )
 
     upstreams = _upstream_lineage(wus, link_urn)
     assert len(upstreams) == 1
-    assert [(u.dataset, u.type) for u in upstreams[0].upstreams] == [
-        (owner_urn, models.DatasetLineageTypeClass.COPY)
-    ]
+    assert [(u.dataset, u.type) for u in upstreams[0].upstreams] == [expected_upstream]
 
 
 def _expected_database_link_tables() -> List[Dict[str, Any]]:

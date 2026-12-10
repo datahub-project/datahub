@@ -2644,7 +2644,11 @@ class GlueSource(StatefulIngestionSourceBase):
             platform_instance=resolved.platform_instance,
         )
 
-        yield from self._extract_record(dataset_urn, table, full_table_name)
+        # Computed once: it bumps counters and reports warnings.
+        link_owner_urn = self._resource_link_upstream_urn(table, dataset_urn)
+        yield from self._extract_record(
+            dataset_urn, table, full_table_name, resource_link_owner_urn=link_owner_urn
+        )
 
         is_view = table.get("TableType") == self._VIRTUAL_VIEW_TABLE_TYPE
 
@@ -2666,9 +2670,10 @@ class GlueSource(StatefulIngestionSourceBase):
                     viewLogic=view_definition.sql if view_definition else "",
                 ),
             ).as_workunit()
-            # Skip resource links: their lineage is the COPY edge to the owner, which a
-            # parsed UpstreamLineage would overwrite. The owner's ingestion parses the SQL.
-            if view_definition and self.aggregator and "TargetTable" not in table:
+            # Skip resource links that got a COPY edge to the owner: a parsed UpstreamLineage
+            # would overwrite it, under this catalog's instance. The owner's ingestion parses
+            # the SQL.
+            if view_definition and self.aggregator and link_owner_urn is None:
                 # Glue is a two-level namespace (database.table); the view's Glue
                 # database is the default schema for resolving unqualified tables.
                 # Parse with the view's own dialect (Trino for Athena/Presto views,
@@ -2788,7 +2793,11 @@ class GlueSource(StatefulIngestionSourceBase):
                     self.report.num_dataset_to_dataset_edges_in_job += 1
 
     def _extract_record(
-        self, dataset_urn: str, table: Dict, table_name: str
+        self,
+        dataset_urn: str,
+        table: Dict,
+        table_name: str,
+        resource_link_owner_urn: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:
         """Extract and yield metadata work units for a Glue table."""
         logger.debug(
@@ -2923,9 +2932,7 @@ class GlueSource(StatefulIngestionSourceBase):
             dataset_urn,
             dataset_properties,
             schema_metadata,
-            resource_link_owner_urn=self._resource_link_upstream_urn(
-                table, dataset_urn
-            ),
+            resource_link_owner_urn=resource_link_owner_urn,
         )
 
         # Add profile if enabled
