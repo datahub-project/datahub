@@ -179,11 +179,9 @@ public class PlatformInstanceRegistryController {
    *
    * <p>The system actor holds no policies. When the default authorizer is in the chain it allows
    * the system actor, and the chain allows what any authorizer allows, so no claim needs a check.
-   * When it is disabled, the remaining authorizers decide claim by claim, and the system actor is
-   * complete when every claim is readable; it may see every claim, so that reveals nothing.
-   *
-   * <p>With policies disabled the default authorizer allows every request, so every caller reads
-   * every claim and is complete.
+   * When it is disabled, the remaining authorizers decide claim by claim and the system actor gets
+   * {@code false} like any other caller: a complete flag set when every claim was readable would
+   * tell an empty answer apart from one whose matching claims were all denied.
    */
   private Visible readableClaims(HttpServletRequest request, String action, List<Claim> claims) {
     Authentication authentication = AuthenticationContext.getAuthentication();
@@ -200,8 +198,7 @@ public class PlatformInstanceRegistryController {
             authentication,
             true);
     ActorContext actor = opContext.getSessionActorContext();
-    if (authorizationChain.allowsEveryRequest()
-        || mayReadEveryConnection(actor)
+    if (mayReadEveryConnection(actor)
         || (actor.isSystemAuth() && authorizationChain.isDefaultAuthorizerEnabled())) {
       return new Visible(claims, true);
     }
@@ -209,8 +206,7 @@ public class PlatformInstanceRegistryController {
         urn ->
             EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
                 opContext, ApiOperation.READ, List.of(urn));
-    List<Claim> readable = readable(claims, canRead);
-    return new Visible(readable, actor.isSystemAuth() && readable == claims);
+    return new Visible(readable(claims, canRead), false);
   }
 
   /**

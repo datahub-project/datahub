@@ -202,23 +202,30 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
-  public void testTheAuthorizerChainDecidesForTheSystemActor() {
+  public void testACustomAuthorizerDecidesForTheSystemActorWithoutRevealingHiddenClaims() {
+    // The default authorizer is not in the chain, so a custom one decides for the system actor.
     String system = TestOperationContexts.TEST_SYSTEM_AUTH.getActor().getId();
-    // The default authorizer allows the system actor without a policy.
     Snapshot allowed =
         controller(system, resource -> true, new ArrayList<>(), Set.of(), CLAIM_A, CLAIM_B)
             .getSnapshot(new MockHttpServletRequest(), null, null)
             .getBody();
-    // With the default authorizer disabled, a custom one may deny it.
-    Snapshot denied =
-        controller(system, resource -> false, new ArrayList<>(), Set.of(), CLAIM_A, CLAIM_B)
-            .getSnapshot(new MockHttpServletRequest(), null, null)
-            .getBody();
+    PlatformInstanceRegistryController deniesB =
+        controller(
+            system,
+            resource -> !resource.equals(CLAIM_B.getUrn().toString()),
+            new ArrayList<>(),
+            Set.of(),
+            CLAIM_A,
+            CLAIM_B);
+    Snapshot denied = deniesB.getSnapshot(new MockHttpServletRequest(), "postgres", null).getBody();
+    Snapshot none = deniesB.getSnapshot(new MockHttpServletRequest(), "mysql", null).getBody();
 
-    assertTrue(allowed.isComplete());
     assertEquals(allowed.getEntries().size(), 2);
+    assertFalse(allowed.isComplete());
+    // A denied matching claim and no matching claim give the same body and ETag.
+    assertEquals(denied, none);
+    assertEquals(denied.getVersion(), none.getVersion());
     assertFalse(denied.isComplete());
-    assertEquals(denied.getEntries(), List.of());
   }
 
   @Test
@@ -235,22 +242,6 @@ public class PlatformInstanceRegistryControllerTest {
     AuthorizerChain chain =
         (AuthorizerChain) ReflectionTestUtils.getField(controller, "authorizationChain");
     when(chain.isDefaultAuthorizerEnabled()).thenReturn(true);
-
-    Snapshot snapshot = controller.getSnapshot(new MockHttpServletRequest(), null, null).getBody();
-
-    assertTrue(snapshot.isComplete());
-    assertEquals(snapshot.getEntries().size(), 2);
-    assertEquals(checked, List.of());
-  }
-
-  @Test
-  public void testEveryCallerIsCompleteWhenPoliciesAreDisabled() {
-    List<String> checked = new ArrayList<>();
-    PlatformInstanceRegistryController controller =
-        controller("policies-off", resource -> false, checked, Set.of(), CLAIM_A, CLAIM_B);
-    AuthorizerChain chain =
-        (AuthorizerChain) ReflectionTestUtils.getField(controller, "authorizationChain");
-    when(chain.allowsEveryRequest()).thenReturn(true);
 
     Snapshot snapshot = controller.getSnapshot(new MockHttpServletRequest(), null, null).getBody();
 
