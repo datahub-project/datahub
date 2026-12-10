@@ -1487,13 +1487,15 @@ class TableauSiteSource:
         upstream then keeps the instance the recipe gives it."""
         try:
             return database_server_address(server, port)
-        except ValueError as e:
+        except ValueError:
+            # The address and the exception text stay out of the report: a malformed
+            # address can carry credentials (user:password@host).
+            logger.debug("Unreadable database server address for %s", context)
             self.report.warning(
                 title="Unreadable database server address",
-                message="A server address could not be read, so its upstream tables "
-                "are not looked up in the platform instance registry.",
-                context=f"{context}, server={server!r}",
-                exc=e,
+                message="A server address is malformed, so its upstream tables are "
+                "not looked up in the platform instance registry.",
+                context=context,
             )
             return None
 

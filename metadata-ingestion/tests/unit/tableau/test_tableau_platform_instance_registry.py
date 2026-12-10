@@ -422,3 +422,42 @@ def test_unreadable_server_address_does_not_stop_the_server_read(
     assert any(
         w.title == "Unreadable database server address" for w in source.report.warnings
     )
+
+
+def test_unreadable_address_with_credentials_stays_out_of_the_report(
+    site_source: Any,
+) -> None:
+    source = site_source(
+        ingest_initial_sql=True, initial_sql_as_lineage=True, platform_instance_map={}
+    )
+    source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(
+            _TDS_WITH_INITIAL_SQL_ON_A_PORT.replace(
+                b"server='db.example.com'", b"server='svc_user:hunter2@[2001:db8::1'"
+            )
+        ),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+        yield {
+            "id": "pg-broken",
+            "hostName": "svc_user:hunter2@[2001:db8::1",
+        }
+
+    with mock.patch.object(source, "get_connection_objects", side_effect=servers):
+        source._populate_database_server_hostname_map_for_registry()
+
+    # The report merges the two warnings under one title, one context each.
+    [warning] = [
+        w
+        for w in source.report.warnings
+        if w.title == "Unreadable database server address"
+    ]
+    assert list(warning.context) == [
+        "datasource=urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+        "database_server_id=pg-broken",
+    ]
+    reported = repr(list(source.report.warnings))
+    assert "hunter2" not in reported
+    assert "svc_user" not in reported
