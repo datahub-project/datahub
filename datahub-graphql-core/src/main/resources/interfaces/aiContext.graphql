@@ -8,6 +8,7 @@ interface HasAiContext {
   aiContext: AiContext
 }
 
+extend type Dataset implements HasAiContext
 extend type Metric implements HasAiContext
 extend type SchemaFieldEntity implements HasAiContext
 extend type SemanticModel implements HasAiContext

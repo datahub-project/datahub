@@ -2,6 +2,8 @@ import datetime
 from typing import Dict, List, Optional, Tuple, Type, TypeVar
 from unittest import mock
 
+import pytest
+
 from datahub.emitter.mce_builder import (
     make_dataplatform_instance_urn,
     make_schema_field_urn,
@@ -33,6 +35,7 @@ from datahub.metadata.schema_classes import (
     BrowsePathEntryClass,
     BrowsePathsV2Class,
     ContainerClass,
+    DataPlatformInstanceClass,
     DatasetPropertiesClass,
     DimensionClass,
     ERModelRelationshipCardinalityClass,
@@ -54,6 +57,7 @@ from datahub.metadata.schema_classes import (
     SubTypesClass,
     UpstreamLineageClass,
 )
+from datahub.metadata.urns import SchemaFieldUrn
 
 _DB = "TEST_DB"
 _SCHEMA = "PUBLIC"
@@ -135,6 +139,7 @@ def _make_mapper(
     # Pinned rather than inherited: these tests assert exact field paths, so they
     # must not follow the ambient default that the flag-on sweep flips.
     preserve_column_case: bool = False,
+    column_lineage: bool = False,
 ) -> SnowflakeSemanticModelMapper:
     config = SnowflakeV2Config.model_validate(
         {
@@ -146,6 +151,7 @@ def _make_mapper(
             "platform_instance": platform_instance,
             "include_view_definitions": include_view_definitions,
             "extract_tags_as_structured_properties": extract_tags_as_structured_properties,
+            "semantic_views": {"enabled": True, "column_lineage": column_lineage},
         }
     )
     report = SnowflakeV2Report()
@@ -928,7 +934,7 @@ def test_view_scoped_metric_qualified_by_quoted_table_emits_smd_upstream():
     # Quoted logical table "Orders" is stored with that spelling in
     # logical_dataset_urns. Looking up ORDERS (unconditional upper) would miss
     # and drop a real Metric → SMD edge for a fact/dimension column ref.
-    mapper = _make_mapper(preserve_column_case=True)
+    mapper = _make_mapper(preserve_column_case=True, column_lineage=True)
     semantic_view = _make_semantic_view(
         column_occurrences={
             "amount": [
@@ -971,6 +977,10 @@ def test_view_scoped_metric_qualified_by_quoted_table_emits_smd_upstream():
     assert len(upstreams) == 1
     assert upstreams[0].datasetUpstreams is not None
     assert [e.destinationUrn for e in upstreams[0].datasetUpstreams] == [orders_urn]
+    # Unquoted `amount` resolves to AMOUNT, not the fact stored as `amount`, so
+    # the table edge stays but no column edge is emitted.
+    assert not upstreams[0].fieldUpstreams
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 1
 
 
 def test_case_only_metric_pair_stays_one_metric_without_preserve_column_case():
@@ -2849,3 +2859,512 @@ def test_no_ai_context_emitted_when_synonyms_absent():
     assert not _aspects_for(workunits, orders_urn, AiContextClass)
     # And no datasetProperties MCP is emitted when there are no table synonyms.
     assert not _aspects_for(workunits, orders_urn, DatasetPropertiesClass)
+
+
+def _gen(
+    mapper: SnowflakeSemanticModelMapper, semantic_view: SnowflakeSemanticView
+) -> List[MetadataWorkUnit]:
+    return list(
+        mapper.gen_workunits(
+            semantic_view=semantic_view,
+            schema_name=_SCHEMA,
+            db_name=_DB,
+            fine_grained_lineages=[],
+        )
+    )
+
+
+def _field_urn(
+    mapper: SnowflakeSemanticModelMapper, logical_table: str, column: str
+) -> str:
+    return make_schema_field_urn(
+        _logical_dataset_urn(mapper, logical_table),
+        mapper.identifiers.logical_dataset_field_path(column),
+    )
+
+
+def _metric_upstreams(
+    workunits: List[MetadataWorkUnit], metric_urn: str
+) -> Tuple[List[str], List[str]]:
+    aspects = _aspects_for(workunits, metric_urn, MetricUpstreamsClass)
+    assert len(aspects) == 1
+    # fieldUpstreams is left unset when there are no columns; the aspect is
+    # replaced whole on upsert, so stale column edges are cleared either way.
+    assert aspects[0].datasetUpstreams is not None
+    datasets = [e.destinationUrn for e in aspects[0].datasetUpstreams]
+    fields = [e.destinationUrn for e in aspects[0].fieldUpstreams or []]
+    # MetricUpstreamsValidator: every field's parent is a dataset upstream.
+    for field in fields:
+        assert SchemaFieldUrn.from_string(field).parent in datasets
+    return datasets, fields
+
+
+def test_table_bound_metric_emits_field_upstreams_for_its_facts():
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("amount", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS")
+            ],
+            "ORDER_ID": [
+                _col(
+                    "order_id", "NUMBER", SemanticViewColumnSubtype.DIMENSION, "ORDERS"
+                )
+            ],
+            "AVG_AMOUNT": [
+                _col(
+                    "avg_amount",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    # The same ref twice, spelled differently, is one edge.
+                    expression="SUM(orders.amount) / COUNT(ORDERS.AMOUNT) "
+                    "+ COUNT(DISTINCT order_id)",
+                )
+            ],
+        },
+        logical_to_physical_table={"ORDERS": (_DB, _SCHEMA, "ORDERS")},
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    metric_urn = mapper.identifiers.gen_metric_urn(
+        "avg_amount", semantic_view.name, _SCHEMA, _DB, logical_table="ORDERS"
+    )
+    datasets, fields = _metric_upstreams(workunits, metric_urn)
+    assert datasets == [_logical_dataset_urn(mapper, "ORDERS")]
+    assert fields == sorted(
+        [
+            _field_urn(mapper, "ORDERS", "amount"),
+            _field_urn(mapper, "ORDERS", "order_id"),
+        ]
+    )
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 0
+
+
+def test_table_bound_metric_cross_table_ref_adds_that_tables_dataset():
+    # A table-bound metric may aggregate a fact of a related table. Its dataset
+    # is added to datasetUpstreams so the column edge is kept rather than dropped.
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("amount", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS")
+            ],
+            "DISCOUNT": [
+                _col("discount", "NUMBER", SemanticViewColumnSubtype.FACT, "CUSTOMERS")
+            ],
+            "NET_AMOUNT": [
+                _col(
+                    "net_amount",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="SUM(orders.amount) - SUM(customers.discount)",
+                )
+            ],
+        },
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    metric_urn = mapper.identifiers.gen_metric_urn(
+        "net_amount", semantic_view.name, _SCHEMA, _DB, logical_table="ORDERS"
+    )
+    datasets, fields = _metric_upstreams(workunits, metric_urn)
+    assert datasets == sorted(
+        [
+            _logical_dataset_urn(mapper, "ORDERS"),
+            _logical_dataset_urn(mapper, "CUSTOMERS"),
+        ]
+    )
+    assert fields == sorted(
+        [
+            _field_urn(mapper, "ORDERS", "amount"),
+            _field_urn(mapper, "CUSTOMERS", "discount"),
+        ]
+    )
+    assert not mapper.report.warnings
+
+
+def test_name_that_is_a_fact_on_one_table_and_a_metric_on_another():
+    # REVENUE is a fact on ORDERS and a metric on RETURNS; AMOUNT is nothing on
+    # RETURNS. Refs are resolved per table, so only ORDERS.REVENUE is a column.
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "REVENUE": [
+                _col("revenue", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS"),
+                _col(
+                    "revenue",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="RETURNS",
+                    expression="SUM(returns.refund)",
+                ),
+            ],
+            "REFUND": [
+                _col("refund", "NUMBER", SemanticViewColumnSubtype.FACT, "RETURNS")
+            ],
+            "TOTAL": [
+                _col(
+                    "total",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    expression="orders.revenue + returns.revenue + returns.amount",
+                )
+            ],
+        },
+        logical_to_physical_table={
+            "ORDERS": (_DB, _SCHEMA, "ORDERS"),
+            "RETURNS": (_DB, _SCHEMA, "RETURNS"),
+        },
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    total_urn = mapper.identifiers.gen_metric_urn(
+        "total", semantic_view.name, _SCHEMA, _DB
+    )
+    returns_revenue_urn = mapper.identifiers.gen_metric_urn(
+        "revenue", semantic_view.name, _SCHEMA, _DB, logical_table="RETURNS"
+    )
+    datasets, fields = _metric_upstreams(workunits, total_urn)
+    assert fields == [_field_urn(mapper, "ORDERS", "revenue")]
+    # RETURNS is read through returns.amount, even though that ref has no field.
+    assert datasets == sorted(
+        [
+            _logical_dataset_urn(mapper, "ORDERS"),
+            _logical_dataset_urn(mapper, "RETURNS"),
+        ]
+    )
+    relationships = _aspects_for(workunits, total_urn, MetricRelationshipsClass)
+    assert [d.destinationUrn for d in relationships[0].derivedFrom] == [
+        returns_revenue_urn
+    ]
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 1
+    assert (
+        mapper.report.num_semantic_view_metric_field_refs_without_logical_dataset == 0
+    )
+
+
+def test_metric_over_base_table_columns_keeps_dataset_edge_without_warning():
+    # Snowflake metrics may read base-table columns that are no fact or
+    # dimension, qualified or not (`COUNT(c_custkey)`). Valid views must not warn.
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("AMOUNT", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS")
+            ],
+            "ORDER_VALUE": [
+                _col(
+                    "ORDER_VALUE",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="SUM(amount) + AVG(orders.o_totalprice) "
+                    "+ COUNT(o_custkey)",
+                )
+            ],
+        },
+        logical_to_physical_table={"ORDERS": (_DB, _SCHEMA, "ORDERS")},
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    metric_urn = mapper.identifiers.gen_metric_urn(
+        "ORDER_VALUE", semantic_view.name, _SCHEMA, _DB, logical_table="ORDERS"
+    )
+    datasets, fields = _metric_upstreams(workunits, metric_urn)
+    assert datasets == [_logical_dataset_urn(mapper, "ORDERS")]
+    assert fields == [_field_urn(mapper, "ORDERS", "AMOUNT")]
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 2
+    assert not mapper.report.warnings
+    assert len(mapper.report.infos) == 1
+
+
+def test_metric_refs_on_a_table_without_a_dataset_are_counted_not_warned():
+    # "orders" collides with ORDERS on one lowercased URN and gets no dataset;
+    # MISSING has no base table at all. A ref to a collided table's metric is
+    # still a metric ref, never a column ref; a ref to a fact of either table has
+    # no dataset to land on. Neither warns here: the collision does.
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("AMOUNT", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS"),
+                _col("AMOUNT", "NUMBER", SemanticViewColumnSubtype.FACT, "orders"),
+            ],
+            "GROSS": [
+                _col(
+                    "GROSS",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="orders",
+                    expression='SUM("orders".amount)',
+                )
+            ],
+            "DERIVED": [
+                _col(
+                    "DERIVED",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    expression='"orders".gross + "orders".amount + ORDERS.amount '
+                    "+ MISSING.amount",
+                )
+            ],
+        },
+        logical_to_physical_table={
+            "ORDERS": (_DB, _SCHEMA, "ORDERS"),
+            "orders": (_DB, _SCHEMA, "ORDERS_LOWER"),
+        },
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    derived_urn = mapper.identifiers.gen_metric_urn(
+        "DERIVED", semantic_view.name, _SCHEMA, _DB
+    )
+    datasets, fields = _metric_upstreams(workunits, derived_urn)
+    assert datasets == [_logical_dataset_urn(mapper, "ORDERS")]
+    assert fields == [_field_urn(mapper, "ORDERS", "AMOUNT")]
+    assert (
+        mapper.report.num_semantic_view_metric_field_refs_without_logical_dataset == 2
+    )
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 0
+    # The one warning is the collision's, raised where the datasets are built;
+    # the refs without a dataset are an info entry.
+    assert len(mapper.report.warnings) == 1
+    assert len(mapper.report.infos) == 1
+
+
+def _orders_metric_view(expression: str) -> SnowflakeSemanticView:
+    return _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("AMOUNT", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS")
+            ],
+            "M": [
+                _col(
+                    "M",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression=expression,
+                )
+            ],
+        },
+    )
+
+
+def _orders_metric_urn(mapper: SnowflakeSemanticModelMapper, name: str) -> str:
+    return mapper.identifiers.gen_metric_urn(
+        name, "Sales_Analytics", _SCHEMA, _DB, logical_table="ORDERS"
+    )
+
+
+def test_metric_field_upstreams_need_semantic_views_column_lineage():
+    # Column edges and their counters follow semantic_views.column_lineage, as
+    # the other semantic-model connectors do; dataset edges do not.
+    mapper = _make_mapper(column_lineage=False)
+    semantic_view = _orders_metric_view(
+        "SUM(amount) + COUNT(o_custkey) + SUM(customers.discount) + MISSING.x"
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    datasets, fields = _metric_upstreams(workunits, _orders_metric_urn(mapper, "M"))
+    assert datasets == sorted(
+        [
+            _logical_dataset_urn(mapper, "ORDERS"),
+            _logical_dataset_urn(mapper, "CUSTOMERS"),
+        ]
+    )
+    assert fields == []
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 0
+    assert (
+        mapper.report.num_semantic_view_metric_field_refs_without_logical_dataset == 0
+    )
+    assert not mapper.report.infos
+
+
+def test_unqualified_ref_to_a_same_table_metric_is_derived_from():
+    # Snowflake lets a name go unqualified when it is not ambiguous, so `cnt`
+    # in an ORDERS metric is ORDERS.CNT.
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("AMOUNT", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS")
+            ],
+            "TOTAL": [
+                _col(
+                    "TOTAL",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="SUM(orders.amount)",
+                )
+            ],
+            "CNT": [
+                _col(
+                    "CNT",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="COUNT(*)",
+                )
+            ],
+            "AVG_VALUE": [
+                _col(
+                    "AVG_VALUE",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="total / cnt",
+                )
+            ],
+        },
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    avg_urn = _orders_metric_urn(mapper, "AVG_VALUE")
+    relationships = _aspects_for(workunits, avg_urn, MetricRelationshipsClass)
+    assert [d.destinationUrn for d in relationships[0].derivedFrom] == sorted(
+        [_orders_metric_urn(mapper, "CNT"), _orders_metric_urn(mapper, "TOTAL")]
+    )
+    _, fields = _metric_upstreams(workunits, avg_urn)
+    assert fields == []
+
+
+def test_unqualified_ref_that_is_also_a_same_table_column_is_not_derived_from():
+    # TOTAL is both a fact and a metric of ORDERS, so `total` is ambiguous. CNT
+    # is also a dimension of CUSTOMERS, which does not make `cnt` ambiguous in
+    # an ORDERS metric.
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "TOTAL": [
+                _col("TOTAL", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS"),
+                _col(
+                    "TOTAL",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="SUM(orders.total)",
+                ),
+            ],
+            "CNT": [
+                _col("CNT", "NUMBER", SemanticViewColumnSubtype.DIMENSION, "CUSTOMERS"),
+                _col(
+                    "CNT",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="COUNT(*)",
+                ),
+            ],
+            "AVG_VALUE": [
+                _col(
+                    "AVG_VALUE",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="total / cnt",
+                )
+            ],
+        },
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    avg_urn = _orders_metric_urn(mapper, "AVG_VALUE")
+    relationships = _aspects_for(workunits, avg_urn, MetricRelationshipsClass)
+    assert [d.destinationUrn for d in relationships[0].derivedFrom] == [
+        _orders_metric_urn(mapper, "CNT")
+    ]
+
+
+def test_metric_refs_are_counted_once_per_resolved_column_and_skip_stars():
+    # `o_custkey` and `orders.o_custkey` in an ORDERS metric are one column, and
+    # `customers.*` names no column at all.
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _orders_metric_view(
+        "COUNT(o_custkey) + COUNT(orders.o_custkey) + COUNT(customers.*)"
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    datasets, _ = _metric_upstreams(workunits, _orders_metric_urn(mapper, "M"))
+    assert datasets == [_logical_dataset_urn(mapper, "ORDERS")]
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 1
+
+
+def test_blank_metric_expression_is_neither_emitted_nor_parsed():
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _orders_metric_view("   ")
+
+    workunits = _gen(mapper, semantic_view)
+
+    info = _aspects_for(workunits, _orders_metric_urn(mapper, "M"), MetricInfoClass)
+    assert info[0].expression is None
+    assert mapper.report.num_semantic_view_metric_expr_parse_failures == 0
+    assert not mapper.report.warnings
+
+
+def test_semantic_model_and_metric_share_the_ingestion_actor():
+    mapper = _make_mapper()
+    semantic_view = _orders_metric_view("SUM(amount)")
+
+    workunits = _gen(mapper, semantic_view)
+
+    model_info = next(
+        wu.metadata.aspect
+        for wu in workunits
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, SemanticModelInfoClass)
+    )
+    metric_info = _aspects_for(
+        workunits, _orders_metric_urn(mapper, "M"), MetricInfoClass
+    )[0]
+    assert model_info.created is not None and metric_info.created is not None
+    assert model_info.created.actor == metric_info.created.actor
+
+
+@pytest.mark.parametrize(
+    "platform_instance, expected_instance",
+    [
+        (None, None),
+        ("prod", "urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod)"),
+    ],
+)
+def test_every_semantic_view_entity_has_a_data_platform_instance(
+    platform_instance: Optional[str], expected_instance: Optional[str]
+) -> None:
+    # The semantic model, its logical datasets and its metrics all carry the
+    # platform; the instance only when one is configured.
+    mapper = _make_mapper(platform_instance=platform_instance)
+    semantic_view = _orders_metric_view("SUM(amount)")
+
+    workunits = _gen(mapper, semantic_view)
+
+    by_entity_type: Dict[str, List[DataPlatformInstanceClass]] = {}
+    for wu in workunits:
+        assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        if isinstance(wu.metadata.aspect, DataPlatformInstanceClass):
+            assert wu.metadata.entityType is not None
+            by_entity_type.setdefault(wu.metadata.entityType, []).append(
+                wu.metadata.aspect
+            )
+    # One semantic model, two logical datasets (ORDERS, CUSTOMERS), one metric.
+    assert {k: len(v) for k, v in by_entity_type.items()} == {
+        "semanticModel": 1,
+        "dataset": 2,
+        "metric": 1,
+    }
+    for aspects in by_entity_type.values():
+        for aspect in aspects:
+            assert aspect.platform == "urn:li:dataPlatform:snowflake"
+            assert aspect.instance == expected_instance

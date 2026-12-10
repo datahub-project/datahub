@@ -34,6 +34,12 @@ def is_http_uri(uri: str) -> bool:
     return bool(_HTTP_URI_PATTERN.match(uri))
 
 
+# A user name counts as a token from this length on, as access tokens are; a
+# shorter one is a name like "git", and registering it would mask that word
+# everywhere in the logs.
+_MIN_USERINFO_TOKEN_LENGTH = 16
+
+
 def _http_url_userinfo(url: str) -> Optional[str]:
     """The `user[:password]` an http(s) URL embeds before its host, read from the
     raw string (the last "@" ends it, as in urlparse), or None when it has none."""
@@ -46,7 +52,8 @@ def _http_url_userinfo(url: str) -> Optional[str]:
 
 def http_url_secrets(field_name: str, url: str) -> Dict[str, str]:
     """Credentials embedded in an http(s) URL, keyed for the secret registry:
-    the userinfo password and the whole query string, each verbatim and decoded.
+    the userinfo password, a token given as the user name, and the whole query
+    string, each verbatim and decoded.
 
     Read from the raw string, so a URL that doesn't parse is still covered and
     the verbatim form matches what a library echoes back (requests keeps
@@ -59,10 +66,15 @@ def http_url_secrets(field_name: str, url: str) -> Dict[str, str]:
     secrets: Dict[str, str] = {}
     userinfo = _http_url_userinfo(url)
     if userinfo:
-        _, colon, password = userinfo.partition(":")
+        user, colon, password = userinfo.partition(":")
         if colon and password:
             secrets[f"{field_name}.userinfo_password.verbatim"] = password
             secrets[f"{field_name}.userinfo_password"] = unquote(password)
+        if len(user) >= _MIN_USERINFO_TOKEN_LENGTH:
+            # A token given as the user name, with no password, an empty one or
+            # a placeholder: https://<token>@, <token>:@ or <token>:x-oauth-basic@.
+            secrets[f"{field_name}.userinfo_token.verbatim"] = user
+            secrets[f"{field_name}.userinfo_token"] = unquote(user)
     _, question, query = url[authority.end() :].partition("#")[0].partition("?")
     if question and query:
         secrets[f"{field_name}.query.verbatim"] = query

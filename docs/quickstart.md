@@ -332,6 +332,25 @@ design choice to make development easier and is not best practice for a producti
 DataHub's services, and it's backend data stores use the docker default behavior of binding to all interface addresses.
 This makes it useful for development but is not recommended in a production environment.
 
+### MCP Server
+
+Starting with v1.10.0, Quickstart enables the [MCP server](./features/feature-guides/mcp.md#self-hosted-mcp-server-usage)
+by default at `http://localhost:9002/mcp`. Quickstart runs with
+[Metadata Service Authentication](./authentication/introducing-metadata-service-authentication.md) off. Requests
+allowed by the MCP host and origin checks run without a token as DataHub's system user, with write tools enabled.
+Start Quickstart with `MCP_SERVER_ENABLED=false datahub docker quickstart` to disable MCP.
+
+- Keep quickstart's MCP server on your own machine: don't expose port 9002, even through a tunnel or port forward.
+  Turning on authentication alone isn't enough, since quickstart also keeps its
+  [default credentials](#default-credentials) and shared secrets.
+- To give other people or remote agents MCP access, [deploy DataHub for production](./deploy/kubernetes.md) with
+  [Metadata Service Authentication](./authentication/introducing-metadata-service-authentication.md) on (on both GMS
+  and the frontend) and the [default credentials changed](./authentication/changing-default-credentials.md). Each MCP
+  client then sends its own [personal access token](./authentication/personal-access-tokens.md).
+- Text in your catalog can carry instructions to an agent (prompt injection). Give agents the least privilege they
+  need, and turn the write tools off where they don't need them, on the
+  [MCP settings page](./features/feature-guides/mcp.md#mcp-settings-page) or with `TOOLS_IS_MUTATION_ENABLED=false`.
+
 ### Performance & Management
 
 `quickstart` is limited by the resources available on a single host, there is no ability to scale horizontally.

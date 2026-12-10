@@ -140,6 +140,8 @@ DataHub is a **schema-first, event-driven metadata platform** with three core la
 - `datahub-web-react/`: Frontend React application
 - `metadata-ingestion/`: Python ingestion framework and CLI
 - `datahub-graphql-core/`: GraphQL schema and resolvers
+- `packages/datahub-core-mcp-tools/`: DataHub Core's MCP tools; its `AGENTS.md` says what goes
+  there and what goes in `datahub-agent-context/`
 
 Most of the non-frontend modules are written in Java. The modules written in Python are:
 

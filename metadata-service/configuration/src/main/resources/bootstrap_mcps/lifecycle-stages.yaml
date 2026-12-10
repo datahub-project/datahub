@@ -1,4 +1,4 @@
-# Default lifecycle stage types for documents and glossary terms.
+# Default lifecycle stage types for documents, glossary terms and data contracts.
 # Increment the version in bootstrap_mcps.yaml to re-bootstrap after changes.
 #
 # Lifecycle stages control search visibility via the hideInSearch setting and
@@ -9,6 +9,11 @@
 # exists (for example one defined from earlier examples in this file) is left as is.
 # To add stages, change entity types, or add transition policies, edit the stage
 # entities directly or add entries here.
+#
+# Data contracts use Draft, In Review, Deprecated and Archived. Instances bootstrapped
+# before that get dataContract added to those stages by the system-update step
+# AddDataContractToLifecycleStages, which leaves alone a stage set to apply to every
+# entity type or to none, or deleted.
 
 # PUBLISHED: Approved and live.
 - entityUrn: urn:li:lifecycleStageType:PUBLISHED
@@ -47,6 +52,7 @@
     entityTypes:
       - document
       - glossaryTerm
+      - dataContract
     settings:
       hideInSearch: true
     created: {{&auditStamp}}
@@ -67,6 +73,7 @@
     entityTypes:
       - document
       - glossaryTerm
+      - dataContract
     settings:
       hideInSearch: true
     created: {{&auditStamp}}
@@ -108,6 +115,7 @@
     entityTypes:
       - document
       - glossaryTerm
+      - dataContract
     settings:
       hideInSearch: false
     created: {{&auditStamp}}
@@ -129,6 +137,7 @@
     entityTypes:
       - document
       - glossaryTerm
+      - dataContract
     settings:
       hideInSearch: true
     created: {{&auditStamp}}

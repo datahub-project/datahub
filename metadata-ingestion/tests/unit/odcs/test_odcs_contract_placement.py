@@ -1081,14 +1081,31 @@ def test_contract_written_at_the_end_of_the_run_links_to_its_file(
     ):
         _run(tmp_path, datahub, 0, Run({"c.yaml": _contract()}))
         # d's contract waits on c's, written by the previous run, so it is
-        # written once the run knows c's is gone.
-        _run(tmp_path, datahub, 1, Run({"d.yaml": _contract(contract_id="d")}))
+        # written once the run knows c's is gone, after e.yaml was read: it
+        # must keep its own file's link, not the last file's.
+        _run(
+            tmp_path,
+            datahub,
+            1,
+            Run(
+                {
+                    "d.yaml": _contract(contract_id="d"),
+                    "e.yaml": _contract(contract_id="e", entries=["items@items"]),
+                }
+            ),
+        )
 
     assert (
         datahub.contracts["urn:li:dataContract:d/orders"][
             "dataContractProperties"
         ].externalUrl
         == "https://git.example/d.yaml"
+    )
+    assert (
+        datahub.contracts["urn:li:dataContract:e/items"][
+            "dataContractProperties"
+        ].externalUrl
+        == "https://git.example/e.yaml"
     )
 
 
