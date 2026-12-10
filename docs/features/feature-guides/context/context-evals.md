@@ -56,10 +56,13 @@ Without plugins, an agent answering an eval can only use DataHub context, so the
 
 ### Choose an eval's plugins
 
-When you create or edit an eval, use the **Plugins** field to choose which plugins its agent may use, for example **Only selected plugins** with your warehouse plugin selected.
+When you create or edit an eval, use the **Plugins** field to choose which plugins its agent may use:
+
+- **All agent plugins**: the plugins listed under the field, plus any the agent allows later.
+- **Only selected plugins**: just the plugins you pick, such as your warehouse plugin.
 
 <p align="center">
-  <img width="80%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/context/context-eval-plugins.png" alt="Plugins field on the eval form, set to Only selected plugins with a BigQuery plugin selected"/>
+  <img width="80%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/context/context-eval-plugins.png" alt="Plugins field on the eval form, with the All agent plugins and Only selected plugins options"/>
 </p>
 
 _Screenshot: selecting the plugins an eval can use._
