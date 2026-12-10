@@ -1,7 +1,8 @@
 import logging
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Pattern, Set, Tuple
 
 from datahub.emitter.mce_builder import (
     make_dataplatform_instance_urn,
@@ -23,6 +24,8 @@ from datahub.ingestion.source.dbt.dbt_common import (
     DBTSemanticMeasure,
     DBTSemanticModelDefinition,
     DBTSourceReport,
+    aggregate_owners,
+    aggregate_tags,
     meta_mapped_passthrough_aspects,
 )
 from datahub.metadata.schema_classes import (
@@ -33,8 +36,6 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     DialectClass,
     ERModelRelationshipCardinalityClass,
-    GlobalTagsClass,
-    GlossaryTermsClass,
     OwnershipClass,
     SchemaMetadataClass,
     SemanticFieldAnnotationClass,
@@ -69,9 +70,6 @@ _TARGET_PLATFORM_TO_DIALECT: Dict[str, str] = {
     "databricks": DialectClass.DATABRICKS,
     "spark": DialectClass.DATABRICKS,
 }
-
-# What write_semantics PATCH merges with the server's copy.
-_SERVER_MERGED_ASPECTS = (OwnershipClass, GlobalTagsClass, GlossaryTermsClass)
 
 _SEMANTIC_MODEL_DEPENDS_ON_PREFIX = "semantic_model."
 _METRIC_DEPENDS_ON_PREFIX = "metric."
@@ -247,12 +245,19 @@ class DbtSemanticModelMapper:
         report: DBTSourceReport,
         project_name: str,
         platform_instance: Optional[str],
-        merge_with_server_aspects: Optional[Callable[[str, List[Any]], None]] = None,
+        merge_with_server_aspects: Optional[
+            Callable[[str, List[_Aspect]], None]
+        ] = None,
     ) -> None:
         self.config = config
         # Set under write_semantics PATCH: merges ownership, tags and terms
         # with the server's in place, as the dbt node path does.
         self.merge_with_server_aspects = merge_with_server_aspects
+        self.compiled_owner_extraction_pattern: Optional[Pattern[str]] = (
+            re.compile(config.owner_extraction_pattern)
+            if config.owner_extraction_pattern
+            else None
+        )
         self.report = report
         self.project_name = project_name
         self.platform_instance = platform_instance
@@ -960,11 +965,21 @@ class DbtSemanticModelMapper:
         )
 
         for metric_definition in accepted:
-            metrics[metric_definition.name.casefold()] = self._metric_from_definition(
+            metric = self._metric_from_definition(
                 metric_definition=metric_definition,
                 index=index,
                 canonical_id_by_name=canonical_id_by_name,
             )
+            key = metric_definition.name.casefold()
+            if metric is None:
+                # Counted so the report still reconciles: from_measures +
+                # from_manifest == emitted + dropped.
+                self.report.num_metrics_dropped += 1
+                # A same-named create_metric measure would otherwise be
+                # emitted in its place, under the urn this metric owns.
+                metrics.pop(key, None)
+                continue
+            metrics[key] = metric
 
         return [metrics[key] for key in sorted(metrics)]
 
@@ -1075,7 +1090,7 @@ class DbtSemanticModelMapper:
         metric_definition: DBTMetric,
         index: _MeasureIndex,
         canonical_id_by_name: Dict[str, str],
-    ) -> Metric:
+    ) -> Optional[Metric]:
         resolved = self._resolve_metric_inputs(
             metric_definition, index, canonical_id_by_name
         )
@@ -1113,29 +1128,9 @@ class DbtSemanticModelMapper:
             # dataset upstream, so emit it rather than skipping it.
             self.report.num_metrics_without_upstreams += 1
 
-        meta_aspects = self._metric_meta_aspects(metric_definition)
-        if self.merge_with_server_aspects is not None:
-            try:
-                self.merge_with_server_aspects(
-                    self._metric_urn(metric_definition.name), meta_aspects
-                )
-            except Exception as e:
-                # A server read failing is not a mapper bug, so it must not
-                # cost the whole semantic layer. The unmerged aspects are
-                # dropped rather than emitted: written as they are, they would
-                # overwrite what the server holds.
-                self.report.warning(
-                    title="Could not merge a dbt metric's owners, tags and terms",
-                    message="The metric is emitted without its owners, tags and "
-                    "glossary terms, so the ones already in DataHub are kept.",
-                    context=metric_definition.unique_id,
-                    exc=e,
-                )
-                meta_aspects = [
-                    aspect
-                    for aspect in meta_aspects
-                    if not isinstance(aspect, _SERVER_MERGED_ASPECTS)
-                ]
+        meta_aspects = self._merged_metric_meta_aspects(metric_definition)
+        if meta_aspects is None:
+            return None
 
         return Metric(
             platform=DBT_PLATFORM,
@@ -1155,40 +1150,57 @@ class DbtSemanticModelMapper:
             ],
         )
 
-    def _metric_meta_aspects(self, metric_definition: DBTMetric) -> List[_Aspect]:
-        """Tags, plus whatever meta_mapping derives from the metric's meta.
+    def _merged_metric_meta_aspects(
+        self, metric_definition: DBTMetric
+    ) -> Optional[List[_Aspect]]:
+        """The metric's tags, owners and meta_mapping aspects, merged under PATCH.
 
-        Gated like the dbt node path (`_generate_base_dbt_aspects`). Built from
-        the processor's aspects rather than the SDK's owners/terms arguments,
-        so owners keep their SOURCE_CONTROL source like every other dbt owner.
+        None when they cannot be built: the metric is then skipped and reported,
+        as a dbt node is when its metadata fails, rather than written without
+        them over what the server holds.
         """
+        try:
+            aspects = self._metric_meta_aspects(metric_definition)
+            if self.merge_with_server_aspects is not None:
+                self.merge_with_server_aspects(
+                    self._metric_urn(metric_definition.name), aspects
+                )
+            return aspects
+        except Exception as e:
+            self.report.record_node_failure(
+                metric_definition.unique_id,
+                e,
+                title="Failed to emit dbt metric metadata",
+                message="Skipping this metric; its tags, owners or meta_mapping "
+                "metadata could not be built. Every other metric is still "
+                "ingested.",
+                kind="emission",
+            )
+            return None
+
+    def _metric_meta_aspects(self, metric_definition: DBTMetric) -> List[_Aspect]:
+        """Tags, owners and meta_mapping aspects, built as for a dbt node."""
         meta_aspects: Dict[str, Any] = {}
         if self.config.enable_meta_mapping and metric_definition.meta:
-            try:
-                meta_aspects = self.meta_processor.process(metric_definition.meta)
-            except Exception as e:
-                self.report.warning(
-                    title="Failed to process metric meta_mapping",
-                    message="The metric is emitted without the metadata its "
-                    "meta_mapping rules would have added.",
-                    context=metric_definition.unique_id,
-                    exc=e,
-                )
+            meta_aspects = self.meta_processor.process(metric_definition.meta)
 
         aspects: List[_Aspect] = []
-        tags = set(metric_definition.tags)
-        meta_tags = meta_aspects.get(Constants.ADD_TAG_OPERATION)
-        if meta_tags:
-            tags.update(
-                association.tag[len("urn:li:tag:") :] for association in meta_tags.tags
+        if self.config.enable_owner_extraction:
+            owners = aggregate_owners(
+                metric_definition.owner,
+                meta_aspects.get(Constants.ADD_OWNER_OPERATION),
+                config=self.config,
+                compiled_owner_extraction_pattern=self.compiled_owner_extraction_pattern,
             )
+            if owners:
+                aspects.append(OwnershipClass(owners=owners))
+        tags = aggregate_tags(
+            metric_definition.tags,
+            meta_aspects.get(Constants.ADD_TAG_OPERATION),
+            enable_meta_mapping=self.config.enable_meta_mapping,
+        )
         if tags:
-            aspects.append(make_global_tag_aspect_with_tag_list(sorted(tags)))
-
-        if self.config.enable_owner_extraction and meta_aspects.get(
-            Constants.ADD_OWNER_OPERATION
-        ):
-            aspects.append(meta_aspects[Constants.ADD_OWNER_OPERATION])
+            aspects.append(make_global_tag_aspect_with_tag_list(tags))
         aspects.extend(
             meta_mapped_passthrough_aspects(
                 meta_aspects, enable_meta_mapping=self.config.enable_meta_mapping

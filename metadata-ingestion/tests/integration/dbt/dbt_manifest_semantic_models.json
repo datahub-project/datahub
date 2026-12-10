@@ -9675,10 +9675,19 @@
       },
       "filter": null,
       "metadata": null,
-      "meta": {},
-      "tags": [],
+      "meta": {
+        "owner": "analytics@example.com"
+      },
+      "tags": [
+        "finance"
+      ],
       "config": {
-        "enabled": true
+        "enabled": true,
+        "meta": {
+          "datahub": {
+            "business_term": "payments.amount"
+          }
+        }
       },
       "depends_on": {
         "macros": [],

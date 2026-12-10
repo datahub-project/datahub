@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
+from typing import Any, Dict, List, Optional, Set, Tuple, Type, TypeVar
 from unittest import mock
 
 import pytest
@@ -11,6 +11,7 @@ from datahub.ingestion.source.dbt.dbt_common import (
     DBTCommonConfig,
     DBTMetric,
     DBTNode,
+    DBTProject,
     DBTSourceReport,
     extract_dbt_metrics,
     parse_dbt_metric_filter,
@@ -25,12 +26,14 @@ from datahub.ingestion.source.dbt.dbt_semantic_model import (
     DbtSemanticModelMapper,
 )
 from datahub.metadata.schema_classes import (
+    AuditStampClass,
     BrowsePathsV2Class,
     DatasetPropertiesClass,
     DialectClass,
     DialectExpressionClass,
     ERModelRelationshipCardinalityClass,
     GlobalTagsClass,
+    GlossaryTermAssociationClass,
     GlossaryTermsClass,
     MetricExpressionClass,
     MetricInfoClass,
@@ -45,6 +48,7 @@ from datahub.metadata.schema_classes import (
     SemanticModelRelationshipClass,
     StructuredPropertiesClass,
     SubTypesClass,
+    TagAssociationClass,
     UpstreamLineageClass,
 )
 from datahub.sdk.semantic_model import SemanticModel, SemanticModelDataset
@@ -1207,64 +1211,146 @@ def test_meta_mapped_owners_follow_enable_owner_extraction():
     assert _metric_aspect(disabled, OwnershipClass) is None
 
 
-def test_metric_tags_owners_and_terms_go_through_the_server_merge() -> None:
-    merged: List[Tuple[str, List[Any]]] = []
+def test_metric_owner_falls_back_to_meta_owner_like_a_dbt_node() -> None:
+    # No add_owner rule: a model with this meta gets the owner from meta.owner,
+    # after owner_extraction_pattern and strip_user_ids_from_email.
     mapper = _mapper(
-        enable_meta_mapping=True,
-        meta_mapping={
-            **_TERM_MAPPING,
-            "owner": {
-                "match": ".*",
-                "operation": "add_owner",
-                "config": {"owner_type": "user"},
+        owner_extraction_pattern=r"^team:(?P<owner>.+)$",
+        strip_user_ids_from_email=True,
+    )
+    metrics = _revenue(meta={"owner": "team:alice@example.com"})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    ownership = _metric_aspect(workunits, OwnershipClass)
+    assert ownership is not None
+    assert [o.owner for o in ownership.owners] == ["urn:li:corpuser:alice"]
+
+
+def _two_metrics(**revenue_fields: Any) -> List[DBTMetric]:
+    return _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                **revenue_fields,
             },
-        },
+            "metric.jaffle_shop.orders_placed": {
+                "name": "orders_placed",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+            },
+        }
     )
-    mapper.merge_with_server_aspects = lambda urn, aspects: merged.append(
-        (urn, list(aspects))
-    )
-    metrics = _revenue(
-        tags=["finance"],
-        config={"meta": {"owner": "alice", "datahub": {"business_term": "t"}}},
-    )
-    _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
-
-    ((urn, aspects),) = merged
-    assert urn == _REVENUE_URN
-    assert {type(a) for a in aspects} >= {
-        GlobalTagsClass,
-        OwnershipClass,
-        GlossaryTermsClass,
-    }
 
 
-def test_a_failed_server_merge_drops_only_that_metrics_merged_aspects() -> None:
+def _metric_info_urns(workunits: List[MetadataWorkUnit]) -> Set[str]:
+    return {urn for urn, _ in _aspects(workunits, MetricInfoClass)}
+
+
+_ORDERS_PLACED_URN = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,orders_placed)"
+
+
+def test_a_failed_server_merge_skips_only_that_metric_like_a_dbt_node() -> None:
     def failing_merge(urn: str, aspects: List[Any]) -> None:
-        raise RuntimeError("503 from GMS")
+        if urn == _REVENUE_URN:
+            raise RuntimeError("503 from GMS")
 
     mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
     mapper.merge_with_server_aspects = failing_merge
-    metrics = _revenue(
+    metrics = _two_metrics(
         tags=["finance"], config={"meta": {"datahub": {"business_term": "t"}}}
     )
     workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
 
-    # Still emitted, but without the aspects that would overwrite the server's.
-    assert _metric_aspect(workunits, MetricInfoClass) is not None
-    assert _metric_aspect(workunits, GlobalTagsClass) is None
-    assert _metric_aspect(workunits, GlossaryTermsClass) is None
-    assert [w.title for w in mapper.report.warnings] == [
-        "Could not merge a dbt metric's owners, tags and terms"
-    ]
+    # Not written without its merged aspects, which would overwrite the server's.
+    emitted = _metric_info_urns(workunits)
+    assert _ORDERS_PLACED_URN in emitted and _REVENUE_URN not in emitted
+    assert mapper.report.node_emission_failures == 1
+    assert mapper.report.num_metrics_dropped == 1
+    assert len(mapper.report.warnings) == 1
 
 
-@pytest.mark.parametrize("write_semantics", ["PATCH", "OVERRIDE"])
-def test_only_patch_merges_metric_aspects_with_the_server(
-    write_semantics: str,
+def test_a_failed_meta_mapping_skips_only_that_metric_like_a_dbt_node() -> None:
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    metrics = _two_metrics(config={"meta": {"datahub": {"business_term": "t"}}})
+    with mock.patch.object(
+        mapper.meta_processor, "process", side_effect=ValueError("bad rule")
+    ):
+        workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    # orders_placed has no meta, so the processor never runs for it.
+    emitted = _metric_info_urns(workunits)
+    assert _ORDERS_PLACED_URN in emitted and _REVENUE_URN not in emitted
+    assert mapper.report.node_emission_failures == 1
+    assert len(mapper.report.warnings) == 1
+
+
+def _server_graph() -> mock.MagicMock:
+    graph = mock.MagicMock()
+    graph.get_ownership.return_value = None
+    graph.get_tags.return_value = GlobalTagsClass(
+        tags=[TagAssociationClass(tag="urn:li:tag:server_tag")]
+    )
+    graph.get_glossary_terms.return_value = GlossaryTermsClass(
+        terms=[GlossaryTermAssociationClass(urn="urn:li:glossaryTerm:server_term")],
+        auditStamp=AuditStampClass(time=0, actor="urn:li:corpuser:ui"),
+    )
+    return graph
+
+
+@pytest.mark.parametrize(
+    "write_semantics, keeps_server_values",
+    [("PATCH", True), ("OVERRIDE", False)],
+)
+def test_patch_keeps_server_tags_and_terms_on_metrics(
+    write_semantics: str, keeps_server_values: bool
 ) -> None:
-    source = _source(write_semantics=write_semantics, graph=mock.MagicMock())
+    source = _source(
+        write_semantics=write_semantics,
+        graph=_server_graph(),
+        target_platform="bigquery",
+        emit_semantic_model_entities=True,
+        enable_meta_mapping=True,
+        meta_mapping=_TERM_MAPPING,
+    )
+    metrics = extract_dbt_metrics(
+        manifest_metrics={
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                "tags": ["finance"],
+                "config": {"meta": {"datahub": {"business_term": "sales.revenue"}}},
+            }
+        },
+        tag_prefix="",
+    )
+    node = _sm_node("orders", _ORDERS)
+    project = DBTProject(
+        nodes=[node],
+        exposures=[],
+        metrics=metrics,
+        platform_instance=None,
+        project_name=_PROJECT,
+        manifest_path=None,
+        artifact_props={},
+        catalog_generated_at=None,
+        manifest_generated_at=None,
+    )
+    workunits = list(source._create_semantic_model_workunits(project, [node]))
 
-    assert (source._metric_merge_hook() is not None) == (write_semantics == "PATCH")
+    tags = _metric_aspect(workunits, GlobalTagsClass)
+    terms = _metric_aspect(workunits, GlossaryTermsClass)
+    assert tags is not None and terms is not None
+    assert ("urn:li:tag:server_tag" in [t.tag for t in tags.tags]) is (
+        keeps_server_values
+    )
+    assert ("urn:li:glossaryTerm:server_term" in [t.urn for t in terms.terms]) is (
+        keeps_server_values
+    )
+    assert "urn:li:tag:finance" in [t.tag for t in tags.tags]
+    assert "urn:li:glossaryTerm:sales.revenue" in [t.urn for t in terms.terms]
 
 
 @pytest.mark.parametrize(
@@ -1272,6 +1358,7 @@ def test_only_patch_merges_metric_aspects_with_the_server(
     [
         ({"config": {"meta": {"a": 1}}, "meta": {"b": 2}}, {"a": 1}),
         ({"config": {"meta": {}}, "meta": {"b": 2}}, {"b": 2}),
+        ({"config": {"meta": "not an object"}, "meta": {"b": 2}}, {"b": 2}),
         ({"meta": "not an object"}, {}),
         ({}, {}),
     ],

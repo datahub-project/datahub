@@ -11,7 +11,6 @@ from enum import auto
 from functools import cached_property
 from typing import (
     Any,
-    Callable,
     Dict,
     FrozenSet,
     Iterable,
@@ -20,6 +19,7 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Pattern,
     Sequence,
     Set,
     Tuple,
@@ -174,7 +174,7 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
     ViewPropertiesClass,
 )
-from datahub.metadata.urns import DashboardUrn, DatasetUrn, QueryUrn
+from datahub.metadata.urns import DashboardUrn, DatasetUrn, QueryUrn, TagUrn
 from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.sql_parsing._models import _TableName
 from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
@@ -2458,6 +2458,8 @@ class DBTMetric:
     depends_on: List[str] = field(default_factory=list)
     # config.meta, falling back to the top-level meta; input to meta_mapping.
     meta: Dict[str, Any] = field(default_factory=dict)
+    # meta.owner, as dbt nodes read it; used when no add_owner rule matches.
+    owner: Optional[Any] = None
 
     @property
     def display_name(self) -> str:
@@ -2588,9 +2590,25 @@ def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBT
 
     # Same precedence as semantic models: dbt >= 1.10 nests meta under config.
     config = metric_node.get("config")
-    meta = (
-        config.get("meta") if isinstance(config, dict) else None
-    ) or metric_node.get("meta")
+    config_meta = config.get("meta") if isinstance(config, dict) else None
+    top_level_meta = metric_node.get("meta")
+    meta = next(
+        (
+            candidate
+            for candidate in (config_meta, top_level_meta)
+            if isinstance(candidate, dict) and candidate
+        ),
+        {},
+    )
+    # Same lookup order as dbt nodes (dbt_core): top-level meta, then config.
+    owner = next(
+        (
+            candidate["owner"]
+            for candidate in (top_level_meta, config_meta)
+            if isinstance(candidate, dict) and candidate.get("owner") is not None
+        ),
+        None,
+    )
 
     # dbt 1.9 moved these into their own block; earlier versions put them
     # directly on type_params.
@@ -2622,7 +2640,8 @@ def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBT
         ),
         tags=tags,
         depends_on=depends_on_nodes,
-        meta=meta if isinstance(meta, dict) else {},
+        meta=meta,
+        owner=owner,
     )
 
 
@@ -2659,8 +2678,10 @@ def meta_mapped_passthrough_aspects(
 ) -> List[Any]:
     """The meta_mapping aspects emitted as built, shared by dbt nodes and metrics.
 
-    Owners and tags are not here: each caller merges them with what the entity
-    already carries from dbt.
+    The enable_meta_mapping guard is kept even though callers only fill
+    `meta_aspects` when it is on: it is the last line against a mapped aspect
+    leaking out when mapping is off. Domains have never been gated by it.
+    Owners and tags are not here: see `aggregate_owners` and `aggregate_tags`.
     """
     aspects: List[Any] = []
     if meta_aspects.get(Constants.ADD_TERM_OPERATION) and enable_meta_mapping:
@@ -2674,6 +2695,59 @@ def meta_mapped_passthrough_aspects(
         if meta_aspects.get(operation) and enable_meta_mapping:
             aspects.append(meta_aspects[operation])
     return aspects
+
+
+def aggregate_owners(
+    owner: Optional[Any],
+    meta_owner_aspect: Optional[OwnershipClass],
+    *,
+    config: "DBTCommonConfig",
+    compiled_owner_extraction_pattern: Optional[Pattern[str]],
+) -> List[OwnerClass]:
+    """Owners of a dbt node or metric: mapped owners win over meta.owner."""
+    owner_list: List[OwnerClass] = []
+    if meta_owner_aspect and config.enable_meta_mapping:
+        # we disregard owners generated from node.owner because that is also coming from the meta section
+        owner_list = meta_owner_aspect.owners
+    elif owner:
+        if compiled_owner_extraction_pattern and isinstance(owner, str):
+            match = re.match(compiled_owner_extraction_pattern, owner)
+            if match:
+                owner = match.group("owner")
+                logger.debug(
+                    f"Owner after applying owner extraction pattern:'{config.owner_extraction_pattern}' is '{owner}'."
+                )
+        owners = owner if isinstance(owner, list) else [owner]
+
+        for owner_name in owners:
+            if config.strip_user_ids_from_email:
+                owner_name = owner_name.split("@")[0]
+                logger.debug(f"Owner (after stripping email):{owner_name}")
+
+            owner_list.append(
+                OwnerClass(
+                    owner=mce_builder.make_user_urn(owner_name),
+                    type=OwnershipTypeClass.DATAOWNER,
+                )
+            )
+
+    return sorted(owner_list, key=lambda x: x.owner)
+
+
+def aggregate_tags(
+    tags: List[str],
+    meta_tag_aspect: Optional[GlobalTagsClass],
+    *,
+    enable_meta_mapping: bool,
+) -> List[str]:
+    """Tags of a dbt node or metric: its own dbt tags plus mapped ones."""
+    tags_list: List[str] = list(tags)
+    if meta_tag_aspect and enable_meta_mapping:
+        tags_list += [
+            TagUrn.from_string(tag_association.tag).name
+            for tag_association in meta_tag_aspect.tags
+        ]
+    return sorted(tags_list)
 
 
 @dataclass(frozen=True)
@@ -2912,7 +2986,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         self.config = config
         self.report: DBTSourceReport = DBTSourceReport()
 
-        self.compiled_owner_extraction_pattern: Optional[Any] = None
+        self.compiled_owner_extraction_pattern: Optional[Pattern[str]] = None
         if self.config.owner_extraction_pattern:
             self.compiled_owner_extraction_pattern = re.compile(
                 self.config.owner_extraction_pattern
@@ -3889,12 +3963,6 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         )
         return None
 
-    def _metric_merge_hook(self) -> Optional[Callable[[str, List[Any]], None]]:
-        """The server merge metrics get, under the same rule as dbt nodes."""
-        if self.config.write_semantics == "PATCH":
-            return self._merge_with_server_aspects
-        return None
-
     def _create_semantic_model_workunits(
         self,
         project: DBTProject,
@@ -3949,7 +4017,11 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             report=self.report,
             project_name=project_name,
             platform_instance=project.platform_instance,
-            merge_with_server_aspects=self._metric_merge_hook(),
+            merge_with_server_aspects=(
+                self._merge_with_server_aspects
+                if self.config.write_semantics == "PATCH"
+                else None
+            ),
         )
         yield from mapper.emit(
             semantic_model_nodes=semantic_model_nodes,
@@ -5620,48 +5692,19 @@ class DBTSourceBase(StatefulIngestionSourceBase):
     def _aggregate_owners(
         self, node: DBTNode, meta_owner_aspects: Any
     ) -> List[OwnerClass]:
-        owner_list: List[OwnerClass] = []
-        if meta_owner_aspects and self.config.enable_meta_mapping:
-            # we disregard owners generated from node.owner because that is also coming from the meta section
-            owner_list = meta_owner_aspects.owners
-        elif node.owner:
-            owner: str = node.owner
-            if self.compiled_owner_extraction_pattern:
-                match: Optional[Any] = re.match(
-                    self.compiled_owner_extraction_pattern, owner
-                )
-                if match:
-                    owner = match.group("owner")
-                    logger.debug(
-                        f"Owner after applying owner extraction pattern:'{self.config.owner_extraction_pattern}' is '{owner}'."
-                    )
-            owners = owner if isinstance(owner, list) else [owner]
-
-            for owner in owners:
-                if self.config.strip_user_ids_from_email:
-                    owner = owner.split("@")[0]
-                    logger.debug(f"Owner (after stripping email):{owner}")
-
-                owner_list.append(
-                    OwnerClass(
-                        owner=mce_builder.make_user_urn(owner),
-                        type=OwnershipTypeClass.DATAOWNER,
-                    )
-                )
-
-        owner_list = sorted(owner_list, key=lambda x: x.owner)
-        return owner_list
+        return aggregate_owners(
+            node.owner,
+            meta_owner_aspects,
+            config=self.config,
+            compiled_owner_extraction_pattern=self.compiled_owner_extraction_pattern,
+        )
 
     def _aggregate_tags(self, node: DBTNode, meta_tag_aspect: Any) -> List[str]:
-        tags_list: List[str] = []
-        if node.tags:
-            tags_list = tags_list + node.tags
-        if meta_tag_aspect and self.config.enable_meta_mapping:
-            tags_list = tags_list + [
-                tag_association.tag[len("urn:li:tag:") :]
-                for tag_association in meta_tag_aspect.tags
-            ]
-        return sorted(tags_list)
+        return aggregate_tags(
+            node.tags,
+            meta_tag_aspect,
+            enable_meta_mapping=self.config.enable_meta_mapping,
+        )
 
     def _create_subType_wu(
         self, node: DBTNode, node_datahub_urn: str
