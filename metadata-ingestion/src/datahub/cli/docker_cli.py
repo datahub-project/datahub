@@ -507,6 +507,41 @@ def _backup(backup_file: str) -> int:
     return result.returncode
 
 
+def _ensure_upgrade_image(upgrade_tag: str, pull_cmd: str) -> int:
+    """Pull the upgrade image, falling back to a local copy when the pull fails.
+
+    Images built from source (e.g. PR CI) carry tags that are never published, so the
+    pull fails even though the image is ready to run locally.
+    """
+    logger.info("Pulling upgrade image: %s", pull_cmd)
+    # Stream stdout/stderr so CI/local runs show pull + RestoreIndices progress
+    # instead of appearing hung for hours with capture_output=True.
+    pull_result = subprocess.run(args=["bash", "-c", pull_cmd])
+    if pull_result.returncode == 0:
+        return 0
+
+    image = f"acryldata/datahub-upgrade:{upgrade_tag}"
+    inspect_result = subprocess.run(
+        args=["docker", "image", "inspect", image],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if inspect_result.returncode == 0:
+        logger.warning(
+            "Failed to pull upgrade image %s (exit %s); using the local copy",
+            image,
+            pull_result.returncode,
+        )
+        return 0
+
+    logger.error(
+        "Failed to pull upgrade image %s (exit %s)",
+        upgrade_tag,
+        pull_result.returncode,
+    )
+    return pull_result.returncode
+
+
 def _restore(
     restore_primary: bool,
     restore_indices: Optional[bool],
@@ -622,17 +657,9 @@ DATAHUB_MAE_CONSUMER_PORT=9091
                 upgrade_tag,
                 network,
             )
-            logger.info("Pulling upgrade image: %s", pull_cmd)
-            # Stream stdout/stderr so CI/local runs show pull + RestoreIndices progress
-            # instead of appearing hung for hours with capture_output=True.
-            pull_result = subprocess.run(args=["bash", "-c", pull_cmd])
-            if pull_result.returncode != 0:
-                logger.error(
-                    "Failed to pull upgrade image %s (exit %s)",
-                    upgrade_tag,
-                    pull_result.returncode,
-                )
-                return pull_result.returncode
+            pull_returncode = _ensure_upgrade_image(upgrade_tag, pull_cmd)
+            if pull_returncode != 0:
+                return pull_returncode
 
             logger.info("Running RestoreIndices: %s", run_cmd)
             result = subprocess.run(args=["bash", "-c", run_cmd])

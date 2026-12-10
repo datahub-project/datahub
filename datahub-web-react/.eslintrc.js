@@ -334,6 +334,11 @@ module.exports = {
     },
     overrides: [
         {
+            files: ['devtools/mfe-fixture/host/main.js'],
+            env: { browser: true },
+            rules: { 'import/no-unresolved': ['error', { commonjs: true, caseSensitive: true, ignore: ['^virtual:__federation__$'] }] },
+        },
+        {
             files: ['src/app/searchV2/**/*.tsx', 'src/app/entityV2/**/*.tsx'],
             rules: { 'import/no-cycle': 'off' },
         },
