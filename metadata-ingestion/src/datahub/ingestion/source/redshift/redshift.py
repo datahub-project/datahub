@@ -348,8 +348,10 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
                 return f"redshift:namespace:{namespace[0]}".lower()
             return None
 
+        # This source connects to host_port and never reads sqlalchemy_uri, which
+        # connection_address() would otherwise prefer for the claim key.
         return build_sql_connection_claims(
-            self.config,
+            self.config.model_copy(update={"sqlalchemy_uri": None}),
             "redshift",
             self.report.platform_instance_claims,
             fingerprints=read_fingerprint_or_report(

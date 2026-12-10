@@ -162,7 +162,9 @@ def _glue_source(catalog_id: Optional[str]) -> GlueSource:
         platform_instance="lake",
         extract_transforms=False,
     )
-    source = GlueSource(config=config, ctx=PipelineContext(run_id="t"))
+    source = GlueSource(
+        config=config, ctx=PipelineContext(run_id="t", pipeline_name="glue-lake")
+    )
     source.ctx.graph = _FakeGraph()  # type: ignore[assignment]
     return source
 
@@ -262,17 +264,18 @@ def test_glue_keeps_its_claim_when_the_account_cannot_be_read() -> None:
 @pytest.mark.parametrize("failure", ["build", "graph"])
 def test_a_failed_claim_does_not_stop_ingestion(failure: str) -> None:
     source = _glue_source(catalog_id="123456789012")
+    build = MagicMock(side_effect=RuntimeError("boom"))
+    # The server has the registry, so the claim reaches the write, which fails.
+    graph = MagicMock(
+        **{
+            "get_aspect.return_value": None,
+            "get_aspect_with_version.side_effect": RuntimeError("boom"),
+        }
+    )
     if failure == "build":
-        source._build_catalog_claims = MagicMock(  # type: ignore[method-assign]
-            side_effect=RuntimeError("boom")
-        )
+        source._build_catalog_claims = build  # type: ignore[method-assign]
     else:
-        source.ctx.graph = MagicMock(  # type: ignore[assignment]
-            **{
-                "get_platform_instance_snapshot.side_effect": RuntimeError("boom"),
-                "get_aspect_with_version.side_effect": RuntimeError("boom"),
-            }
-        )
+        source.ctx.graph = graph  # type: ignore[assignment]
     database = {"Name": "sales", "CatalogId": "123456789012"}
     with patch.object(
         GlueSource, "get_all_databases_and_tables", return_value=([database], [])
@@ -281,7 +284,13 @@ def test_a_failed_claim_does_not_stop_ingestion(failure: str) -> None:
 
     assert workunits
     claims = source.report.platform_instance_claims
-    assert claims.claims_failed or claims.claims_skipped
+    assert claims.claims_failed
+    assert claims.claims_skipped is None
+    if failure == "build":
+        build.assert_called_once()
+    else:
+        graph.get_aspect_with_version.assert_called()
+        graph.emit_mcp.assert_not_called()
 
 
 @pytest.fixture
@@ -382,6 +391,37 @@ def test_redshift_reads_its_namespace_id_on_a_connection_of_its_own() -> None:
     assert all(
         info.fingerprints == ["redshift:namespace:ns-1"] for info in stored.values()
     )
+
+
+def test_redshift_claims_the_host_port_it_connects_to_not_sqlalchemy_uri() -> None:
+    # The Redshift source connects to host_port and ignores sqlalchemy_uri, so the
+    # namespace id it reads belongs to the host_port server.
+    config = RedshiftConfig.model_validate(
+        {
+            "host_port": "main.abc123xyz.us-east-1.redshift.amazonaws.com:5439",
+            "sqlalchemy_uri": "redshift+redshift_connector://u:p@other.example.com:5439/dev",
+            "database": "dev",
+            "platform_instance": "main",
+        }
+    )
+    source = RedshiftSource(
+        config, ctx=PipelineContext(run_id="t", pipeline_name="redshift-main")
+    )
+    source.ctx.graph = _FakeGraph()  # type: ignore[assignment]
+    connection = MagicMock()
+    connection.cursor.return_value.fetchone.return_value = ("NS-1",)
+
+    with patch.object(
+        RedshiftSource, "get_redshift_connection", return_value=connection
+    ):
+        _claim(source, source._build_connection_claims, "Redshift")
+
+    graph = source.ctx.graph
+    assert isinstance(graph, _FakeGraph)
+    assert set(_stored(graph)) == {
+        "redshift://main.abc123xyz.us-east-1.redshift.amazonaws.com:5439",
+        "redshift://main.us-east-1:5439",
+    }
 
 
 def test_redshift_claims_without_a_namespace_id_when_the_query_fails() -> None:
