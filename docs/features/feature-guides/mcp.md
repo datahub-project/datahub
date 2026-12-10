@@ -595,7 +595,17 @@ While GMS authentication is off, every MCP call runs as DataHub's system user, w
 
 ### Connect a Client {#connect-a-client}
 
-The settings page (**Settings > Platform > AI > MCP Server**, **Connect a client**) shows these setups filled in with your URL. Below, replace `<your-datahub-url>` with the address you open DataHub at and `<your-access-token>` with a [personal access token](../../authentication/personal-access-tokens.md). `read -rs DATAHUB_TOKEN` takes the token without echoing it or saving it in shell history. A double-quoted argument containing `$DATAHUB_TOKEN` still passes the expanded value to the client. With GMS authentication off, omit the authentication header or token setting.
+The **Connect AI Tools** module on the home page and the settings page (**Settings > Platform > AI > MCP Server**, **Connect a client**) show these setups filled in with your URL. Pick a tool in the module to open its setup:
+
+<p align="center">
+  <img width="45%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/mcp/mcp-home-module.png"/>
+</p>
+
+<p align="center">
+  <img width="75%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/mcp/mcp-home-setup-dialog.png"/>
+</p>
+
+Below, replace `<your-datahub-url>` with the address you open DataHub at and `<your-access-token>` with a [personal access token](../../authentication/personal-access-tokens.md). `read -rs DATAHUB_TOKEN` takes the token without echoing it or saving it in shell history. A double-quoted argument containing `$DATAHUB_TOKEN` still passes the expanded value to the client. With GMS authentication off, omit the authentication header or token setting.
 
 <details>
   <summary>Claude Code</summary>
@@ -745,6 +755,16 @@ Users with the **Manage Platform Settings** privilege manage MCP under **Setting
 - **Enable MCP Server** turns `/mcp` on or off for all users.
 - **Edit** chooses the tools, one by one or by group (**Read metadata**, **Write metadata**, **Ingestion**; none selected means all), and the instructions: base instructions (**None**, **Small** or **Large**) plus your own.
 - **Connect a client** shows each client's setup with your URL.
+
+<p align="center">
+  <img width="80%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/mcp/mcp-settings-server.png"/>
+</p>
+
+**Edit** opens the server's instructions and tool selection:
+
+<p align="center">
+  <img width="55%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/mcp/mcp-settings-edit-tools.png"/>
+</p>
 
 Changes reach new requests within 60 seconds, though clients cache the tool list until they reconnect. A tool that isn't selected can't be called by name either. Environment switches on the service, such as `TOOLS_IS_MUTATION_ENABLED=false`, always win over the page. If the service can't read the settings, `/mcp` answers 503 rather than serve tools the settings might have turned off.
 
