@@ -16,6 +16,7 @@ import logging
 from typing import Callable, Iterator, Tuple
 
 import pytest
+import tenacity
 
 from tests.e2e.authorization.utils import is_view_authorization_enabled
 from tests.e2e.entity_versioning.snapshots import snapshot_helpers as sh
@@ -94,11 +95,21 @@ def grant(
             logger.warning("Failed to remove policy %s", policy_urn, exc_info=True)
 
 
-@with_test_retry(max_attempts=10)
+class _PolicyNotYetApplied(Exception):
+    """A create was refused while a newly granted policy may still be propagating."""
+
+
+# Create is not idempotent: retry only a 403 (the grant not applied yet). Any other answer, such as
+# a 412 after an earlier attempt succeeded, fails at once.
+@with_test_retry(
+    max_attempts=10, retry=tenacity.retry_if_exception_type(_PolicyNotYetApplied)
+)
 def _expect_create(
     session: TestSessionWrapper, urn: str, expected_status: int, **kwargs
 ) -> dict:
     code, body = sh.create_snapshot(session, urn, **kwargs)
+    if code == 403 and expected_status != 403:
+        raise _PolicyNotYetApplied(body)
     assert code == expected_status, (code, body)
     return body
 
