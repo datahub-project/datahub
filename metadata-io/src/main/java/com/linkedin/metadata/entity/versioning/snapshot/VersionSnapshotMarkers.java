@@ -87,23 +87,6 @@ public final class VersionSnapshotMarkers {
     return lookup(ctx, urns).keySet();
   }
 
-  /**
-   * As {@link #snapshotsAmong}, for an aspect plugin that is handed an {@link
-   * OperationFingerprint}. Production always passes an {@link OperationContext}; any other
-   * fingerprint has no retriever to read key rows with, so nothing is reported as a snapshot.
-   *
-   * @param fingerprint the plugin's operation context
-   * @param urns any URNs
-   */
-  @Nonnull
-  public static Set<Urn> snapshotsAmongForPlugin(
-      @Nonnull OperationFingerprint fingerprint, @Nonnull Collection<Urn> urns) {
-    if (fingerprint instanceof OperationContext opContext) {
-      return snapshotsAmong(opContext, urns);
-    }
-    return Set.of();
-  }
-
   /** Snapshot URN to HEAD URN string ("" when the key row has no HEAD pointer), in one pass. */
   @Nonnull
   private static Map<Urn, String> lookup(
@@ -218,5 +201,22 @@ public final class VersionSnapshotMarkers {
   /** Test hook: forget everything cached. */
   public static void clearCache() {
     POSITIVE.invalidateAll();
+  }
+
+  /**
+   * As {@link #snapshotsAmong}, for an aspect plugin that is handed an {@link
+   * OperationFingerprint}. Production always passes an {@link OperationContext}; any other
+   * fingerprint has no retriever to read key rows with, so nothing is reported as a snapshot.
+   *
+   * @param fingerprint the plugin's operation context
+   * @param urns any URNs
+   */
+  @Nonnull
+  public static Set<Urn> snapshotsAmongForPlugin(
+      @Nonnull OperationFingerprint fingerprint, @Nonnull Collection<Urn> urns) {
+    if (fingerprint instanceof OperationContext opContext) {
+      return snapshotsAmong(opContext, urns);
+    }
+    return Set.of();
   }
 }
