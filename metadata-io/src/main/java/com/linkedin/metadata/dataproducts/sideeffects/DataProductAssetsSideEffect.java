@@ -26,7 +26,6 @@ import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
@@ -208,8 +207,7 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
         // lets ResyncDataProductAssetsStep save LAST_URN and skip the REMOVE heal on retry.
         // addUnsynced is idempotent, so the ADDs are safe to rebuild when the batch is retried.
         List<MCPItem> removes =
-            removeStaleMirrors(
-                    operationContext, dataProductUrn, newByAsset, mclItem, retrieverContext)
+            removeStaleMirrors(dataProductUrn, newByAsset, mclItem, retrieverContext)
                 .collect(Collectors.toList());
         return Stream.concat(adds.stream(), removes.stream());
       }
@@ -299,7 +297,6 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
    * so restoring one cannot resurrect a stale membership.
    */
   private Stream<MCPItem> removeStaleMirrors(
-      @Nonnull OperationFingerprint operationContext,
       @Nonnull Urn dataProductUrn,
       @Nonnull Map<Urn, DataProductAssociation> currentMembers,
       @Nonnull MCLItem source,
@@ -314,8 +311,10 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
+    // The scan sees every version, so it must leave out version snapshots itself.
     Filter filter =
-        FilterUtils.createValuesFilter("dataProduct", List.of(dataProductUrn.toString()));
+        FilterUtils.excludeVersionSnapshots(
+            FilterUtils.createValuesFilter("dataProduct", List.of(dataProductUrn.toString())));
     List<MCPItem> removes = new ArrayList<>();
     try {
       String scrollId = null;
@@ -333,19 +332,9 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
           break;
         }
 
-        // This scan sees every version; version snapshots are immutable and must not be patched.
-        final Set<Urn> snapshots =
-            VersionSnapshotMarkers.snapshotsAmongForPlugin(
-                operationContext,
-                scrollResult.getEntities().stream()
-                    .map(SearchEntity::getEntity)
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toList()));
         for (SearchEntity hit : scrollResult.getEntities()) {
           Urn assetUrn = hit.getEntity();
-          if (assetUrn == null
-              || currentMembers.containsKey(assetUrn)
-              || snapshots.contains(assetUrn)) {
+          if (assetUrn == null || currentMembers.containsKey(assetUrn)) {
             continue;
           }
           MCPItem patch =
