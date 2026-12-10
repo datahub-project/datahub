@@ -14,6 +14,7 @@ from datahub.ingestion.source.tableau.tableau_common import (
     get_overridden_info,
 )
 from datahub.ingestion.source.tableau.tableau_initial_sql import (
+    InitialSqlConnection,
     extract_initial_sql_connections,
 )
 
@@ -172,6 +173,26 @@ def test_server_address_keeps_the_port_the_host_name_drops() -> None:
         "db.example.com"
     )
     assert parse_database_server_address("db.example.com") == "db.example.com"
+
+
+def _initial_sql_address(server: str, port: Optional[str]) -> Optional[str]:
+    return InitialSqlConnection(
+        connection_type="postgres",
+        database=None,
+        schema=None,
+        server=server,
+        initial_sql="SELECT 1",
+        port=port,
+    ).address
+
+
+def test_initial_sql_address_brackets_ipv6_and_keeps_one_port() -> None:
+    assert _initial_sql_address("2001:db8::1", "5440") == "[2001:db8::1]:5440"
+    assert _initial_sql_address("[2001:db8::1]:5440", "5440") == "[2001:db8::1]:5440"
+    # A server that already names its port is not given a second one.
+    assert _initial_sql_address("db.example.com:5440", "5440") == "db.example.com:5440"
+    assert _initial_sql_address("db.example.com", None) == "db.example.com"
+    assert parse_database_server_address("2001:db8::1") == "[2001:db8::1]"
 
 
 def _servers_on_two_ports(**kwargs: Any) -> Iterator[Dict[str, Any]]:

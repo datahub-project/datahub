@@ -9,6 +9,8 @@ from xml.etree.ElementTree import Element
 # defusedxml hardens against XXE / billion-laughs; .tds content is third-party authored.
 from defusedxml.ElementTree import fromstring
 
+from datahub.ingestion.source.tableau.tableau_common import database_server_address
+
 logger = logging.getLogger(__name__)
 
 
@@ -35,9 +37,7 @@ class InitialSqlConnection:
     @property
     def address(self) -> Optional[str]:
         """The server and port, for a registry lookup."""
-        if not self.server:
-            return None
-        return f"{self.server}:{self.port}" if self.port else self.server
+        return database_server_address(self.server, self.port)
 
 
 def extract_definition_bytes(downloaded: bytes) -> Optional[bytes]:

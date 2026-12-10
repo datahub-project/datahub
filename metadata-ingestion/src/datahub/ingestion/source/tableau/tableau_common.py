@@ -5,7 +5,8 @@ import logging
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Dict, List, Optional, Protocol, Type
+from typing import Any, Dict, List, Optional, Protocol, Tuple, Type, Union
+from urllib.parse import urlparse
 
 from pydantic import BaseModel
 from pydantic.fields import Field
@@ -875,6 +876,39 @@ class TableauUpstreamReference:
             info.platform_instance,
             info.claim.env_or(env, env_is_default),
         )
+
+
+def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
+    """The host and port of a database server as Tableau reports it: a URL, a host,
+    ``host:port``, ``[ipv6]:port`` or a bare IPv6 literal."""
+    if not server:
+        return None, None
+    if "://" not in server and server.count(":") > 1 and not server.startswith("["):
+        # A bare IPv6 literal: its colons are not a port separator.
+        return server, None
+    parsed = urlparse(server if "://" in server else f"//{server}")
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    return parsed.hostname or server, port
+
+
+def database_server_address(
+    server: Optional[str], port: Optional[Union[int, str]] = None
+) -> Optional[str]:
+    """``host:port`` for a registry lookup. ``port`` is used only when ``server``
+    carries none. An IPv6 host is always bracketed: the registry key reads a bare one
+    as host and port."""
+    host, own_port = split_server_address(server)
+    if host is None:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    final_port = own_port if own_port is not None else port
+    if final_port is None or final_port == "":
+        return host
+    return f"{host}:{final_port}"
 
 
 @dataclass(frozen=True)
