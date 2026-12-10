@@ -19,7 +19,9 @@ import com.linkedin.aspect.GetTimeseriesAspectValuesResponse;
 import com.linkedin.aspect.IngestProposalBatchResponse;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EntityResponseArray;
+import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
 import com.linkedin.metadata.aspect.EnvelopedAspectArray;
 import com.linkedin.metadata.aspect.VersionedAspect;
@@ -60,8 +62,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
-import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -277,7 +279,7 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
         List.of(metadataChangeProposal),
         asyncBool,
         ACTION_INGEST_PROPOSAL,
-        (batch, results) -> skippedOrSuccess(batch));
+        (opContext, batch, results) -> skippedOrSuccess(batch));
   }
 
   @Action(name = ACTION_INGEST_PROPOSAL_BATCH)
@@ -298,13 +300,15 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
             Arrays.asList(metadataChangeProposals),
             asyncBool,
             ACTION_INGEST_PROPOSAL,
-            (batch, results) -> skippedOrSuccess(batch));
+            (opContext, batch, results) -> skippedOrSuccess(batch));
   }
 
   /**
    * Ingests the proposals synchronously and returns the aspects this call committed, so the caller
    * does not have to read them back. Authorization and validation are the same as ingestProposalBatch.
-   * The response only holds what the caller just proposed, as stored.
+   * The response only holds what the caller just proposed, as stored, filtered by the same read
+   * checks as entity reads: entity READ, SQL-bearing aspects and sensitive aspects. A PATCH commits
+   * the whole stored aspect, not just the fields it changed.
    */
   @Action(name = ACTION_INGEST_PROPOSAL_BATCH_RETURNING_WRITTEN)
   @Nonnull
@@ -316,11 +320,23 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
         Arrays.asList(metadataChangeProposals),
         false,
         ACTION_INGEST_PROPOSAL_BATCH_RETURNING_WRITTEN,
-        (batch, results) ->
-            new IngestProposalBatchResponse()
-                .setWritten(
-                    new EntityResponseArray(
-                        PersistedAspects.fromIngestResults(results).values())));
+        (opContext, batch, results) -> {
+          final Map<Urn, EntityResponse> written = PersistedAspects.fromIngestResults(results);
+          // The write already committed, so an entity the actor may not read is listed empty
+          // rather than failing the call.
+          written.forEach(
+              (urn, response) -> {
+                if (!isAPIAuthorizedEntityUrns(opContext, READ, List.of(urn))) {
+                  response.setAspects(new EnvelopedAspectMap());
+                }
+              });
+          EntityAuthorizationUtils.completelyRedactUnauthorizedQuerySqlAspects(opContext, written);
+          return new IngestProposalBatchResponse()
+              .setWritten(
+                  new EntityResponseArray(
+                      SensitiveAspectAuthUtil.omitUnauthorizedAspects(opContext, written)
+                          .values()));
+        });
   }
 
 
@@ -328,7 +344,7 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
           @Nonnull List<MetadataChangeProposal> metadataChangeProposals,
           boolean asyncBool,
           @Nonnull String actionName,
-          @Nonnull BiFunction<AspectsBatchImpl, List<IngestResult>, T> toResponse)
+          @Nonnull IngestResponseBuilder<T> toResponse)
   throws URISyntaxException {
     Authentication authentication = AuthenticationContext.getAuthentication();
     String actorUrnStr = authentication.getActor().toUrnStr();
@@ -392,9 +408,18 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
         List<IngestResult> results =
                 _entityService.ingestProposal(opContext, batch, asyncBool);
 
-        return toResponse.apply(batch, results);
+        return toResponse.apply(opContext, batch, results);
       },
         MetricRegistry.name(this.getClass(), "ingestProposal"));
+  }
+
+  /** Builds an ingest action's response from the actor's session, the batch and its results. */
+  @FunctionalInterface
+  private interface IngestResponseBuilder<T> {
+    T apply(
+        @Nonnull OperationContext opContext,
+        @Nonnull AspectsBatchImpl batch,
+        @Nonnull List<IngestResult> results);
   }
 
   // Clients read this value: RestliEntityClient matches the "success" prefix of a batch
