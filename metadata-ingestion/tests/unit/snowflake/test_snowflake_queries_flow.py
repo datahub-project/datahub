@@ -2,7 +2,7 @@
 
 The extractor's row parsing is covered in test_snowflake_queries.py; these tests
 drive get_workunits_internal as a whole against a dispatching connection so the
-user lookup, copy-history and query-log fetches, stored-procedure tracking,
+user lookup, copy-history and query-log fetches, stored-procedure CALL counting,
 audit-log caching and cleanup are exercised together.
 """
 
@@ -123,7 +123,7 @@ def test_audit_log_feeds_users_copy_history_and_query_log_into_lineage(
     tmp_path: pathlib.Path,
 ) -> None:
     """The whole get_workunits_internal flow: user lookup, copy history, query
-    log, stored-procedure tracking, and audit-log reuse across extractors."""
+    log, stored-procedure CALL counting, and audit-log reuse across extractors."""
     insert = _audit_row(
         "q-insert",
         "INSERT",
@@ -161,11 +161,7 @@ def test_audit_log_feeds_users_copy_history_and_query_log_into_lineage(
     assert {"Error parsing user row", "Error parsing copy history row"} <= log_keys(
         extractor.structured_reporter.warnings
     )
-    stored_proc = extractor.report.stored_proc_lineage
-    assert stored_proc is not None
-    assert stored_proc.num_stored_proc_calls == 1
-    assert stored_proc.num_related_queries == 1
-    assert stored_proc.num_stored_proc_lineage_entries == 1
+    assert extractor.report.num_stored_proc_calls == 1
     assert extractor.report.audit_log_path == str(tmp_path / "audit_log.sqlite")
     target = extractor.identifiers.gen_dataset_urn("db.s.target")
     lineage = aspects(workunits, UpstreamLineageClass)

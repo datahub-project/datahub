@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Snowflake: no more synthetic stored-procedure lineage
+
+**Affected:** Snowflake ingestion with lineage or queries enabled, for accounts that run stored procedures.
+
+**Before:** for each table a procedure wrote, the source emitted a `CALL <procedure>` Query entity listing every table the whole procedure read as an upstream. That invented edges between tables the procedure never connected, and made a table its own upstream when a procedure both wrote and read it.
+
+**Now:** these `CALL` Query entities and the procedure-wide lineage they carried are no longer emitted. Table lineage from the statements a procedure runs is unchanged: each statement is still ingested as its own query, with its own upstreams. Tables a procedure only reads without writing them anywhere (such as a control table queried for a watermark) are no longer shown as upstreams of the procedure's outputs.
+
+**What to do:** nothing. Lineage edges that came only from the `CALL` Query entities disappear on the next run.
+
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 
 The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`, `DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS` and `INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED` (all on by default) now read `true` or `1` as on and `false` or `0` as off, ignoring case and surrounding spaces. An empty value counts as not set and leaves the setting on. Any other value, such as `no` or `off`, logs a warning and leaves the setting on. Before, only a case-insensitive exact `true` turned the setting on; other values, including an empty value and values with surrounding spaces, turned it off.
