@@ -6,7 +6,10 @@ from unittest import mock
 
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
-from datahub.ingestion.source.tableau.tableau import TableauSiteSource
+from datahub.ingestion.source.tableau.tableau import (
+    TableauSiteSource,
+    parse_database_server_address,
+)
 from datahub.ingestion.source.tableau.tableau_common import (
     get_overridden_info,
 )
@@ -145,3 +148,58 @@ def test_failed_server_read_for_the_registry_only_warns(site_source: Any) -> Non
         w.title == "Platform instances not resolved from the registry"
         for w in source.report.warnings
     )
+
+
+def _postgres_resolver() -> PlatformInstanceResolver:
+    """Two servers on one host, told apart by their port."""
+    entries = []
+    for port, instance in (("5432", "pg_main"), ("5440", "pg_reporting")):
+        key = make_connection_key(f"db.example.com:{port}", platform="postgres")
+        assert key is not None
+        entries.append(
+            {"platform": "postgres", "key": key.id, "instance": instance, "env": "DEV"}
+        )
+    return PlatformInstanceResolver.from_snapshot({"entries": entries})
+
+
+def test_server_address_keeps_the_port_the_host_name_drops() -> None:
+    reported = "postgresql://db.example.com:5440/catalog"
+    assert parse_database_server_address(reported) == "db.example.com:5440"
+    assert parse_database_server_address("postgresql://db.example.com/catalog") == (
+        "db.example.com"
+    )
+    assert parse_database_server_address("db.example.com") == "db.example.com"
+
+
+def _servers_on_two_ports(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+    yield {"id": "pg-main", "hostName": "postgresql://db.example.com:5432/catalog"}
+    yield {"id": "pg-reporting", "hostName": "postgresql://db.example.com:5440/catalog"}
+
+
+def test_servers_on_one_host_resolve_to_the_claim_on_their_port(
+    site_source: Any,
+) -> None:
+    source = site_source()
+    with mock.patch.object(
+        source, "get_connection_objects", side_effect=_servers_on_two_ports
+    ):
+        source._populate_database_server_hostname_map_for_registry()
+    # The recipe's hostname map keeps matching on the bare host name.
+    assert set(source.database_server_hostname_map.values()) == {"db.example.com"}
+
+    resolver = _postgres_resolver()
+    for server_id, instance in (
+        ("pg-main", "pg_main"),
+        ("pg-reporting", "pg_reporting"),
+    ):
+        info = get_overridden_info(
+            connection_type="postgres",
+            upstream_db="catalog",
+            upstream_db_id=server_id,
+            platform_instance_map=None,
+            database_server_hostname_map=source.database_server_hostname_map,
+            database_server_address_map=source.database_server_address_map,
+            platform_instance_resolver=resolver,
+        )
+        assert info.platform_instance == instance
+
