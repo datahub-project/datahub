@@ -2,6 +2,7 @@ import copy
 import json
 import pickle
 import uuid
+from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any, Callable, Dict, Type
 
 import pytest
@@ -302,3 +303,16 @@ def test_context_reports_its_run_and_keeps_the_first_cancel_reason() -> None:
     assert ctx.cancel_reason == CancelReason.SHUTDOWN
     with pytest.raises(WorkloadCancelled):
         ctx.raise_if_cancelled()
+
+
+def test_wait_cancelled_returns_once_the_run_is_cancelled() -> None:
+    ctx = WorkloadContext(WorkloadRequest(task="t", exec_id="exec-1"))
+    assert not ctx.wait_cancelled(0.01)
+
+    with ThreadPoolExecutor(1) as pool:
+        waited = pool.submit(ctx.wait_cancelled, 30)
+        assert not wait([waited], timeout=0.1).done
+        ContextControl(ctx).cancel()
+
+        assert waited.result(30)
+    assert ctx.wait_cancelled(0)

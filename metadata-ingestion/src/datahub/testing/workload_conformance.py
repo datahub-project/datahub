@@ -46,17 +46,22 @@ def make_context(
     return ctx, ContextControl(ctx)
 
 
-def run_in_sync_host(workload: Workload, request: WorkloadRequest) -> WorkloadResult:
+def run_in_sync_host(
+    workload: Workload,
+    request: WorkloadRequest,
+    *,
+    on_progress: Optional[Callable[[str], None]] = None,
+) -> WorkloadResult:
     """Run `request` with `InProcessWorkloadRunner.run_sync`, then close the runner.
 
     The run gets a new thread, so this works from any thread. Closing the runner
-    closes `workload`.
+    closes `workload`. `on_progress` receives the run's progress.
     """
 
     def host() -> WorkloadResult:
         runner = InProcessWorkloadRunner(workload)
         try:
-            return runner.run_sync(request)
+            return runner.run_sync(request, on_progress=on_progress)
         finally:
             runner.close()
 
@@ -102,12 +107,21 @@ class WorkloadConformance:
 
     def blocking_request(self) -> Optional[WorkloadRequest]:
         """A request whose run keeps going until it is cancelled, then raises
-        `WorkloadCancelled`. None skips the cancel case."""
+        `WorkloadCancelled`. The run may poll `is_cancelled` or wait in
+        `wait_cancelled`. None skips the cancel case."""
         return None
 
     def test_ok_request_succeeds(self) -> None:
         result = self._run_in_host(self.ok_request())
         _expect(result.succeeded, f"ok_request did not succeed: {result}")
+
+    def test_ok_request_with_a_progress_callback(self) -> None:
+        texts: List[str] = []
+        result = self._run_in_host(self.ok_request(), on_progress=texts.append)
+        _expect(
+            result.succeeded,
+            f"ok_request did not succeed with a progress callback: {result}",
+        )
 
     def test_failing_request_fails(self) -> None:
         request = self.failing_request()
@@ -171,7 +185,11 @@ class WorkloadConformance:
                 f"concurrent ok_request did not succeed: {result}",
             )
 
-    def _run_in_host(self, request: WorkloadRequest) -> WorkloadResult:
+    def _run_in_host(
+        self,
+        request: WorkloadRequest,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> WorkloadResult:
         copy = request.model_copy(deep=True)
         workload = self.make_workload()
         try:
@@ -184,9 +202,9 @@ class WorkloadConformance:
         except BaseException:
             workload.close()
             raise
-        result = _Thread(functools.partial(run_in_sync_host, workload, copy)).result(
-            _TIMEOUT_SECONDS
-        )
+        result = _Thread(
+            functools.partial(run_in_sync_host, workload, copy, on_progress=on_progress)
+        ).result(_TIMEOUT_SECONDS)
         _expect_unchanged_by_json(result)
         return result
 

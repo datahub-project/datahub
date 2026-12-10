@@ -31,7 +31,7 @@ class _Abort(BaseException):
     pass
 
 
-_TASKS = {"ok", "fail", "block", "not_json", "second_fails"} | {
+_TASKS = {"ok", "fail", "block", "not_json", "second_fails", "progress"} | {
     "fail_not_json",
     "fail_report_not_json",
     "report_not_plain_json",
@@ -45,7 +45,8 @@ _TASKS = {"ok", "fail", "block", "not_json", "second_fails"} | {
 class _OneInstanceWorkload(Workload):
     """Allows one live instance per process, so a suite that leaks one fails.
 
-    The tasks ok, fail and block are right; each other task is wrong in one way.
+    The tasks ok, progress, fail and block are right; each other task is wrong in
+    one way.
     """
 
     _lock: ClassVar[threading.Lock] = threading.Lock()
@@ -98,17 +99,18 @@ class _OneInstanceWorkload(Workload):
             raise WorkloadCancelled()
         if task == "abort":
             raise _Abort()
-        if task in ("block", "block_then_fail", "block_then_report_not_json"):
+        if task == "block":
+            ctx.wait_cancelled(30)
+            ctx.raise_if_cancelled()
+        if task in ("block_then_fail", "block_then_report_not_json"):
             poll = threading.Event()
             while not ctx.is_cancelled():
                 poll.wait(0.01)
-            if task == "block_then_fail":
-                raise WorkloadException(
-                    "STOPPED", "stopped", layer=ErrorLayer.WORKLOAD, retry="never"
-                )
             if task == "block_then_report_not_json":
                 raise WorkloadCancelled(report={"value": object()})
-            ctx.raise_if_cancelled()
+            raise WorkloadException(
+                "STOPPED", "stopped", layer=ErrorLayer.WORKLOAD, retry="never"
+            )
         if task == "second_fails":
             with self._lock:
                 self._runs += 1
@@ -118,6 +120,8 @@ class _OneInstanceWorkload(Workload):
             return WorkloadOutput(details={"value": object()})
         if task == "report_not_plain_json":
             return WorkloadOutput(report={"at": datetime(2026, 1, 1)})
+        if task == "progress":
+            ctx.report_progress("working")
         return WorkloadOutput(outcome=task)
 
     def close(self) -> None:
@@ -184,6 +188,18 @@ def test_a_wrong_workload_fails_the_case_and_is_closed(
         getattr(suite, case)()
 
     assert not _OneInstanceWorkload._live
+
+
+@pytest.mark.parametrize("task", ["ok", "progress"])
+def test_progress_is_optional(task: str) -> None:
+    class _Suite(_MinimalConformance):
+        def ok_request(self) -> WorkloadRequest:
+            return WorkloadRequest(task=task, exec_id="exec-1")
+
+    suite = _Suite()
+
+    suite.test_ok_request_succeeds()
+    suite.test_ok_request_with_a_progress_callback()
 
 
 def test_info_that_is_not_json_fails_the_case_and_is_closed(
@@ -276,6 +292,18 @@ async def test_the_run_helper_works_from_a_running_loop() -> None:
 
     assert result.succeeded
     assert not _OneInstanceWorkload._live
+
+
+def test_the_run_helper_passes_progress_to_the_host() -> None:
+    texts: List[str] = []
+
+    result = run_in_sync_host(
+        _make(),
+        WorkloadRequest(task="progress", exec_id="exec-1"),
+        on_progress=texts.append,
+    )
+
+    assert result.succeeded and texts == ["working"]
 
 
 def test_make_context_without_a_request_gives_a_new_run_and_its_control() -> None:

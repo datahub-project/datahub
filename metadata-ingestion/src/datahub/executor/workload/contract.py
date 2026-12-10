@@ -37,6 +37,7 @@ reader that supports it. The names `WorkloadInfo.features` and
 `WorkloadRequest.required_features` are reserved for a later capability check.
 """
 
+import logging
 import threading
 import uuid
 from abc import ABC, abstractmethod
@@ -44,6 +45,7 @@ from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     Final,
     FrozenSet,
@@ -64,6 +66,8 @@ from datahub.utilities.str_enum import StrEnum
 if TYPE_CHECKING:
     from datahub.ingestion.graph.config import DatahubClientConfig
     from datahub.secret.secret_store import SecretStore
+
+logger = logging.getLogger(__name__)
 
 JsonDict = Dict[str, Any]
 """A mapping whose values must be JSON-safe. Not checked in-process."""
@@ -382,18 +386,27 @@ class WorkloadCancelled(WorkloadException):
 
 
 class WorkloadContext:
-    """What a run can read and check while it runs: its identity and cancellation.
+    """What a run can read and do while it runs: its identity, progress and cancel.
 
     Not constructed directly: a runner builds it, with a `ContextControl` to cancel
     it; tests use `datahub.testing.workload_conformance.make_context`. Every method can be
     called from any thread. Cancellation is cooperative: a run that wants to stop early
-    checks `is_cancelled` or calls `raise_if_cancelled` at points where stopping is
-    safe.
+    checks `is_cancelled`, calls `raise_if_cancelled` or waits in `wait_cancelled` at
+    points where stopping is safe.
     """
 
-    def __init__(self, request: WorkloadRequest) -> None:
+    def __init__(
+        self,
+        request: WorkloadRequest,
+        *,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> None:
         self._request = request
+        self._on_progress = on_progress
+        self._progress_lock = threading.RLock()
+        self._ended = False
         self._lock = threading.Lock()
+        self._cancelled = threading.Event()
         self._cancel_reason: Optional[str] = None
 
     @property
@@ -408,8 +421,39 @@ class WorkloadContext:
     def attempt(self) -> int:
         return self._request.attempt
 
+    def report_progress(self, text: str) -> None:
+        """Pass `text` to the host's progress callback, or drop it if there is none.
+
+        Best effort; never raises. The callback runs on the calling thread. Text that
+        is not a `str`, and a callback that raises, are logged at WARNING. Text
+        reported after `run` has returned is dropped. Calls are serialized, so a slow
+        callback delays other progress calls and the end of the run: a callback must
+        not block, and must not call the runner's `close`. The text is passed as is: a
+        host masks it before it stores or shows it.
+        """
+        with self._progress_lock:
+            if self._on_progress is None or self._ended:
+                return
+            try:
+                if not isinstance(text, str):
+                    raise TypeError(
+                        f"progress must be a str, not {type(text).__name__}"
+                    )
+                self._on_progress(text)
+            except Exception:
+                logger.warning(
+                    "run %s: progress was dropped", self.exec_id, exc_info=True
+                )
+
     def is_cancelled(self) -> bool:
-        return self._cancel_reason is not None
+        return self._cancelled.is_set()
+
+    def wait_cancelled(self, timeout: Optional[float] = None) -> bool:
+        """Block until the run is cancelled or `timeout` seconds pass.
+
+        Returns True once the run is cancelled, False on timeout.
+        """
+        return self._cancelled.wait(timeout)
 
     @property
     def cancel_reason(self) -> Optional[str]:
@@ -418,18 +462,23 @@ class WorkloadContext:
 
     def raise_if_cancelled(self) -> None:
         """Raise `WorkloadCancelled` if the run was cancelled."""
-        reason = self._cancel_reason
-        if reason is not None:
-            raise WorkloadCancelled(f"cancelled ({reason})")
+        if self._cancelled.is_set():
+            raise WorkloadCancelled(f"cancelled ({self._cancel_reason})")
+
+    def _end(self) -> None:
+        with self._progress_lock:
+            self._ended = True
 
     def _cancel(self, reason: str) -> None:
         with self._lock:
-            if self._cancel_reason is None:
+            if not self._cancelled.is_set():
                 self._cancel_reason = reason
+                self._cancelled.set()
 
 
 class ContextControl:
-    """Cancels a `WorkloadContext`. A runner keeps it; the workload sees the context."""
+    """Cancels and ends a `WorkloadContext`. A runner keeps it; the workload sees the
+    context."""
 
     def __init__(self, ctx: WorkloadContext) -> None:
         self._ctx = ctx
@@ -437,6 +486,10 @@ class ContextControl:
     def cancel(self, reason: str = CancelReason.REQUESTED) -> None:
         """Flag the context as cancelled. The first reason stays."""
         self._ctx._cancel(reason)
+
+    def end(self) -> None:
+        """Mark the run as ended: progress it reports later is dropped."""
+        self._ctx._end()
 
 
 class WorkloadConfig(BaseModel):

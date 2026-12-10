@@ -92,6 +92,12 @@ class _Gate:
         return self._then(request, ctx)
 
 
+def _report_progress(request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
+    ctx.report_progress("one")
+    ctx.report_progress("two")
+    return _ok(request, ctx)
+
+
 def _cancel_reason(request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
     return WorkloadOutput(outcome=ctx.cancel_reason)
 
@@ -324,6 +330,84 @@ def test_the_end_of_a_failed_run_is_logged_at_debug_with_its_code(
 
     (ended,) = [r for r in _runner_logs(caplog) if "ended" in r.getMessage()]
     assert "DOWN" in ended.getMessage()
+
+
+def test_progress_reaches_the_callback_in_order() -> None:
+    texts: List[str] = []
+    runner = InProcessWorkloadRunner(_Workload(_report_progress))
+
+    result = runner.run_sync(_request(), on_progress=texts.append)
+
+    assert result.succeeded
+    assert texts == ["one", "two"]
+
+
+def test_progress_without_a_callback_is_dropped(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    runner = InProcessWorkloadRunner(_Workload(_report_progress))
+
+    assert runner.run_sync(_request()).succeeded
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_progress_that_is_not_text_is_dropped_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def report(request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
+        ctx.report_progress({"rows": 1})  # type: ignore[arg-type]
+        ctx.report_progress("two")
+        return _ok(request, ctx)
+
+    texts: List[str] = []
+
+    InProcessWorkloadRunner(_Workload(report)).run_sync(
+        _request(), on_progress=texts.append
+    )
+
+    assert texts == ["two"]
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [type(r.exc_info[1]) if r.exc_info else None for r in warnings] == [
+        TypeError
+    ]
+
+
+def test_progress_after_the_run_returned_is_dropped() -> None:
+    contexts: List[WorkloadContext] = []
+
+    def keep_context(request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
+        contexts.append(ctx)
+        return _ok(request, ctx)
+
+    texts: List[str] = []
+    runner = InProcessWorkloadRunner(_Workload(keep_context))
+
+    runner.run_sync(_request(), on_progress=texts.append)
+    contexts[0].report_progress("late")
+
+    assert texts == []
+
+
+def test_a_progress_callback_that_raises_is_logged_and_the_run_goes_on(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    texts: List[str] = []
+
+    def broken(text: str) -> None:
+        texts.append(text)
+        raise ValueError("sink down")
+
+    runner = InProcessWorkloadRunner(_Workload(_report_progress))
+
+    result = runner.run_sync(_request(), on_progress=broken)
+
+    assert result.succeeded
+    assert texts == ["one", "two"]
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [type(r.exc_info[1]) if r.exc_info else None for r in warnings] == [
+        ValueError,
+        ValueError,
+    ]
 
 
 def test_a_returned_coroutine_is_closed() -> None:

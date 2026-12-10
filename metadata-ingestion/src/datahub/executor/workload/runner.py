@@ -12,7 +12,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
 from datahub.executor.workload.contract import (
     CancelReason,
@@ -61,8 +61,20 @@ class WorkloadRunner(ABC):
         """What the workload runs, as its `describe()` reports it."""
 
     @abstractmethod
-    def run_sync(self, request: WorkloadRequest) -> WorkloadResult:
-        """Run `request`, blocking the calling thread, and return its result."""
+    def run_sync(
+        self,
+        request: WorkloadRequest,
+        *,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> WorkloadResult:
+        """Run `request`, blocking the calling thread, and return its result.
+
+        `on_progress` receives the text the run passes to
+        `WorkloadContext.report_progress` until `run` returns; without it, progress is
+        dropped. Progress calls are serialized, and `run_sync` returns only after a
+        callback in flight has finished: a callback must not block, and must not call
+        `close`.
+        """
 
     @abstractmethod
     def cancel(self, exec_id: str, reason: str = CancelReason.REQUESTED) -> int:
@@ -158,7 +170,12 @@ class InProcessWorkloadRunner(WorkloadRunner):
         """Runs admitted and not yet released."""
         return len(self._runs)
 
-    def run_sync(self, request: WorkloadRequest) -> WorkloadResult:
+    def run_sync(
+        self,
+        request: WorkloadRequest,
+        *,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> WorkloadResult:
         """Run `request` on the calling thread and return its result.
 
         Raises RuntimeError if the calling thread runs an asyncio event loop.
@@ -166,12 +183,13 @@ class InProcessWorkloadRunner(WorkloadRunner):
         _refuse_in_event_loop("run_sync")
         admitted: Union[_Run, WorkloadResult, None] = None
         try:
-            admitted = self._admit(request)
+            admitted = self._admit(request, on_progress)
             if isinstance(admitted, WorkloadResult):
                 return admitted
             return contextvars.copy_context().run(self._call, admitted)
         finally:
             if isinstance(admitted, _Run):
+                admitted.control.end()
                 try:
                     _log_unexpected(self._name, admitted)
                 finally:
@@ -231,7 +249,11 @@ class InProcessWorkloadRunner(WorkloadRunner):
                     self._cond.notify_all()
         return True
 
-    def _admit(self, request: WorkloadRequest) -> Union[_Run, WorkloadResult]:
+    def _admit(
+        self,
+        request: WorkloadRequest,
+        on_progress: Optional[Callable[[str], None]],
+    ) -> Union[_Run, WorkloadResult]:
         with self._cond:
             if not self._accepting:
                 error = _error(
@@ -242,7 +264,7 @@ class InProcessWorkloadRunner(WorkloadRunner):
                     ErrorCode.INVALID_REQUEST, f"unknown task {request.task!r}"
                 )
             else:
-                ctx = WorkloadContext(request)
+                ctx = WorkloadContext(request, on_progress=on_progress)
                 run = _Run(request, ctx, ContextControl(ctx))
                 self._runs.append(run)
                 return run
