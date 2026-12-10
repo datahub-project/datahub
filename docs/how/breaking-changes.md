@@ -21,9 +21,13 @@ the one you are on and the one you are moving to, not just the target.
 
 **Before:** for each table a procedure wrote, the source emitted a `CALL <procedure>` Query entity listing every table the whole procedure read as an upstream. That invented edges between tables the procedure never connected, and made a table its own upstream when a procedure both wrote and read it.
 
-**Now:** these `CALL` Query entities and the procedure-wide lineage they carried are no longer emitted. Table lineage from the statements a procedure runs is unchanged: each statement is still ingested as its own query, with its own upstreams. Tables a procedure only reads without writing them anywhere (such as a control table queried for a watermark) are no longer shown as upstreams of the procedure's outputs.
+**Now:** these `CALL` Query entities and the procedure-wide lineage they carried are no longer emitted. Table lineage from the statements a procedure runs is unchanged: each statement is still ingested as its own query, with its own upstreams. Tables a procedure only reads without writing them anywhere (such as a control table queried for a watermark) are no longer shown as upstreams of the procedure's outputs. The `CALL` text also no longer appears in usage statistics' top queries, no extra operation is recorded on each output at the time of the `CALL`, and the `stored_proc_lineage` section of the ingestion report is replaced by a single `num_stored_proc_calls` counter.
 
-**What to do:** nothing. Lineage edges that came only from the `CALL` Query entities disappear on the next run.
+**What to do:**
+
+- The invented edges are replaced the next time a run restates lineage for the table, that is, when a statement writes to it within the ingestion window. With `incremental_lineage: true`, lineage is only ever added, so the old edges stay until you remove them yourself.
+- `CALL` Query entities that were already ingested are not deleted: stale-entity removal does not cover Query entities. Delete them if you want them gone.
+- If you set `local_temp_path` to reuse a cached audit log, delete the cached `audit_log.sqlite` before the first run on this version. A cache written by an earlier version cannot be read.
 
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 

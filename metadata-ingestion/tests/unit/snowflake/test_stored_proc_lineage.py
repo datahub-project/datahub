@@ -154,8 +154,10 @@ def _run(
         ),
         discovered_tables=[f"db.s.{name}" for name in discovered_tables],
     )
-    workunits = list(extractor.get_workunits_internal())
-    extractor.close()
+    try:
+        workunits = list(extractor.get_workunits_internal())
+    finally:
+        extractor.close()
     return extractor, workunits
 
 
@@ -210,7 +212,9 @@ def test_procedure_call_is_counted_but_not_emitted_as_a_query() -> None:
 
     extractor, workunits = _run(log, _TABLES)
 
-    assert _CALL_TEXT not in _query_texts(workunits).values()
+    assert set(_query_texts(workunits).values()) == {
+        "insert into db.s.stage_a select * from db.s.raw_a"
+    }
     assert extractor.report.num_stored_proc_calls == 1
 
 
@@ -224,10 +228,9 @@ def test_statement_repeated_within_one_execution_is_one_query_with_one_upstream(
 
     _, workunits = _run(log, _TABLES)
 
-    assert _upstreams(workunits) == {
-        "final_b": {"raw_a": next(iter(_query_texts(workunits)))}
-    }
-    assert len(_query_texts(workunits)) == 1
+    queries = list(_query_texts(workunits))
+    assert len(queries) == 1
+    assert _upstreams(workunits) == {"final_b": {"raw_a": queries[0]}}
 
 
 def test_repeated_executions_of_a_procedure_keep_each_executions_upstreams() -> None:
@@ -241,7 +244,7 @@ def test_repeated_executions_of_a_procedure_keep_each_executions_upstreams() -> 
     texts = _query_texts(workunits)
     lineage = _upstreams(workunits)["final_b"]
     # Each upstream is attributed to the statement that read it.
-    assert {table: texts[query] for table, query in lineage.items() if query} == {
+    assert {table: texts[query or ""] for table, query in lineage.items()} == {
         "day_1": "insert into db.s.final_b select * from db.s.day_1",
         "day_2": "insert into db.s.final_b select * from db.s.day_2",
     }
