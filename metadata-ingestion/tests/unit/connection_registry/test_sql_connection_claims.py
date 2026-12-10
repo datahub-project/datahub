@@ -59,6 +59,32 @@ def test_sqlalchemy_uri_host_wins_over_host_port() -> None:
     assert claim.key.namespace == "postgres://pg.internal:6432"
 
 
+@pytest.mark.parametrize(
+    "uri, namespace",
+    [
+        ("postgresql://[2001:db8::1]:6432/app", "postgres://[2001:db8::1]:6432"),
+        ("postgresql://[2001:db8::1]/app", "postgres://[2001:db8::1]:5432"),
+    ],
+)
+def test_sqlalchemy_uri_with_an_ipv6_host_is_claimed(uri: str, namespace: str) -> None:
+    config = PostgresConfig(host_port="unused:5432", sqlalchemy_uri=uri)
+
+    [claim] = build_sql_connection_claims(config, "postgres", ConnectionClaimReport())
+
+    assert claim.key.namespace == namespace
+
+
+def test_an_address_that_cannot_be_keyed_is_reported() -> None:
+    report = ConnectionClaimReport()
+
+    claims = build_sql_connection_claims(
+        PostgresConfig(host_port="2001:db8::1:5432"), "postgres", report
+    )
+
+    assert claims == []
+    assert list(report.addresses_not_claimed) == ["2001:db8::1:5432"]
+
+
 def test_single_database_recipe_claims_the_whole_server() -> None:
     every_database = PostgresConfig(host_port="pg.internal:5432")
     one_database = PostgresConfig(host_port="pg.internal:5432", database="App")

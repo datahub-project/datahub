@@ -29,6 +29,7 @@ class _FakeGraph:
         self.writes: List[MetadataChangeProposalWrapper] = []
         self.conflict_once = False
         self.fail_writes = False
+        self.write_failure_status = 503
         self.has_registry = True
         self.soft_deleted: Set[str] = set()
         self.registry_unreachable = False
@@ -83,7 +84,9 @@ class _FakeGraph:
     ) -> None:
         assert mcp.entityUrn is not None and mcp.headers is not None
         if self.fail_writes:
-            raise OperationalError("unavailable", {"status": 503})
+            raise OperationalError(
+                "write failed", {"status": self.write_failure_status}
+            )
         if self.conflict_once:
             self.conflict_once = False
             raise OperationalError("conflict", {"status": 412})
@@ -436,6 +439,50 @@ def test_retired_claim_of_higher_precedence_is_not_taken_over() -> None:
     assert graph.store[_claim("prod_a").key.urn][0].instance == stored.instance
 
 
+def _manual_claim(graph: _FakeGraph, claim: ConnectionClaim) -> None:
+    claim_connections(
+        graph,
+        [claim],
+        ConnectionClaimReport(),
+        pipeline_name=None,
+        origin=DataPlatformConnectionClaimOriginClass.MANUAL,
+    )
+
+
+def test_connector_with_another_env_does_not_reactivate_a_retired_manual_claim() -> (
+    None
+):
+    graph = _FakeGraph()
+    _manual_claim(graph, _claim("prod_a", env="PROD"))
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    stored.state = DataPlatformConnectionClaimStateClass.RETIRED
+    writes = len(graph.writes)
+
+    report = _run(graph, _claim("prod_a", env="DEV"))
+
+    assert len(graph.writes) == writes
+    kept = graph.store[_claim("prod_a").key.urn][0]
+    assert (kept.env, kept.state, kept.claimedBy) == (
+        "PROD",
+        DataPlatformConnectionClaimStateClass.RETIRED,
+        [],
+    )
+    assert len(report.claims_outranked) == 1
+
+
+def test_connector_with_another_env_keeps_an_active_manual_claims_env() -> None:
+    graph = _FakeGraph()
+    _manual_claim(graph, _claim("prod_a", env="PROD"))
+
+    report = _run(graph, _claim("prod_a", env="DEV"))
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.env == "PROD"
+    assert stored.state == DataPlatformConnectionClaimStateClass.ACTIVE
+    assert len(report.claims_outranked) == 1
+    assert list(report.claims_env_conflicts) == []
+
+
 def test_manual_claim_stays_active_when_its_connector_moves_on() -> None:
     graph = _FakeGraph()
     old = _claim("prod_a", host=_OLD_HOST)
@@ -486,6 +533,19 @@ def test_nothing_is_retired_when_a_claim_could_not_be_written() -> None:
     assert graph.store[old.key.urn][0].state == (
         DataPlatformConnectionClaimStateClass.ACTIVE
     )
+
+
+def test_only_a_refused_write_is_reported_as_unauthorized() -> None:
+    graph = _FakeGraph()
+    graph.fail_writes = True
+
+    unavailable = _run(graph, _claim("prod_a"))
+    graph.write_failure_status = 403
+    refused = _run(graph, _claim("prod_a"))
+
+    assert len(unavailable.claims_failed) == 1
+    assert list(unavailable.claims_unauthorized) == []
+    assert len(refused.claims_unauthorized) == 1
 
 
 def test_connector_without_a_pipeline_name_claims_nothing() -> None:
