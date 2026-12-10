@@ -1104,18 +1104,28 @@ def parse_database_server_hostname(server_connection: Optional[str]) -> Optional
     server log use database_server_address, which refuses such an address."""
     if server_connection is None:
         return None
-    return urlparse(server_connection).hostname or server_connection
+    try:
+        return urlparse(server_connection).hostname or server_connection
+    except ValueError:
+        # An unbalanced "[" (a bracketed host or a password holding one) makes urlparse
+        # raise; such a server gets no map key rather than stopping the datasource.
+        return None
 
 
 _PLAIN_HOST = re.compile(r"[\w.\-]+(:\d+)?|\[[0-9A-Fa-f:.%\w]+\](:\d+)?")
 
 
-def _is_readable_address(server_connection: Optional[str]) -> bool:
+def _loggable_server_address(server_connection: Optional[str]) -> Optional[str]:
+    """For a URL, the host:port the registry reads: urlparse's host can be the user
+    name or part of an unencoded password. Anything else is logged only when it is a
+    plain host already; a bare ``user/password`` would read as host ``user``."""
+    if server_connection is None or "://" not in server_connection:
+        return loggable_host(server_connection)
     try:
-        database_server_address(server_connection)
+        address = database_server_address(server_connection)
     except ValueError:
-        return False
-    return True
+        return "<not readable, not shown>"
+    return loggable_host(address)
 
 
 def loggable_host(host_name: Optional[str]) -> Optional[str]:
@@ -1492,10 +1502,6 @@ class TableauSiteSource:
             name = database_server.get(c.NAME) or ""
             connection_type = database_server.get(c.CONNECTION_TYPE) or ""
 
-            # The parsed host is logged only when the address reads one way: otherwise
-            # it can be a user name or a piece of a password.
-            readable = _is_readable_address(server_connection)
-
             # An id-less server gets no map entry: None is the only "absent id"
             # sentinel, so a placeholder key here could collide with a table whose
             # own database id is missing and misroute it to this server.
@@ -1518,7 +1524,7 @@ class TableauSiteSource:
                 "Tableau database server: id=%s name=%r hostName=%s connectionType=%s",
                 database_server_id,
                 loggable_name(name),
-                loggable_host(host_name) if readable else "<not readable, not shown>",
+                _loggable_server_address(server_connection),
                 connection_type,
             )
 
