@@ -524,9 +524,6 @@ fragment entityPreview on Entity {
                 value
             }
         }
-        documentation {                                         #[CLOUD]
-            ...documentationFields                              #[CLOUD]
-        }                                                       #[CLOUD]
         ownership {
             ...ownershipFields
         }
@@ -1674,6 +1671,10 @@ fragment entityDetails on Entity {
     ... on Dataset {
         ...datasetSchema
         ...viewProperties
+        # Here, not in entityPreview: lineage results use that fragment too.
+        documentation {                                         #[CLOUD]
+            ...documentationFields                              #[CLOUD]
+        }                                                       #[CLOUD]
     }
     ... on StructuredPropertyEntity {
         ...structuredPropertyFields

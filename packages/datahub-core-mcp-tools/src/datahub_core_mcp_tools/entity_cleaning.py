@@ -318,10 +318,33 @@ def _documentation_origin(attribution: object, source: Optional[str]) -> str:
     )
 
 
+# Propagation names its own action as the source. Run with
+# omit_attribution_is_propagated, as the logical-models guide recommends, it sets
+# no propagated flag, so the action would read as the entry's declarer. The entity
+# the text was copied from, sourceDetail's "origin", is the one that stated it.
+_ACTION_URN_PREFIX = "urn:li:dataHubAction:"
+
+
 def _documentation_source(attribution: object) -> Optional[str]:
-    source = attribution.get("source") if isinstance(attribution, dict) else None
+    if not isinstance(attribution, dict):
+        return None
+    source = attribution.get("source")
     urn = source.get("urn") if isinstance(source, dict) else None
-    return urn if isinstance(urn, str) and urn else None
+    if not isinstance(urn, str) or not urn:
+        return None
+    if not urn.startswith(_ACTION_URN_PREFIX):
+        return urn
+    origin = next(
+        (
+            entry.get("value")
+            for entry in attribution.get("sourceDetail") or []
+            if isinstance(entry, dict) and entry.get("key") == "origin"
+        ),
+        None,
+    )
+    if isinstance(origin, str) and origin.startswith("urn:li:"):
+        return origin
+    return None
 
 
 def _documentation_entry(entry: dict, max_length: int, dropped_count: bool) -> dict:
