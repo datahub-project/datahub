@@ -24,6 +24,7 @@ from typing import (
 )
 from urllib.parse import urlsplit
 
+from requests import HTTPError
 from typing_extensions import LiteralString
 
 from datahub.configuration.common import OperationalError
@@ -54,6 +55,7 @@ logger = logging.getLogger(__name__)
 ClaimOrigin = Union[str, DataPlatformConnectionClaimOriginClass]
 
 _MAX_ATTEMPTS = 3
+_AUTHORIZATION_STATUSES = (401, 403)
 
 # Mirrors DataPlatformConnectionClaimValidator.precedence on the server. Both are checked
 # against the claimPrecedence block of namespace_test_vectors.json, so they cannot drift.
@@ -118,7 +120,13 @@ class ConnectionClaimReport(Report):
     # Connections an operator soft-deleted. They no longer resolve, and the connector
     # does not claim them again: undoing an operator's removal is the operator's call.
     claims_deleted: LossyList[str] = field(default_factory=LossyList)
+    # Claims a higher-precedence origin (usually a person) made for this instance with
+    # another env, or retired. This run leaves them as they are: a connector must not
+    # undo a decision made by hand.
+    claims_outranked: LossyList[str] = field(default_factory=LossyList)
     claims_failed: LossyList[str] = field(default_factory=LossyList)
+    # The subset of claims_failed that DataHub refused with 401 or 403.
+    claims_unauthorized: LossyList[str] = field(default_factory=LossyList)
     # Why nothing was claimed when that is expected: no DataHub connection, a dry run,
     # a recipe without a pipeline name, a server without the registry.
     claims_skipped: Optional[str] = None
@@ -129,8 +137,9 @@ class ConnectionClaimReport(Report):
     # connections or excludes some), so claims of this pipeline it cannot read would be
     # neither released nor retired.
     claims_not_readable: Optional[str] = None
-    # Local addresses (localhost, loopback IPs) that were not claimed, because every
-    # local setup uses them. The source's other addresses are still claimed.
+    # Addresses that were not claimed: local ones (localhost, loopback IPs), because
+    # every local setup uses them, and ones that are not a host and port to key a claim
+    # on. The source's other addresses are still claimed.
     addresses_not_claimed: LossyList[str] = field(default_factory=LossyList)
     # Why the server's own identity could not be read. The claim is still made, without
     # the fingerprint that would let a renamed server be recognized later.
@@ -170,6 +179,23 @@ class _ClaimingSourceReport(Protocol):
     def new_stage(
         self, stage: str, high_stage: IngestionHighStage = ...
     ) -> IngestionStageContext: ...
+
+
+def _is_authorization_error(error: Exception) -> bool:
+    status: object = None
+    if isinstance(error, OperationalError):
+        status = error.info.get("status")
+    elif isinstance(error, HTTPError) and error.response is not None:
+        status = error.response.status_code
+    return status in _AUTHORIZATION_STATUSES
+
+
+def _record_failure(
+    report: ConnectionClaimReport, entry: str, error: Exception
+) -> None:
+    report.claims_failed.append(entry)
+    if _is_authorization_error(error):
+        report.claims_unauthorized.append(entry)
 
 
 def _precedence(origin: ClaimOrigin) -> int:
@@ -281,7 +307,7 @@ def claim_connections(
                 _claim_one(graph, claim, report, pipeline_name, origin)
         except Exception as e:
             logger.warning(f"Failed to claim {claim.key.namespace}: {e}")
-            report.claims_failed.append(f"{claim.key.namespace}: {e}")
+            _record_failure(report, f"{claim.key.namespace}: {e}", e)
 
     # Retiring is only safe when this run's claim set is complete: without a pipeline
     # name nothing identifies this run's claims, and after a failed write or a partial
@@ -292,7 +318,7 @@ def claim_connections(
             _release_unpresented(graph, unique, report, pipeline_name)
         except Exception as e:
             logger.warning(f"Failed to retire connection claims: {e}")
-            report.claims_failed.append(f"retiring claims: {e}")
+            _record_failure(report, f"retiring claims: {e}", e)
 
 
 def claim_platform_instance_connections(
@@ -334,7 +360,7 @@ def _claim_and_report(
             claims = build_claims()
         except Exception as e:
             logger.info(f"Could not build the {platform_name} connection claims: {e}")
-            claims_report.claims_failed.append(str(e))
+            _record_failure(claims_report, str(e), e)
             # Claiming nothing here would release every claim this pipeline holds.
             claims = None
     if claims is not None:
@@ -344,71 +370,87 @@ def _claim_and_report(
     if claims_report.claims_failed:
         report.warning(
             title="Platform instance claim failed",
-            message=f"A {platform_name} connection claim could not be written or "
-            "retired, so consumers may not resolve this connector's platform instance. "
-            "Check that the ingestion token may edit dataPlatformConnection entities.",
+            message="A connection claim could not be built, written or retired, so "
+            "consumers may not resolve this connector's platform instance. The context "
+            "has the error for each claim.",
             context=str(list(claims_report.claims_failed)),
+        )
+    if claims_report.claims_unauthorized:
+        report.warning(
+            title="Platform instance claim not authorized",
+            message="DataHub refused a connection claim for lack of permission. Check "
+            "that the ingestion token may read and edit dataPlatformConnection entities.",
+            context=str(list(claims_report.claims_unauthorized)),
         )
     if claims_report.claims_not_readable:
         report.info(
             title="Platform instance claims may not be readable",
             message="The ingestion token may read only some dataPlatformConnection "
-            f"entities, so {platform_name} claims of this pipeline that it cannot read "
-            "are not released or retired. Grant the token READ on all of them to retire "
-            "every claim this pipeline no longer presents.",
+            "entities, so claims of this pipeline that it cannot read are not released "
+            "or retired. Grant the token READ on all of them to retire every claim this "
+            "pipeline no longer presents.",
             context=claims_report.claims_not_readable,
         )
     if claims_report.claims_incomplete:
         report.info(
             title="Platform instance claims incomplete",
-            message=f"Some {platform_name} addresses could not be read, so this run "
-            "claimed what it could and retired nothing.",
+            message="Some addresses could not be read, so this run claimed what it "
+            "could and retired nothing.",
             context=claims_report.claims_incomplete,
         )
     if claims_report.addresses_without_instance:
         report.info(
             title="Platform instance not claimed without an instance",
-            message=f"This recipe sets no platform_instance, so its {platform_name} "
-            "connections were not claimed: consumers keep building URNs without one.",
+            message="This recipe sets no platform_instance, so its connections were "
+            "not claimed: consumers keep building URNs without one.",
             context=str(list(claims_report.addresses_without_instance)),
         )
     if claims_report.claims_skipped:
         report.info(
             title="Platform instance claims skipped",
-            message=f"This run did not claim its {platform_name} connections.",
+            message="This run did not claim its connections.",
             context=claims_report.claims_skipped,
         )
     if claims_report.claims_rejected:
         report.warning(
             title="Platform instance claim rejected",
-            message=f"This {platform_name} connection is already claimed for a "
-            "different platform instance, by another recipe or by hand. Consumers "
-            "keep resolving to that claim.",
+            message="This connection is already claimed for a different platform "
+            "instance, by another recipe or by hand. Consumers keep resolving to that "
+            "claim.",
             context=str(list(claims_report.claims_rejected)),
+        )
+    if claims_report.claims_outranked:
+        report.warning(
+            title="Platform instance claim left as made by hand",
+            message="This connection is claimed for the same platform instance by hand "
+            "(or by a higher-precedence origin) with a different env, or that claim is "
+            "retired. This run did not change it; edit the claim to change its env or "
+            "state.",
+            context=str(list(claims_report.claims_outranked)),
         )
     if claims_report.claims_env_conflicts:
         report.warning(
             title="Platform instance claim env differs",
-            message=f"This {platform_name} connection is claimed for the same platform "
-            "instance by recipes with different envs, so the claim carries no env and "
-            "consumers keep their own.",
+            message="This connection is claimed for the same platform instance by "
+            "recipes with different envs, so the claim carries no env and consumers "
+            "keep their own.",
             context=str(list(claims_report.claims_env_conflicts)),
         )
     if claims_report.claims_deleted:
         report.warning(
             title="Platform instance claim deleted",
-            message=f"This {platform_name} connection's claim was soft-deleted, so "
-            "consumers no longer resolve its platform instance. The connector does not "
-            "claim it again: restore it, or hard-delete it so the next run claims it anew.",
+            message="This connection's claim was soft-deleted, so consumers no longer "
+            "resolve its platform instance. The connector does not claim it again: "
+            "restore it, or hard-delete it so the next run claims it anew.",
             context=str(list(claims_report.claims_deleted)),
         )
     if claims_report.addresses_not_claimed:
         report.warning(
-            title="Platform instance claim skipped for a local address",
-            message=f"This {platform_name} connection goes through localhost or a "
-            "loopback address, which means a different server on every machine, so it "
-            "was not claimed. Consumers do not resolve its platform instance; connect "
-            "through the server's network name to claim it.",
+            title="Platform instance claim skipped for an address",
+            message="This connection was not claimed, so consumers do not resolve its "
+            "platform instance. A localhost or loopback address means a different "
+            "server on every machine; connect through the server's network name to "
+            "claim it. Any other address listed could not be read as a host and port.",
             context=str(list(claims_report.addresses_not_claimed)),
         )
 
@@ -481,8 +523,8 @@ def _server_has_registry(
             sorted({claim.key.platform for claim in claims})
         )
     except Exception as e:
-        report.claims_failed.append(
-            f"Could not reach the platform instance registry: {e}"
+        _record_failure(
+            report, f"Could not reach the platform instance registry: {e}", e
         )
         return False
     if snapshot is None:
@@ -571,6 +613,20 @@ def _claim_one(
                 f"claims {desired.instance or 'no instance'}"
             )
             return None
+        if (
+            existing is not None
+            and existing.instance == desired.instance
+            and _precedence(existing.origin) > _precedence(origin)
+            and (desired.env != existing.env or desired.state != existing.state)
+        ):
+            # The server accepts this write (the higher origin is carried forward), but
+            # it would clear the env or reactivate a claim someone retired by hand.
+            report.claims_outranked.append(
+                f"{claim.key.namespace}: {existing.origin} claim for "
+                f"{existing.instance or 'no instance'} is {existing.state} with env "
+                f"{existing.env}; this recipe uses env {claim.env}"
+            )
+            return None
         if desired.env != claim.env:
             report.claims_env_conflicts.append(
                 f"{claim.key.namespace}: env cleared; this recipe uses {claim.env}"
@@ -582,7 +638,7 @@ def _claim_one(
 
     written, error = _write_versioned(graph, claim.key.urn, build)
     if error is not None:
-        report.claims_failed.append(f"{claim.key.namespace}: {error}")
+        _record_failure(report, f"{claim.key.namespace}: {error}", error)
     elif written is not None:
         report.claims_written.append(
             f"{claim.key.namespace} -> {claim.instance or 'no instance'}"
@@ -632,7 +688,7 @@ def _withdraw_instance(
 
     written, error = _write_versioned(graph, claim.key.urn, build)
     if error is not None:
-        report.claims_failed.append(f"{claim.key.namespace}: {error}")
+        _record_failure(report, f"{claim.key.namespace}: {error}", error)
     elif written is not None:
         report.claims_retired.append(claim.key.namespace)
     elif drop_out:
@@ -677,7 +733,7 @@ def _release_unpresented(
             _release_one(graph, urn, platforms, report, pipeline_name)
         except Exception as e:
             logger.warning(f"Failed to retire {urn}: {e}")
-            report.claims_failed.append(f"retiring {urn}: {e}")
+            _record_failure(report, f"retiring {urn}: {e}", e)
 
 
 def _release_one(
@@ -715,7 +771,7 @@ def _release_one(
 
     released, error = _write_versioned(graph, urn, build)
     if error is not None:
-        report.claims_failed.append(f"{namespace}: {error}")
+        _record_failure(report, f"{namespace}: {error}", error)
     elif released is not None:
         if released.state == DataPlatformConnectionClaimStateClass.RETIRED:
             report.claims_retired.append(released.connectionNamespace)

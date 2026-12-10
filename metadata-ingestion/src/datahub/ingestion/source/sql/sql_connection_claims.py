@@ -52,7 +52,10 @@ def connection_address(config: BasicSQLAlchemyConfig) -> str:
             logger.debug(f"Cannot read the host from sqlalchemy_uri: {e}")
             return config.host_port
         if url.host:
-            return f"{url.host}:{url.port}" if url.port else url.host
+            # SQLAlchemy strips the brackets from an IPv6 host, and without them the
+            # port cannot be told apart from the address.
+            host = f"[{url.host}]" if ":" in url.host else url.host
+            return f"{host}:{url.port}" if url.port else host
     return config.host_port
 
 
@@ -66,8 +69,10 @@ def build_sql_connection_claims(
     instance is the server, and dataset names already tell its databases apart. A
     local address is not claimed (see ``is_local_address``). A Redshift endpoint also
     claims its OpenLineage spelling, which jobs report instead of the endpoint."""
-    key = make_connection_key(connection_address(config), platform=platform)
+    address = connection_address(config)
+    key = make_connection_key(address, platform=platform)
     if key is None:
+        report.addresses_not_claimed.append(address)
         return []
     keys: List[ConnectionKey] = [key]
     alias = redshift_openlineage_namespace(key.namespace)
