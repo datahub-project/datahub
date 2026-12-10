@@ -13,7 +13,11 @@ from tableauserverclient import Server
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigModel
-from datahub.ingestion.connection_registry.namespace import userinfo_end
+from datahub.ingestion.connection_registry.namespace import (
+    AUTHORITY_END,
+    unexplained_at,
+    userinfo_end,
+)
 from datahub.ingestion.connection_registry.resolver import (
     UNRESOLVED,
     PlatformInstanceResolver,
@@ -879,9 +883,6 @@ class TableauUpstreamReference:
         )
 
 
-_AUTHORITY_END = re.compile(r"[/?#;]")
-
-
 def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
     """The host and port of a database server as Tableau reports it: a URL, a host,
     ``host:port``, ``[ipv6]:port`` or a bare IPv6 literal, with or without
@@ -901,11 +902,11 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     # registry key: an unencoded password often contains /.
     cut = userinfo_end(rest)
     rest = rest[cut:]
-    boundary = _AUTHORITY_END.search(rest)
+    boundary = AUTHORITY_END.search(rest)
     authority, tail = (
         (rest[: boundary.start()], rest[boundary.start() :]) if boundary else (rest, "")
     )
-    if cut and "@" in tail:
+    if unexplained_at(tail, stripped=cut > 0):
         # The messages leave the address out: it can carry credentials.
         raise ValueError("ambiguous userinfo in a server address")
     port_text: Optional[str] = None
