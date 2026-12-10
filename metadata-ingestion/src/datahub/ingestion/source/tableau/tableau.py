@@ -117,6 +117,7 @@ from datahub.ingestion.source.tableau.tableau_common import (
     OverriddenInfoFn,
     TableauLineageOverrides,
     TableauUpstreamReference,
+    UnshownAddress,
     clean_query,
     clean_table_name,
     custom_sql_graphql_query,
@@ -1125,6 +1126,8 @@ def _loggable_server_address(server_connection: Optional[str]) -> Optional[str]:
         address = database_server_address(server_connection)
     except ValueError:
         return "<not readable, not shown>"
+    if isinstance(address, UnshownAddress):
+        return "<may hold user info, not shown>"
     return loggable_host(address)
 
 

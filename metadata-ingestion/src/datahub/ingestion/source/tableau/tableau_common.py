@@ -971,8 +971,9 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
 # JDBC URLs whose properties follow the host after a ;, where user=me@corp.com is
 # ordinary and urlparse misreads the host.
 _SEMICOLON_PROPERTY_SCHEMES = ("sqlserver:", "jtds:")
-# A property value may be braced to hold a ;, as in password={a;b}.
-_PROPERTY = r";[^;={}]+=(?:\{[^}]*\}|[^;{}]*)"
+# A property value may be braced to hold a ;, as in password={a;b}; a } inside the
+# braces is written }}.
+_PROPERTY = r";[^;={}]+=(?:\{(?:[^}]|\}\})*\}|[^;{}]*)"
 _SQL_SERVER_TAIL = re.compile(rf"(?:{_PROPERTY})*;?")
 _JTDS_TAIL = re.compile(rf"(?:/[^;/?#@]*)?(?:{_PROPERTY})*;?")
 
@@ -1011,19 +1012,46 @@ def _urlsplit_hostname(body: str) -> Optional[str]:
         return None
 
 
+class UnshownAddress(str):
+    """A server address that is looked up in the registry but never logged or
+    reported. ``svc_user:1234;user=x@db.example.com`` and
+    ``dbhost:1433;user=me@corp.com`` have one shape: a user name and password before a
+    property, or a server with a user property. No reading tells them apart, so the
+    second still resolves and neither is shown."""
+
+
+def _every_at_ends_the_user_info(server: str) -> bool:
+    """Whether the only @ in ``server``, if any, is the one that ends its user info.
+    Without an @ the text holds no user info by any grammar: a driver would connect to
+    what it names."""
+    ats = server.count("@")
+    if ats != 1:
+        return ats == 0
+    body = server[len("jdbc:") :] if server.lower().startswith("jdbc:") else server
+    if body.lower().startswith(ORACLE_THIN_PREFIX):
+        # The @ always precedes an Oracle thin URL's host.
+        return True
+    rest = server.split("://", 1)[1] if "://" in server else server
+    return userinfo_end(rest) > 0
+
+
 def database_server_address(
     server: Optional[str], port: Optional[Union[int, str]] = None
 ) -> Optional[str]:
     """``host:port`` for a registry lookup. ``port`` is used only when ``server``
     carries none. An IPv6 host is always bracketed: the registry key reads a bare one
-    as host and port."""
+    as host and port. An ``UnshownAddress`` when ``server`` has an @ that may belong
+    to user info."""
     host, own_port = split_server_address(server)
     if host is None:
         return None
     if ":" in host:
         host = f"[{host}]"
     final_port = own_port if own_port is not None else _positive_port(port)
-    return host if final_port is None else f"{host}:{final_port}"
+    address = host if final_port is None else f"{host}:{final_port}"
+    if server and not _every_at_ends_the_user_info(server):
+        return UnshownAddress(address)
+    return address
 
 
 @dataclass(frozen=True)
@@ -1181,6 +1209,7 @@ def get_overridden_info(
             platform=platform,
             connection=address,
             configured_instance=platform_instance,
+            shown=not isinstance(address, UnshownAddress),
         )
         if resolution.resolved:
             platform_instance = resolution.instance
