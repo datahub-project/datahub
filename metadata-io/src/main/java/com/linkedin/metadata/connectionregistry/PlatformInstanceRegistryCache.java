@@ -138,7 +138,9 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
       return loaded;
     } catch (RuntimeException e) {
       lastLoadFailure = e;
-      lastLoadFailureMillis = now;
+      // Timed from the failure, not the attempt: a load that takes longer than the back-off to
+      // fail would otherwise let the next lookup start another full scan at once.
+      lastLoadFailureMillis = clock.millis();
       throw e;
     }
   }

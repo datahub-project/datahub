@@ -39,6 +39,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import org.testng.annotations.Test;
 
@@ -257,20 +258,28 @@ public class PlatformInstanceRegistryCacheTest {
   public void testFailedFirstLoadIsNotRetriedWithinTheBackoff() throws Exception {
     OperationContext opContext = mock(OperationContext.class);
     EntityService<?> entityService = storeWith(opContext);
-    when(entityService.listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt()))
-        .thenThrow(new IllegalStateException("storage unavailable"))
-        .thenReturn(page(List.of(info(), info()), List.of(LIVE, REMOVED), false, 0));
+    AtomicLong now = new AtomicLong();
     Clock clock = mock(Clock.class);
-    when(clock.millis()).thenReturn(0L, 1_000L, 20_000L);
+    when(clock.millis()).thenAnswer(invocation -> now.get());
+    // The load takes longer to fail than the 10 s back-off.
+    when(entityService.listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt()))
+        .thenAnswer(
+            invocation -> {
+              now.addAndGet(15_000L);
+              throw new IllegalStateException("storage unavailable");
+            })
+        .thenReturn(page(List.of(info(), info()), List.of(LIVE, REMOVED), false, 0));
 
     try (PlatformInstanceRegistryCache cache =
         new PlatformInstanceRegistryCache(entityService, opContext, 3600, 0, clock)) {
       assertThrows(IllegalStateException.class, cache::getClaims);
+      now.addAndGet(1_000L);
       assertThrows(IllegalStateException.class, cache::getClaims);
       verify(entityService, times(1))
           .listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt());
 
-      // Past the back-off the next lookup loads again.
+      // The back-off counts from the failure, so the next load runs only once it has passed.
+      now.addAndGet(10_000L);
       assertEquals(cache.getClaims().stream().map(Claim::getUrn).toList(), List.of(LIVE));
     }
   }
