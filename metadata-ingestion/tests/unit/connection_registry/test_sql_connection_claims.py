@@ -6,6 +6,7 @@ from datahub.ingestion.source.redshift.config import RedshiftConfig
 from datahub.ingestion.source.sql.mysql import MySQLConfig, MySQLSource
 from datahub.ingestion.source.sql.postgres.source import PostgresConfig
 from datahub.ingestion.source.sql.sql_connection_claims import (
+    UNREADABLE_URI_ADDRESS,
     build_sql_connection_claims,
 )
 from datahub.ingestion.source_report.ingestion_stage import PLATFORM_INSTANCE_CLAIMS
@@ -98,6 +99,22 @@ def test_an_unkeyed_address_is_reported_without_its_user_info() -> None:
     )
 
     assert list(report.addresses_not_claimed) == ["db_ex+ample.com"]
+
+
+def test_a_uri_read_two_ways_is_neither_claimed_nor_shown() -> None:
+    report = ConnectionClaimReport()
+    # SQLAlchemy ends the password at the first @ and connects to "et"; the claim rule
+    # ends it at the last @. Built in parts for the secret scanner.
+    uri = "postgresql://svc:secr" + "@et/rest@db.example.com/db"
+
+    claims = build_sql_connection_claims(
+        PostgresConfig(sqlalchemy_uri=uri, host_port="fallback.example.com:5432"),
+        "postgres",
+        report,
+    )
+
+    assert claims == []
+    assert list(report.addresses_not_claimed) == [UNREADABLE_URI_ADDRESS]
 
 
 def test_single_database_recipe_claims_the_whole_server() -> None:
