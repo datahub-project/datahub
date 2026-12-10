@@ -323,6 +323,26 @@ def test_related_assets_are_capped_with_a_total():
     assert out["relatedAssetsTotal"] == 40
 
 
+def test_a_datasets_ai_context_is_returned_whatever_fields_are_named():
+    entity = {
+        "urn": DATASET_URN,
+        "aiContext": {
+            "instructions": "Use for revenue analysis.",
+            "customInstructions": "- Do not join without tenant_id.",
+            "examples": ["Q: How is revenue defined? A: SUM(amount)."],
+            "attribution": {
+                "source": {"urn": "urn:li:dataContract:orders", "type": "DATA_CONTRACT"}
+            },
+        },
+        "ownership": {"owners": []},
+    }
+
+    # Owner-written guidance for agents: dropping it when a caller names other fields
+    # would have the agent answer against rules it never saw.
+    for fields in (None, ["ownership"], ["aiContext"]):
+        assert project_entity(entity, fields)["aiContext"] == entity["aiContext"]
+
+
 def test_every_nameable_field_is_actually_honoured():
     entity = {
         "urn": DATASET_URN,
@@ -420,6 +440,7 @@ def test_always_present_set_matches_what_the_projection_actually_does():
         "parentDomains": {"domains": [{"urn": "urn:li:domain:parent"}]},
         "dataProduct": {"relationships": []},
         "deprecation": {"deprecated": True},
+        "aiContext": {"instructions": "Use for revenue analysis."},
         "subTypes": {"typeNames": ["View"]},
         "definition": {"qualifiedName": "prop"},
         "siblings": ["urn:li:dataset:(urn:li:dataPlatform:dbt,orders,PROD)"],

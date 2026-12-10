@@ -14,6 +14,7 @@ import com.linkedin.datahub.graphql.generated.Container;
 import com.linkedin.datahub.graphql.generated.CorpGroup;
 import com.linkedin.datahub.graphql.generated.CorpUser;
 import com.linkedin.datahub.graphql.generated.Dashboard;
+import com.linkedin.datahub.graphql.generated.DataContract;
 import com.linkedin.datahub.graphql.generated.DataFlow;
 import com.linkedin.datahub.graphql.generated.DataHubPageModule;
 import com.linkedin.datahub.graphql.generated.DataHubPageTemplate;
@@ -223,6 +224,10 @@ public class UrnToEntityMapper implements ModelMapper<com.linkedin.common.urn.Ur
       ((OwnershipTypeEntity) partialEntity).setUrn(input.toString());
       ((OwnershipTypeEntity) partialEntity).setType(EntityType.CUSTOM_OWNERSHIP_TYPE);
     }
+    if (input.getEntityType().equals(CUSTOM_FABRIC_TYPE_ENTITY_NAME)) {
+      partialEntity =
+          com.linkedin.datahub.graphql.types.customfabrictype.CustomFabricTypeMapper.fromUrn(input);
+    }
     if (input.getEntityType().equals(STRUCTURED_PROPERTY_ENTITY_NAME)) {
       partialEntity = new StructuredPropertyEntity();
       ((StructuredPropertyEntity) partialEntity).setUrn(input.toString());
@@ -287,6 +292,11 @@ public class UrnToEntityMapper implements ModelMapper<com.linkedin.common.urn.Ur
       partialEntity = new DataHubPageModule();
       ((DataHubPageModule) partialEntity).setUrn(input.toString());
       ((DataHubPageModule) partialEntity).setType(EntityType.DATAHUB_PAGE_MODULE);
+    }
+    if (input.getEntityType().equals(DATA_CONTRACT_ENTITY_NAME)) {
+      partialEntity = new DataContract();
+      ((DataContract) partialEntity).setUrn(input.toString());
+      ((DataContract) partialEntity).setType(EntityType.DATA_CONTRACT);
     }
     if (input.getEntityType().equals(DOCUMENT_ENTITY_NAME)) {
       partialEntity = new Document();
