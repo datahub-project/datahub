@@ -69,7 +69,11 @@ public class DeleteEntityServiceGuardHandlingTest {
   private final EntitySearchService _searchService = mock(EntitySearchService.class);
   private final MetricUtils _metricUtils = mock(MetricUtils.class);
   private final DeleteEntityService _deleteEntityService =
-      new DeleteEntityService(_entityService, _graphService, _searchService, null, null);
+      DeleteEntityService.builder()
+          .entityService(_entityService)
+          .graphService(_graphService)
+          .searchService(_searchService)
+          .build();
 
   // TestNG reuses this instance across data-provider rows, so mock invocations must not carry over.
   @BeforeMethod
@@ -242,8 +246,14 @@ public class DeleteEntityServiceGuardHandlingTest {
   }
 
   private DeleteEntityService referenceCleanup(boolean conditional) {
-    return new DeleteEntityService(
-        _entityService, _graphService, _searchService, null, _metricUtils, conditional, 3);
+    return DeleteEntityService.builder()
+        .entityService(_entityService)
+        .graphService(_graphService)
+        .searchService(_searchService)
+        .metricUtils(_metricUtils)
+        .conditionalReferenceWrites(conditional)
+        .conditionalWriteLimit(3)
+        .build();
   }
 
   /** Two datasets carry the deleted tag and another; rewriting TAGGED_ONE's tags throws. */

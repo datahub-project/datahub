@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
+import com.linkedin.metadata.search.elasticsearch.client.shim.AliasLookupRequests;
 import com.linkedin.metadata.search.elasticsearch.client.shim.OpenSearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchConnectionPoolMetrics;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchHttpProxyConfigurator;
@@ -775,7 +776,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       throws IOException {
     // RHLC allows 404: the body still parses into a GetAliasesResponse carrying the error.
     return performAndParse(
-        OpenSearchShimBridge.getAlias(getAliasesRequest),
+        OpenSearchShimBridge.getAlias(AliasLookupRequests.indexScoped(getAliasesRequest)),
         options,
         GetAliasesResponse::fromXContent,
         RestStatus.NOT_FOUND.getStatus());
@@ -1175,7 +1176,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
                         TimeValue.timeValueSeconds(retryInterval), numRetries))
                 .build();
 
-    initBulkProcessors(threadCount, processorFactory);
+    initBulkProcessors(threadCount, bulkRequestsLimit, metricUtils, processorFactory);
 
     log.info("Initialized {} async bulk processors for parallel execution", threadCount);
   }
@@ -1207,7 +1208,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
                         TimeValue.timeValueSeconds(retryInterval), numRetries))
                 .build();
 
-    initBulkProcessors(threadCount, processorFactory);
+    initBulkProcessors(threadCount, bulkRequestsLimit, metricUtils, processorFactory);
 
     log.info("Initialized {} bulk processors for parallel execution", threadCount);
   }

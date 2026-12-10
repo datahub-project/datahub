@@ -6,10 +6,23 @@ on:
     branches:
       - master
   pull_request:
+    # labeled/unlabeled: adding or removing the "env-change-intended" label re-runs the snapshot diff.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     branches:
       - master
     paths:
       - ".github/workflows/verify-quickstart-compose.yml"
+      - ".github/scripts/check_quickstart_compose.sh"
+      - ".github/scripts/compose_env_snapshot.py"
+      - "docker/**"
+      - "env/**"
+      # The snapshot tool copies the AI leg and ZDU settings from these workflows.
+      - ".github/workflows/docker-unified.yml"
+      - ".github/workflows/zdu-e2e-daily.yml"
+      - "smoke-test/run-quickstart.sh"
+      # Env files the AI scenario and the Spark Gradle task point compose at.
+      - "smoke-test/test_resources/actions/actions.env"
+      - "metadata-integration/java/acryl-spark-lineage/spark-smoke-test/**/*.env"
 jobs:
   verify-quickstart-compose-updated:
     name: Verify quickstart compose file is up-to-date
@@ -40,6 +53,14 @@ jobs:
         # If there are build changes, then the generated file will be different from the one in the PR
         run: |
           git diff --exit-code docker/quickstart/docker-compose.quickstart-profile.yml
+
+      # The released CLI downloads this file and cannot resolve env_file paths.
+      - name: Verify generated file has no env_file
+        run: |
+          if grep -nE '^[[:space:]]*env_file:' docker/quickstart/docker-compose.quickstart-profile.yml; then
+            echo "docker-compose.quickstart-profile.yml must be fully resolved; it has env_file keys."
+            exit 1
+          fi
 
       - name: Install yq
         run: |
@@ -137,3 +158,55 @@ jobs:
           echo "in metadata-ingestion/src/datahub/cli/docker_check.py"
           echo ""
           echo "=========================================================="
+
+  # Renders every compose stack (profiles, Gradle quickstart tasks, smoke, AI leg, ZDU) and,
+  # on a PR, diffs the rendered model of the base branch against the PR. The diff is a job
+  # summary; any difference fails the job unless the PR carries the "env-change-intended" label.
+  compose-env-snapshot:
+    name: Compose env snapshot
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # On a PR, HEAD is the merge commit and HEAD^1 the base branch it merges into.
+          fetch-depth: 2
+
+      - name: Set up toolchain
+        uses: ./.github/actions/setup-toolchain
+        with:
+          python: false
+          gradle-cache-provider: basic
+          gradle-cache-read-only: true
+
+      - name: Every stack renders
+        run: python3 .github/scripts/compose_env_snapshot.py snapshot -o "$RUNNER_TEMP/head.json"
+
+      - name: Snapshot the base branch
+        if: github.event_name == 'pull_request' && !cancelled()
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
+          # The base may fail to render where the PR fixes it; the diff shows that.
+          python3 .github/scripts/compose_env_snapshot.py snapshot --root "$RUNNER_TEMP/base" \
+            -o "$RUNNER_TEMP/base.json" || true
+
+      - name: Diff base against PR
+        if: github.event_name == 'pull_request' && !cancelled()
+        env:
+          ENV_CHANGE_INTENDED: ${{ contains(github.event.pull_request.labels.*.name, 'env-change-intended') }}
+        run: |
+          status=0
+          python3 .github/scripts/compose_env_snapshot.py diff --markdown \
+            "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" > "$RUNNER_TEMP/diff.md" || status=$?
+          { echo "## Compose env snapshot: base vs PR"; echo; cat "$RUNNER_TEMP/diff.md"; } >> "$GITHUB_STEP_SUMMARY"
+          head -n 40 "$RUNNER_TEMP/diff.md"
+          # diff exits 1 for a difference and 2 for a tool error; an error always fails.
+          if [ "$status" -gt 1 ]; then
+            echo "::error::The snapshot diff failed (exit $status); see the log above."
+            exit 1
+          fi
+          if [ "$status" -eq 1 ] && [ "$ENV_CHANGE_INTENDED" != "true" ]; then
+            echo "::error::The rendered compose model changed. Read the diff in the job summary." \
+              "If the change is intended, add the 'env-change-intended' label; otherwise fix the PR."
+            exit 1
+          fi

@@ -57,6 +57,11 @@ class SQLSourceReport(
     DetailedProfilerReportMixin,
 ):
     tables_scanned: int = 0
+    # Tables, views and procedures skipped one by one because the database
+    # connection dropped and could not be re-opened; see
+    # SQLAlchemySource.recover_lost_connection. Objects in a schema step that was
+    # skipped as a whole (for example all of a schema's views) are not counted.
+    objects_skipped_after_connection_loss: int = 0
     views_scanned: int = 0
     entities_profiled: int = 0
     filtered: LossyList[str] = field(default_factory=LossyList)

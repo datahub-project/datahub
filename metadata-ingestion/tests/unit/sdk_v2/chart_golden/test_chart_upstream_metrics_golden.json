@@ -1,0 +1,59 @@
+[
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(looker,revenue_chart)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:looker"
+        }
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(looker,revenue_chart)",
+    "changeType": "UPSERT",
+    "aspectName": "chartInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {},
+            "title": "revenue_chart",
+            "description": "",
+            "lastModified": {
+                "created": {
+                    "time": 0,
+                    "actor": "urn:li:corpuser:unknown"
+                },
+                "lastModified": {
+                    "time": 0,
+                    "actor": "urn:li:corpuser:unknown"
+                }
+            },
+            "inputs": [
+                {
+                    "string": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders,PROD)"
+                }
+            ]
+        }
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(looker,revenue_chart)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamMetrics",
+    "aspect": {
+        "json": {
+            "metrics": [
+                {
+                    "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,total_revenue)"
+                },
+                {
+                    "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,order_count)"
+                }
+            ]
+        }
+    }
+}
+]

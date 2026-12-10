@@ -55,14 +55,30 @@ public class ValidationApiUtils {
   }
 
   public static void validateTrimOrThrow(RecordTemplate record) {
-    RecordTemplateValidator.validateTrim(
-        record,
-        validationResult -> {
-          throw new ValidationException(
-              String.format(
-                  "Failed to validate record with class %s: %s",
-                  record.getClass().getName(), validationResult.getMessages().toString()));
-        });
+    final String prefix =
+        String.format("Failed to validate record with class %s: ", record.getClass().getName());
+    rejectWrongShape(
+        prefix,
+        () ->
+            RecordTemplateValidator.validateTrim(
+                record,
+                validationResult -> {
+                  throw new ValidationException(prefix + validationResult.getMessages().toString());
+                }));
+  }
+
+  /**
+   * Pegasus throws an {@link IllegalStateException} instead of reporting a failure when a value has
+   * the wrong shape for its schema (e.g. an object where an array is declared). Reject it like any
+   * other schema violation, so the caller gets a client error.
+   */
+  private static void rejectWrongShape(
+      @Nonnull String messagePrefix, @Nonnull Runnable validation) {
+    try {
+      validation.run();
+    } catch (IllegalStateException e) {
+      throw new ValidationException(messagePrefix + e.getMessage());
+    }
   }
 
   /**
@@ -279,15 +295,19 @@ public class ValidationApiUtils {
     RecordTemplateValidator.validate(
         EntityApiUtils.buildKeyAspect(entityRegistry, urn), resultFunction, validator);
     if (aspect != null) {
-      RecordTemplateValidator.validateTrim(aspect, resultFunction, validator);
+      rejectWrongShape(
+          "Invalid format for aspect: " + entitySpec.getName() + "\n Cause: ",
+          () -> RecordTemplateValidator.validateTrim(aspect, resultFunction, validator));
     }
   }
 
   /**
    * Validates an aspect being indexed (an MCL). References to entity types this registry doesn't
    * know are dropped first, so they are neither indexed nor rejected.
+   *
+   * @return how many such references were dropped
    */
-  public static void validateRecordTemplate(
+  public static int validateRecordTemplate(
       EntitySpec entitySpec,
       Urn urn,
       @Nullable RecordTemplate aspect,
@@ -307,12 +327,16 @@ public class ValidationApiUtils {
     RecordTemplateValidator.validate(
         EntityApiUtils.buildKeyAspect(entityRegistry, urn), resultFunction, validator);
 
-    if (aspect != null) {
-      // References to entity types this registry doesn't know (written by a newer version before
-      // a rollback) are dropped rather than indexed, and don't fail the aspect.
-      reportStripped(handling().stripUnknownReferences(aspect, entityRegistry), aspect, urn);
-      RecordTemplateValidator.validateTrim(aspect, resultFunction, validator);
+    if (aspect == null) {
+      return 0;
     }
+    // References to entity types this registry doesn't know (written by a newer version before a
+    // rollback) are dropped rather than indexed, and don't fail the aspect. Logged here for every
+    // caller; counted by the caller that has the metrics.
+    final int removed = handling().stripUnknownReferences(aspect, entityRegistry);
+    reportStripped(removed, aspect, urn);
+    RecordTemplateValidator.validateTrim(aspect, resultFunction, validator);
+    return removed;
   }
 
   private static void reportStripped(

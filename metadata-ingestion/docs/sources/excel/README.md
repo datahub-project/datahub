@@ -6,10 +6,11 @@ The DataHub integration for Excel covers file/lakehouse metadata entities such a
 
 ## Concept Mapping
 
-| Excel Entity                 | DataHub Entity | Description                                                                                                                          |
-| ---------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Excel Worksheet**          | **Dataset**    | Each worksheet becomes a dataset with URN pattern: `urn:li:dataset:(urn:li:dataPlatform:excel,{path}/[{filename}]{sheet_name},PROD)` |
-| **File/Directory Structure** | **Container**  | Directory hierarchy creates containers with obfuscated URNs for organizing datasets                                                  |
+| Source Concept                        | DataHub Concept                                                        | Notes                                                                                                                 |
+| ------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Excel worksheet                       | [Dataset](../../metamodel/entities/dataset.md) (subtype: —)            | URN name pattern `{path}/[{filename}]{sheet_name}`; only the active sheet when `active_sheet_only` (default `false`). |
+| Directory in the file path            | [Container](../../metamodel/entities/container.md) (subtype: `Folder`) | One per directory level, keyed by GUID; for S3 and ABS paths the bucket/container is also a `Folder`.                 |
+| S3 bucket / S3 object / ABS blob tags | [Tag](../../metamodel/entities/tag.md) (subtype: —)                    | Opt-in via `use_s3_bucket_tags` / `use_s3_object_tags` / `use_abs_blob_tags` (all default `false`).                   |
 
 :::info Excel workbook
 

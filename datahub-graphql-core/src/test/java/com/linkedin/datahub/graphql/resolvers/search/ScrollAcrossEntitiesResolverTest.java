@@ -92,6 +92,55 @@ public class ScrollAcrossEntitiesResolverTest {
   }
 
   @Test
+  public void testEntityTypeNamesReachTheScroll() throws Exception {
+    ScrollResult mockResult = new ScrollResult();
+    mockResult.setPageSize(0);
+    mockResult.setNumEntities(0);
+    mockResult.setMetadata(new SearchResultMetadata());
+    mockResult.setEntities(new SearchEntityArray());
+    ScrollAcrossEntitiesInput input = new ScrollAcrossEntitiesInput();
+    input.setTypes(Collections.singletonList(EntityType.DATASET));
+    input.setEntityTypeNames(java.util.List.of(Constants.CHART_ENTITY_NAME));
+    input.setQuery("test");
+    input.setCount(5);
+    Mockito.when(_env.getArgument("input")).thenReturn(input);
+    QueryContext context = getMockAllowContext();
+    Mockito.when(_env.getContext()).thenReturn(context);
+    Mockito.when(
+            _entityClient.scrollAcrossEntities(
+                any(), any(), any(), any(), any(), any(), any(), Mockito.anyInt()))
+        .thenReturn(mockResult);
+
+    _resolver.get(_env).get();
+
+    verify(_entityClient)
+        .scrollAcrossEntities(
+            any(),
+            eq(java.util.List.of(Constants.DATASET_ENTITY_NAME, Constants.CHART_ENTITY_NAME)),
+            eq("test"),
+            any(),
+            eq(null),
+            eq("5m"),
+            eq(Collections.emptyList()),
+            eq(5));
+  }
+
+  @Test
+  public void testUnsupportedEntityTypeNameIsRejected() {
+    ScrollAcrossEntitiesInput input = new ScrollAcrossEntitiesInput();
+    input.setEntityTypeNames(java.util.List.of("noSuchType"));
+    input.setQuery("test");
+    Mockito.when(_env.getArgument("input")).thenReturn(input);
+    QueryContext context = getMockAllowContext();
+    Mockito.when(_env.getContext()).thenReturn(context);
+
+    Assert.assertThrows(
+        com.linkedin.datahub.graphql.exception.ValidationException.class,
+        () -> _resolver.get(_env));
+    Mockito.verifyNoInteractions(_entityClient);
+  }
+
+  @Test
   public void testGetSuccessWithScrollIdAndKeepAlive() throws Exception {
     ScrollResult mockResult = new ScrollResult();
     mockResult.setPageSize(0);

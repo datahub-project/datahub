@@ -496,11 +496,14 @@ public class UpdateIndicesV2Strategy implements UpdateIndicesStrategy {
         SearchDocumentTransformer.handleRemoveFields(
             searchDocumentNode, previousSearchDocument.orElse(null));
     // Serialized before any semantic-only augmentation below, so the base V2 index never sees
-    // semantic-only fields such as resolvedTextSha256.
-    String finalDocument = finalDocumentNode.toString();
-
-    // Write to V2 index
-    elasticSearchService.upsertDocument(opContext, entityName, finalDocument, docId);
+    // semantic-only fields such as resolvedTextSha256. The embeddings and skip markers are stripped
+    // too: only the semantic sidecar holds them, and a base index that maps them dynamically
+    // rejects multi-chunk vectors on Elasticsearch 8.
+    SearchDocumentTransformer.toV2BaseIndexDocument(finalDocumentNode)
+        .ifPresent(
+            baseDocument ->
+                elasticSearchService.upsertDocument(
+                    opContext, entityName, baseDocument.toString(), docId));
 
     // Dual-write to semantic index if enabled for this entity
     if (shouldWriteToSemanticIndex(opContext, entityName)) {
@@ -612,10 +615,14 @@ public class UpdateIndicesV2Strategy implements UpdateIndicesStrategy {
       return;
     }
 
-    // Serialized before any semantic-only augmentation below, mirroring the upsert path, so the
-    // base V2 index never sees semantic-only fields such as resolvedTextSha256.
-    elasticSearchService.upsertDocument(
-        opContext, entityName, searchDocument.get().toString(), docId);
+    // Mirrors the upsert path: the base V2 index never sees semantic-only fields such as
+    // resolvedTextSha256, and the embeddings and skip markers are stripped, so deleting
+    // semanticContent writes nothing to the base index.
+    SearchDocumentTransformer.toV2BaseIndexDocument(searchDocument.get())
+        .ifPresent(
+            baseDocument ->
+                elasticSearchService.upsertDocument(
+                    opContext, entityName, baseDocument.toString(), docId));
 
     // Mirror the upsert path's semantic dual-write for non-key aspect deletes. Without this,
     // deleting the semanticText override leaves the old override text and resolvedTextSha256 in

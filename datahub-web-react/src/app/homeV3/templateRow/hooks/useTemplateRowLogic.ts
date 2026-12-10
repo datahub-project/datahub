@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import { isModuleRenderedSmall } from '@app/homeV3/context/hooks/utils/moduleOperationsUtils';
 import { ModulePositionInput } from '@app/homeV3/template/types';
 import { useDragRowContext } from '@app/homeV3/templateRow/hooks/useDragRowContext';
+import { useIsModuleHidden } from '@app/homeV3/templateRow/hooks/useIsModuleHidden';
 import { WrappedRow } from '@app/homeV3/templateRow/types';
 
 interface ModulePosition {
@@ -25,6 +26,14 @@ export function useTemplateRowLogic(row: WrappedRow, rowIndex: number) {
         [isRowFull, isDraggingFromSameRow],
     );
 
+    const isModuleHidden = useIsModuleHidden();
+    // Modules hidden up front (Connect AI Tools while MCP is off) take no space, so the others are
+    // sized for the modules actually shown. Each keeps its stored moduleIndex.
+    const visibleModules = useMemo(
+        () => row.modules.filter((module) => !isModuleHidden(module)),
+        [row.modules, isModuleHidden],
+    );
+
     // Generate module positions with all necessary data
     const modulePositions = useMemo(
         (): ModulePosition[] =>
@@ -34,16 +43,16 @@ export function useTemplateRowLogic(row: WrappedRow, rowIndex: number) {
                     rowIndex,
                     rowSide: moduleIndex === 0 ? 'left' : 'right',
                     moduleIndex,
-                    numberOfModulesInRow: row.modules.length,
+                    numberOfModulesInRow: Math.max(visibleModules.length, 1),
                 } as ModulePositionInput,
                 key: `${module.urn}-${moduleIndex}`,
             })),
-        [row.modules, rowIndex],
+        [row.modules, rowIndex, visibleModules.length],
     );
 
     const isSmallRow = useMemo(
-        () => (row.modules.length > 0 ? isModuleRenderedSmall(row.modules[0]) : null),
-        [row.modules],
+        () => (visibleModules.length > 0 ? isModuleRenderedSmall(visibleModules[0]) : null),
+        [visibleModules],
     );
 
     return {

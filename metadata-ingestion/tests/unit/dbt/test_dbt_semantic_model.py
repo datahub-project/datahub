@@ -1584,7 +1584,9 @@ def test_an_explicit_request_the_server_refuses_is_warned_about():
     source = _source(emit_semantic_model_entities=True, graph=graph)
 
     assert not source._emit_semantic_model_entities()
-    assert source.report.warnings
+    assert [w.title for w in source.report.warnings] == [
+        "emit_semantic_model_entities forced off"
+    ]
 
 
 def test_a_failed_metrics_probe_warns_even_on_the_auto_enable_path():

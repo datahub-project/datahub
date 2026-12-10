@@ -31,6 +31,7 @@ on:
       - "metadata model generate"
       - "Metadata Models Custom CI"
       - "metadata-io"
+      - "MFE runtime"
       - "Nightly Docker Test"
       - "OAuth Smoke Test"
       - "PR Title Check"
@@ -42,6 +43,7 @@ on:
       - "Release Tests"
       - "Release Validation"
       - "spark smoke test"
+      - "Standards docs"
       - "Vercel Preview Cleanup"
       - "Verify Quickstart Compose"
     types:
@@ -95,7 +97,7 @@ jobs:
         github.event.workflow_run.head_branch == github.event.repository.default_branch ||
         startsWith(github.event.workflow_run.head_branch, 'releases/')
       )
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-slim
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -161,6 +163,7 @@ jobs:
     runs-on: ubuntu-22.04
     # Only retrigger workflows known to have flaky tests, on first failure only,
     # and only when triggered by workflow_run (not workflow_dispatch).
+    # notify-slack-failure lists the same workflows to alert on a cancelled retry.
     if: >-
       github.event_name == 'workflow_run' &&
       (
@@ -173,36 +176,59 @@ jobs:
       github.event.workflow_run.run_attempt == 1
     permissions:
       actions: write
+    outputs:
+      rerun_requested: ${{ steps.rerun.outcome == 'success' }}
     steps:
       - name: Rerun failed jobs
+        id: rerun
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          gh api \
+          if ! gh api \
             --method POST \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
-            "/repos/${REPOSITORY}/actions/runs/${RUN_ID}/rerun-failed-jobs"
+            "/repos/${REPOSITORY}/actions/runs/${RUN_ID}/rerun-failed-jobs"; then
+            echo "::warning::Rerun request for run ${RUN_ID} failed; notifying on attempt 1"
+            exit 1
+          fi
 
   # Notify Slack on CI failure on protected branches.
   # Fires when:
   #   - workflow_dispatch with notify_slack=true (manual testing)
-  #   - workflow_run that failed or timed out,
+  #   - workflow_run that failed, timed out, or whose automatic retry was cancelled,
   #       - triggered by schedule/release
   #       - or a push to a protected branch (default, release/*)
+  # Skipped when retry-on-failure has rerun the failed jobs: the rerun's
+  # completion notifies instead, so a retried run sends one failure alert.
+  # A cancelled automatic retry (attempt 2 of a workflow retry-on-failure
+  # reruns) also notifies, since its failed first attempt did not. Nightly
+  # Docker Test's concurrency group cancels its rerun when another nightly run
+  # starts. The workflow list must match retry-on-failure's.
+  # retry-on-failure reruns with the GITHUB_TOKEN, so its attempt 2 has
+  # triggering_actor github-actions[bot]. A person's rerun after a failed
+  # rerun request has their login instead: attempt 1 already notified, so
+  # cancelling that rerun stays quiet.
   notify-slack-failure:
     name: Notify Slack on CI failure
+    needs: [retry-on-failure]
     if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.notify_slack == true)
-      || (github.event_name == 'workflow_run'
-          && contains(fromJSON('["failure","timed_out"]'), github.event.workflow_run.conclusion)
-          && (contains(fromJSON('["schedule","release"]'), github.event.workflow_run.event)
-              || (github.event.workflow_run.event == 'push'
-                  && (github.event.workflow_run.head_branch == github.event.repository.default_branch
-                      || startsWith(github.event.workflow_run.head_branch, 'releases/')))))
+      !cancelled()
+      && needs.retry-on-failure.outputs.rerun_requested != 'true'
+      && ((github.event_name == 'workflow_dispatch' && inputs.notify_slack == true)
+          || (github.event_name == 'workflow_run'
+              && (contains(fromJSON('["failure","timed_out"]'), github.event.workflow_run.conclusion)
+                  || (github.event.workflow_run.conclusion == 'cancelled'
+                      && github.event.workflow_run.run_attempt == 2
+                      && github.event.workflow_run.triggering_actor.login == 'github-actions[bot]'
+                      && contains(fromJSON('["Docker Build, Scan, Test","E2E Tests","metadata-io","Nightly Docker Test"]'), github.event.workflow_run.name)))
+              && (contains(fromJSON('["schedule","release"]'), github.event.workflow_run.event)
+                  || (github.event.workflow_run.event == 'push'
+                      && (github.event.workflow_run.head_branch == github.event.repository.default_branch
+                          || startsWith(github.event.workflow_run.head_branch, 'releases/'))))))
     uses: ./.github/workflows/notify-slack-status.yml
     secrets: inherit
     with:
@@ -213,7 +239,7 @@ jobs:
 
   # Notify Slack when an E2E Tests post-commit push run passes, on its first
   # attempt or on retry-on-failure's rerun. A run whose retry also fails sends
-  # only the failure notifications above.
+  # only the failure notification above.
   notify-slack-e2e-success:
     name: Notify Slack on E2E Tests success
     if: >-

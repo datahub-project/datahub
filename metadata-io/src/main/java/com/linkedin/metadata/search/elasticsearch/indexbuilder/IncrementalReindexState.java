@@ -121,6 +121,20 @@ public final class IncrementalReindexState {
    */
   public static final String BACKFILL_URNS_PROCESSED = "backfillUrnsProcessed";
 
+  /**
+   * {@link ReindexConfig#targetStateHash()} of the target this row was started for. Written at the
+   * start, not the completion: a fill can span runs, and the target by then may not be the one the
+   * index was built from.
+   */
+  public static final String TARGET_HASH = "targetHash";
+
+  /**
+   * {@link ReindexConfig#currentStateHash()} of the index read back once the row completed. With
+   * {@link #TARGET_HASH} it tells a difference that rebuilding cannot remove from a change made
+   * since: a completed row whose target and live index both still match is not rebuilt again.
+   */
+  public static final String LIVE_HASH = "liveHash";
+
   private static final List<String> TRACKED_PROPERTIES =
       List.of(
           NEXT_INDEX_NAME,
@@ -336,6 +350,25 @@ public final class IncrementalReindexState {
       @Nonnull EntityIndexVersion version) {
     Map<String, String> result = new HashMap<>(existing);
     result.put(key(indexName, INDEX_VERSION), version.name());
+    return result;
+  }
+
+  /**
+   * Records the target a row is started for and drops the live hash of any earlier completion,
+   * which described an index this row replaces.
+   */
+  public static Map<String, String> setTargetHash(
+      @Nonnull Map<String, String> existing, @Nonnull String indexName, @Nonnull String hash) {
+    Map<String, String> result = new HashMap<>(existing);
+    result.put(key(indexName, TARGET_HASH), hash);
+    result.remove(key(indexName, LIVE_HASH));
+    return result;
+  }
+
+  public static Map<String, String> setLiveHash(
+      @Nonnull Map<String, String> existing, @Nonnull String indexName, @Nonnull String hash) {
+    Map<String, String> result = new HashMap<>(existing);
+    result.put(key(indexName, LIVE_HASH), hash);
     return result;
   }
 
@@ -597,7 +630,31 @@ public final class IncrementalReindexState {
     return reindexStartTime >= dualWriteStartTime;
   }
 
-  /** Write Phase 1 state for an index into the result map. */
+  /**
+   * Properties of an earlier window that a Phase 1 window started afresh does not inherit. A
+   * leftover {@code dualWriteStartTime} is the previous window's end: it precedes the new reindex
+   * start, so catch-up would treat the new window as empty and skip the writes made during it.
+   */
+  private static final List<String> FRESH_WINDOW_PROPERTIES =
+      List.of(DUAL_WRITE_START_TIME, TASK_ID, REINDEX_COMPLETE_TIME);
+
+  /**
+   * Drops the fill start of an index whose fill window has been caught up, so that a rebuild of it
+   * opens its own window at its reindex start instead of replaying from the original fill. Only
+   * valid once catch-up of the fill finished: until then the rebuilt generation, copied from one
+   * that lacks those writes, still needs them replayed.
+   */
+  public static Map<String, String> clearFillStart(
+      @Nullable Map<String, String> existing, @Nonnull String indexName) {
+    Map<String, String> result = existing != null ? new HashMap<>(existing) : new HashMap<>();
+    result.remove(key(indexName, BACKFILL_START_TIME));
+    return result;
+  }
+
+  /**
+   * Write Phase 1 state for an index into the result map. Each call starts a new window, so the
+   * {@link #FRESH_WINDOW_PROPERTIES} of an earlier one are dropped.
+   */
   public static Map<String, String> setPhase1State(
       @Nullable Map<String, String> existing,
       @Nonnull String indexName,
@@ -610,6 +667,9 @@ public final class IncrementalReindexState {
       @Nonnull Status status) {
 
     Map<String, String> result = existing != null ? new HashMap<>(existing) : new HashMap<>();
+    for (String property : FRESH_WINDOW_PROPERTIES) {
+      result.remove(key(indexName, property));
+    }
     result.put(key(indexName, NEXT_INDEX_NAME), nextIndexName);
     // Null means this run has no old generation. Leaving a name from an earlier deploy would make
     // a recreated index, after its row is COMPLETED, a rollback target for an index that is gone.

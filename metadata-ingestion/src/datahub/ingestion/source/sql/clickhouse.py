@@ -101,6 +101,8 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
     SqlParsingAggregator,
 )
 from datahub.sql_parsing.sql_parsing_common import QueryType
+from datahub.sql_parsing.sqlglot_lineage import clickhouse_extract_to_tables
+from datahub.sql_parsing.sqlglot_utils import get_dialect, parse_statement
 from datahub.utilities.sentinels import unset
 
 assert clickhouse_driver
@@ -769,6 +771,7 @@ class ClickHouseSourceReport(SQLSourceReport):
     query_log_usage_tables_skipped_due_to_filters: int = 0
     query_log_lineage_rows: int = 0
     query_log_queries_parsed: int = 0
+    num_mv_to_target_parse_errors: int = 0
 
 
 @platform_name("ClickHouse")
@@ -853,8 +856,9 @@ class ClickHouseSource(TwoTierSQLAlchemySource):
         - SRC → MV: Source tables → materialized view (with column-level lineage)
         - SRC → TO: Source tables → target table (with column-level lineage)
         """
+        # Two-tier source: the view's database arrives as default_schema.
         target_table_urn = self._extract_to_table_urn(
-            view_urn, view_definition, default_db
+            view_urn, view_definition, default_db or default_schema
         )
         if target_table_urn:
             # Register CLL: SRC → MV (source tables → materialized view)
@@ -870,6 +874,7 @@ class ClickHouseSource(TwoTierSQLAlchemySource):
                 view_definition=view_definition,
                 default_db=default_db,
                 default_schema=default_schema,
+                defining_urn=view_urn,
             )
         else:
             super()._add_view_to_aggregator(
@@ -886,30 +891,22 @@ class ClickHouseSource(TwoTierSQLAlchemySource):
         default_db: Optional[str],
     ) -> Optional[str]:
         """Extract the TO table URN from a ClickHouse materialized view definition."""
-        if "MATERIALIZED VIEW" not in view_definition.upper():
+        dialect = get_dialect("clickhouse")
+        try:
+            statement = parse_statement(view_definition, dialect)
+        except Exception:
+            # The aggregator parses this SQL again under the view and reports that failure.
+            self.report.num_mv_to_target_parse_errors += 1
+            return None
+        target = next(iter(clickhouse_extract_to_tables(statement, dialect)), None)
+        if target is None:
             return None
 
-        # Extract target table from TO clause (case-insensitive)
-        match = re.search(r"\bTO\s+(\S+)", view_definition, re.IGNORECASE)
-        if not match:
-            return None
-
-        target_table = match.group(1)
-        # Remove backticks or quotes if present
-        target_table = target_table.strip("`\"'")
-
-        # Build the target table URN
-        if "." in target_table:
-            # Fully qualified: db.table
-            target_dataset_name = target_table
-        else:
-            # Unqualified: use the default database
-            if default_db:
-                target_dataset_name = f"{default_db}.{target_table}"
-            else:
-                target_dataset_name = target_table
-
-        return self._dataset_urn(target_dataset_name)
+        # Two-tier: sqlglot puts the ClickHouse database in db_schema.
+        database = target.db_schema or default_db
+        return self._dataset_urn(
+            f"{database}.{target.table}" if database else target.table
+        )
 
     def _should_extract_query_log(self) -> bool:
         """Check if any query log extraction feature is enabled."""

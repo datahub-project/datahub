@@ -1,0 +1,24 @@
+# Lifecycle stages, for list_lifecycle_stages and set_lifecycle_stage.
+#
+# listLifecycleStages(entityType:) and userAssignable came with setLifecycleStage's
+# authorization and validation (#20630): OSS 1.9.0 and Cloud 2.3.0. Both tools
+# carry that @min_version. setLifecycleStage itself is older (OSS 1.6.0, Cloud
+# 1.0.0). __typename keeps each operation valid on older GMS, where its marker
+# drops the real field (and the variables only it used).
+query listLifecycleStages($entityType: EntityType!) {
+  __typename
+  listLifecycleStages(entityType: $entityType) { #[since oss=1.9.0 cloud=2.3.0]
+    urn
+    name
+    description
+    entityTypes
+    userAssignable
+    hideInSearch
+    allowedPreviousStages
+  }
+}
+
+mutation setLifecycleStage($urn: String!, $lifecycleStageUrn: String) {
+  __typename
+  setLifecycleStage(urn: $urn, lifecycleStageUrn: $lifecycleStageUrn) #[since oss=1.6.0 cloud=1.0.0]
+}

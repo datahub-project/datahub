@@ -13,6 +13,15 @@ import org.opensearch.common.settings.Settings;
 public interface IndexSettingsComparison {
 
   /**
+   * Stable name of this comparison's rules. It is persisted inside reindex state fingerprints, so
+   * it must not be derived from a class name and must change only when the rules change.
+   */
+  @Nonnull
+  default String comparisonId() {
+    return "strict";
+  }
+
+  /**
    * Stored setting keys to compare against the authored target at one nesting level of index
    * analysis settings. Engine-specific shims may ignore keys injected on persistence round-trip.
    */

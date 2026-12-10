@@ -1,11 +1,18 @@
 import contextlib
 import logging
 import re
+from collections import Counter
 from typing import (
+    TYPE_CHECKING,
     Any,
     Dict,
     Iterable,
+    List,
     Optional,
+    Set,
+    Tuple,
+    Type,
+    Union,
 )
 
 from datahub.emitter.mce_builder import (
@@ -42,7 +49,6 @@ from datahub.ingestion.source.sqlmesh.constants import (
     DATASET_NAME_DELIMITER,
     DEFAULT_GATEWAY,
     ENV_SUFFIX_TARGET_SCHEMA,
-    MODEL_KIND_EXTERNAL,
     PROP_FINGERPRINT_STALE,
     SNOWFLAKE_PLATFORM,
     SQLMESH_DISPLAY_NAME,
@@ -55,6 +61,10 @@ from datahub.ingestion.source.sqlmesh.models import (
     _CapabilityProbes,
     _EffectiveProjectConfig,
     _probe_capabilities,
+)
+from datahub.ingestion.source.sqlmesh.name_variables import (
+    NameContext,
+    NameVariableIssueRecord,
 )
 from datahub.ingestion.source.sqlmesh.profiling import ProfilingMixin
 from datahub.ingestion.source.sqlmesh.project_location import resolve_project_location
@@ -77,6 +87,9 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import CorpUserUrn
 from datahub.sdk import Dataset
+
+if TYPE_CHECKING:
+    from datahub.ingestion.api.workunit_processor import WorkunitProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +157,17 @@ class SqlmeshSource(
         # _ingest_project_with_worker populates it.
         self._effective_by_gateway: Dict[str, _EffectiveProjectConfig] = {}
         self._selected_gateway: Optional[str] = None
+        # Model names that use SQLMesh variables (e.g. external models named
+        # my_db.@{schema}.@{table}), rendered once after the Context loads.
+        self._rendered_names: Dict[str, str] = {}
+        self._rendered_key_by_model_key: Dict[str, str] = {}
+        self._models_by_rendered_name: Dict[str, "SqlmeshModel"] = {}
+        self._name_variable_issues: Dict[str, List[NameVariableIssueRecord]] = {}
+        self._shared_raw_names: Set[str] = set()
+        self._reported_unreadable_gateways: Set[str] = set()
+        self._model_keys: Set[str] = set()
+        self._name_context = NameContext()
+        self._rendered_key_cache: Dict[Tuple[str, NameContext, str], Optional[str]] = {}
         # Capability probes (set after Context loads). Emitters consult these
         # to choose signal sources; e.g. pipeline-freshness prefers state but
         # falls back to engine_adapter, volume prefers engine_adapter but
@@ -172,6 +196,18 @@ class SqlmeshSource(
 
     def get_report(self) -> SqlmeshSourceReport:
         return self.report
+
+    def get_excluded_workunit_processors(
+        self,
+    ) -> "List[Union[str, Type[WorkunitProcessor]]]":
+        from datahub.ingestion.workunit_processors.auto_incremental_lineage import (
+            AutoIncrementalLineageProcessor,
+        )
+
+        # As in dbt: SQLMesh is the only writer of lineage on its own datasets, so
+        # it is restated each run and dependencies removed from the project drop
+        # out. Edges onto warehouse tables are patched explicitly in siblings.py.
+        return [AutoIncrementalLineageProcessor]
 
     def _report_tobiko_local_state_fallback(self, reason: str) -> None:
         self.report.warning(
@@ -348,8 +384,12 @@ class SqlmeshSource(
                         or {}
                     )
                 except Exception as e:
-                    logger.debug(
-                        "Could not read environment suffix config from context: %s", e
+                    # Outside prod the fallback names the wrong views, and lineage
+                    # is patched onto them, so this must reach the summary.
+                    self.report.warning(
+                        title="Could not read SQLMesh environment naming",
+                        message="Couldn't read how this SQLMesh project names its environments. Outside prod, models may link to the wrong warehouse tables.",
+                        exc=e,
                     )
 
                 effective = _EffectiveProjectConfig(
@@ -394,6 +434,7 @@ class SqlmeshSource(
                     target_platform,
                 )
 
+                self._index_rendered_model_names(sqlmesh_ctx)
                 physical_name_by_model: Dict[str, str] = self._build_physical_name_map(
                     sqlmesh_ctx, effective
                 )
@@ -403,14 +444,34 @@ class SqlmeshSource(
                 # default_catalog when qualifying its name; single-gateway projects
                 # see no difference because every lookup returns the same effective.
                 all_fqns: Dict[str, "SqlmeshModel"] = {}  # fqn → model
+                model_key_by_fqn: Dict[str, str] = {}
                 for model_name_key, model in sqlmesh_ctx.models.items():
                     model_effective = self._effective_for_model(model)
-                    fqn = self._build_logical_fqn(str(model_name_key), model_effective)
-                    if not self.config.model_name_pattern.allowed(fqn):
-                        continue
-                    if self._is_filtered_by_kind(model):
+                    fqn = self._build_logical_fqn(
+                        str(model_name_key), model_effective, model
+                    )
+                    if not self.config.model_name_pattern.allowed(
+                        fqn
+                    ) or self._is_filtered_by_kind(model):
+                        # Warn for filtered-out models too: a pattern written for
+                        # the rendered name would otherwise drop an unrendered
+                        # model without any warning.
+                        self._warn_if_name_variables_unresolved(str(model_name_key))
                         continue
                     all_fqns[fqn] = model
+                    model_key_by_fqn[fqn] = str(model_name_key)
+                # Only for the models that will be emitted: a later model with
+                # the same FQN replaces an earlier one above.
+                for model_key in model_key_by_fqn.values():
+                    self._warn_if_name_variables_unresolved(model_key)
+                # An unrendered name only fails to pick one model if several
+                # emitted models share it.
+                emitted_names = Counter(
+                    str(getattr(model, "name", "")) for model in all_fqns.values()
+                )
+                self._shared_raw_names = {
+                    name for name in self._shared_raw_names if emitted_names[name] > 1
+                }
 
                 # Print URN pairs before emitting anything so a --dry-run can
                 # validate sibling stitching without writing metadata.
@@ -471,7 +532,11 @@ class SqlmeshSource(
         for fqn, model in sample:
             model_effective = self._effective_for_model(model)
             sqlmesh_urn = self._make_sqlmesh_urn(fqn, model_effective)
-            warehouse_urn = self._make_warehouse_urn(fqn, model_effective)
+            warehouse_urn = self._make_warehouse_urn(
+                fqn,
+                model_effective,
+                managed=not self._is_external(model),
+            )
             # Always show the gateway label so multi-gateway routing is
             # diagnosable. The default-gateway effective has gateway=None
             # because the top-level config field can be unset; fall back to
@@ -500,15 +565,15 @@ class SqlmeshSource(
         # this returns the same value as the `effective` parameter.
         effective = self._effective_for_model(model)
         physical_name = physical_name_by_model.get(fqn) or physical_name_by_model.get(
-            self._build_logical_fqn(str(getattr(model, "name", fqn)), effective)
+            self._build_logical_fqn(self._model_name(model), effective, model)
         )
 
         is_embedded = self._is_embedded(model)
         if is_embedded:
             self.report.num_embedded_models += 1
 
-        kind_name = self._get_kind_name(model)
-        if kind_name == MODEL_KIND_EXTERNAL:
+        is_external = self._is_external(model)
+        if is_external:
             self.report.num_external_models += 1
 
         custom_props: Optional[Dict[str, str]] = None
@@ -545,13 +610,30 @@ class SqlmeshSource(
         # definitions were emitted against — including for models on a
         # non-default gateway, whose FQN can't be rebuilt from the default
         # gateway's effective config.
-        for key in (
-            fqn,
-            str(getattr(model, "name", "") or ""),
-            str(getattr(model, "fqn", "") or ""),
-        ):
+        model_key = str(getattr(model, "fqn", "") or "")
+        raw_name = str(getattr(model, "name", "") or "")
+        rendered_name = self._model_name(model)
+        names = [fqn, rendered_name, model_key]
+        # Also findable by its unrendered name, unless several models share it
+        # (the same external declared per gateway). A sharer that wasn't
+        # rendered is found by its unique model key, and by its FQN unless that
+        # is just the shared name normalized (a catalog-less gateway).
+        if raw_name not in self._shared_raw_names:
+            names.append(raw_name)
+        elif rendered_name == raw_name:
+            names = [model_key]
+            if fqn != self._normalize_name(raw_name, effective):
+                names.append(fqn)
+        for key in names:
             if key:
                 self._sqlmesh_urn_by_model_key[key] = sqlmesh_urn
+
+        # EMBEDDED models have no warehouse object to link to.
+        warehouse_urn = (
+            self._make_warehouse_urn(fqn, effective, managed=not is_external)
+            if not is_embedded and self._has_resolved_platform(effective)
+            else None
+        )
 
         # Combine table- and column-level lineage into a single UpstreamLineage
         # aspect to avoid emitting two competing writes for the same aspect.
@@ -575,6 +657,11 @@ class SqlmeshSource(
                     upstreams=table_lineage.upstreams if table_lineage else [],
                     fineGrainedLineages=fine_grained if fine_grained else None,
                 )
+
+        if warehouse_urn is not None and is_external and self.config.include_lineage:
+            combined_upstreams = self._with_warehouse_upstream(
+                combined_upstreams, sqlmesh_urn, warehouse_urn, model, effective
+            )
 
         # Emit status FIRST so the MAE consumer can always hydrate the entity,
         # even if it processes this MCL before other aspects are committed.
@@ -623,11 +710,10 @@ class SqlmeshSource(
         if schema_key is not None:
             yield from add_dataset_to_container(schema_key, str(dataset.urn))
 
-        # EMBEDDED models have no warehouse object — skip sibling.
-        # All other kinds (including EXTERNAL) have a warehouse view to link to.
-        if not is_embedded:
-            warehouse_urn = self._make_warehouse_urn(fqn, effective)
-            yield from self._emit_siblings(sqlmesh_urn, warehouse_urn)
+        if warehouse_urn is not None:
+            yield from self._emit_warehouse_links(
+                sqlmesh_urn, warehouse_urn, model, effective, is_external
+            )
 
         # Audits are properties of the SQLMesh model definition, not of any
         # particular materialized output. In SQLMesh the "physical counterpart"
@@ -636,7 +722,7 @@ class SqlmeshSource(
         # dbt's model→table mapping. The SQLMesh URN is the only stable,
         # semantically meaningful target for the audit; siblings let users
         # navigate from the logical model to its current materialization.
-        yield from self._emit_assertions(model, sqlmesh_urn)
+        yield from self._emit_assertions(model, sqlmesh_urn, effective)
 
         # Freshness and volume monitoring is left to DataHub monitors the user
         # creates against these two timeseries aspects. We don't synthesise

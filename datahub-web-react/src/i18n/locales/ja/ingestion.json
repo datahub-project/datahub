@@ -55,6 +55,7 @@
     "executions.summaryRunning": "Ingestionを実行中...",
     "executions.summarySucceededWithWarnings": "Ingestionは一部の警告付きで完了しました。",
     "executions.summarySuccess": "Ingestionはエラーや警告なく完了しました。",
+    "executions.summaryTimedOut": "Ingestionが制限時間内に完了しませんでした。",
     "executions.summaryUnknown": "Ingestionのステータスを認識できませんでした。",
     "executions.viewMore": "もっと見る",
     "filters.allStatuses": "すべてのステータス",
@@ -123,6 +124,8 @@
     "source.createError": "Ingestionソースの作成に失敗しました!",
     "source.createErrorInterpolated": "Ingestionソースの作成に失敗しました: \n {{error}}",
     "source.createSuccess": "Ingestionソースを作成しました。",
+    "source.emptyLastRunFilterSubtitle": "アップグレード前に実行されたソースは、前回の実行がインデックスされるまで数分かかる場合があります。",
+    "source.emptyLastRunFilterTitle": "前回の実行がこのステータスのソースはありません",
     "source.emptySearchSubtitle": "3文字以上の別の検索キーワードを試してください...",
     "source.emptySearchTitle": "検索結果がありません!",
     "source.emptyTitle": "{{sourceType}}はまだありません!",
@@ -161,5 +164,6 @@
     "status.succeeded": "成功",
     "status.succeededWithWarnings": "警告付きで成功",
     "status.success": "成功",
+    "status.timedOut": "タイムアウト",
     "status.upForRetry": "再試行待ち"
 }

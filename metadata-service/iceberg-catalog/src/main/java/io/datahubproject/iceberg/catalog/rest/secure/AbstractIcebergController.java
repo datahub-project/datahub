@@ -12,6 +12,7 @@ import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.client.CacheEvictionService;
 import io.datahubproject.iceberg.catalog.DataHubIcebergWarehouse;
@@ -41,6 +42,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 @Slf4j
 public class AbstractIcebergController {
   @Autowired protected EntityService entityService;
+  @Autowired private HardDeleteService hardDeleteService;
   @Autowired private EntitySearchService searchService;
   @Autowired private SecretService secretService;
   @Autowired private CacheEvictionService cacheEvictionService;
@@ -161,6 +163,7 @@ public class AbstractIcebergController {
         DataHubIcebergWarehouse.of(
             platformInstance,
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             systemOperationContext);
@@ -211,7 +214,12 @@ public class AbstractIcebergController {
   protected DataHubIcebergWarehouse warehouse(
       String platformInstance, OperationContext operationContext) {
     return DataHubIcebergWarehouse.of(
-        platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+        platformInstance,
+        entityService,
+        hardDeleteService,
+        secretService,
+        cacheEvictionService,
+        operationContext);
   }
 
   protected RuntimeException noSuchEntityException(

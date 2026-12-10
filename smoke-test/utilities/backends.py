@@ -48,10 +48,6 @@ class Capability(str, Enum):
     EXECUTOR_IMAGE = "executor_image"
     OBJECT_STORAGE = "object_storage"
     INTEGRATIONS = "integrations"
-    # Runs on Docker, fails on the Docker-free stack for a reason still under
-    # investigation. Remove the mark once the cause is fixed or given a real
-    # capability.
-    DOCKER_FREE_INVESTIGATION = "docker_free_investigation"
 
 
 ALL_CAPABILITIES: FrozenSet[str] = frozenset(c.value for c in Capability)

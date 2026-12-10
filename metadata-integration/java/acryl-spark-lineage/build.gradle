@@ -70,9 +70,14 @@ sourceSets {
 // the connector expects — same "align with Spark, not the repo" reasoning as the antlr force below.
 def sparkSmoke4KafkaClients = 'org.apache.kafka:kafka-clients:3.9.0'
 
+// Without locking, Spark 4.0's graph resolves snappy-java 1.1.10.8, which loads its musl native
+// library whenever /lib/ld-musl-x86_64.so.1 exists, even in a glibc JVM on a host that merely has
+// the musl package installed, and then fails with UnsatisfiedLinkError. The repo-wide pin
+// (1.1.10.12) checks which libc is actually mapped into the process instead.
 configurations.sparkSmoke4RuntimeClasspath {
   resolutionStrategy.force 'org.antlr:antlr4-runtime:4.13.1'
   resolutionStrategy.force sparkSmoke4KafkaClients
+  resolutionStrategy.force externalDependency.snappy
   resolutionStrategy.deactivateDependencyLocking()
 }
 configurations.sparkSmoke4CompileClasspath {
