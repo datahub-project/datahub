@@ -1,3 +1,4 @@
+import json
 from typing import Any, Callable, Dict, Iterable, List
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
@@ -127,7 +128,11 @@ def test_permission_errors_do_not_blame_the_username_setting(status_code: int) -
         source, status_code, '{"error": {"code": "Authorization_RequestDenied"}}'
     )
 
-    with pytest.raises(Exception) as raised:
+    # A 401 triggers one token refresh and a retry before the error surfaces.
+    with (
+        patch.object(AzureADSource, "get_token", return_value="token"),
+        pytest.raises(Exception) as raised,
+    ):
         list(source._get_azure_ad_users())
 
     assert "azure_ad_response_to_username_attr" not in str(raised.value)
@@ -234,3 +239,62 @@ def test_no_account_enabled_warning_when_graph_returns_it() -> None:
         list(source.get_workunits_internal())
 
     assert not list(source.report.warnings)
+
+
+def test_expired_token_is_refreshed_once_and_the_page_is_retried() -> None:
+    source = _make_source()
+    session = MagicMock()
+    session.get.side_effect = [
+        MagicMock(status_code=401, text="Invalid token lifetime"),
+        MagicMock(status_code=200, text='{"value": [1]}'),
+    ]
+    source.session = session
+
+    with patch.object(AzureADSource, "get_token", return_value="fresh") as refresh:
+        assert list(source._get_azure_ad_users()) == [[1]]
+
+    refresh.assert_called_once()
+    assert session.get.call_count == 2
+    assert session.get.call_args.kwargs["headers"] == {"Authorization": "Bearer fresh"}
+
+
+def test_token_refresh_is_attempted_only_once_per_page() -> None:
+    source = _make_source()
+    session = MagicMock()
+    session.get.return_value = MagicMock(status_code=401, text="Invalid token lifetime")
+    source.session = session
+
+    with patch.object(AzureADSource, "get_token", return_value="fresh") as refresh:
+        with pytest.raises(Exception, match="error 401"):
+            list(source._get_azure_ad_users())
+
+    refresh.assert_called_once()
+    assert session.get.call_count == 2
+
+
+def test_refreshed_token_is_kept_for_later_pages() -> None:
+    source = _make_source()
+    link = "https://graph.microsoft.com/v1.0/users?$skiptoken=2"
+    session = MagicMock()
+    session.get.side_effect = [
+        MagicMock(
+            status_code=200,
+            text=json.dumps({"value": [1], "@odata.nextLink": link}),
+        ),
+        MagicMock(status_code=401, text="Invalid token lifetime"),
+        MagicMock(
+            status_code=200,
+            text=json.dumps({"value": [2], "@odata.nextLink": link + "3"}),
+        ),
+        MagicMock(status_code=200, text='{"value": [3]}'),
+    ]
+    source.session = session
+
+    with patch.object(AzureADSource, "get_token", return_value="fresh") as refresh:
+        assert list(source._get_azure_ad_users()) == [[1], [2], [3]]
+
+    refresh.assert_called_once()
+    auth = [c.kwargs["headers"]["Authorization"] for c in session.get.call_args_list]
+    assert auth == ["Bearer token", "Bearer token", "Bearer fresh", "Bearer fresh"]
+    assert session.get.call_args_list[2].args[0] == link  # same page retried
+    assert source.token == "fresh"

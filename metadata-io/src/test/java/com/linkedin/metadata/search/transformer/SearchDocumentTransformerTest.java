@@ -20,11 +20,14 @@ import com.linkedin.assertion.AssertionRunEvent;
 import com.linkedin.assertion.AssertionRunStatus;
 import com.linkedin.assertion.BatchSpec;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.DataMap;
 import com.linkedin.data.DataMapBuilder;
 import com.linkedin.data.template.StringMap;
+import com.linkedin.dataprocess.DataProcessInstanceRunEvent;
+import com.linkedin.dataprocess.DataProcessRunStatus;
 import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.dataset.EditableDatasetProperties;
 import com.linkedin.entity.Aspect;
@@ -501,6 +504,75 @@ public class SearchDocumentTransformerTest {
 
     assertTrue(transformed.isPresent());
     assertEquals(transformed.get().get("urn").asText(), entityUrn);
+  }
+
+  /**
+   * BatchSpec includes CustomProperties, so without a guard every run event writes the root
+   * customProperties field that assertionInfo owns, and a filter on the assertion's own custom
+   * properties stops matching after the next run.
+   */
+  @Test
+  public void testTimeseriesAspectDoesNotWriteFieldOwnedByVersionedAspect() throws Exception {
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    Urn assertionUrn = UrnUtils.getUrn("urn:li:assertion:my_assertion");
+    AspectSpec runEventSpec =
+        ENTITY_REGISTRY
+            .getEntitySpec(ASSERTION_ENTITY_NAME)
+            .getAspectSpec(ASSERTION_RUN_EVENT_ASPECT_NAME);
+    AssertionRunEvent withoutBatch = assertionRunEvent(assertionUrn);
+    AssertionRunEvent withBatch =
+        assertionRunEvent(assertionUrn)
+            .setBatchSpec(
+                new BatchSpec().setCustomProperties(new StringMap(Map.of("batch_key", "a"))));
+
+    for (AssertionRunEvent runEvent : List.of(withoutBatch, withBatch)) {
+      for (boolean forDelete : List.of(false, true)) {
+        ObjectNode document =
+            transformer
+                .transformAspect(
+                    opContext,
+                    assertionUrn,
+                    runEvent,
+                    runEventSpec,
+                    forDelete,
+                    AuditStampUtils.createDefaultAuditStamp())
+                .orElseThrow();
+        assertFalse(document.has("customProperties"), document.toString());
+        assertTrue(document.has("lastCompletedTime"), document.toString());
+      }
+    }
+
+    // Same collision on another entity: the run event's externalUrl vs the properties' one.
+    Urn instanceUrn = UrnUtils.getUrn("urn:li:dataProcessInstance:my_instance");
+    ObjectNode instanceDocument =
+        transformer
+            .transformAspect(
+                opContext,
+                instanceUrn,
+                new DataProcessInstanceRunEvent()
+                    .setTimestampMillis(1700000000000L)
+                    .setStatus(DataProcessRunStatus.COMPLETE)
+                    .setExternalUrl(new Url("https://example.com/run")),
+                ENTITY_REGISTRY
+                    .getEntitySpec(DATA_PROCESS_INSTANCE_ENTITY_NAME)
+                    .getAspectSpec(DATA_PROCESS_INSTANCE_RUN_EVENT_ASPECT_NAME),
+                false,
+                AuditStampUtils.createDefaultAuditStamp())
+            .orElseThrow();
+    assertFalse(instanceDocument.has("externalUrl"), instanceDocument.toString());
+    assertTrue(instanceDocument.has("hasRunEvents"), instanceDocument.toString());
+  }
+
+  private static AssertionRunEvent assertionRunEvent(Urn assertionUrn) {
+    return new AssertionRunEvent()
+        .setTimestampMillis(1700000000000L)
+        .setRunId("run_1")
+        .setAsserteeUrn(
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_table,PROD)"))
+        .setAssertionUrn(assertionUrn)
+        .setStatus(AssertionRunStatus.COMPLETE);
   }
 
   private static SearchableRefFieldSpec businessAttributeRefSpec() {

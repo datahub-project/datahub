@@ -106,23 +106,48 @@ traceparent: 00-00062c53a468cbd8077e7dd079846870-9199effb49910b4e-01
 ]
 ```
 
+#### Trace ID format
+
+A DataHub trace ID is 32 hex characters. The first 16 are the request time in epoch microseconds and the last 16
+are random. Tracing relies on the timestamp: it is how the Trace API locates a write in the queue and in the
+failure record, and how hook latency is measured. For read-side parsing (the Trace API and Python emitter), a
+timestamp counts when it falls between 2020-01-01 and 24 hours from now; anything else is treated as having none.
+
+DataHub issues IDs in this format for every request, and the web UI does the same. The Python emitter can only read
+the timestamp from IDs in this format.
+
 #### Trace IDs from outside DataHub
 
-If a request already carries a `traceparent` header, for example one added by a service mesh such as Istio or
-by an OpenTelemetry-instrumented client, DataHub continues that trace and reports its trace ID. DataHub-issued
-trace IDs encode when the request was made; trace IDs from outside DataHub don't, which limits what the Trace API
-can tell you:
+A request can already carry a `traceparent` header, for example one added by a service mesh such as Istio or by an
+OpenTelemetry-instrumented client. Such an ID is random, so it carries no DataHub timestamp. By default DataHub
+therefore does not continue that trace. It starts a new trace with a DataHub-issued ID and records the caller's
+span as a [link](https://opentelemetry.io/docs/concepts/signals/traces/#span-links) while preserving the caller's
+sampling decision (`sampled=0` requests still receive a DataHub trace ID for API tracing without exporting spans).
+The response `traceparent` header and `telemetryTraceId` carry the new ID, so use those with the Trace API. Your
+tracing backend shows the link from the new trace to the caller's span. An inbound ID that carries a DataHub
+timestamp within ±1 hour of server time, for example one the web UI sends, continues as before.
+
+Set `TRACE_INGRESS_PARENT_MODE` to choose:
+
+| Value            | Inbound trace ID without a DataHub timestamp                               |
+| ---------------- | -------------------------------------------------------------------------- |
+| `link` (default) | A new DataHub trace that links to the caller's span.                       |
+| `honor`          | The caller's trace continues, and its trace ID is the one DataHub reports. |
+
+With `honor`, a write is found only by its trace ID, which limits what the Trace API can tell you:
 
 - A write is found only by its trace ID, in both primary storage and search. A match is reported as
   `ACTIVE_STATE` (or `NO_OP`); anything else is `UNKNOWN`. Timeseries aspects are reported as for any
   other trace ID.
 - Failures, overwrites and ordering aren't detected. A write that fails before it reaches primary storage stays
-  `UNKNOWN`, so `ASYNC_WAIT` keeps polling until its `wait_timeout`.
+  `UNKNOWN`, so `ASYNC_WAIT` keeps polling until its `wait_timeout`. The Python emitter stops waiting after an
+  hour for such a trace ID and logs a warning.
 - One trace can span several requests. If it includes more than one write to the same aspect, the first write
   already matches, so `ASYNC_WAIT` can return before the later writes are done.
 - Search reports `UNKNOWN` rather than `PENDING` until the write is indexed, and a failed search write also
   stays `UNKNOWN`. `ASYNC_WAIT` returns once primary storage has the write, so the write may not be searchable
   yet, or at all.
+- The hook latency metric skips these writes.
 
 ### Write States
 
@@ -138,7 +163,7 @@ As mentioned earlier, there are multiple states for an aspect write both storage
 | `UNKNOWN`               | We are unable to determine the state of the write and no record of its failure exists either.          |
 | `TRACE_NOT_IMPLEMENTED` | We have not yet implemented tracing a particular aspect type. This applies to Timeseries aspects.      |
 
-For trace IDs that DataHub did not issue, `UNKNOWN` is more common; see
+With `TRACE_INGRESS_PARENT_MODE=honor`, `UNKNOWN` is more common; see
 [Trace IDs from outside DataHub](#trace-ids-from-outside-datahub).
 
 ### Using the Trace API
