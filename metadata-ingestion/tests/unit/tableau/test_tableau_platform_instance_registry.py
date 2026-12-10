@@ -563,6 +563,9 @@ def test_bare_hostname_mapping_matches_when_hostname_carries_the_port(
         "svc_user:hunter2@db.example.com:5432",
         "jdbc:sqlserver://db.example.com:1433;user=svc_user;password=hunter2",
         "db.example.com/app?user=svc_user&password=hunter2",
+        # An Oracle thin URL with user/password and no host.
+        "jdbc:oracle:thin:svc_user/hunter2",
+        "svc_user/hunter2",
     ],
 )
 def test_server_credentials_stay_out_of_the_server_log(
@@ -571,7 +574,7 @@ def test_server_credentials_stay_out_of_the_server_log(
     source = site_source(platform_instance_map={})
 
     def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
-        yield {"id": "pg-1", "hostName": "db.example.com:5432"}
+        yield {"id": "pg-1", "hostName": "db.example.com:5432", "name": "Reporting DB"}
         # Tableau often names a server after its address.
         yield {"id": "pg-2", "hostName": host_name, "name": host_name}
 
@@ -581,7 +584,7 @@ def test_server_credentials_stay_out_of_the_server_log(
     ):
         source._populate_database_server_hostname_map()
 
-    assert "id=pg-1 name='' hostName=db.example.com:5432" in caplog.text
+    assert "id=pg-1 name='Reporting DB' hostName=db.example.com:5432" in caplog.text
     assert "id=pg-2" in caplog.text
     assert "hunter2" not in caplog.text
     assert "svc_user" not in caplog.text
