@@ -108,7 +108,7 @@ Each metric view then becomes:
 - A **Semantic Model** holding the YAML as its definition and the `joins` as relationships.
 - A **logical dataset** (subtype `Semantic Model Dataset`) named `<metric view>.source` for the `source` table, and one named `<metric view>.<join name>` per join, nested joins included. Each has upstream lineage to the table it reads, with column-level lineage when `include_column_lineage` is on. A subquery `source` becomes the logical dataset's view definition. A `source` that is a subquery, or a name that is not a 2- or 3-part table name, takes its upstreams from Unity Catalog table lineage, provided it is the only table in the metric view that cannot be read as a table name; otherwise it has no upstreams and the report says so.
 - **Dimensions** as fields on the logical dataset their `expr` reads. They can be declared under `fields:`, the key Databricks documents, or under its synonym `dimensions:`. Unqualified columns read `source`. A dimension reading columns from several tables is placed on `source`, the grain the metric view is computed at, and the report counts it.
-- A **Metric** per measure, downstream of the logical datasets its `expr` reads (`COUNT(1)` reads `source`). `MEASURE(name)` references become metric-to-metric `derivedFrom` lineage. The view's `filter` and a measure's `window` are kept as trailing comments on the expression, since neither is part of `expr`.
+- A **Metric** per measure, downstream of the logical datasets its `expr` reads (`COUNT(1)` reads `source`). With `include_column_lineage` on, its column lineage (`fieldUpstreams`) points at the logical dataset fields its `expr` reads: a dimension whose `expr` is just that column, or a join key. A column that no dimension or join key exposes has no field to point at, so it gets no column edge and is counted in `num_metric_view_measure_columns_without_field`; the dataset edge still covers it. `MEASURE(name)` references become metric-to-metric `derivedFrom` lineage. The view's `filter` and a measure's `window` are kept as trailing comments on the expression, since neither is part of `expr`.
 
 A join becomes a relationship when its `on` condition compares columns qualified with the two tables' names (for example `source.customer_id = customer.id`) or when it has a `using` list. Join columns that the metric view does not declare as fields are added to the logical datasets as join keys, not as dimensions, since the metric view cannot be grouped by them. A join whose condition uses unqualified columns does not say which table each column belongs to, so it is left out of the relationships and reported. The relationship's cardinality comes from the join's `cardinality`: `many_to_one`, or no value (the Databricks default), gives many-to-one, and `one_to_many` gives one-to-many, reading from the parent table to the joined one. Any other value leaves the cardinality unset and is reported. A join whose `on` condition is not valid SQL is also left out of the relationships, and the report includes the parse error.
 
@@ -148,6 +148,59 @@ On the **system-tables path**, query history is joined to `system.access.table_l
 The default preparsed path emits table-level usage only (no column `fieldCounts`). Set `include_column_usage_stats: true` to regain column-level usage statistics via full sqlglot parsing at the cost of speed.
 
 :::
+
+#### Data Quality Monitoring (anomaly detection)
+
+DataHub ingests [Databricks data quality monitoring (anomaly detection)](https://docs.databricks.com/aws/en/data-governance/unity-catalog/data-quality-monitoring/anomaly-detection/results) results as DataHub **assertions**. When `data_quality.enabled: true`, DataHub reads the `system.data_quality_monitoring.table_results` system table and, for each ingested table, publishes one assertion per anomaly-detection check with a run event per scan. The pass/fail/error verdict is Databricks' own (`status`) — DataHub does not derive its own threshold.
+
+```yaml
+source:
+  type: unity-catalog
+  config:
+    warehouse_id: "<your-warehouse-id>"
+    data_quality:
+      enabled: true
+      # Optional: widen or narrow how many days of scans are published.
+      max_window_days: 7
+```
+
+Behavior:
+
+- Three checks are published per table: **commit freshness** (`freshness.commit_freshness`), **daily row count** (`completeness.daily_row_count`), and **total row count** (`completeness.total_row_count`). Each is a separate assertion keyed on the dataset and check (not the scan time), so re-ingestion appends run events rather than duplicating assertions.
+- Assertions are labelled **Databricks Data Quality Monitoring**. Databricks' `Healthy`/`Unhealthy`/`Error` statuses map to `SUCCESS`/`FAILURE`/`ERROR`, and a check that reports an `error_code` (for example `FAILED_TO_FIT_MODEL`) is `ERROR` whatever its status. Otherwise `Training` and `Unknown` scans are not a pass/fail verdict and are skipped, as are the table-level and per-group status rollups (so a failure is not counted twice). Any other status is skipped and reported as a warning.
+- For the row-count checks the observed `last_value` is reported as the assertion's actual aggregate value, and the per-scan predicted band (`min_predicted_value`/`max_predicted_value`) is attached to the run's `nativeResults`. The commit-freshness `last_value`/`predicted_value` are timestamps, so they are reported on `nativeResults` rather than as an aggregate.
+- `max_window_days` bounds how far back scans are published, counted back from the ingestion `end_time` (default: the most recent 7 days), so each run reports the latest scans rather than replaying all history. The window ignores `start_time`, so pinning `end_time` to backfill lineage or usage moves it too.
+- An assertion stays in DataHub when a later run has no scans for it in the window (for example a paused monitor); stateful ingestion does not remove it. Hive metastore tables are not covered.
+
+Permissions: the results system table is read over SQL, so a running SQL warehouse (`warehouse_id`) is required. `system.data_quality_monitoring.table_results` is **account-admin only** by default, is **metastore-wide**, and contains **sample values** from every catalog, so an account admin must grant the ingesting principal an explicit `SELECT` on it — share it only with principals authorized to see metastore-wide results.
+
+#### Pipeline Expectations (assertions)
+
+DataHub ingests [pipeline expectation](https://docs.databricks.com/aws/en/ldp/expectations) results from [Lakeflow pipelines](https://docs.databricks.com/aws/en/ldp/) (also called Spark Declarative Pipelines, formerly Delta Live Tables) as DataHub **assertions**. When `pipeline_expectations.enabled: true`, DataHub lists the workspace's pipelines and reads each pipeline's event log. For each expectation on a dataset, it publishes a dataset-level assertion, plus one run result for each pipeline update that started and finished between `start_time` and `end_time`. The assertion passes when no records failed the expectation.
+
+```yaml
+source:
+  type: unity-catalog
+  config:
+    pipeline_expectations:
+      enabled: true
+      # Optional: restrict which pipelines are read, matched on the pipeline name.
+      pipeline_pattern:
+        allow: [".*"]
+```
+
+Behavior:
+
+- The event log is read over the pipelines REST API, so **no SQL warehouse is required** for this feature.
+- One assertion is published per expectation per dataset, scoped to the dataset's rows. Each update gets its own run result, keyed on the update id and stamped with the time the update finished, so updates that run faster than ingestion are not dropped, and re-ingesting an overlapping window rewrites the same run results. The window is the same one used for usage and lineage; widen `start_time` to backfill older updates.
+- `passed_records` and `failed_records`, summed across the update's micro-batches, are reported on the run result.
+- An update is published only when it both started and finished inside the window, so its counts cover the whole update. An update still running at `end_time`, or one that started before `start_time`, is skipped and listed in the report. **Continuous pipelines are not supported**: their update keeps running, so it never finishes inside a window.
+- A completed update passes or fails on its `failed_records`. A failed or canceled update is published only for expectations that recorded failures: it may have stopped before writing the batch that violated an expectation (for example an `expect_or_fail` abort), so zero failures there is not a pass. A missing or non-numeric count is never read as zero.
+- The expectation's action, **when the event payload includes it**, is captured on the assertion and maps to failure severity: `expect_or_fail` / `expect_or_drop` at **high** severity, a plain `expect` (warn-only) at **low**. Databricks commonly omits the action from the event log, in which case no severity is set. The expectation's SQL predicate is likewise not present in the event log, so the assertion records the pass criterion (`failed_records == 0`) rather than the original constraint expression.
+- Each expectation's dataset is resolved to a Unity Catalog dataset using the pipeline's target `catalog` and `schema`; pipelines without a Unity Catalog target are skipped.
+- Assertions are not removed by stateful ingestion: which assertions a run sees depends on which updates finished in the window, so one a later run doesn't see is kept.
+
+Permissions: the ingesting principal needs read access (`CAN_VIEW`) on the pipelines whose expectations you want to publish; a pipeline whose event log cannot be read is reported as a warning and skipped.
 
 #### Delta Lake External Tables
 

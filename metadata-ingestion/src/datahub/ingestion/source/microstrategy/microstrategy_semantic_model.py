@@ -129,6 +129,14 @@ class _AttributeRelationshipPair(BaseModel):
     child_attribute_id: str
 
 
+@dataclass(frozen=True)
+class _BuiltMetric:
+    metric: Metric
+    # Counted once the metric is emitted, so a failure in between leaves the
+    # report matching what was written.
+    unresolved_upstream_fields: int
+
+
 @dataclass
 class _TableInfo:
     alias: str
@@ -922,7 +930,7 @@ class MicroStrategySemanticModelMapper:
                         continue
                     model = {}
 
-                metric = self._build_metric(
+                built = self._build_metric(
                     project_id=project_id,
                     model_urn=model_urn,
                     metric_object=metric_object,
@@ -933,11 +941,15 @@ class MicroStrategySemanticModelMapper:
                     object_field_urns=object_field_urns,
                     consolidation_cache=consolidation_cache,
                 )
-                yield from metric.as_workunits()
+                yield from built.metric.as_workunits()
                 self.metric_urns[normalize_object_id(metric_object.id)] = str(
-                    metric.urn
+                    built.metric.urn
                 )
                 self.report.report_semantic_model_metrics_emitted(1)
+                if built.unresolved_upstream_fields:
+                    self.report.report_semantic_model_metric_upstream_fields_unresolved(
+                        built.unresolved_upstream_fields
+                    )
                 built_from.extend(
                     normalize_object_id(metric_id)
                     for metric_id in metric_metric_ids_from_model(model)
@@ -1018,7 +1030,7 @@ class MicroStrategySemanticModelMapper:
         alias_to_dataset: Dict[str, SemanticModelDataset],
         object_field_urns: Dict[str, List[str]],
         consolidation_cache: Dict[str, List[str]],
-    ) -> Metric:
+    ) -> _BuiltMetric:
         fact_ids = metric_fact_ids_from_model(model)
         attribute_ids = [
             *metric_attribute_ids_from_model(model),
@@ -1065,17 +1077,27 @@ class MicroStrategySemanticModelMapper:
                 for referenced_metric_id in metric_metric_ids_from_model(model)
             ],
         )
+        upstream_ids = {*fact_ids, *attribute_ids}
         # Written even when empty so a re-ingest clears stale column edges.
         metric.set_upstream_fields(
             sorted(
                 {
                     field_urn
-                    for upstream_id in [*fact_ids, *attribute_ids]
+                    for upstream_id in upstream_ids
                     for field_urn in object_field_urns.get(upstream_id, [])
                 }
             )
         )
-        return metric
+        return _BuiltMetric(
+            metric=metric,
+            # A fact or attribute that no logical table exposes has no field to
+            # point at, and no dataset upstream either.
+            unresolved_upstream_fields=sum(
+                1
+                for upstream_id in upstream_ids
+                if upstream_id not in object_field_urns
+            ),
+        )
 
     def _cached_model(
         self, project_id: str, metric_id: str
