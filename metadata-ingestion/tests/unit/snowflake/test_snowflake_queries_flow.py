@@ -11,7 +11,7 @@ import logging
 import pathlib
 import pickle
 from datetime import datetime, timezone
-from typing import Dict, Optional
+from typing import Dict, Optional, Type
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -344,11 +344,6 @@ def test_queries_source_delegates_to_extractor_and_closes_connection() -> None:
     native.close.assert_called_once()
 
 
-# A pickle that names a class in a module that doesn't exist, as a cache written
-# before a class was moved or removed would.
-_STALE_PICKLE = b"cdatahub_removed_module\nGoneClass\n."
-
-
 def _write_cached_audit_log(path: pathlib.Path, *rows: object) -> pathlib.Path:
     audit_log_file = path / "audit_log.sqlite"
     with (
@@ -363,10 +358,28 @@ def _write_cached_audit_log(path: pathlib.Path, *rows: object) -> pathlib.Path:
     return audit_log_file
 
 
+# Rows of a cache written by a DataHub version whose classes have since moved,
+# been renamed or been removed, and a row that isn't a pickle at all.
+@pytest.mark.parametrize(
+    "stale_row, cause",
+    [
+        pytest.param(
+            b"cdatahub_removed_module\nGoneClass\n.",
+            ModuleNotFoundError,
+            id="module-removed",
+        ),
+        pytest.param(
+            b"cdatahub.sql_parsing.sql_parsing_aggregator\nGoneClass\n.",
+            AttributeError,
+            id="class-removed",
+        ),
+        pytest.param(b"not a pickle", pickle.UnpicklingError, id="not-a-pickle"),
+    ],
+)
 def test_stale_cached_audit_log_fails_with_actionable_error(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, stale_row: bytes, cause: Type[Exception]
 ) -> None:
-    audit_log_file = _write_cached_audit_log(tmp_path, _STALE_PICKLE)
+    audit_log_file = _write_cached_audit_log(tmp_path, stale_row)
     extractor = _make_extractor(
         _dispatch_for({"SNOWFLAKE.ACCOUNT_USAGE.USERS": []}),
         local_temp_path=tmp_path,
@@ -381,7 +394,7 @@ def test_stale_cached_audit_log_fails_with_actionable_error(
     assert str(audit_log_file) in message
     assert "different version of DataHub" in message
     assert "Delete this file" in message
-    assert isinstance(excinfo.value.__cause__, ModuleNotFoundError)
+    assert isinstance(excinfo.value.__cause__, cause)
     # The cache is the user's (explicit local_temp_path): reporting it must not delete it.
     assert audit_log_file.exists()
 
@@ -389,7 +402,7 @@ def test_stale_cached_audit_log_fails_with_actionable_error(
 def test_errors_while_processing_cached_rows_are_not_reported_as_a_stale_cache(
     tmp_path: pathlib.Path,
 ) -> None:
-    """Only reading a row is guarded: a bug downstream of the replay keeps its own type."""
+    """A bug while processing a replayed row keeps its own type."""
     _write_cached_audit_log(
         tmp_path,
         KnownLineageMapping(
