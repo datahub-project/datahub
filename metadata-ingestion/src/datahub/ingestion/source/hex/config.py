@@ -101,6 +101,10 @@ class HexSourceConfig(
         default=True,
         description="Include Hex Components in the ingestion",
     )
+    include_archived: bool = Field(
+        default=False,
+        description="Include archived Hex projects in ingestion.",
+    )
     page_size: int = Field(
         default=HEX_API_PAGE_SIZE_DEFAULT,
         ge=1,
