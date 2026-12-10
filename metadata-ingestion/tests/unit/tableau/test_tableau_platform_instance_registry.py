@@ -481,13 +481,37 @@ def test_port_qualified_hostname_mapping_wins_when_the_port_is_its_own_field(
     ]
 
 
+def test_bare_hostname_mapping_matches_when_hostname_carries_the_port(
+    site_source: Any,
+) -> None:
+    source = _source_mapping_the_host(site_source, host="DB.Example.com")
+    source.database_server_hostname_map = {"pg-reporting": "DB.Example.com:5440"}
+    source.database_server_address_map = {"pg-reporting": "DB.Example.com:5440"}
+
+    upstreams, _ = source.get_upstream_tables([_POSTGRES_TABLE], "ds", None, False)
+
+    assert [u.dataset for u in upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    ]
+
+
+@pytest.mark.parametrize(
+    "host_name",
+    [
+        "svc_user:hunter2@db.example.com:5432",
+        "jdbc:sqlserver://db.example.com:1433;user=svc_user;password=hunter2",
+        "db.example.com/app?user=svc_user&password=hunter2",
+    ],
+)
 def test_server_credentials_stay_out_of_the_server_log(
-    site_source: Any, caplog: pytest.LogCaptureFixture
+    site_source: Any, caplog: pytest.LogCaptureFixture, host_name: str
 ) -> None:
     source = site_source(platform_instance_map={})
 
     def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
-        yield {"id": "pg-1", "hostName": "svc_user:hunter2@db.example.com:5432"}
+        yield {"id": "pg-1", "hostName": "db.example.com:5432"}
+        yield {"id": "pg-2", "hostName": host_name}
 
     with (
         mock.patch.object(source, "get_connection_objects", side_effect=servers),
@@ -495,7 +519,8 @@ def test_server_credentials_stay_out_of_the_server_log(
     ):
         source._populate_database_server_hostname_map()
 
-    assert "db.example.com:5432" in caplog.text
+    assert "id=pg-1 name='' hostName=db.example.com:5432" in caplog.text
+    assert "id=pg-2" in caplog.text
     assert "hunter2" not in caplog.text
     assert "svc_user" not in caplog.text
 
