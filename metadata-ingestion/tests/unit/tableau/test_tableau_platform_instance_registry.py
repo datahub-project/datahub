@@ -452,10 +452,6 @@ def test_unreadable_server_address_without_the_registry_is_not_reported(
         (("db.example.com:5440", -1), "db.example.com:5440"),
         # An @ in a property or query value is not userinfo.
         (("db.example.com:5432;user=me@corp.com", None), "db.example.com:5432"),
-        (
-            ("db.example.com?user=me@corp.com&password=pa@ss", 5432),
-            "db.example.com:5432",
-        ),
         # A / in an unencoded password does not end the userinfo.
         (("postgres://admin:1234/x@DB.example.com:5432", None), "db.example.com:5432"),
         (("svc:hunter2@db.example.com/app?password=x", 5432), "db.example.com:5432"),
@@ -467,9 +463,18 @@ def test_server_address_takes_the_host_after_the_userinfo(
     assert database_server_address(*server) == expected
 
 
-def test_userinfo_followed_by_another_at_is_unreadable() -> None:
+@pytest.mark.parametrize(
+    "server",
+    [
+        "svc:pa@ss@db.example.com;password=x@y",
+        # A password right before ? reads like host:port without the userinfo rules.
+        "svc_user:1234?k=v@db.example.com",
+        "db.example.com?user=me@corp.com&password=pa@ss",
+    ],
+)
+def test_an_at_the_userinfo_cannot_explain_is_unreadable(server: str) -> None:
     with pytest.raises(ValueError):
-        database_server_address("svc:pa@ss@db.example.com;password=x@y")
+        database_server_address(server)
 
 
 @pytest.mark.parametrize(
