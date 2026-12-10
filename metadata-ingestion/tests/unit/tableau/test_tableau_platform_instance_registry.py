@@ -4,6 +4,8 @@ recipe maps none for that database server."""
 from typing import Any, Dict, Iterator, Optional
 from unittest import mock
 
+import pytest
+
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
 from datahub.ingestion.source.tableau.tableau import (
@@ -422,6 +424,44 @@ def test_unreadable_server_address_does_not_stop_the_server_read(
     assert any(
         w.title == "Unreadable database server address" for w in source.report.warnings
     )
+
+
+@pytest.mark.parametrize(
+    "server_attributes",
+    [
+        # The port as its own attribute, as Tableau usually writes it.
+        b"port='5440' schema='public' server='DB.Example.com'",
+        # The port inside the server attribute.
+        b"schema='public' server='DB.Example.com:5440'",
+    ],
+)
+def test_port_qualified_hostname_mapping_wins_on_both_lineage_paths(
+    site_source: Any, server_attributes: bytes
+) -> None:
+    source = _source_mapping_the_host(site_source, host="DB.Example.com:5440")
+    # The Metadata API reports a bare host:port, which is the recipe's key as is.
+    source.database_server_hostname_map = {"pg-reporting": "DB.Example.com:5440"}
+    source.database_server_address_map = {"pg-reporting": "DB.Example.com:5440"}
+
+    table_upstreams, _ = source.get_upstream_tables(
+        [_POSTGRES_TABLE], "ds", None, False
+    )
+    initial_sql = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(
+            _TDS_WITH_INITIAL_SQL_ON_A_PORT.replace(
+                b"port='5440' schema='public' server='db.example.com'",
+                server_attributes,
+            )
+        ),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    expected = (
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    )
+    assert [u.dataset for u in table_upstreams] == [expected]
+    assert [u.dataset for u in initial_sql.upstreams] == [expected]
 
 
 def test_unreadable_address_with_credentials_stays_out_of_the_report(
