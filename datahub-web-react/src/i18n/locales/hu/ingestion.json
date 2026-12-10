@@ -55,6 +55,7 @@
     "executions.summaryRunning": "A betöltés folyamatban van...",
     "executions.summarySucceededWithWarnings": "A betöltés néhány figyelmeztetéssel fejeződött be.",
     "executions.summarySuccess": "A betöltés hibák és figyelmeztetések nélkül fejeződött be.",
+    "executions.summaryTimedOut": "A betöltés nem fejeződött be az időkorláton belül.",
     "executions.summaryUnknown": "A betöltés állapota nem ismerhető fel.",
     "executions.viewMore": "Több megtekintése",
     "filters.allStatuses": "Összes állapot",
@@ -123,6 +124,8 @@
     "source.createError": "Nem sikerült létrehozni az adatbetöltési forrást!",
     "source.createErrorInterpolated": "Nem sikerült létrehozni az adatbetöltési forrást!: \n {{error}}",
     "source.createSuccess": "Az adatbetöltési forrás sikeresen létrejött!",
+    "source.emptyLastRunFilterSubtitle": "A frissítés előtt futtatott források néhány perc múlva jelenhetnek meg, amíg a legutóbbi futásuk indexelése zajlik.",
+    "source.emptyLastRunFilterTitle": "Nincs ilyen legutóbbi futási állapotú forrás",
     "source.emptySearchSubtitle": "Próbáljon másik keresési feltételt legalább 3 karakterrel...",
     "source.emptySearchTitle": "Nincs keresési találat!",
     "source.emptyTitle": "Még nincs {{sourceType}}!",
@@ -162,5 +165,6 @@
     "status.succeeded": "Sikeres",
     "status.succeededWithWarnings": "Sikeres figyelmeztetésekkel",
     "status.success": "Siker",
+    "status.timedOut": "Időtúllépés",
     "status.upForRetry": "Újrapróbálásra vár"
 }

@@ -275,7 +275,7 @@ class CubeSource(StatefulIngestionSourceBase, TestableSource):
                 config=self.config,
                 path=self._deployment,
                 cube_dataset_urn_fn=self._dataset_urn,
-                container_urn=str(container.urn),
+                container_key=self._container_key,
                 report=self.report,
             )
             # From `entities` (all fetched views), not `to_emit`: a view

@@ -766,7 +766,7 @@ def _resolve_clickhouse_bare_dictionary_table(
     return qualified_urn, qualified_schema_info
 
 
-def _clickhouse_extract_to_tables(
+def clickhouse_extract_to_tables(
     statement: sqlglot.exp.Expression,
     dialect: sqlglot.Dialect,
 ) -> OrderedSet[_TableName]:
@@ -998,7 +998,7 @@ def _table_level_lineage(
 
     # Generate table-level lineage.
     # ClickHouse: Extract TO tables from materialized view definitions (empty for other dialects)
-    clickhouse_to_tables = _clickhouse_extract_to_tables(statement, dialect)
+    clickhouse_to_tables = clickhouse_extract_to_tables(statement, dialect)
 
     modified = (
         _extract_table_names(

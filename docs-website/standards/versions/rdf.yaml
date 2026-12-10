@@ -1,0 +1,235 @@
+standard: rdf
+checker: rdf
+last_checked: '2026-12-07'
+upstream_commit: 4a2f1d94e3cd035f0c230b482febc08612e68a1c
+repository: https://github.com/w3c/rdf-concepts
+other_repositories:
+- https://github.com/w3c/rdf-turtle
+page: docs/standards/rdf.md
+catalog:
+  name: RDF / SKOS / OWL / SHACL
+  current_version: RDF 1.1 Concepts
+  context: Linked facts, glossaries, logical rules, and checks on graphs
+  group: format
+  steward: W3C
+  status: Recommendation; SKOS and OWL 2 are Recommendations. RDF 1.2 is in progress.
+snapshots: []
+versions:
+- label: RDF 1.1 Concepts
+  period: '2014-02-25'
+  status: Recommendation
+  use: Use as the data model.
+  sources:
+  - https://www.w3.org/TR/2014/REC-rdf11-concepts-20140225/
+  commits: []
+  changes: []
+- label: RDF 1.1 Semantics
+  collapsed: true
+  period: '2014-02-25'
+  status: Recommendation
+  use: For inference implementations.
+  sources:
+  - https://www.w3.org/TR/2014/REC-rdf11-mt-20140225/
+  commits: []
+  changes: []
+- label: RDF Schema 1.1
+  collapsed: true
+  period: '2014-02-25'
+  status: Recommendation
+  use: Basic classes and properties.
+  sources:
+  - https://www.w3.org/TR/2014/REC-rdf-schema-20140225/
+  commits: []
+  changes: []
+- label: Turtle 1.1
+  period: '2014-02-25'
+  status: Recommendation
+  use: Use for glossary files.
+  sources:
+  - https://www.w3.org/TR/2014/REC-turtle-20140225/
+  commits: []
+  changes: []
+- label: RDF 1.2 Concepts
+  period: '2026-11-16'
+  status: Candidate Recommendation Draft
+  use: Test tool support first.
+  sources:
+  - https://www.w3.org/TR/2026/CRD-rdf12-concepts-20261116/
+  commits: []
+  changes: []
+- label: RDF 1.2 Semantics
+  collapsed: true
+  period: '2026-09-24'
+  status: Candidate Recommendation Draft
+  use: Test tool support first.
+  sources:
+  - https://www.w3.org/TR/2026/CRD-rdf12-semantics-20260924/
+  commits: []
+  changes: []
+- label: Turtle 1.2
+  collapsed: true
+  period: '2026-11-11'
+  status: Working Draft
+  use: Wait for parser support.
+  sources:
+  - https://www.w3.org/TR/2026/WD-rdf12-turtle-20261111/
+  commits: []
+  changes: []
+- label: RDF 1.2 N-Triples
+  collapsed: true
+  period: '2026-11-22'
+  status: Working Draft
+  use: Test tool support first.
+  sources:
+  - https://www.w3.org/TR/2026/WD-rdf12-n-triples-20261122/
+  commits: []
+  changes: []
+- label: RDF 1.2 N-Quads
+  collapsed: true
+  period: '2026-11-20'
+  status: Working Draft
+  use: Test tool support first.
+  sources:
+  - https://www.w3.org/TR/2026/WD-rdf12-n-quads-20261120/
+  commits: []
+  changes: []
+- label: RDF 1.2 TriG
+  collapsed: true
+  period: '2026-11-26'
+  status: Working Draft
+  use: Test tool support first.
+  sources:
+  - https://www.w3.org/TR/2026/WD-rdf12-trig-20261126/
+  commits: []
+  changes: []
+- label: RDF 1.2 Schema
+  collapsed: true
+  period: '2026-11-23'
+  status: Working Draft
+  use: Test tool support first.
+  sources:
+  - https://www.w3.org/TR/2026/WD-rdf12-schema-20261123/
+  commits: []
+  changes: []
+- label: RDF 1.2 XML Syntax
+  collapsed: true
+  period: '2026-10-25'
+  status: Working Draft
+  use: Test tool support first.
+  sources:
+  - https://www.w3.org/TR/2026/WD-rdf12-xml-20261025/
+  commits: []
+  changes: []
+- label: What's New in RDF 1.2
+  collapsed: true
+  period: '2026-07-14'
+  status: Draft Note
+  use: Background reading.
+  sources:
+  - https://www.w3.org/TR/2026/DNOTE-rdf12-new-20260714/
+  commits: []
+  changes: []
+- label: RDF 1.2 Primer
+  collapsed: true
+  period: '2026-12-04'
+  status: Draft Note
+  use: Introduction to the draft.
+  sources:
+  - https://www.w3.org/TR/2026/DNOTE-rdf12-primer-20261204/
+  commits: []
+  changes: []
+- label: RDF 1.2 Interoperability
+  collapsed: true
+  period: '2026-07-23'
+  status: Draft Note
+  use: Implementation guidance.
+  sources:
+  - https://www.w3.org/TR/2026/DNOTE-rdf12-interop-20260723/
+  commits: []
+  changes: []
+- label: JSON-LD 1.1
+  period: '2020-07-16'
+  status: Recommendation
+  use: Use for JSON APIs.
+  sources:
+  - https://www.w3.org/TR/2020/REC-json-ld11-20200716/
+  commits: []
+  changes: []
+- label: SKOS Reference
+  period: '2009-08-18'
+  status: Recommendation
+  use: Use for glossaries and taxonomies.
+  sources:
+  - https://www.w3.org/TR/2009/REC-skos-reference-20090818/
+  commits: []
+  changes: []
+- label: OWL 2 Overview, second edition
+  period: '2012-12-11'
+  status: Recommendation
+  use: When you need formal logic.
+  sources:
+  - https://www.w3.org/TR/2012/REC-owl2-overview-20121211/
+  commits: []
+  changes: []
+- label: SHACL
+  period: '2017-07-20'
+  status: Recommendation
+  use: Use for graph validation.
+  sources:
+  - https://www.w3.org/TR/2017/REC-shacl-20170720/
+  commits: []
+  changes: []
+- label: SHACL 1.2 Core
+  collapsed: true
+  period: '2026-12-04'
+  status: Working Draft
+  use: Check validator support.
+  sources:
+  - https://www.w3.org/TR/2026/WD-shacl12-core-20261204/
+  commits: []
+  changes: []
+- label: RDF Dataset Canonicalization 1.0
+  collapsed: true
+  period: '2024-05-21'
+  status: Recommendation
+  use: Canonical comparison and hashing.
+  sources:
+  - https://www.w3.org/TR/2024/REC-rdf-canon-20240521/
+  commits: []
+  changes: []
+shapes:
+  file: examples/rdf/glossary-shapes.ttl
+  marker: shapes
+examples:
+- file: examples/rdf/glossary.ttl
+  format: turtle
+  marker: turtle
+- file: examples/rdf/glossary.jsonld
+  format: json-ld
+  marker: jsonld
+checks:
+- rule: 'Starter SHACL: required preferred label and required definition'
+  source: https://www.w3.org/TR/shacl/#MinCountConstraintComponent
+- rule: 'Starter SHACL: unique language tags on preferred labels'
+  source: https://www.w3.org/TR/shacl/#UniqueLangConstraintComponent
+- rule: RDF 1.1 parsing and graph isomorphism
+  source: https://www.w3.org/TR/rdf11-concepts/#graph-isomorphism
+- rule: Pairwise disjoint lexical labels (S13)
+  source: https://www.w3.org/TR/skos-reference/#S13
+- rule: At most one preferred label per language (S14)
+  source: https://www.w3.org/TR/skos-reference/#S14
+- rule: Related disjoint from transitive hierarchy (S27)
+  source: https://www.w3.org/TR/skos-reference/#S27
+- rule: 'Authoring policy: language-tagged labels (stricter than SKOS)'
+  source: https://www.w3.org/TR/skos-reference/#labels
+- rule: Triple terms only in object position
+  source: https://github.com/w3c/rdf-concepts/blob/4a2f1d94e3cd035f0c230b482febc08612e68a1c/spec/index.html#L1342
+- rule: Turtle 1.2 triple terms, reifiers, annotations, and version directive
+  source: https://github.com/w3c/rdf-turtle/blob/c73fe92455dc4b9384aaaa4d5ab861a8a79bbfb4/spec/turtle.bnf#L1-L39
+commit_metadata:
+  4a2f1d94e3cd035f0c230b482febc08612e68a1c:
+    date: '2026-11-16'
+    subject: remove spurious entries in 'terms defined by reference'
+  c73fe92455dc4b9384aaaa4d5ab861a8a79bbfb4:
+    date: '2026-11-11'
+    subject: Fix the right square bracket glyph in Turtle

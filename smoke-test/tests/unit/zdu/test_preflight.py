@@ -30,22 +30,15 @@ def _ok_urlopen() -> MagicMock:
     return cm
 
 
-def _write_bypass_env(tmp_path: Path) -> str:
-    env_file = tmp_path / "zdu-test.env"
-    env_file.write_text(
-        "AUTH_POLICIES_ENABLED=false\n"
-        "REST_API_AUTHORIZATION_ENABLED=false\n"
-        "METADATA_SERVICE_AUTH_ENABLED=false\n"
-    )
-    return "zdu-test.env"
+@pytest.fixture(autouse=True)
+def _no_adhoc_env(monkeypatch) -> None:
+    monkeypatch.delenv("DATAHUB_LOCAL_COMMON_ENV", raising=False)
 
 
 class TestAllChecksPass:
     def test_passes_when_stack_up_token_set_and_env_correct(
         self, phase: PreflightPhase, tmp_path: Path, monkeypatch
     ) -> None:
-        env_file_name = _write_bypass_env(tmp_path)
-        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", env_file_name)
         cfg = ZDUTestConfig(
             gms_token="test-token", clean_build=False, refresh_token=False
         )
@@ -62,8 +55,6 @@ class TestGmsUnreachable:
     def test_fails_when_health_endpoint_unreachable(
         self, phase: PreflightPhase, tmp_path: Path, monkeypatch
     ) -> None:
-        env_file_name = _write_bypass_env(tmp_path)
-        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", env_file_name)
         cfg = ZDUTestConfig(
             gms_token="test-token", clean_build=False, refresh_token=False
         )
@@ -81,8 +72,6 @@ class TestTokenMissing:
     def test_fails_when_token_none(
         self, phase: PreflightPhase, tmp_path: Path, monkeypatch
     ) -> None:
-        env_file_name = _write_bypass_env(tmp_path)
-        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", env_file_name)
         cfg = ZDUTestConfig(gms_token=None, clean_build=False, refresh_token=False)
         ctx = TestContext()
         with patch(
@@ -97,8 +86,6 @@ class TestTokenMissing:
     def test_fails_when_token_empty_string(
         self, phase: PreflightPhase, tmp_path: Path, monkeypatch
     ) -> None:
-        env_file_name = _write_bypass_env(tmp_path)
-        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", env_file_name)
         cfg = ZDUTestConfig(gms_token="", clean_build=False, refresh_token=False)
         ctx = TestContext()
         with patch(
@@ -110,76 +97,52 @@ class TestTokenMissing:
         assert "DATAHUB_GMS_TOKEN" in (result.error or "")
 
 
-class TestAuthzBypassEnvUnset:
-    def test_fails_when_local_common_env_unset(
-        self, phase: PreflightPhase, monkeypatch
-    ) -> None:
-        monkeypatch.delenv("DATAHUB_LOCAL_COMMON_ENV", raising=False)
-        cfg = ZDUTestConfig(
-            gms_token="test-token", clean_build=False, refresh_token=False
-        )
-        ctx = TestContext()
-        with patch(
-            "tests.zdu.framework.phases.preflight.urllib.request.urlopen",
-            return_value=_ok_urlopen(),
-        ):
-            result = phase.run(ctx, cfg)
-        assert result.status == "failed"
-        assert "DATAHUB_LOCAL_COMMON_ENV" in (result.error or "")
-        assert "zdu-test.env" in (result.error or "")
+def _run_with_adhoc(phase: PreflightPhase) -> str | None:
+    cfg = ZDUTestConfig(gms_token="test-token", clean_build=False, refresh_token=False)
+    with patch(
+        "tests.zdu.framework.phases.preflight.urllib.request.urlopen",
+        return_value=_ok_urlopen(),
+    ):
+        result = phase.run(TestContext(), cfg)
+    return result.error if result.status == "failed" else None
 
-    def test_fails_when_local_common_env_set_to_empty_env(
+
+class TestAdHocEnvFile:
+    def test_passes_when_unset_or_empty_env(
         self, phase: PreflightPhase, monkeypatch
     ) -> None:
+        assert _run_with_adhoc(phase) is None
         monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", "empty.env")
-        cfg = ZDUTestConfig(
-            gms_token="test-token", clean_build=False, refresh_token=False
-        )
-        ctx = TestContext()
-        with patch(
-            "tests.zdu.framework.phases.preflight.urllib.request.urlopen",
-            return_value=_ok_urlopen(),
-        ):
-            result = phase.run(ctx, cfg)
-        assert result.status == "failed"
-        assert "DATAHUB_LOCAL_COMMON_ENV" in (result.error or "")
+        assert _run_with_adhoc(phase) is None
 
+    def test_fails_when_file_missing(self, phase: PreflightPhase, monkeypatch) -> None:
+        # e.g. the removed docker/profiles/zdu-test.env still named by a shell.
+        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", "zdu-test.env")
+        assert "no such file" in (_run_with_adhoc(phase) or "")
 
-class TestAuthzBypassEnvFileBroken:
-    def test_fails_when_env_file_does_not_exist(
-        self, phase: PreflightPhase, monkeypatch
-    ) -> None:
-        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", "nonexistent.env")
-        cfg = ZDUTestConfig(
-            gms_token="test-token", clean_build=False, refresh_token=False
-        )
-        ctx = TestContext()
-        with patch(
-            "tests.zdu.framework.phases.preflight.urllib.request.urlopen",
-            return_value=_ok_urlopen(),
-        ):
-            result = phase.run(ctx, cfg)
-        assert result.status == "failed"
-        assert "no such file" in (result.error or "")
-
-    def test_fails_when_env_file_missing_bypass_keys(
+    def test_passes_when_file_keeps_bypass(
         self, phase: PreflightPhase, tmp_path: Path, monkeypatch
     ) -> None:
-        # File exists but lacks the required bypass keys.
-        bad_env = tmp_path / "bad.env"
-        bad_env.write_text("SOME_OTHER_KEY=value\n")
-        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", "bad.env")
-        cfg = ZDUTestConfig(
-            gms_token="test-token", clean_build=False, refresh_token=False
+        (tmp_path / "extra.env").write_text(
+            "SOME_OTHER_KEY=true\nAUTH_POLICIES_ENABLED=false\n"
         )
-        ctx = TestContext()
-        with patch(
-            "tests.zdu.framework.phases.preflight.urllib.request.urlopen",
-            return_value=_ok_urlopen(),
-        ):
-            result = phase.run(ctx, cfg)
-        assert result.status == "failed"
-        assert "missing required bypass keys" in (result.error or "")
+        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", "extra.env")
+        assert _run_with_adhoc(phase) is None
+
+    def test_fails_when_file_reenables_auth(
+        self, phase: PreflightPhase, tmp_path: Path, monkeypatch
+    ) -> None:
+        (tmp_path / "bad.env").write_text("METADATA_SERVICE_AUTH_ENABLED=true\n")
+        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", "bad.env")
+        assert "METADATA_SERVICE_AUTH_ENABLED" in (_run_with_adhoc(phase) or "")
+
+    def test_fails_when_file_has_bare_bypass_key(
+        self, phase: PreflightPhase, tmp_path: Path, monkeypatch
+    ) -> None:
+        # A bare key unsets the variable, dropping the job layer's false.
+        (tmp_path / "bare.env").write_text("AUTH_POLICIES_ENABLED\n")
+        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", "bare.env")
+        assert "AUTH_POLICIES_ENABLED" in (_run_with_adhoc(phase) or "")
 
 
 class TestMultipleFailuresReportedTogether:
@@ -190,7 +153,7 @@ class TestMultipleFailuresReportedTogether:
         # we force ALL checks to fire (the default-on flags skip GMS-reachable
         # and token-set so SetupOldStackPhase can fix them; here we test the
         # "user has explicitly opted out of both" path).
-        monkeypatch.delenv("DATAHUB_LOCAL_COMMON_ENV", raising=False)
+        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", "zdu-test.env")
         cfg = ZDUTestConfig(gms_token=None, clean_build=False, refresh_token=False)
         ctx = TestContext()
         with patch(
@@ -216,8 +179,6 @@ class TestConditionalSkipping:
     def test_gms_check_skipped_when_clean_build_on(
         self, phase: PreflightPhase, tmp_path: Path, monkeypatch
     ) -> None:
-        env_file_name = _write_bypass_env(tmp_path)
-        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", env_file_name)
         # clean_build=True (default) → GMS-reachable check should NOT fire.
         cfg = ZDUTestConfig(
             gms_token="test-token", clean_build=True, refresh_token=False
@@ -234,8 +195,6 @@ class TestConditionalSkipping:
     def test_token_check_skipped_when_refresh_on(
         self, phase: PreflightPhase, tmp_path: Path, monkeypatch
     ) -> None:
-        env_file_name = _write_bypass_env(tmp_path)
-        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", env_file_name)
         # refresh_token=True (default) → token-set check should NOT fire.
         cfg = ZDUTestConfig(gms_token=None, clean_build=False, refresh_token=True)
         ctx = TestContext()
@@ -250,11 +209,8 @@ class TestConditionalSkipping:
         self, phase: PreflightPhase, tmp_path: Path, monkeypatch
     ) -> None:
         # New default: both clean_build and refresh_token are ON. Preflight
-        # reduces to just the DATAHUB_LOCAL_COMMON_ENV check. With nothing
-        # else set up (down stack, no token), preflight should still pass
-        # because the only remaining check is the env-file check.
-        env_file_name = _write_bypass_env(tmp_path)
-        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", env_file_name)
+        # reduces to just the ad-hoc env-file check. With nothing else set
+        # up (down stack, no token), preflight should still pass.
         cfg = ZDUTestConfig()  # all defaults
         ctx = TestContext()
         with patch(

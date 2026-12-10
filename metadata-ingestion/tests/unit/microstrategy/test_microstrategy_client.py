@@ -1,4 +1,6 @@
-from typing import Any, Dict, List, Optional, Tuple, Union
+import threading
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from unittest import mock
 
 import pytest
@@ -605,7 +607,7 @@ def test_request_retries_transient_500_then_succeeds(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep") as fake_sleep:
+    with mock.patch.object(client._auth_dead, "wait") as fake_sleep:
         response = client._request("GET", "/api/projects")
 
     assert response.status_code == 200
@@ -627,7 +629,10 @@ def test_request_raises_after_exhausting_retries_on_persistent_503(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep"), pytest.raises(MicroStrategyAPIError):
+    with (
+        mock.patch.object(client._auth_dead, "wait"),
+        pytest.raises(MicroStrategyAPIError),
+    ):
         client._request("GET", "/api/projects")
 
     assert call_count == 3
@@ -651,7 +656,7 @@ def test_request_retries_network_error_then_succeeds(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep") as fake_sleep:
+    with mock.patch.object(client._auth_dead, "wait") as fake_sleep:
         response = client._request("GET", "/api/projects")
 
     assert response.status_code == 200
@@ -672,7 +677,10 @@ def test_request_raises_after_exhausting_retries_on_network_errors(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep"), pytest.raises(MicroStrategyAPIError) as error:
+    with (
+        mock.patch.object(client._auth_dead, "wait"),
+        pytest.raises(MicroStrategyAPIError) as error,
+    ):
         client._request("GET", "/api/projects")
 
     assert call_count == 3
@@ -696,26 +704,34 @@ def test_sql_view_and_instance_calls_use_a_single_attempt(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep"), pytest.raises(MicroStrategyAPIError):
+    with (
+        mock.patch.object(client._auth_dead, "wait"),
+        pytest.raises(MicroStrategyAPIError),
+    ):
         client.get_report_sql_view("project-1", "report-1", "instance-1")
     assert call_count == 1
 
     call_count = 0
-    with mock.patch("time.sleep"), pytest.raises(MicroStrategyAPIError):
+    with (
+        mock.patch.object(client._auth_dead, "wait"),
+        pytest.raises(MicroStrategyAPIError),
+    ):
         client.create_report_instance("project-1", "report-1")
     assert call_count == 1
     assert report.api_errors == 2
 
 
+@pytest.mark.parametrize("read_name", ["get_metric_model", "get_model_document"])
 @pytest.mark.parametrize(
     "status, expected_calls",
     [(500, 1), (503, 4), (429, 4)],
 )
-def test_metric_model_does_not_retry_500(
-    monkeypatch: MonkeyPatch, status: int, expected_calls: int
+def test_model_read_does_not_retry_500(
+    monkeypatch: MonkeyPatch, read_name: str, status: int, expected_calls: int
 ) -> None:
-    # The Modeling service answers 500 for every metric it cannot model, so
-    # retrying it only adds backoff; throttling and gateway errors still retry.
+    # The Modeling service answers 500 for every metric or document it cannot
+    # model, so retrying it only adds backoff; throttling and gateway errors
+    # still retry.
     client, report = _make_client({"max_retries": 3})
     call_count = 0
 
@@ -726,12 +742,34 @@ def test_metric_model_does_not_retry_500(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep"), pytest.raises(MicroStrategyAPIError) as error:
-        client.get_metric_model("project-1", "metric-1")
+    with (
+        mock.patch.object(client._auth_dead, "wait"),
+        pytest.raises(MicroStrategyAPIError) as error,
+    ):
+        getattr(client, read_name)("project-1", "object-1")
 
     assert call_count == expected_calls
     assert error.value.status_code == status
     assert report.api_errors == 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"errors": [{"code": "8004c738", "message": "Model Server internal error"}]},
+        {"code": "ERR001", "message": "Model Server internal error"},
+    ],
+)
+def test_api_error_carries_server_message(
+    monkeypatch: MonkeyPatch, payload: Dict[str, Any]
+) -> None:
+    client, _ = _make_client({"max_retries": 0})
+    monkeypatch.setattr(
+        client.session, "request", lambda **kwargs: StatusResponse(500, payload=payload)
+    )
+
+    with pytest.raises(MicroStrategyAPIError, match="Model Server internal error"):
+        client.get_model_document("project-1", "document-1")
 
 
 def test_request_fails_fast_on_non_retryable_404(monkeypatch: MonkeyPatch) -> None:
@@ -745,7 +783,10 @@ def test_request_fails_fast_on_non_retryable_404(monkeypatch: MonkeyPatch) -> No
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep") as fake_sleep, pytest.raises(MicroStrategyAPIError):
+    with (
+        mock.patch.object(client._auth_dead, "wait") as fake_sleep,
+        pytest.raises(MicroStrategyAPIError),
+    ):
         client._request("GET", "/api/projects")
 
     assert call_count == 1
@@ -810,6 +851,67 @@ def test_mid_run_401_triggers_relogin_and_replay(monkeypatch: MonkeyPatch) -> No
     assert client.session.headers["X-MSTR-AuthToken"] == "token-2"
     assert report.sessions_reauthenticated == 1
     assert report.api_errors == 0
+
+
+def test_borrowed_token_rejected_still_gets_its_own_relogin(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, report = _make_client(
+        {"auth": {"type": "password", "username": "svc", "password": "secret"}}
+    )
+    client.session.headers["X-MSTR-AuthToken"] = "token-1"
+    calls: List[str] = []
+    responses = {
+        "/api/projects": [
+            StatusResponse(401),
+            StatusResponse(401),
+            StatusResponse(200, payload={"projects": []}),
+        ],
+        "/api/auth/login": [
+            StatusResponse(204, headers={"X-MSTR-AuthToken": "token-3"})
+        ],
+    }
+
+    def fake_request(**kwargs: Any) -> StatusResponse:
+        path = kwargs["url"].replace(client.base_url, "")
+        calls.append(path)
+        if len(calls) == 1:
+            # Another worker refreshed the token while this request was out.
+            client.session.headers["X-MSTR-AuthToken"] = "token-2"
+        return responses[path].pop(0)
+
+    monkeypatch.setattr(client.session, "request", fake_request)
+
+    assert client._get_json("/api/projects") == {"projects": []}
+    assert calls == [
+        "/api/projects",
+        "/api/projects",
+        "/api/auth/login",
+        "/api/projects",
+    ]
+    assert report.sessions_reauthenticated == 1
+
+
+def test_replays_on_tokens_other_workers_refreshed_are_bounded(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _report = _make_client(
+        {"auth": {"type": "password", "username": "svc", "password": "secret"}}
+    )
+    client.session.headers["X-MSTR-AuthToken"] = "token-0"
+    calls: List[str] = []
+
+    def fake_request(**kwargs: Any) -> StatusResponse:
+        calls.append(kwargs["url"].replace(client.base_url, ""))
+        # Every rejection finds a token another worker has just refreshed.
+        client.session.headers["X-MSTR-AuthToken"] = f"token-{len(calls)}"
+        return StatusResponse(401)
+
+    monkeypatch.setattr(client.session, "request", fake_request)
+
+    with pytest.raises(MicroStrategyAPIError):
+        client._get_json("/api/projects")
+    assert len(calls) == 4
 
 
 def test_second_401_after_relogin_kills_auth(monkeypatch: MonkeyPatch) -> None:
@@ -1060,6 +1162,7 @@ def test_model_document_sends_instance_header_only_when_given(
         timeout_seconds: Optional[int] = None,
         max_attempts: Optional[int] = None,
         headers: Optional[Dict[str, str]] = None,
+        retry_statuses: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         calls.append({"path": path, "headers": headers})
         return {}
@@ -1222,3 +1325,250 @@ def test_other_searches_keep_the_configured_timeout(
     list(client.search_reports("project-1"))
 
     assert timeouts == [None, None]
+
+
+def test_get_dossier_visualization_requests_no_result_rows(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    captured: Dict[str, Any] = {}
+
+    def fake_get_json(
+        path: str,
+        project_id: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
+    ) -> Dict[str, Any]:
+        captured.update(path=path, project_id=project_id, params=params)
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+
+    client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")
+
+    assert captured["path"] == (
+        "/api/v2/dossiers/dossier-1/instances/inst-1/chapters/K1/visualizations/K2"
+    )
+    assert captured["params"] == {"limit": 0}
+
+
+def _visualization_client(
+    monkeypatch: MonkeyPatch, failure: Optional[Exception]
+) -> Tuple[List[Optional[Dict[str, Any]]], Optional[MicroStrategyAPIError]]:
+    client, _ = _make_client()
+    seen: List[Optional[Dict[str, Any]]] = []
+
+    def fake_get_json(
+        path: str,
+        project_id: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
+    ) -> Dict[str, Any]:
+        seen.append(params)
+        if params and failure:
+            raise failure
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+    try:
+        client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")
+    except MicroStrategyAPIError as error:
+        return seen, error
+    return seen, None
+
+
+def test_get_dossier_visualization_retries_without_limit_on_bad_request(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    seen, error = _visualization_client(
+        monkeypatch, MicroStrategyAPIError("bad limit", status_code=400)
+    )
+
+    assert seen == [{"limit": 0}, None]
+    assert error is None
+
+
+def test_get_dossier_visualization_stops_sending_limit_once_rejected(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    seen: List[Optional[Dict[str, Any]]] = []
+
+    def fake_get_json(
+        path: str,
+        project_id: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
+    ) -> Dict[str, Any]:
+        seen.append(params)
+        if params:
+            raise MicroStrategyAPIError("bad limit", status_code=400)
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+    for key in ("K2", "K3"):
+        client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", key)
+
+    assert seen == [{"limit": 0}, None, None]
+
+
+def test_get_dossier_visualization_does_not_retry_other_errors(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    seen, error = _visualization_client(
+        monkeypatch, MicroStrategyAPIError("denied", status_code=403)
+    )
+
+    assert seen == [{"limit": 0}]
+    assert error is not None and error.status_code == 403
+
+
+def test_executing_visualization_read_uses_the_execution_bounds(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client({"warehouse_lineage_sql_timeout_seconds": 90})
+    calls: List[Dict[str, Any]] = []
+
+    def fake_get_json(path: str, **kwargs: Any) -> Dict[str, Any]:
+        calls.append(kwargs)
+        if kwargs.get("params"):
+            raise MicroStrategyAPIError("bad limit", status_code=400)
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+    client.get_dossier_visualization(
+        "project-1", "dossier-1", "inst-1", "K1", "K2", executes=True
+    )
+    client.get_dossier_visualization(
+        "project-1", "dossier-1", "inst-1", "K1", "K3", executes=True
+    )
+
+    # The limited request, its 400 fallback, then a read once the limit is known rejected.
+    assert len(calls) == 3
+    for call in calls:
+        assert call["timeout_seconds"] == 90
+        assert call["max_attempts"] == 1
+
+
+def test_retry_wait_with_a_stop_event_wakes_when_auth_is_lost() -> None:
+    client, _ = _make_client()
+    stop = threading.Event()
+    threading.Timer(0.1, client._auth_dead.set).start()
+
+    started = time.monotonic()
+    client._wait_before_retry(60.0, stop, "GET", "/api/model/metrics/m-1")
+
+    assert time.monotonic() - started < 5
+
+
+def test_get_dossier_visualization_keeps_the_limit_when_the_retry_also_fails(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    calls: List[Optional[Dict[str, Any]]] = []
+
+    def fake_get_json(
+        path: str,
+        project_id: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
+    ) -> Dict[str, Any]:
+        calls.append(params)
+        if path.endswith("/BAD"):
+            raise MicroStrategyAPIError("bad key", status_code=400)
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+
+    with pytest.raises(MicroStrategyAPIError):
+        client.get_dossier_visualization(
+            "project-1", "dossier-1", "inst-1", "K1", "BAD"
+        )
+    client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")
+
+    assert calls == [{"limit": 0}, None, {"limit": 0}]
+
+
+def test_retry_backoff_wakes_when_another_worker_loses_auth(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    monkeypatch.setattr(
+        client.session,
+        "request",
+        lambda **_: StatusResponse(503, headers={"Retry-After": "60"}),
+    )
+    threading.Timer(0.1, client._auth_dead.set).start()
+
+    started = time.monotonic()
+    with pytest.raises(MicroStrategyAuthError):
+        client._request("GET", "/api/projects")
+
+    assert time.monotonic() - started < 5
+
+
+def test_session_keeps_the_requests_default_headers() -> None:
+    client, _ = _make_client()
+
+    assert "User-Agent" in client.session.headers
+    assert "gzip" in client.session.headers["Accept-Encoding"]
+    assert client.session.headers["Accept"] == "application/json"
+
+
+def test_dependency_search_reruns_after_a_relogin_mid_search(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    client.session.headers["X-MSTR-AuthToken"] = "token-1"
+    calls: List[str] = []
+
+    def search(project_id: str, object_id: str, object_type: str) -> Dict[str, Any]:
+        calls.append(str(client.session.headers["X-MSTR-AuthToken"]))
+        if len(calls) == 1:
+            client.session.headers["X-MSTR-AuthToken"] = "token-2"
+            raise MicroStrategyAPIError("search not found", status_code=404)
+        return {"result": []}
+
+    monkeypatch.setattr(client, "_dependency_search", search)
+
+    assert client.get_object_dependencies("project-1", "dash-1", "55") == []
+    assert calls == ["token-1", "token-2"]
+
+
+def test_relogin_does_not_hold_the_auth_lock(monkeypatch: MonkeyPatch) -> None:
+    client, _ = _make_client()
+    lock_free_during_login: List[bool] = []
+
+    def login() -> None:
+        def probe() -> None:
+            acquired = client._auth_lock.acquire(timeout=1)
+            lock_free_during_login.append(acquired)
+            if acquired:
+                client._auth_lock.release()
+
+        worker = threading.Thread(target=probe)
+        worker.start()
+        worker.join()
+        client.session.headers["X-MSTR-AuthToken"] = "token-2"
+
+    monkeypatch.setattr(client, "login", login)
+
+    assert client._reauthenticate_or_die("GET", "/api/projects", False, None)
+    assert lock_free_during_login == [True]
+
+
+def test_second_401_waits_for_a_relogin_still_storing_its_token() -> None:
+    client, _ = _make_client()
+    client.session.headers["X-MSTR-AuthToken"] = "token-1"
+    # Another worker is mid re-login: it has a new session but not stored it.
+    client._relogin_lock.acquire()
+
+    def finish_relogin() -> None:
+        client.session.headers["X-MSTR-AuthToken"] = "token-2"
+        client._relogin_lock.release()
+
+    threading.Timer(0.1, finish_relogin).start()
+
+    # Already re-logged in once, but the 401 was for the token being replaced.
+    assert not client._reauthenticate_or_die("GET", "/a", True, "token-1")
+    assert not client._auth_dead.is_set()

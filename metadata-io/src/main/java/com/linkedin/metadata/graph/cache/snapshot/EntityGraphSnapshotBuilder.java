@@ -273,7 +273,8 @@ public class EntityGraphSnapshotBuilder {
     EntityGraphView buildView = new EntityGraphView(edges);
     edges = buildView.inducedComponentEdges(seedSet);
     if (edges.isEmpty()) {
-      return buildFailure(opContext, definition, "empty_component");
+      return buildFailure(
+          opContext, definition, scrollIncomplete ? "scroll_incomplete" : "empty_component");
     }
 
     String fingerprint = topologyFingerprint(edges);

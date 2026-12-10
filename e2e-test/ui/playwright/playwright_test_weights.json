@@ -1,39 +1,43 @@
 [
   {
     "filePath": "analytics/analytics.spec.ts",
-    "duration": "46.072s"
+    "duration": "25.184s"
   },
   {
     "filePath": "application/application-management.spec.ts",
-    "duration": "23.012s"
+    "duration": "27.388s"
   },
   {
     "filePath": "application/application-sidebar.spec.ts",
-    "duration": "22.842s"
+    "duration": "41.236s"
   },
   {
     "filePath": "auth/login-with-welcome-modal.spec.ts",
-    "duration": "10.446s"
+    "duration": "18.544s"
   },
   {
     "filePath": "auth/login.spec.ts",
-    "duration": "13.012s"
+    "duration": "10.465s"
   },
   {
     "filePath": "autocomplete-v2/autocomplete.spec.ts",
-    "duration": "32.890s"
+    "duration": "31.023s"
   },
   {
     "filePath": "browse-v2/browse-v2.spec.ts",
-    "duration": "86.213s"
+    "duration": "95.988s"
+  },
+  {
+    "filePath": "bulk-actions/bulk-actions.spec.ts",
+    "duration": "31.948s"
   },
   {
     "filePath": "business-attributes/business-attribute-navigation.spec.ts",
-    "duration": "0.348s"
+    "duration": "0.559s"
   },
   {
     "filePath": "business-attributes/business-attribute.spec.ts",
-    "duration": "6.574s"
+    "duration": "6.607s"
   },
   {
     "filePath": "business-attributes/check-feature-flag.spec.ts",
@@ -41,418 +45,426 @@
   },
   {
     "filePath": "catalog-matrix/deprecation-matrix.spec.ts",
-    "duration": "93.305s"
+    "duration": "111.159s"
   },
   {
     "filePath": "catalog-matrix/domain-matrix.spec.ts",
-    "duration": "85.710s"
+    "duration": "67.637s"
   },
   {
     "filePath": "catalog-matrix/edit-documentation-matrix.spec.ts",
-    "duration": "67.993s"
+    "duration": "58.970s"
   },
   {
     "filePath": "catalog-matrix/glossary-terms-matrix.spec.ts",
-    "duration": "62.089s"
+    "duration": "66.553s"
   },
   {
     "filePath": "catalog-matrix/profile-render-matrix.spec.ts",
-    "duration": "15.681s"
+    "duration": "27.252s"
   },
   {
     "filePath": "catalog-matrix/raw-identifier-helper.spec.ts",
-    "duration": "0.346s"
+    "duration": "0.379s"
   },
   {
     "filePath": "catalog-matrix/tags-matrix.spec.ts",
-    "duration": "83.309s"
+    "duration": "69.868s"
   },
   {
     "filePath": "change-history/change-history.spec.ts",
-    "duration": "172.564s"
+    "duration": "194.607s"
+  },
+  {
+    "filePath": "column-deep-link/column-deep-link.spec.ts",
+    "duration": "9.634s"
   },
   {
     "filePath": "column-lineage-controls/column-lineage-controls.spec.ts",
-    "duration": "55.325s"
+    "duration": "61.015s"
   },
   {
     "filePath": "column-lineage-hidden/column-lineage-hidden.spec.ts",
-    "duration": "29.381s"
+    "duration": "31.601s"
   },
   {
     "filePath": "containers-v2/v2-containers.spec.ts",
-    "duration": "3.792s"
+    "duration": "5.890s"
   },
   {
     "filePath": "data-product-lineage/data-product-bounding-box.spec.ts",
-    "duration": "14.400s"
+    "duration": "14.097s"
   },
   {
     "filePath": "data-products/data-product-lifecycle.spec.ts",
-    "duration": "48.706s"
+    "duration": "64.987s"
   },
   {
     "filePath": "documents/document-import.spec.ts",
-    "duration": "21.879s"
+    "duration": "22.448s"
   },
   {
     "filePath": "documents/document-management.spec.ts",
-    "duration": "191.530s"
+    "duration": "186.336s"
   },
   {
     "filePath": "documents/document-tree-expand.spec.ts",
-    "duration": "28.941s"
+    "duration": "30.871s"
   },
   {
     "filePath": "domains-v2/v2-domains-advanced.spec.ts",
-    "duration": "76.259s"
+    "duration": "60.303s"
   },
   {
     "filePath": "domains-v2/v2-domains-core.spec.ts",
-    "duration": "16.890s"
+    "duration": "16.947s"
   },
   {
     "filePath": "domains-v2/v2-domains-summary.spec.ts",
-    "duration": "16.418s"
+    "duration": "25.428s"
   },
   {
     "filePath": "entity-pages/summary-tab/v2-dataset-summary-about-section.spec.ts",
-    "duration": "17.591s"
+    "duration": "21.594s"
   },
   {
     "filePath": "entity-pages/summary-tab/v2-summary-tab-about-section.spec.ts",
-    "duration": "21.019s"
+    "duration": "20.909s"
   },
   {
     "filePath": "entity-pages/summary-tab/v2-summary-tab-data-product.spec.ts",
-    "duration": "3.992s"
+    "duration": "5.235s"
   },
   {
     "filePath": "entity-pages/summary-tab/v2-summary-tab-domain.spec.ts",
-    "duration": "4.924s"
+    "duration": "8.427s"
   },
   {
     "filePath": "entity-pages/summary-tab/v2-summary-tab-glossary-node.spec.ts",
-    "duration": "5.724s"
+    "duration": "6.220s"
   },
   {
     "filePath": "entity-pages/summary-tab/v2-summary-tab-glossary-term.spec.ts",
-    "duration": "4.325s"
+    "duration": "4.348s"
   },
   {
     "filePath": "glossary/v2-glossary-navigation.spec.ts",
-    "duration": "50.329s"
+    "duration": "57.783s"
   },
   {
     "filePath": "glossary/v2-glossary-node-tags.spec.ts",
-    "duration": "10.836s"
+    "duration": "10.874s"
   },
   {
     "filePath": "glossary/v2-glossary-term-tags.spec.ts",
-    "duration": "14.397s"
+    "duration": "14.189s"
   },
   {
     "filePath": "glossary/v2-glossary-term.spec.ts",
-    "duration": "15.232s"
+    "duration": "16.083s"
   },
   {
     "filePath": "glossary/v2-glossary.spec.ts",
-    "duration": "104.780s"
+    "duration": "106.247s"
   },
   {
     "filePath": "helpers/seeder-utils.spec.ts",
-    "duration": "0.018s"
+    "duration": "0.014s"
+  },
+  {
+    "filePath": "helpers/seeding-fixture.spec.ts",
+    "duration": "0.061s"
   },
   {
     "filePath": "home-v2/v2-home.spec.ts",
-    "duration": "2.279s"
+    "duration": "1.496s"
   },
   {
     "filePath": "home/homepage-collection-view-all.spec.ts",
-    "duration": "5.539s"
+    "duration": "10.375s"
   },
   {
     "filePath": "home/homepage-modules.spec.ts",
-    "duration": "20.179s"
+    "duration": "29.194s"
   },
   {
     "filePath": "home/homepage-templates.spec.ts",
-    "duration": "3.791s"
+    "duration": "4.277s"
   },
   {
     "filePath": "home/homepage-visibility.spec.ts",
-    "duration": "3.750s"
+    "duration": "4.900s"
   },
   {
     "filePath": "incidents-v2/v2-incidents.spec.ts",
-    "duration": "30.648s"
+    "duration": "33.727s"
   },
   {
     "filePath": "ingestion-v3/odcs-source.spec.ts",
-    "duration": "8.038s"
+    "duration": "8.661s"
   },
   {
     "filePath": "ingestion-v3/run-history.spec.ts",
-    "duration": "19.985s"
+    "duration": "21.952s"
   },
   {
     "filePath": "ingestion-v3/secrets-tab.spec.ts",
-    "duration": "32.831s"
+    "duration": "33.760s"
   },
   {
     "filePath": "ingestion-v3/sources.spec.ts",
-    "duration": "56.372s"
+    "duration": "78.476s"
   },
   {
     "filePath": "lineage-cll/cll-highlighting.spec.ts",
-    "duration": "66.365s"
+    "duration": "68.811s"
   },
   {
     "filePath": "lineage-controls/lineage-filters.spec.ts",
-    "duration": "19.630s"
+    "duration": "18.932s"
   },
   {
     "filePath": "lineage-controls/lineage-node-columns.spec.ts",
-    "duration": "12.303s"
+    "duration": "14.475s"
   },
   {
     "filePath": "lineage-controls/lineage-sidebar.spec.ts",
-    "duration": "5.838s"
+    "duration": "6.778s"
   },
   {
     "filePath": "lineage-controls/schema-field-lineage.spec.ts",
-    "duration": "2.051s"
+    "duration": "2.495s"
   },
   {
     "filePath": "lineage-edit/lineage-edit.spec.ts",
-    "duration": "35.442s"
+    "duration": "40.465s"
   },
   {
     "filePath": "lineage-v3/v3-download-lineage-results.spec.ts",
-    "duration": "9.284s"
+    "duration": "10.442s"
   },
   {
     "filePath": "lineage-v3/v3-lineage-column-level.spec.ts",
-    "duration": "6.239s"
+    "duration": "6.985s"
   },
   {
     "filePath": "lineage-v3/v3-lineage-column-path.spec.ts",
-    "duration": "23.044s"
+    "duration": "23.160s"
   },
   {
     "filePath": "lineage-v3/v3-lineage-graph.spec.ts",
-    "duration": "83.396s"
+    "duration": "84.418s"
   },
   {
     "filePath": "lineage-v3/v3-lineage-impact-analysis.spec.ts",
-    "duration": "39.008s"
+    "duration": "44.504s"
   },
   {
     "filePath": "logical-models/physical-children-view.spec.ts",
-    "duration": "12.674s"
+    "duration": "12.451s"
   },
   {
     "filePath": "login-v2/v2-login.spec.ts",
-    "duration": "4.038s"
+    "duration": "3.576s"
   },
   {
     "filePath": "manage-tags/assign-unassign-tags.spec.ts",
-    "duration": "17.321s"
+    "duration": "17.946s"
   },
   {
     "filePath": "manage-tags/create-edit-remove-tags.spec.ts",
-    "duration": "9.451s"
+    "duration": "9.825s"
   },
   {
     "filePath": "manage-tags/search-filter-tags.spec.ts",
-    "duration": "10.075s"
+    "duration": "11.782s"
   },
   {
     "filePath": "metrics/metric-details.spec.ts",
-    "duration": "25.386s"
+    "duration": "28.284s"
   },
   {
     "filePath": "metrics/metrics-home.spec.ts",
-    "duration": "22.019s"
+    "duration": "25.348s"
   },
   {
     "filePath": "metrics/metrics-lineage.spec.ts",
-    "duration": "39.396s"
+    "duration": "35.637s"
   },
   {
     "filePath": "metrics/metrics-search.spec.ts",
-    "duration": "44.757s"
+    "duration": "53.735s"
   },
   {
     "filePath": "metrics/semantic-model-details.spec.ts",
-    "duration": "20.386s"
+    "duration": "20.011s"
   },
   {
     "filePath": "mfeframework/valid-config-mfe.spec.ts",
-    "duration": "16.783s"
+    "duration": "16.878s"
   },
   {
     "filePath": "ml-entities-v2/v2-experiment.spec.ts",
-    "duration": "17.013s"
+    "duration": "19.580s"
   },
   {
     "filePath": "ml-entities-v2/v2-model-mlflow.spec.ts",
-    "duration": "18.052s"
+    "duration": "12.384s"
   },
   {
     "filePath": "ml-entities-v2/v2-model-sagemaker.spec.ts",
-    "duration": "3.862s"
+    "duration": "6.293s"
   },
   {
     "filePath": "mutations-v2/v2-domains.spec.ts",
-    "duration": "42.639s"
+    "duration": "48.152s"
   },
   {
     "filePath": "mutations-v2/v2-edit-documentation.spec.ts",
-    "duration": "49.985s"
+    "duration": "59.961s"
   },
   {
     "filePath": "mutations/dataset-health.spec.ts",
-    "duration": "3.139s"
+    "duration": "3.436s"
   },
   {
     "filePath": "mutations/edit-documentation.spec.ts",
-    "duration": "12.540s"
+    "duration": "11.498s"
   },
   {
     "filePath": "navbar/navbar.spec.ts",
-    "duration": "10.687s"
+    "duration": "14.281s"
   },
   {
     "filePath": "nested-column-stats/nested-column-stats.spec.ts",
-    "duration": "9.326s"
+    "duration": "12.416s"
   },
   {
     "filePath": "onboarding/welcome-modal.spec.ts",
-    "duration": "143.270s"
+    "duration": "156.087s"
   },
   {
     "filePath": "ownership-v2/v2-manage-ownership.spec.ts",
-    "duration": "10.844s"
+    "duration": "11.599s"
   },
   {
     "filePath": "quality/assertion-list.spec.ts",
-    "duration": "4.275s"
+    "duration": "5.169s"
   },
   {
     "filePath": "schema-blame/schema-blame.spec.ts",
-    "duration": "16.991s"
+    "duration": "13.572s"
   },
   {
     "filePath": "schema-scale/schema-scale.spec.ts",
-    "duration": "34.777s"
+    "duration": "29.421s"
   },
   {
     "filePath": "search/query-and-filter-search.spec.ts",
-    "duration": "64.890s"
+    "duration": "70.647s"
   },
   {
     "filePath": "search/search-filters.spec.ts",
-    "duration": "31.883s"
+    "duration": "30.044s"
   },
   {
     "filePath": "search/search-within-operator.spec.ts",
-    "duration": "16.649s"
+    "duration": "12.299s"
   },
   {
     "filePath": "search/search.spec.ts",
-    "duration": "43.404s"
+    "duration": "41.851s"
   },
   {
     "filePath": "search/searchv2.spec.ts",
-    "duration": "77.382s"
+    "duration": "87.579s"
   },
   {
     "filePath": "settings-v2/v2-home-page-posts.spec.ts",
-    "duration": "47.392s"
+    "duration": "51.186s"
   },
   {
     "filePath": "settings-v2/v2-manage-access-tokens.spec.ts",
-    "duration": "3.088s"
+    "duration": "6.013s"
   },
   {
     "filePath": "settings-v2/v2-manage-policies.spec.ts",
-    "duration": "90.090s"
+    "duration": "85.691s"
   },
   {
     "filePath": "settings-v2/v2-manage-service-accounts.spec.ts",
-    "duration": "19.194s"
+    "duration": "16.289s"
   },
   {
     "filePath": "settings-v2/v2-managing-groups.spec.ts",
-    "duration": "66.470s"
+    "duration": "65.467s"
   },
   {
     "filePath": "siblings-v2/siblings.spec.ts",
-    "duration": "24.616s"
+    "duration": "26.559s"
   },
   {
     "filePath": "stats-v2/v2-change-history.spec.ts",
-    "duration": "41.321s"
+    "duration": "44.733s"
   },
   {
     "filePath": "stats-v2/v2-charts.spec.ts",
-    "duration": "46.623s"
+    "duration": "49.126s"
   },
   {
     "filePath": "stats-v2/v2-column-stats.spec.ts",
-    "duration": "8.343s"
+    "duration": "9.099s"
   },
   {
     "filePath": "stats-v2/v2-highlights.spec.ts",
-    "duration": "7.809s"
+    "duration": "9.133s"
   },
   {
     "filePath": "stats-v2/v2-stats-tab.spec.ts",
-    "duration": "18.439s"
+    "duration": "22.256s"
   },
   {
     "filePath": "structured-properties/entity-level.spec.ts",
-    "duration": "60.595s"
+    "duration": "67.896s"
   },
   {
     "filePath": "structured-properties/schema-field.spec.ts",
-    "duration": "69.188s"
+    "duration": "69.950s"
   },
   {
     "filePath": "structured-properties/structured-properties.spec.ts",
-    "duration": "55.042s"
+    "duration": "45.785s"
   },
   {
     "filePath": "structured-property-scale/allowed-values-scale.spec.ts",
-    "duration": "13.367s"
+    "duration": "10.985s"
   },
   {
     "filePath": "structured-property-scale/urn-values-scale.spec.ts",
-    "duration": "23.033s"
+    "duration": "21.077s"
   },
   {
     "filePath": "task-runs-v2/task-runs.spec.ts",
-    "duration": "5.403s"
+    "duration": "5.437s"
   },
   {
     "filePath": "upload-files/upload-files.spec.ts",
-    "duration": "43.249s"
+    "duration": "42.690s"
   },
   {
     "filePath": "views/v2-manage-views.spec.ts",
-    "duration": "7.217s"
+    "duration": "7.012s"
   },
   {
     "filePath": "views/v2-view-nested-conditions.spec.ts",
-    "duration": "8.121s"
+    "duration": "8.078s"
   },
   {
     "filePath": "views/v2-view-select.spec.ts",
-    "duration": "13.529s"
+    "duration": "15.674s"
   },
   {
     "filePath": "views/v2-view-within-operator.spec.ts",
-    "duration": "9.076s"
+    "duration": "9.122s"
   }
 ]

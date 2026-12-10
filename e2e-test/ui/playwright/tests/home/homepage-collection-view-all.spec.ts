@@ -17,7 +17,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { users } from '../../data/users';
 import { DATAHUB_GRAPHQL_PATH } from '../../utils/constants';
 import { GLOBAL_FEATURE_FLAGS } from '../../utils/test-feature-flags';
-import { DomainTag } from '../../utils/test-tags';
+import { DomainTag, Requires } from '../../utils/test-tags';
 
 const FRONTEND_URL = process.env.BASE_URL || 'http://localhost:9002';
 
@@ -63,7 +63,8 @@ async function ensureUser(adminCtx: APIRequestContext, userCtx: APIRequestContex
     `query getInviteToken($input: GetInviteTokenInput!) { getInviteToken(input: $input) { inviteToken } }`,
     { input: {} },
   );
-  const signUp = await adminCtx.post('/signUp', {
+  // /signUp starts a session for the new user; post on userCtx so adminCtx keeps the admin cookie.
+  const signUp = await userCtx.post('/signUp', {
     data: {
       fullName: COLLECTION_USER.fullName,
       email: COLLECTION_USER.email,
@@ -114,7 +115,7 @@ async function loginUi(
 // each re-run beforeAll, creating duplicate modules for the suite user.
 test.describe.configure({ mode: 'serial' });
 
-test.describe('Homepage Collection View All', () => {
+test.describe('Homepage Collection View All', { tag: [Requires.DockerFreeInvestigation] }, () => {
   test.beforeEach(async ({ apiMock }) => {
     await apiMock.setFeatureFlags(GLOBAL_FEATURE_FLAGS);
   });

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory } from 'react-router-dom';
 import styled from 'styled-components';
@@ -10,15 +10,19 @@ import {
 
 import analytics, { EventType, MfeLoadOutcome } from '@app/analytics';
 import { ErrorComponent } from '@app/mfeframework/ErrorComponent';
+import type { MountProps, PresentationTheme, SlotContext } from '@app/mfeframework/contract';
 import { MFEConfig } from '@app/mfeframework/mfeConfigLoader';
 import { useShowNavBarRedesign } from '@app/useShowNavBarRedesign';
+import themeV2 from '@conf/theme/themeV2';
+import { useCustomTheme } from '@src/customThemeContext';
 
 // Used when the MFE config yaml specifies no loadTimeoutMs.
 export const DEFAULT_LOAD_TIMEOUT_MS = 10000;
 
-const MFEConfigurableContainer = styled.div<{ $isShowNavBarRedesign?: boolean }>`
+const MFEConfigurableContainer = styled.div<{ $isShowNavBarRedesign?: boolean; $settingsPage: boolean }>`
     background-color: ${(props) => props.theme.colors.bg};
     padding: 16px;
+    ${({ $settingsPage }) => $settingsPage && 'flex: 1; min-width: 0;'}
     ${(props) =>
         props.$isShowNavBarRedesign &&
         `
@@ -29,7 +33,7 @@ const MFEConfigurableContainer = styled.div<{ $isShowNavBarRedesign?: boolean }>
     ${(props) =>
         !props.$isShowNavBarRedesign &&
         `
-        margin-right: 24px;
+        margin-right: ${props.$settingsPage ? '0' : '24px'};
         margin-bottom: 24px;
     `}
     border-radius: ${(props) => {
@@ -40,14 +44,32 @@ const MFEConfigurableContainer = styled.div<{ $isShowNavBarRedesign?: boolean }>
 
 interface MountMFEParams {
     config: MFEConfig;
+    getMountProps: () => MountProps;
     containerElement: HTMLDivElement | null;
     onError: () => void;
     aliveRef: { current: boolean };
     loadTimeoutMs: number;
 }
 
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+    return typeof (value as PromiseLike<unknown> | null)?.then === 'function';
+}
+
+function runCleanup(cleanup: () => unknown, id: string) {
+    try {
+        const result = cleanup();
+        if (isThenable(result)) {
+            console.error('[MFE Loader] Remote cleanup must be synchronous', id);
+            Promise.resolve(result).catch((error) => console.error('[MFE Loader] Remote cleanup failed', id, error));
+        }
+    } catch (error) {
+        console.error('[MFE Loader] Remote cleanup failed', id, error);
+    }
+}
+
 async function mountMFE({
     config,
+    getMountProps,
     containerElement,
     onError,
     aliveRef,
@@ -72,6 +94,10 @@ async function mountMFE({
     if (import.meta.env.DEV) {
         console.log('MFE id: ', config.id, ' Mounting start ');
     }
+    if (!config.flags.enabled) {
+        trackLoad('disabled');
+        return undefined;
+    }
     try {
         if (import.meta.env.DEV) {
             console.log('[HOST] mount path: ', module);
@@ -90,8 +116,8 @@ async function mountMFE({
         // Configure the dynamic remote
         const remoteConfig = {
             url: remoteEntry,
-            format: 'var' as const,
-            from: 'webpack' as const,
+            format: config.format ?? ('var' as const),
+            from: config.from ?? ('webpack' as const),
         };
         setRemote(remoteName, remoteConfig);
 
@@ -119,7 +145,9 @@ async function mountMFE({
             console.log('[HOST] Remote module loaded, unwrapping...');
         }
         const unwrapStart = performance.now();
-        const mod = await unwrapModule(remoteModule);
+        const namedMount = (remoteModule as { mount?: unknown } | null)?.mount;
+        const mod =
+            typeof namedMount === 'function' ? namedMount : ((await unwrapModule(remoteModule)) ?? remoteModule);
         const unwrapEnd = performance.now();
         if (import.meta.env.DEV) {
             console.log(`latency for module unwrap: ${config.id}`, unwrapEnd - unwrapStart, 'ms');
@@ -138,14 +166,6 @@ async function mountMFE({
             trackLoad('abandoned');
             return undefined;
         }
-        if (!config.flags.enabled) {
-            console.warn(
-                '[HOST] skipping remote module loading for<config.id> because planning not to show it, enabled=false',
-            );
-            trackLoad('disabled');
-            return undefined;
-        }
-
         if (!containerElement) {
             console.warn('[HOST] ref is null (container div not in DOM');
             trackLoad('container_missing');
@@ -157,11 +177,23 @@ async function mountMFE({
                 console.warn('MFE id: ', config.id, ' Mounting failed');
                 console.warn('[HOST] mount is not a function; got: ', maybeFn);
             }
+            onError();
             trackLoad('invalid_mount');
             return undefined;
         }
         const mountFnStart = performance.now();
-        const cleanup = maybeFn(containerElement, {});
+        const cleanup = maybeFn(containerElement, getMountProps());
+        if (isThenable(cleanup)) {
+            Promise.resolve(cleanup).then(
+                (lateCleanup) => {
+                    if (typeof lateCleanup === 'function') runCleanup(() => lateCleanup(), config.id);
+                },
+                (error) => console.error('[MFE Loader] Async mount failed', config.id, error),
+            );
+        }
+        if (typeof cleanup !== 'function' && (config.format === 'esm' || cleanup != null)) {
+            throw new TypeError('MFE mount must return a synchronous cleanup function');
+        }
         const mountFnEnd = performance.now();
         if (import.meta.env.DEV) {
             console.log(`latency for mount function execution: ${config.id}`, mountFnEnd - mountFnStart, 'ms');
@@ -173,7 +205,7 @@ async function mountMFE({
             console.log(`latency for successful MFE id: ${config.id}`, latency, 'ms');
         }
         trackLoad('success');
-        return cleanup;
+        return cleanup ? () => runCleanup(cleanup, config.id) : undefined;
     } catch (e) {
         if (import.meta.env.DEV) {
             console.log(`latency for unsuccessful MFE id: ${config.id}`, performance.now() - mountStart, 'ms');
@@ -195,19 +227,43 @@ interface MFEBaseConfigurablePageProps {
     loadTimeoutMs?: number;
 }
 
-export const MFEBaseConfigurablePage = ({
-    config,
-    loadTimeoutMs = DEFAULT_LOAD_TIMEOUT_MS,
-}: MFEBaseConfigurablePageProps) => {
+type ContainerProps = { loadTimeoutMs?: number; config: MFEConfig; context: SlotContext };
+
+const MountedRemote = (props: ContainerProps) => {
+    const [{ config, context }] = useState({ config: props.config, context: props.context });
+    const { loadTimeoutMs = DEFAULT_LOAD_TIMEOUT_MS } = props;
     const { t } = useTranslation('misc');
     const isShowNavBarRedesign = useShowNavBarRedesign();
     const box = useRef<HTMLDivElement>(null);
     const history = useHistory();
-    const [hasError, setHasError] = useState(false);
-    const aliveRef = useRef(true);
+    useEffect(() => {
+        return history.listen(() => {
+            const { pathname, search, hash } = history.location;
+            window.dispatchEvent(new CustomEvent('datahub:mfe-location', { detail: { pathname, search, hash } }));
+        });
+    }, [history]);
+    const [failedConfig, setFailedConfig] = useState<ContainerProps['config']>();
+    const hasError = failedConfig === config;
+    const { theme = themeV2 } = useCustomTheme();
+    const snapshot = useRef<PresentationTheme>(theme);
+    const listeners = useRef(new Set<(value: PresentationTheme) => void>());
+    useLayoutEffect(() => {
+        const { id, brandSeed, colors, styles }: PresentationTheme = theme;
+        snapshot.current = { id, brandSeed, colors, styles };
+        listeners.current.forEach((listener) => {
+            try {
+                listener(snapshot.current);
+            } catch (error) {
+                console.error('[MFE Loader] Theme subscriber failed', error);
+                setFailedConfig(config);
+            }
+        });
+    }, [theme, config]);
 
     useEffect(() => {
-        aliveRef.current = true;
+        if (hasError) return undefined;
+        const aliveRef = { current: true };
+        const subscriptions = listeners.current;
         let cleanup: (() => void) | undefined;
 
         analytics.event({
@@ -219,16 +275,29 @@ export const MFEBaseConfigurablePage = ({
 
         mountMFE({
             config,
+            getMountProps: () => ({
+                contractVersion: 1,
+                ...context,
+                theme: snapshot.current,
+                navigate: (path) => history.push(path),
+                subscribeTheme: (listener) => {
+                    const registration = (value: PresentationTheme) => listener(value);
+                    if (aliveRef.current) subscriptions.add(registration);
+                    return () => subscriptions.delete(registration);
+                },
+            }),
             containerElement: box.current,
-            onError: () => setHasError(true),
+            onError: () => setFailedConfig(config),
             aliveRef,
             loadTimeoutMs,
         }).then((cleanupFn) => {
-            cleanup = cleanupFn;
+            if (aliveRef.current) cleanup = cleanupFn;
+            else cleanupFn?.();
         });
 
         return () => {
             aliveRef.current = false;
+            subscriptions.clear();
             if (cleanup) {
                 if (import.meta.env.DEV) {
                     console.log('[HOST] Executing cleanup method provided by mount');
@@ -241,18 +310,51 @@ export const MFEBaseConfigurablePage = ({
                 }
             }
         };
-    }, [config, history, loadTimeoutMs]);
+    }, [config, context, hasError, history, loadTimeoutMs]);
 
     if (hasError) {
-        return <ErrorComponent message={t('mfeframework.notAvailableError', { label: config.label })} />;
+        return <ErrorComponent message={t('mfeframework.notAvailableError', { label: props.config.label })} />;
     }
     if (!config.flags.enabled) {
-        return <ErrorComponent message={t('mfeframework.disabledError', { label: config.label })} />;
+        return <ErrorComponent message={t('mfeframework.disabledError', { label: props.config.label })} />;
     }
 
     return (
-        <MFEConfigurableContainer $isShowNavBarRedesign={isShowNavBarRedesign} data-testid="mfe-configurable-container">
+        <MFEConfigurableContainer
+            $settingsPage={context.area === 'settings'}
+            $isShowNavBarRedesign={isShowNavBarRedesign}
+            data-testid="mfe-configurable-container"
+        >
             <div ref={box} style={{ minHeight: 480 }} />
         </MFEConfigurableContainer>
     );
 };
+
+export function MFEContainer(props: ContainerProps) {
+    const { config, context, loadTimeoutMs } = props;
+    const key = JSON.stringify([
+        config.id,
+        config.module,
+        config.remoteEntry,
+        config.from,
+        config.format,
+        config.flags.enabled,
+        context.slot,
+        context.area,
+        context.basePath,
+        loadTimeoutMs,
+    ]);
+    return <MountedRemote key={key} {...props} />;
+}
+
+export const MFEBaseConfigurablePage = ({ config, loadTimeoutMs }: MFEBaseConfigurablePageProps) => (
+    <MFEContainer
+        config={config}
+        loadTimeoutMs={loadTimeoutMs}
+        context={{
+            slot: 'nav.page',
+            area: config.slot ?? 'app',
+            basePath: config.slot === 'settings' ? config.path : `/mfe${config.path}`,
+        }}
+    />
+);

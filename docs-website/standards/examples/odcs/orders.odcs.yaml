@@ -1,0 +1,44 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: orders-contract
+name: Orders
+version: 1.0.0
+status: active
+team:
+  name: Commerce data
+  members:
+    - username: data-owner
+      role: owner
+servers:
+  - server: production
+    type: snowflake
+    account: example-account
+    database: my_db
+    schema: my_schema
+schema:
+  - name: orders
+    physicalName: orders
+    properties:
+      - name: order_id
+        logicalType: integer
+        required: true
+        unique: true
+      - name: amount
+        logicalType: number
+        quality:
+          - id: amount-not-null
+            type: library
+            metric: nullValues
+            mustBe: 0
+      - name: updated_at
+        logicalType: timestamp
+    quality:
+      - id: orders-not-empty
+        type: library
+        metric: rowCount
+        mustBeGreaterThan: 0
+slaProperties:
+  - property: latency
+    value: 1
+    unit: h
+    element: orders.updated_at
