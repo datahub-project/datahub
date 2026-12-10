@@ -69,7 +69,14 @@ public final class PlatformInstanceResolution {
   private static Optional<PlatformInstanceRegistry.Claim> lookup(
       PlatformInstanceRegistry registry, String namespace, String platform) {
     try {
-      return registry.lookup(namespace, platform);
+      ConnectionKeys.ConnectionKey key = ConnectionKeys.connectionKey(namespace, platform);
+      // A claim covers datasets on its own platform. A postgresql:// or jdbc: namespace keeps that
+      // scheme as its URN platform, so a postgres claim's instance would move the URN without
+      // making it meet the tables the postgres source ingested.
+      if (key == null || (platform != null && !key.platform().equalsIgnoreCase(platform))) {
+        return Optional.empty();
+      }
+      return Optional.ofNullable(registry.get(key.platform(), key.id()));
     } catch (RuntimeException | LinkageError e) {
       // The registry only ever adds an instance; failing to read it must not fail the dataset. A
       // LinkageError too: a broken agent jar must cost lookups, not every dataset URN.

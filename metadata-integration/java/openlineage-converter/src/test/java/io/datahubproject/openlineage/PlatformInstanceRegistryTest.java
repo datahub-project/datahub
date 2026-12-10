@@ -85,6 +85,21 @@ public class PlatformInstanceRegistryTest {
   }
 
   @Test
+  public void testAClaimLeavesDatasetsOnAnotherPlatformAlone() {
+    // These namespaces keep their scheme as the URN platform, which no postgres claim can match.
+    DatahubOpenlineageConfig.DatahubOpenlineageConfigBuilder config =
+        DatahubOpenlineageConfig.builder()
+            .platformInstanceRegistry(registry(PG, new Claim("pg_core", "DEV")));
+
+    assertEquals(
+        urn("postgresql://pg.internal:5432", "app.public.orders", config).toString(),
+        "urn:li:dataset:(urn:li:dataPlatform:postgresql,app.public.orders,PROD)");
+    assertEquals(
+        urn("jdbc:postgresql://pg.internal:5432", "app.public.orders", config).toString(),
+        "urn:li:dataset:(urn:li:dataPlatform:jdbc,app.public.orders,PROD)");
+  }
+
+  @Test
   public void testConfiguredInstanceWinsOverAClaim() {
     Map<String, ConnectionInstanceDetail> connections =
         Map.of(
