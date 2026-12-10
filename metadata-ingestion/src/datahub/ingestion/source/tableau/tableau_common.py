@@ -6,7 +6,6 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Protocol, Tuple, Type, Union
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 from pydantic.fields import Field
@@ -14,6 +13,7 @@ from tableauserverclient import Server
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigModel
+from datahub.ingestion.connection_registry.namespace import userinfo_end
 from datahub.ingestion.connection_registry.resolver import (
     UNRESOLVED,
     PlatformInstanceResolver,
@@ -879,44 +879,61 @@ class TableauUpstreamReference:
         )
 
 
+_AUTHORITY_END = re.compile(r"[/?#;]")
+
+
 def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
     """The host and port of a database server as Tableau reports it: a URL, a host,
-    ``host:port``, ``[ipv6]:port`` or a bare IPv6 literal.
+    ``host:port``, ``[ipv6]:port`` or a bare IPv6 literal, with or without
+    ``user:password@`` and trailing path, query or ``;`` properties.
 
-    A URL's host is the one ``urlparse`` gives, lowercased, as on the Metadata API
-    path; any other host keeps its case, so both paths match the recipe's
-    ``database_hostname_to_platform_instance_map`` keys the same way. Raises
-    ``ValueError`` for an address that cannot be read, such as an unclosed ``[``.
+    A URL's host is lowercased, as on the Metadata API path; any other host keeps its
+    case, so both paths match the recipe's ``database_hostname_to_platform_instance_map``
+    keys the same way. Raises ``ValueError`` for an address that cannot be read, such
+    as an unclosed ``[`` or an ``@`` left after the userinfo, where the part taken for
+    the host could be a piece of a password.
     """
     if not server:
         return None, None
-    if "://" in server:
-        parts = urlsplit(server)
-        if parts.hostname is None:
-            # Not a host URL (e.g. jdbc:postgresql://...): the registry key reads it.
-            return server, None
-        try:
-            return parts.hostname, parts.port
-        except ValueError:
-            return parts.hostname, None
-    netloc = server.rsplit("@", 1)[-1]
+    is_url = "://" in server
+    rest = server.split("://", 1)[1] if is_url else server
+    # The userinfo ends at the last @ before any query or properties, as for a
+    # registry key: an unencoded password often contains /.
+    cut = userinfo_end(rest)
+    rest = rest[cut:]
+    boundary = _AUTHORITY_END.search(rest)
+    authority, tail = (
+        (rest[: boundary.start()], rest[boundary.start() :]) if boundary else (rest, "")
+    )
+    if cut and "@" in tail:
+        # The messages leave the address out: it can carry credentials.
+        raise ValueError("ambiguous userinfo in a server address")
     port_text: Optional[str] = None
-    if netloc.startswith("["):
-        end = netloc.find("]")
+    if authority.startswith("["):
+        end = authority.find("]")
         if end == -1:
-            # The message leaves the address out: it can carry credentials.
             raise ValueError("unclosed IPv6 bracket in a server address")
-        host, rest = netloc[1:end], netloc[end + 1 :]
-        port_text = rest[1:] if rest.startswith(":") else None
-    elif netloc.count(":") > 1:
+        host, after = authority[1:end], authority[end + 1 :]
+        port_text = after[1:] if after.startswith(":") else None
+    elif authority.count(":") > 1:
         # A bare IPv6 literal: its colons are not a port separator.
-        host = netloc
-    elif ":" in netloc:
-        host, port_text = netloc.rsplit(":", 1)
+        host = authority
+    elif ":" in authority:
+        host, port_text = authority.rsplit(":", 1)
     else:
-        host = netloc
-    port = int(port_text) if port_text and port_text.isdigit() else None
-    return host or None, port
+        host = authority
+    if is_url:
+        host = host.lower()
+    return host or None, _positive_port(port_text)
+
+
+def _positive_port(port: Optional[Union[int, str]]) -> Optional[int]:
+    """A port, or None when there is none. Tableau reports a missing port as -1."""
+    try:
+        value = int(port) if port is not None and port != "" else None
+    except ValueError:
+        return None
+    return value if value is not None and value > 0 else None
 
 
 def _host_of(server: str) -> Optional[str]:
@@ -938,10 +955,8 @@ def database_server_address(
         return None
     if ":" in host:
         host = f"[{host}]"
-    final_port = own_port if own_port is not None else port
-    if final_port is None or final_port == "":
-        return host
-    return f"{host}:{final_port}"
+    final_port = own_port if own_port is not None else _positive_port(port)
+    return host if final_port is None else f"{host}:{final_port}"
 
 
 @dataclass(frozen=True)
