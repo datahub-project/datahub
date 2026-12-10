@@ -6,6 +6,8 @@ import com.datahub.authorization.AuthorizerChain;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.metadata.authorization.ApiOperation;
+import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityServiceImpl;
 import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.metadata.context.OperationContext;
@@ -83,15 +85,20 @@ public class LineageApiImpl implements LineageApi {
     log.info("PostRun received lineage event: {}", openlineageRunEvent);
 
     RunEventMapper runEventMapper = new RunEventMapper();
+    // The registry is read as the system, so a claim reaches the event only if the sender may read
+    // its connection.
+    RunEventMapper.MappingConfig mappingConfig =
+        _mappingConfig.readableBy(
+            urn ->
+                EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                    opContext, ApiOperation.READ, List.of(urn)));
     AuditStamp auditStamp =
         new AuditStamp()
             .setActor(UrnUtils.getUrn(authentication.getActor().toUrnStr()))
             .setTime(System.currentTimeMillis());
     try {
       for (MetadataChangeProposal mcp :
-          runEventMapper
-              .map(openlineageRunEvent, this._mappingConfig)
-              .collect(Collectors.toList())) {
+          runEventMapper.map(openlineageRunEvent, mappingConfig).collect(Collectors.toList())) {
         log.info("Ingesting MCP: {}", mcp);
         _entityService.ingestProposal(opContext, mcp, auditStamp, true);
       }

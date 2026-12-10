@@ -1,0 +1,43 @@
+package io.datahubproject.openapi.openlineage.config;
+
+import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NAME;
+
+import com.linkedin.common.urn.Urn;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.Predicate;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+
+/**
+ * The registry as one OpenLineage sender may use it: a claim applies only when the sender can read
+ * its connection. The registry itself is read as the system, so this is the only check. Made per
+ * request, so it remembers each decision for the event it maps.
+ */
+public final class ReadAuthorizedPlatformInstanceRegistry implements PlatformInstanceRegistry {
+
+  private final PlatformInstanceRegistry registry;
+  private final Predicate<Urn> canRead;
+  private final Map<String, Boolean> decisions = new HashMap<>();
+
+  public ReadAuthorizedPlatformInstanceRegistry(
+      @Nonnull PlatformInstanceRegistry registry, @Nonnull Predicate<Urn> canRead) {
+    this.registry = registry;
+    this.canRead = canRead;
+  }
+
+  @Nullable
+  @Override
+  public Claim get(@Nonnull String platform, @Nonnull String connectionId) {
+    Claim claim = registry.get(platform, connectionId);
+    if (claim == null) {
+      return null;
+    }
+    boolean readable =
+        decisions.computeIfAbsent(
+            connectionId,
+            id -> canRead.test(Urn.createFromTuple(DATA_PLATFORM_CONNECTION_ENTITY_NAME, id)));
+    return readable ? claim : null;
+  }
+}
