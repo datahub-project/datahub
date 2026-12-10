@@ -102,7 +102,7 @@ public class SchemaFieldMapper implements ModelMapper<EntityResponse, SchemaFiel
         AI_CONTEXT_ASPECT_NAME,
         (schemaField, dataMap) ->
             schemaField.setAiContext(
-                AiContextMapper.map(new com.linkedin.common.AiContext(dataMap))));
+                AiContextMapper.map(context, new com.linkedin.common.AiContext(dataMap))));
 
     return result;
   }

@@ -6,12 +6,11 @@ The DataHub integration for Json Schema covers file/lakehouse metadata entities 
 
 ## Concept Mapping
 
-While the specific concept mapping is still pending, this shows the generic concept mapping in DataHub.
+| Source Concept                         | DataHub Concept                                                                         | Notes                                                                                                                                                                                                                                      |
+| -------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| JSON Schema file                       | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Schema`)                      | One dataset per `.json` file under `path` (a file, directory or URL). The dataset name is the schema `$id` (without `https:/` and `.json`), or the file name when there is no `$id`. All datasets go under the platform set in `platform`. |
+| Schema properties                      | SchemaField                                                                             | Built from the schema after `$ref` resolution; property descriptions are carried over.                                                                                                                                                     |
+| Schema `title` / `description` / `$id` | Dataset properties (`datasetProperties`)                                                | The top-level description becomes the dataset description, and a valid `$id` URL becomes the external URL. The display name follows `dataset_name_strategy` (default `BASENAME`).                                                          |
+| Platform instance                      | [Data Platform Instance](../../metamodel/entities/dataPlatformInstance.md) (subtype: —) | Set via `platform_instance` (default: none); a `dataPlatformInstance` aspect is emitted only when it is set.                                                                                                                               |
 
-| Source Concept                                           | DataHub Concept              | Notes                                                            |
-| -------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| Platform/account/project scope                           | Platform Instance, Container | Organizes assets within the platform context.                    |
-| Core technical asset (for example table/view/topic/file) | Dataset                      | Primary ingested technical asset.                                |
-| Schema fields / columns                                  | SchemaField                  | Included when schema extraction is supported.                    |
-| Ownership and collaboration principals                   | CorpUser, CorpGroup          | Emitted by modules that support ownership and identity metadata. |
-| Dependencies and processing relationships                | Lineage edges                | Available when lineage extraction is supported and enabled.      |
+No containers are emitted; navigation uses legacy `browsePaths` derived from the dataset name (the `$id` path, or the file name).
