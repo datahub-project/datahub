@@ -123,6 +123,7 @@ class FivetranLogRestReader:
         per_connector_timeout_sec: int = 300,
         db_log_reader: Optional[FivetranJobsReader] = None,
         db_lineage_reader: Optional[FivetranLineageReader] = None,
+        report_lock: Optional[threading.Lock] = None,
     ) -> None:
         # `api_client` is owned by `FivetranSource` and shared with the
         # source's destination-discovery path. Sharing one instance keeps
@@ -166,8 +167,10 @@ class FivetranLogRestReader:
         # is not thread-safe. We acquire `_report_lock` around every report
         # mutation made from worker threads so concurrent warnings can't
         # corrupt sample state. The lock is short-held (a few dict/list
-        # operations) so contention is negligible.
-        self._report_lock = threading.Lock()
+        # operations) so contention is negligible. In hybrid mode the DB
+        # lineage reader is given the same lock, since it writes into the same
+        # report from these worker threads.
+        self._report_lock = report_lock or threading.Lock()
         self._user_email_cache: Dict[str, Optional[str]] = {}
         # Discover groups lazily on first connector list.
         self._group_ids: Optional[List[str]] = None

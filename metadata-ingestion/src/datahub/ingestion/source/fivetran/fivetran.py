@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import threading
 from functools import partial
 from typing import ClassVar, Dict, FrozenSet, Iterable, List, Optional, Tuple, Union
 
@@ -246,8 +247,11 @@ class FivetranSource(StatefulIngestionSourceBase):
             # Metadata API is plan-restricted. REST still owns connector
             # listing, schemas, users; DB plays both jobs+lineage backup
             # roles via the same instance.
+            # Both readers write into self.report from the REST worker
+            # threads, so they share one lock.
+            report_lock = threading.Lock()
             db_log_reader: Optional[FivetranLogDbReader] = (
-                self._build_db_log_reader()
+                self._build_db_log_reader(report_lock)
                 if self.config.fivetran_log_config is not None
                 else None
             )
@@ -260,10 +264,13 @@ class FivetranSource(StatefulIngestionSourceBase):
                 per_connector_timeout_sec=self.config.rest_api_per_connector_timeout_sec,
                 db_log_reader=db_log_reader,
                 db_lineage_reader=db_log_reader,
+                report_lock=report_lock,
             )
         return self._build_db_log_reader()
 
-    def _build_db_log_reader(self) -> FivetranLogDbReader:
+    def _build_db_log_reader(
+        self, report_lock: Optional[threading.Lock] = None
+    ) -> FivetranLogDbReader:
         assert self.config.fivetran_log_config is not None  # validated upstream
         return FivetranLogDbReader(
             self.config.fivetran_log_config,
@@ -271,6 +278,7 @@ class FivetranSource(StatefulIngestionSourceBase):
             max_jobs_per_connector=self.config.max_jobs_per_connector,
             max_table_lineage_per_connector=self.config.max_table_lineage_per_connector,
             max_column_lineage_per_connector=self.config.max_column_lineage_per_connector,
+            report_lock=report_lock,
         )
 
     def _resolve_source_details(self, connector: Connector) -> PlatformDetail:

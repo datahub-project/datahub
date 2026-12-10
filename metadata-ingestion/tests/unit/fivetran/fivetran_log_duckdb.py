@@ -7,15 +7,22 @@ Columns follow https://fivetran.com/docs/logs/fivetran-platform/table-reference.
 
 import json
 import pathlib
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 import duckdb
 import sqlglot
 
 from datahub.ingestion.run.pipeline import Pipeline
-from datahub.ingestion.source.fivetran.config import FivetranSourceReport
+from datahub.ingestion.source.fivetran.config import (
+    FivetranLogConfig,
+    FivetranSourceReport,
+)
+from datahub.ingestion.source.fivetran.fivetran_log_db_reader import (
+    FivetranLogDbReader,
+)
 from tests.integration.fivetran._mock_engine import wire_sa2_engine_mock
 
 LOG_SCHEMA = "FIVETRAN_LOG"
@@ -220,6 +227,50 @@ def _query_handler(
     return handler
 
 
+_SNOWFLAKE_DESTINATION_CONFIG: Dict[str, Any] = {
+    "account_id": "testid",
+    "warehouse": "test_wh",
+    "username": "test",
+    "password": "test@123",
+    "database": "test_database",
+    "role": "testrole",
+    "log_schema": LOG_SCHEMA,
+}
+
+
+@contextmanager
+def _engine_on(con: duckdb.DuckDBPyConnection) -> Iterator[None]:
+    engine_mock = MagicMock()
+    wire_sa2_engine_mock(engine_mock, _query_handler(con))
+    with (
+        patch(
+            "datahub.ingestion.source.fivetran.fivetran_log_db_reader.create_engine",
+            return_value=engine_mock,
+        ),
+        # SA 2.0 registers a connect-listener on the engine, which rejects a MagicMock.
+        patch(
+            "datahub.ingestion.source.fivetran.fivetran_log_db_reader.event.listens_for"
+        ),
+    ):
+        yield
+
+
+@contextmanager
+def log_db_reader(
+    con: duckdb.DuckDBPyConnection,
+    report: FivetranSourceReport,
+) -> Iterator[FivetranLogDbReader]:
+    """A `FivetranLogDbReader` (Snowflake destination) reading `con`."""
+    with _engine_on(con):
+        yield FivetranLogDbReader(
+            FivetranLogConfig(
+                destination_platform="snowflake",
+                snowflake_destination_config=_SNOWFLAKE_DESTINATION_CONFIG,
+            ),
+            report,
+        )
+
+
 def run_pipeline(
     con: duckdb.DuckDBPyConnection,
     output_path: pathlib.Path,
@@ -236,15 +287,7 @@ def run_pipeline(
             "config": {
                 "fivetran_log_config": {
                     "destination_platform": "snowflake",
-                    "snowflake_destination_config": {
-                        "account_id": "testid",
-                        "warehouse": "test_wh",
-                        "username": "test",
-                        "password": "test@123",
-                        "database": "test_database",
-                        "role": "testrole",
-                        "log_schema": LOG_SCHEMA,
-                    },
+                    "snowflake_destination_config": _SNOWFLAKE_DESTINATION_CONFIG,
                 },
                 "sources_to_platform_instance": {
                     c.connection_id: {
@@ -266,18 +309,7 @@ def run_pipeline(
         },
         "sink": {"type": "file", "config": {"filename": str(output_path)}},
     }
-    engine_mock = MagicMock()
-    wire_sa2_engine_mock(engine_mock, _query_handler(con))
-    with (
-        patch(
-            "datahub.ingestion.source.fivetran.fivetran_log_db_reader.create_engine",
-            return_value=engine_mock,
-        ),
-        # SA 2.0 registers a connect-listener on the engine, which rejects a MagicMock.
-        patch(
-            "datahub.ingestion.source.fivetran.fivetran_log_db_reader.event.listens_for"
-        ),
-    ):
+    with _engine_on(con):
         pipeline = Pipeline.create(recipe)
         pipeline.run()
         pipeline.raise_from_status()

@@ -4,7 +4,7 @@ outlet) instead of a single node connecting every source to every destination.
 """
 
 from functools import partial
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -13,6 +13,7 @@ from datahub.ingestion.source.fivetran.config import (
     Constant,
     FivetranLogConfig,
     FivetranSourceConfig,
+    FivetranSourceReport,
     PlatformDetail,
 )
 from datahub.ingestion.source.fivetran.data_classes import (
@@ -25,6 +26,10 @@ from datahub.ingestion.source.fivetran.fivetran_log_db_reader import (
     COLUMN_LINEAGE_TRUNCATED_TITLE,
     TABLE_LINEAGE_TRUNCATED_TITLE,
 )
+from datahub.ingestion.source.fivetran.fivetran_log_rest_reader import (
+    LINEAGE_FROM_DB_LOG,
+    FivetranLogRestReader,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     auto_stale_entity_removal,
 )
@@ -35,6 +40,7 @@ from datahub.metadata.urns import DataFlowUrn, DatasetUrn
 from tests.unit.fivetran.fivetran_log_duckdb import (
     LogConnector,
     create_log,
+    log_db_reader,
     run_pipeline,
 )
 
@@ -457,3 +463,21 @@ def test_table_lineage_limit_reports_each_truncated_connector(tmp_path):
     io_aspects = [r for r in records if r.get("aspectName") == "dataJobInputOutput"]
     # 10 table jobs plus the connector-level job.
     assert len(io_aspects) == 11
+
+
+def test_column_lineage_limit_is_reported_when_rest_mode_reads_lineage_from_the_log():
+    """REST-primary hybrid mode reads lineage from the log too, and reports
+    its truncation the same way (by connector id: the REST path has no name)."""
+    report = FivetranSourceReport()
+    with log_db_reader(create_log([WIDE_CONNECTOR]), report) as db_reader:
+        rest_reader = FivetranLogRestReader(
+            MagicMock(), report, db_lineage_reader=db_reader
+        )
+        fetched = rest_reader.fetch_lineage_with_source(WIDE_CONNECTOR.connection_id)
+
+    assert fetched.source == LINEAGE_FROM_DB_LOG
+    assert len(fetched.lineage) == 60
+    [warning] = _warnings_titled(report, COLUMN_LINEAGE_TRUNCATED_TITLE)
+    [context] = warning.context
+    assert context.startswith("connector_id: wide_connection_id: 3000 entries")
+    assert report.num_column_lineage_entries_dropped_by_limit == 2000

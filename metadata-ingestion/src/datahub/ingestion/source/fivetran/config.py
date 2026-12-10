@@ -259,8 +259,9 @@ class FivetranSourceReport(StaleEntityRemovalSourceReport):
     # Duplicate (source_table, destination_table) rows whose column lineage was
     # merged into the first-seen pair's DataJob rather than dropped.
     num_duplicate_table_pairs_merged: int = 0
-    # log_database mode: lineage entries left out by max_table_lineage_per_connector /
-    # max_column_lineage_per_connector, counted exactly from the Fivetran log.
+    # Lineage entries read from the Fivetran log (log_database mode, or rest_api
+    # mode with a log configured) and left out by max_table_lineage_per_connector /
+    # max_column_lineage_per_connector, counted exactly.
     num_table_lineage_entries_dropped_by_limit: int = 0
     num_column_lineage_entries_dropped_by_limit: int = 0
     filtered_connectors: LossyList[str] = dataclasses.field(default_factory=LossyList)

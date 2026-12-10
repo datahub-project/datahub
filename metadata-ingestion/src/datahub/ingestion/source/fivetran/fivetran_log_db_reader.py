@@ -4,7 +4,7 @@ import logging
 import threading
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple
 
 import sqlglot
 from sqlalchemy import create_engine, event, text
@@ -49,6 +49,7 @@ logger: logging.Logger = logging.getLogger(__name__)
 class _LineageLimit:
     """One per-connector lineage limit, as the truncation warning names it."""
 
+    kind: Literal["table", "column"]
     title: str
     message: str
     config_field: str
@@ -101,6 +102,7 @@ class FivetranLogDbReader:
         max_jobs_per_connector: int = MAX_JOBS_PER_CONNECTOR_DEFAULT,
         max_table_lineage_per_connector: int = MAX_TABLE_LINEAGE_PER_CONNECTOR_DEFAULT,
         max_column_lineage_per_connector: int = MAX_COLUMN_LINEAGE_PER_CONNECTOR_DEFAULT,
+        report_lock: Optional[threading.Lock] = None,
     ) -> None:
         self.fivetran_log_config = fivetran_log_config
         self._report = report
@@ -108,10 +110,12 @@ class FivetranLogDbReader:
         self._max_table_lineage_per_connector = max_table_lineage_per_connector
         self._max_column_lineage_per_connector = max_column_lineage_per_connector
         # REST-primary hybrid mode calls fetch_lineage_for_connectors from
-        # its worker threads, and this reader writes truncation warnings
-        # into the shared report from there.
-        self._report_lock = threading.Lock()
+        # its worker threads, and this reader writes truncation warnings into
+        # the shared report from there: pass the REST reader's lock so every
+        # write to that report is serialised by the same lock.
+        self._report_lock = report_lock or threading.Lock()
         self._table_lineage_limit = _LineageLimit(
+            kind="table",
             title=TABLE_LINEAGE_TRUNCATED_TITLE,
             message=(
                 "The connector has more table lineage entries in the Fivetran log than "
@@ -125,6 +129,7 @@ class FivetranLogDbReader:
             total_key=Constant.TOTAL_TABLE_LINEAGE_ROWS,
         )
         self._column_lineage_limit = _LineageLimit(
+            kind="column",
             title=COLUMN_LINEAGE_TRUNCATED_TITLE,
             message=(
                 "The connector has more column lineage entries in the Fivetran log than "
@@ -332,9 +337,14 @@ class FivetranLogDbReader:
             if total <= kept:
                 continue
             dropped = total - kept
-            name = connector_names.get(connector_id, connector_id)
+            name = connector_names.get(connector_id)
+            label = (
+                f"{name} (connector_id: {connector_id})"
+                if name
+                else f"connector_id: {connector_id}"
+            )
             with self._report_lock:
-                if limit is self._table_lineage_limit:
+                if limit.kind == "table":
                     self._report.num_table_lineage_entries_dropped_by_limit += dropped
                 else:
                     self._report.num_column_lineage_entries_dropped_by_limit += dropped
@@ -342,7 +352,7 @@ class FivetranLogDbReader:
                     title=limit.title,
                     message=limit.message,
                     context=(
-                        f"{name} (connector_id: {connector_id}): {total} entries in the log, "
+                        f"{label}: {total} entries in the log, "
                         f"{kept} ingested, {dropped} dropped; "
                         f"{limit.config_field}={limit.limit}, "
                         f"set it to {total} to ingest all of them"
