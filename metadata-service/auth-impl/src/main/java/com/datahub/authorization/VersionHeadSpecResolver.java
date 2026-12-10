@@ -69,11 +69,12 @@ final class VersionHeadSpecResolver {
     final EntitySpec headSpec = new EntitySpec(head.getEntityType(), head.toString());
     final Map<EntityFieldType, FieldResolver> resolvers =
         new HashMap<>(fieldResolvers.apply(headSpec));
+    // Set.of rejects duplicates: a snapshot has HEAD's type, and a marker could name itself.
     final FieldResolver bothUrns =
-        FieldResolver.getResolverFromValues(Set.of(entitySpec.getEntity(), head.toString()));
+        FieldResolver.getResolverFromValues(
+            Set.copyOf(List.of(entitySpec.getEntity(), head.toString())));
     resolvers.put(EntityFieldType.URN, bothUrns);
     resolvers.put(EntityFieldType.RESOURCE_URN, bothUrns);
-    // A snapshot has HEAD's type, so the two can be equal; Set.of would reject the duplicate.
     final FieldResolver bothTypes =
         FieldResolver.getResolverFromValues(
             Set.copyOf(List.of(entitySpec.getType(), head.getEntityType())));
