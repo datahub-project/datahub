@@ -9,13 +9,14 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.ListResult;
 import com.linkedin.metadata.query.ExtraInfo;
 import io.datahubproject.metadata.context.OperationContext;
+import java.net.URISyntaxException;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -143,26 +144,25 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
           page.getMetadata().getExtraInfos().stream()
               .map(ExtraInfo::getUrn)
               .collect(Collectors.toCollection(LinkedHashSet::new));
-      // The latest row's audit time; a write mid-refresh can list a connection twice.
-      Map<Urn, Long> lastWritten = new HashMap<>();
-      for (ExtraInfo extraInfo : page.getMetadata().getExtraInfos()) {
-        if (extraInfo.hasAudit() && extraInfo.getAudit().hasTime()) {
-          lastWritten.merge(extraInfo.getUrn(), extraInfo.getAudit().getTime(), Math::max);
-        }
-      }
       // listLatestAspects reads rows as stored; a connection an operator soft-deleted must stop
       // resolving. RETIRED claims stay: a retired alias still resolves by design.
       Set<Urn> live = entityService.exists(systemOperationContext, urns, false);
-      Map<Urn, List<RecordTemplate>> aspects =
-          entityService.getLatestAspects(
-              systemOperationContext,
-              urns.stream().filter(live::contains).collect(Collectors.toSet()),
-              Set.of(DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME),
-              false);
+      Map<Urn, List<EnvelopedAspect>> aspects =
+          latest(urns.stream().filter(live::contains).collect(Collectors.toSet()));
       for (Urn urn : urns) {
-        for (RecordTemplate value : aspects.getOrDefault(urn, List.of())) {
-          if (value instanceof DataPlatformConnectionInfo info
-              && !expired(info, lastWritten.get(urn))) {
+        for (EnvelopedAspect aspect : aspects.getOrDefault(urn, List.of())) {
+          if (!DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME.equals(aspect.getName())) {
+            continue;
+          }
+          DataPlatformConnectionInfo info =
+              new DataPlatformConnectionInfo(aspect.getValue().data());
+          // The write time comes from the same row as the claim: a claim retired after the page
+          // was listed must not take the earlier row's time and expire at once.
+          Long written =
+              aspect.hasCreated() && aspect.getCreated().hasTime()
+                  ? aspect.getCreated().getTime()
+                  : null;
+          if (!expired(info, written)) {
             loaded.put(urn, toClaim(urn, info));
           }
         }
@@ -173,6 +173,15 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
       start = page.getNextStart();
     }
     return List.copyOf(loaded.values());
+  }
+
+  private Map<Urn, List<EnvelopedAspect>> latest(Set<Urn> urns) {
+    try {
+      return entityService.getLatestEnvelopedAspects(
+          systemOperationContext, urns, Set.of(DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME), false);
+    } catch (URISyntaxException e) {
+      throw new IllegalStateException("Failed to read platform instance claims", e);
+    }
   }
 
   private boolean expired(@Nonnull DataPlatformConnectionInfo info, @Nullable Long lastWritten) {
