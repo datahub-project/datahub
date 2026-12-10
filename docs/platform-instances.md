@@ -176,8 +176,12 @@ a match later.
 
 ### Consumers: who resolves
 
-A consumer turns resolution on and off with `resolve_platform_instances_from_registry`. An
-instance configured in the consumer's own recipe always wins. When it disagrees with the claim,
+| Source  | Setting                                                     |
+| ------- | ----------------------------------------------------------- |
+| Tableau | `resolve_platform_instances_from_registry` (default `true`) |
+| LookML  | `resolve_platform_instances_from_registry` (default `true`) |
+
+An instance configured in the consumer's own recipe always wins. When it disagrees with the claim,
 the run report shows the difference as drift and the configured instance is kept, unless the recipe
 sets `registry_overrides_config: true`. A consumer reads the claims once per run. If DataHub cannot be reached, URNs are built exactly as
 before.
@@ -259,6 +263,8 @@ with get_default_graph() as graph:
   report warns about it.
 - **A manual claim needs no extra privilege.** Anyone who may edit a `dataPlatformConnection` entity
   can write a `MANUAL` claim and so outrank connectors.
+- **Tableau knows the host name, not the port.** A Tableau connection resolves to the claim at the
+  platform's default port. For a server on another port, map the instance in the Tableau recipe.
 - **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60
   seconds (`PLATFORM_INSTANCE_REGISTRY_CACHE_REFRESH_INTERVAL_SECONDS`), so a new claim reaches a
   consumer on its next run.
