@@ -3,9 +3,11 @@ package io.datahubproject.openapi.openlineage.controller;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.authentication.Actor;
@@ -18,6 +20,7 @@ import com.datahub.authorization.AuthorizationResult;
 import com.datahub.authorization.AuthorizerChain;
 import com.datahub.authorization.EntitySpec;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.entity.EntityServiceImpl;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -50,8 +53,10 @@ public class LineageApiImplRegistryAuthorizationTest {
   private static final OpenLineage OL =
       new OpenLineage(URI.create("https://github.com/OpenLineage/OpenLineage"));
   private static final String PG = "postgres://pg.internal:5432";
-  private static final ConnectionKeys.ConnectionKey KEY = ConnectionKeys.connectionKey(PG, null);
-  private static final String CLAIM_URN = "urn:li:dataPlatformConnection:" + KEY.id();
+  private static final String GLUE_ARN = "arn:aws:glue:us-east-1:123456789012";
+  private static final ConnectionKeys.ConnectionKey PG_KEY = ConnectionKeys.connectionKey(PG, null);
+  private static final ConnectionKeys.ConnectionKey GLUE_KEY =
+      ConnectionKeys.connectionKey(GLUE_ARN, null);
 
   private boolean previousRestApiAuthorization;
 
@@ -70,84 +75,146 @@ public class LineageApiImplRegistryAuthorizationTest {
 
   @Test
   public void testSenderWhoCanReadTheClaimGetsItsInstance() {
-    assertTrue(ingested("reads-claim", resource -> true).contains("pg_core.app.public.orders"));
+    Endpoint endpoint = new Endpoint(Map.of("reads-claims", resource -> true));
+
+    assertTrue(
+        endpoint.post("reads-claims", postgresTable()).contains("pg_core.app.public.orders"));
   }
 
   @Test
   public void testSenderWhoCannotReadTheClaimKeepsTheUrnWithoutIt() {
-    String ingested = ingested("no-claim", resource -> !resource.equals(CLAIM_URN));
+    Endpoint endpoint =
+        new Endpoint(Map.of("no-claims", resource -> !resource.equals(claimUrn(PG_KEY))));
+
+    String ingested = endpoint.post("no-claims", postgresTable());
 
     assertTrue(ingested.contains("app.public.orders"));
-    assertTrue(!ingested.contains("pg_core"));
+    assertFalse(ingested.contains("pg_core"));
   }
 
-  /** Posts one event that reads a claimed Postgres table and returns every ingested aspect. */
-  private static String ingested(String actor, Predicate<String> allowed) {
-    AuthenticationContext.setAuthentication(
-        new Authentication(new Actor(ActorType.USER, actor), ""));
-    AuthorizerChain authorizer = mock(AuthorizerChain.class);
-    Answer<AuthorizationResult> answer =
-        invocation -> {
-          AuthorizationRequest request = invocation.getArgument(0);
-          String resource = request.getResourceSpec().map(EntitySpec::getEntity).orElse("");
-          return new AuthorizationResult(
-              request,
-              allowed.test(resource)
-                  ? AuthorizationResult.Type.ALLOW
-                  : AuthorizationResult.Type.DENY,
-              "");
-        };
-    when(authorizer.authorize(any(AuthorizationRequest.class))).thenAnswer(answer);
-    when(authorizer.authorize(
-            any(AuthorizationRequest.class), any(Map.class), any(OperationContext.class)))
-        .thenAnswer(answer);
-    EntityServiceImpl entityService = mock(EntityServiceImpl.class);
+  @Test
+  public void testOneSendersResolvedAliasDoesNotReachTheNext() {
+    // One endpoint and config serve both senders, as in GMS.
+    Endpoint endpoint =
+        new Endpoint(
+            Map.of(
+                "reads-claims",
+                resource -> true,
+                "no-claims",
+                resource -> !resource.equals(claimUrn(GLUE_KEY))));
 
-    LineageApiImpl api = new LineageApiImpl();
-    ReflectionTestUtils.setField(api, "_entityService", entityService);
-    ReflectionTestUtils.setField(api, "_authorizerChain", authorizer);
-    ReflectionTestUtils.setField(api, "request", new MockHttpServletRequest());
-    ReflectionTestUtils.setField(
-        api, "systemOperationContext", TestOperationContexts.systemContextNoSearchAuthorization());
-    ReflectionTestUtils.setField(
-        api,
-        "_mappingConfig",
-        RunEventMapper.MappingConfig.builder()
-            .datahubConfig(
-                DatahubOpenlineageConfig.builder()
-                    .orchestrator("spark")
-                    .platformInstanceRegistry(
-                        new SnapshotPlatformInstanceRegistry(
-                            Map.of(
-                                SnapshotPlatformInstanceRegistry.index(KEY.platform(), KEY.id()),
-                                new Claim("pg_core", null))))
-                    .build())
-            .build());
+    String first = endpoint.post("reads-claims", s3Table(true));
+    String second = endpoint.post("no-claims", s3Table(false));
 
-    api.postRunEventRaw(
-        OL.newRunEventBuilder()
-            .eventType(OpenLineage.RunEvent.EventType.COMPLETE)
-            .eventTime(ZonedDateTime.now())
-            .run(OL.newRunBuilder().runId(UUID.randomUUID()).build())
-            .job(OL.newJobBuilder().namespace("spark").name("load_orders").build())
-            .inputs(
-                List.of(
-                    OL.newInputDatasetBuilder().namespace(PG).name("app.public.orders").build()))
-            .build());
+    assertTrue(first.contains("glue_east.sales.orders"));
+    assertFalse(second.contains("glue_east"));
+    assertFalse(second.contains("dataPlatform:glue"));
+  }
 
-    ArgumentCaptor<MetadataChangeProposal> mcps =
-        ArgumentCaptor.forClass(MetadataChangeProposal.class);
-    verify(entityService, atLeastOnce())
-        .ingestProposal(
-            any(OperationContext.class), mcps.capture(), any(AuditStamp.class), anyBoolean());
-    StringBuilder all = new StringBuilder();
-    for (MetadataChangeProposal mcp : mcps.getAllValues()) {
-      all.append(mcp.getEntityUrn()).append('\n');
-      if (mcp.hasAspect()) {
-        all.append(mcp.getAspect().getValue().asString(StandardCharsets.UTF_8)).append('\n');
-      }
+  private static String claimUrn(ConnectionKeys.ConnectionKey key) {
+    return "urn:li:dataPlatformConnection:" + key.id();
+  }
+
+  private static OpenLineage.InputDataset postgresTable() {
+    return OL.newInputDatasetBuilder().namespace(PG).name("app.public.orders").build();
+  }
+
+  /** An S3 path that Spark read through a Glue table, with or without the Glue symlink. */
+  private static OpenLineage.InputDataset s3Table(boolean withGlueSymlink) {
+    OpenLineage.InputDatasetBuilder dataset =
+        OL.newInputDatasetBuilder().namespace("s3://my-bucket").name("/warehouse/sales.db/orders");
+    if (withGlueSymlink) {
+      dataset.facets(
+          OL.newDatasetFacetsBuilder()
+              .symlinks(
+                  OL.newSymlinksDatasetFacet(
+                      List.of(
+                          OL.newSymlinksDatasetFacetIdentifiers(
+                              GLUE_ARN, "table/sales/orders", "TABLE"))))
+              .build());
     }
-    return all.toString();
+    return dataset.build();
+  }
+
+  /** One OpenLineage endpoint whose authorizer allows each actor the resources it accepts. */
+  private static final class Endpoint {
+    private final LineageApiImpl api = new LineageApiImpl();
+    private final EntityServiceImpl entityService = mock(EntityServiceImpl.class);
+
+    Endpoint(Map<String, Predicate<String>> policies) {
+      AuthorizerChain authorizer = mock(AuthorizerChain.class);
+      Answer<AuthorizationResult> answer =
+          invocation -> {
+            AuthorizationRequest request = invocation.getArgument(0);
+            String actor = UrnUtils.getUrn(request.getActorUrn()).getId();
+            String resource = request.getResourceSpec().map(EntitySpec::getEntity).orElse("");
+            return new AuthorizationResult(
+                request,
+                policies.getOrDefault(actor, r -> false).test(resource)
+                    ? AuthorizationResult.Type.ALLOW
+                    : AuthorizationResult.Type.DENY,
+                "");
+          };
+      when(authorizer.authorize(any(AuthorizationRequest.class))).thenAnswer(answer);
+      when(authorizer.authorize(
+              any(AuthorizationRequest.class), any(Map.class), any(OperationContext.class)))
+          .thenAnswer(answer);
+
+      ReflectionTestUtils.setField(api, "_entityService", entityService);
+      ReflectionTestUtils.setField(api, "_authorizerChain", authorizer);
+      ReflectionTestUtils.setField(api, "request", new MockHttpServletRequest());
+      ReflectionTestUtils.setField(
+          api,
+          "systemOperationContext",
+          TestOperationContexts.systemContextNoSearchAuthorization());
+      ReflectionTestUtils.setField(
+          api,
+          "_mappingConfig",
+          RunEventMapper.MappingConfig.builder()
+              .datahubConfig(
+                  DatahubOpenlineageConfig.builder()
+                      .orchestrator("spark")
+                      .platformInstanceRegistry(
+                          new SnapshotPlatformInstanceRegistry(
+                              Map.of(
+                                  SnapshotPlatformInstanceRegistry.index(
+                                      PG_KEY.platform(), PG_KEY.id()),
+                                  new Claim("pg_core", null),
+                                  SnapshotPlatformInstanceRegistry.index(
+                                      GLUE_KEY.platform(), GLUE_KEY.id()),
+                                  new Claim("glue_east", null))))
+                      .build())
+              .build());
+    }
+
+    /** Posts one event as {@code actor} and returns every URN and aspect it ingested. */
+    String post(String actor, OpenLineage.InputDataset input) {
+      AuthenticationContext.setAuthentication(
+          new Authentication(new Actor(ActorType.USER, actor), ""));
+      clearInvocations(entityService);
+      api.postRunEventRaw(
+          OL.newRunEventBuilder()
+              .eventType(OpenLineage.RunEvent.EventType.COMPLETE)
+              .eventTime(ZonedDateTime.now())
+              .run(OL.newRunBuilder().runId(UUID.randomUUID()).build())
+              .job(OL.newJobBuilder().namespace("spark").name("load_orders").build())
+              .inputs(List.of(input))
+              .build());
+
+      ArgumentCaptor<MetadataChangeProposal> mcps =
+          ArgumentCaptor.forClass(MetadataChangeProposal.class);
+      verify(entityService, atLeastOnce())
+          .ingestProposal(
+              any(OperationContext.class), mcps.capture(), any(AuditStamp.class), anyBoolean());
+      StringBuilder all = new StringBuilder();
+      for (MetadataChangeProposal mcp : mcps.getAllValues()) {
+        all.append(mcp.getEntityUrn()).append('\n');
+        if (mcp.hasAspect()) {
+          all.append(mcp.getAspect().getValue().asString(StandardCharsets.UTF_8)).append('\n');
+        }
+      }
+      return all.toString();
+    }
   }
 
   private static void setRestApiAuthorizationEnabled(boolean enabled) throws Exception {
