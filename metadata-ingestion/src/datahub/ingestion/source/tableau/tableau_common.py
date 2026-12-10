@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Protocol, Tuple, Type, Union
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 from pydantic.fields import Field
@@ -881,18 +881,41 @@ class TableauUpstreamReference:
 
 def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
     """The host and port of a database server as Tableau reports it: a URL, a host,
-    ``host:port``, ``[ipv6]:port`` or a bare IPv6 literal."""
+    ``host:port``, ``[ipv6]:port`` or a bare IPv6 literal.
+
+    A URL's host is the one ``urlparse`` gives, lowercased, as on the Metadata API
+    path; any other host keeps its case, so both paths match the recipe's
+    ``database_hostname_to_platform_instance_map`` keys the same way. Raises
+    ``ValueError`` for an address that cannot be read, such as an unclosed ``[``.
+    """
     if not server:
         return None, None
-    if "://" not in server and server.count(":") > 1 and not server.startswith("["):
+    if "://" in server:
+        parts = urlsplit(server)
+        if parts.hostname is None:
+            # Not a host URL (e.g. jdbc:postgresql://...): the registry key reads it.
+            return server, None
+        try:
+            return parts.hostname, parts.port
+        except ValueError:
+            return parts.hostname, None
+    netloc = server.rsplit("@", 1)[-1]
+    port_text: Optional[str] = None
+    if netloc.startswith("["):
+        end = netloc.find("]")
+        if end == -1:
+            raise ValueError(f"unclosed IPv6 bracket in {server!r}")
+        host, rest = netloc[1:end], netloc[end + 1 :]
+        port_text = rest[1:] if rest.startswith(":") else None
+    elif netloc.count(":") > 1:
         # A bare IPv6 literal: its colons are not a port separator.
-        return server, None
-    parsed = urlparse(server if "://" in server else f"//{server}")
-    try:
-        port = parsed.port
-    except ValueError:
-        port = None
-    return parsed.hostname or server, port
+        host = netloc
+    elif ":" in netloc:
+        host, port_text = netloc.rsplit(":", 1)
+    else:
+        host = netloc
+    port = int(port_text) if port_text and port_text.isdigit() else None
+    return host or None, port
 
 
 def database_server_address(
