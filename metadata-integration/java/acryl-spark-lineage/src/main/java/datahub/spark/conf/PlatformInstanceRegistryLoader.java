@@ -4,13 +4,17 @@ import datahub.client.rest.RestEmitter;
 import datahub.client.rest.RestEmitterConfig;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import io.datahubproject.openlineage.registry.SnapshotPlatformInstanceRegistry;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -43,7 +47,11 @@ public final class PlatformInstanceRegistryLoader {
   // A failed fetch is retried sooner, but not on every lookup.
   static final long RETRY_AFTER_MILLIS = 60_000L;
 
-  private static final Map<String, Entry> LOADED = new ConcurrentHashMap<>();
+  // A few credentials per JVM at most; a cluster that brings a new token with every job would
+  // otherwise keep an entry and an HTTP client per token for the life of the JVM.
+  static final int MAX_ENTRIES = 8;
+  // Guarded by itself. Access-ordered, so the entry used longest ago is evicted first.
+  private static final Map<String, Entry> LOADED = new LinkedHashMap<>(16, 0.75f, true);
   private static final PlatformInstanceRegistry EMPTY = (platform, connectionId) -> null;
   // Exception messages can carry the server URL, which may hold credentials.
   private static final Pattern URL = Pattern.compile("[a-zA-Z][a-zA-Z0-9+.-]*://\\S+");
@@ -63,12 +71,27 @@ public final class PlatformInstanceRegistryLoader {
   /**
    * A registry for this server and credential, shared by every application in the JVM that reads it
    * with the same token and headers. The snapshot holds only the claims its caller may read, so
-   * applications with different credentials each get their own.
+   * applications with different credentials each get their own. Applications that share an entry
+   * fetch through the first one's emitter, so its TLS and proxy settings apply to all of them.
    */
   public static PlatformInstanceRegistry load(RestEmitterConfig config) {
+    String key = cacheKey(config);
+    Entry entry;
+    List<Entry> evicted = new ArrayList<>();
     // The map only creates the entry; the fetch runs outside its lock, so a slow server does not
     // block lookups of other servers.
-    Entry entry = LOADED.computeIfAbsent(cacheKey(config), key -> new Entry(config));
+    synchronized (LOADED) {
+      entry = LOADED.computeIfAbsent(key, k -> new Entry(config));
+      Iterator<Entry> oldest = LOADED.values().iterator();
+      while (LOADED.size() > MAX_ENTRIES && oldest.hasNext()) {
+        Entry candidate = oldest.next();
+        if (candidate != entry) {
+          oldest.remove();
+          evicted.add(candidate);
+        }
+      }
+    }
+    evicted.forEach(Entry::closeEmitter);
     entry.ensureLoaded();
     return entry.view;
   }
@@ -81,7 +104,12 @@ public final class PlatformInstanceRegistryLoader {
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException(e);
     }
-    digest.update(String.valueOf(config.getToken()).getBytes(StandardCharsets.UTF_8));
+    // A marker byte before the token, so no token reads the same as having none.
+    String token = config.getToken();
+    digest.update(
+        token == null
+            ? "\0".getBytes(StandardCharsets.UTF_8)
+            : ("\1" + token).getBytes(StandardCharsets.UTF_8));
     new TreeMap<>(config.getExtraHeaders())
         .forEach(
             (name, value) ->
@@ -99,9 +127,12 @@ public final class PlatformInstanceRegistryLoader {
     private final AtomicBoolean refreshing = new AtomicBoolean();
     final PlatformInstanceRegistry view =
         (platform, connectionId) -> current().get(platform, connectionId);
-    // Kept for the life of the JVM and never closed: its HTTP client runs on daemon
-    // threads, so it does not keep a finished driver alive.
+    // Closed only when the entry is evicted; its HTTP client runs on daemon threads, so it does
+    // not keep a finished driver alive. Created again if an application still holds the entry.
     private RestEmitter emitter;
+    // Whether this server has served a snapshot, which tells a transient 404 from a server that
+    // has no registry.
+    private boolean servedSnapshot;
     private volatile PlatformInstanceRegistry registry;
     private volatile String etag;
     private volatile long expiresAt;
@@ -140,6 +171,17 @@ public final class PlatformInstanceRegistryLoader {
       }
       PlatformInstanceRegistry loaded = registry;
       return loaded != null ? loaded : EMPTY;
+    }
+
+    synchronized void closeEmitter() {
+      if (emitter != null) {
+        try {
+          emitter.close();
+        } catch (IOException | RuntimeException e) {
+          log.debug("Could not close the platform instance registry client: {}", redact(e));
+        }
+        emitter = null;
+      }
     }
 
     private synchronized void refresh() {
@@ -192,6 +234,7 @@ public final class PlatformInstanceRegistryLoader {
             SnapshotPlatformInstanceRegistry loaded =
                 SnapshotPlatformInstanceRegistry.fromJson(response.body());
             etag = response.etag();
+            servedSnapshot = true;
             log.info("Loaded {} platform instance registry claims", loaded.size());
             return new Fetched(loaded, true);
           } catch (RuntimeException | LinkageError e) {
@@ -203,7 +246,7 @@ public final class PlatformInstanceRegistryLoader {
         case 304:
           return new Fetched(null, true);
         case 404:
-          if (registry != null) {
+          if (servedSnapshot) {
             // The server served a snapshot before, so this is more likely a transient routing
             // error than a downgrade: keep the snapshot and retry soon, as for a 5xx.
             log.warn(
@@ -223,6 +266,7 @@ public final class PlatformInstanceRegistryLoader {
               "DataHub refused the platform instance registry (HTTP {}); continuing without it",
               response.status());
           etag = null;
+          servedSnapshot = false;
           return new Fetched(EMPTY, false);
         default:
           log.warn(
@@ -234,7 +278,9 @@ public final class PlatformInstanceRegistryLoader {
   }
 
   static void clearForTesting() {
-    LOADED.clear();
+    synchronized (LOADED) {
+      LOADED.clear();
+    }
     clock = System::currentTimeMillis;
     emitterFactory = RestEmitter::new;
   }
