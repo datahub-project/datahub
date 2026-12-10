@@ -246,11 +246,15 @@ def _siblings_named(name: str, parent: Optional[str]) -> list[str]:
     for domain in get_read_backend().domains_named(
         name, parent, _NAME_MATCH_CANDIDATES
     ):
-        properties = domain.get("properties")
-        display = properties.get("name") if isinstance(properties, dict) else None
-        # GMS compares names exactly, so this does too.
-        if display == name and live_aspects(str(domain["urn"])) is not None:
-            urns.append(str(domain["urn"]))
+        urn = str(domain["urn"])
+        stored = (live_aspects(urn) or {}).get("domainProperties")
+        # The listing filters on the lagging index; GMS compares names exactly.
+        if (
+            isinstance(stored, dict)
+            and stored.get("name") == name
+            and stored.get("parentDomain") == parent
+        ):
+            urns.append(urn)
     return urns
 
 
@@ -349,7 +353,9 @@ def create_domain(
             raise ToolError(
                 f"{tool}: DataHub reports a domain named {domain_name!r} already "
                 f"exists {'under ' + parent if parent else 'at the top level'}, but "
-                f"it was not found. {_SEARCH_DOMAINS}."
+                f"it was not found. If one was just moved or renamed, DataHub's "
+                f"search index has not caught up yet: call {tool} again in a few "
+                f"seconds. Otherwise, {_SEARCH_DOMAINS[0].lower()}{_SEARCH_DOMAINS[1:]}."
             ) from e
         return _existing(existing, description_given=bool(description_text))
     created = str(result.get("createDomain") or urn)

@@ -365,6 +365,13 @@ def test_a_duplicate_under_the_same_parent_returns_the_existing_domain(
     graph: MagicMock,
 ) -> None:
     existing = "urn:li:domain:campaigns"
+    _domains_at(
+        graph,
+        {
+            "urn:li:domain:campaigns-eu": ("Campaigns EU", MARKETING),
+            existing: ("Campaigns", MARKETING),
+        },
+    )
     graph.execute_graphql.side_effect = [
         CONFLICT,
         _listed(
@@ -388,6 +395,7 @@ def test_a_duplicate_under_the_same_parent_returns_the_existing_domain(
 def test_a_top_level_duplicate_is_looked_up_among_top_level_domains(
     graph: MagicMock,
 ) -> None:
+    _domains_at(graph, {MARKETING: ("Marketing", None)})
     graph.execute_graphql.side_effect = [CONFLICT, _listed((MARKETING, "Marketing"))]
 
     result = create_domain(name="Marketing")
@@ -706,22 +714,46 @@ def test_a_move_refused_over_the_domains_own_stale_listing_says_to_retry(
 
 
 def test_a_move_onto_another_domains_name_names_that_domain(graph: MagicMock) -> None:
+    other = "urn:li:domain:eu:campaigns"
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None, other: None})
+    graph.execute_graphql.side_effect = [MOVE_CONFLICT, _listed((other, "campaigns"))]
+
+    with pytest.raises(ToolError, match=f"{other} is already named"):
+        move_domain(domain_urn=CAMPAIGNS)
+
+
+def test_a_namesake_listed_at_the_destination_but_stored_elsewhere_says_to_retry(
+    graph: MagicMock,
+) -> None:
+    moved_away = "urn:li:domain:eu:campaigns"
     _hierarchy(
-        graph, {CAMPAIGNS: MARKETING, MARKETING: None, "urn:li:domain:other": None}
+        graph,
+        {CAMPAIGNS: MARKETING, MARKETING: None, FINANCE: None, moved_away: FINANCE},
     )
     graph.execute_graphql.side_effect = [
         MOVE_CONFLICT,
-        _listed(("urn:li:domain:other", "campaigns")),
+        _listed((moved_away, "campaigns")),
     ]
 
-    with pytest.raises(ToolError, match="urn:li:domain:other is already named"):
+    with pytest.raises(ToolError, match="again in a few seconds"):
         move_domain(domain_urn=CAMPAIGNS)
+
+
+def test_create_skips_a_namesake_listed_under_the_parent_but_stored_elsewhere(
+    graph: MagicMock,
+) -> None:
+    moved_away = "urn:li:domain:campaigns"
+    _domains_at(graph, {moved_away: ("Campaigns", FINANCE)})
+    graph.execute_graphql.side_effect = [CONFLICT, _listed((moved_away, "Campaigns"))]
+
+    with pytest.raises(ToolError, match="not found"):
+        create_domain(name="Campaigns", parent_domain=MARKETING)
 
 
 def test_an_older_namesake_behind_the_domains_own_listing_is_a_real_clash(
     graph: MagicMock,
 ) -> None:
-    older = "urn:li:domain:older"
+    older = "urn:li:domain:older:campaigns"
     _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None, older: None})
     graph.execute_graphql.side_effect = [
         MOVE_CONFLICT,
