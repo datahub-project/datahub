@@ -12,22 +12,16 @@ Example, run in this process with `InProcessWorkloadRunner`::
     class Echo(Workload):
         @classmethod
         def create(cls, config: WorkloadConfig, resources: WorkloadResources) -> "Echo":
-            return cls(config.max_concurrency)
-
-        def __init__(self, max_concurrency: int) -> None:
-            self._max_concurrency = max_concurrency
+            return cls()
 
         def describe(self) -> WorkloadInfo:
-            return WorkloadInfo(
-                name="echo", version="1.0", tasks=frozenset({"echo"}),
-                max_concurrency=self._max_concurrency,
-            )
+            return WorkloadInfo(name="echo", version="1.0", tasks=frozenset({"echo"}))
 
         def run(self, request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
             ctx.raise_if_cancelled()
             return WorkloadOutput(outcome="ok", details=dict(request.args))
 
-    config = WorkloadConfig(executor_id="default", max_concurrency=2)
+    config = WorkloadConfig(executor_id="default")
     runner = InProcessWorkloadRunner(Echo.create(config, WorkloadResources()))
     result = runner.run_sync(WorkloadRequest(task="echo", exec_id="1", args={"a": 1}))
     assert result.succeeded and result.details == {"a": 1}
@@ -119,8 +113,6 @@ class ErrorCode(StrEnum):
 
     INVALID_REQUEST = "INVALID_REQUEST"
     """REJECTED: the task is not one of `WorkloadInfo.tasks`. Layer request, retry never."""
-    RUNTIME_BUSY = "RUNTIME_BUSY"
-    """REJECTED: every slot is in use. Layer platform, retry safe."""
     RUNTIME_UNAVAILABLE = "RUNTIME_UNAVAILABLE"
     """REJECTED: the runner is closing or closed. Layer platform, retry safe."""
     CANCELLED = "CANCELLED"
@@ -424,9 +416,6 @@ class WorkloadConfig(BaseModel):
     )
 
     executor_id: str = Field(description="The host's own id.")
-    max_concurrency: int = Field(
-        ge=1, description="The most runs the host will submit at once."
-    )
     options: JsonDict = Field(
         default_factory=dict,
         description="Workload-specific settings; the workload validates them.",
@@ -456,11 +445,7 @@ class WorkloadInfo(BaseModel):
     name: str
     version: str
     tasks: FrozenSet[str] = Field(
-        description="The tasks this instance runs; `WorkloadRunner` rejects any other."
-    )
-    max_concurrency: int = Field(
-        ge=1,
-        description="How many runs may call `run` at once; at most `WorkloadConfig.max_concurrency`.",
+        description="The tasks this instance runs; `InProcessWorkloadRunner` rejects any other."
     )
     details: JsonDict = Field(default_factory=dict)
 
@@ -468,11 +453,11 @@ class WorkloadInfo(BaseModel):
 class Workload(ABC):
     """A unit of work, usually built once per process and run many times.
 
-    Thread-safety: `run` may be called by up to `describe().max_concurrency` threads
-    at once; a workload that is not thread-safe reports 1. `create`, `describe` and
-    `close` are never called concurrently with each other, and `close` is called at
-    most once, after every run has returned. A workload must never call back into the
-    runner that runs it.
+    Thread-safety: hosts call `run` from as many threads at once as they choose; a
+    workload that is not thread-safe guards itself, e.g. with a lock. `create`,
+    `describe` and `close` are never called concurrently with each other, and `close`
+    is called at most once, after every run has returned. A workload must never call
+    back into the runner that runs it.
     """
 
     @classmethod

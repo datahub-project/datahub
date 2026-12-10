@@ -60,14 +60,9 @@ V1_PAYLOADS: Dict[Type[BaseModel], Dict[str, Any]] = {
         "name": "my_workload",
         "version": "1.0.0",
         "tasks": ["my_task"],
-        "max_concurrency": 2,
         "details": {},
     },
-    WorkloadConfig: {
-        "executor_id": "default",
-        "max_concurrency": 2,
-        "options": {"key": "value"},
-    },
+    WorkloadConfig: {"executor_id": "default", "options": {"key": "value"}},
 }
 WIRE_STRINGS: Dict[Type[StrEnum], Dict[str, str]] = {
     WorkloadStatus: {
@@ -80,7 +75,6 @@ WIRE_STRINGS: Dict[Type[StrEnum], Dict[str, str]] = {
     ErrorLayer: {"REQUEST": "request", "WORKLOAD": "workload", "PLATFORM": "platform"},
     ErrorCode: {
         "INVALID_REQUEST": "INVALID_REQUEST",
-        "RUNTIME_BUSY": "RUNTIME_BUSY",
         "RUNTIME_UNAVAILABLE": "RUNTIME_UNAVAILABLE",
         "CANCELLED": "CANCELLED",
         "UNHANDLED_ERROR": "UNHANDLED_ERROR",
@@ -132,8 +126,6 @@ def test_missing_exec_id_is_filled_with_a_new_uuid() -> None:
         (WorkloadRequest, "task", ""),
         (WorkloadRequest, "exec_id", ""),
         (WorkloadRequest, "attempt", 0),
-        (WorkloadConfig, "max_concurrency", 0),
-        (WorkloadInfo, "max_concurrency", 0),
         (WorkloadError, "code", ""),
         (WorkloadError, "layer", ""),
         (WorkloadError, "retry", ""),

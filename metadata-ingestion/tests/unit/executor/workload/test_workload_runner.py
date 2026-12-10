@@ -27,7 +27,7 @@ from datahub.executor.workload.contract import (
     WorkloadResources,
     WorkloadStatus,
 )
-from datahub.executor.workload.runner import InProcessWorkloadRunner
+from datahub.executor.workload.runner import InProcessWorkloadRunner, WorkloadRunner
 
 TIMEOUT = 30.0
 Behaviour = Callable[[WorkloadRequest, WorkloadContext], Any]
@@ -52,9 +52,8 @@ def _raises(exc: BaseException) -> Behaviour:
 
 
 class _Workload(Workload):
-    def __init__(self, behaviour: Behaviour = _ok, *, slots: int = 1) -> None:
+    def __init__(self, behaviour: Behaviour = _ok) -> None:
         self._behaviour = behaviour
-        self._slots = slots
         self.calls = 0
         self.closes = 0
         self.closed = threading.Event()
@@ -62,15 +61,10 @@ class _Workload(Workload):
 
     @classmethod
     def create(cls, config: WorkloadConfig, resources: WorkloadResources) -> Self:
-        return cls(slots=config.max_concurrency)
+        return cls()
 
     def describe(self) -> WorkloadInfo:
-        return WorkloadInfo(
-            name="probe",
-            version="1.0",
-            tasks=frozenset({"task"}),
-            max_concurrency=self._slots,
-        )
+        return WorkloadInfo(name="probe", version="1.0", tasks=frozenset({"task"}))
 
     def run(self, request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
         self.calls += 1
@@ -248,7 +242,7 @@ def test_a_returned_coroutine_is_closed() -> None:
     assert inspect.getcoroutinestate(returned[0]) == inspect.CORO_CLOSED
 
 
-def test_base_exception_is_logged_and_propagates_with_the_slot_released(
+def test_base_exception_is_logged_and_propagates_and_the_run_ends(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     runner = InProcessWorkloadRunner(_Workload(_raises(_Abort())))
@@ -286,7 +280,7 @@ def test_only_an_unexpected_exception_is_logged_once_with_its_traceback(
 
 
 @pytest.mark.usefixtures("raising_log_filter")
-def test_a_log_call_that_raises_still_frees_the_slot() -> None:
+def test_a_log_call_that_raises_still_ends_the_run() -> None:
     def fail_first(request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
         if request.exec_id == "exec-1":
             raise ValueError("boom")
@@ -327,23 +321,11 @@ def test_admission_rejects_without_calling_the_workload() -> None:
     assert workload.calls == 0
 
 
-def test_full_runner_rejects_at_once() -> None:
-    gate = _Gate()
-    runner = InProcessWorkloadRunner(_Workload(gate))
+def test_a_host_reads_the_workloads_info_through_the_runner_role() -> None:
+    workload = _Workload()
+    runner: WorkloadRunner = InProcessWorkloadRunner(workload)
 
-    with ThreadPoolExecutor(1) as pool:
-        first = pool.submit(runner.run_sync, _request("first"))
-        gate.entered.wait(TIMEOUT)
-        second = runner.run_sync(_request("second"))
-        gate.release.set()
-
-        assert first.result(TIMEOUT).succeeded
-    assert second.status == WorkloadStatus.REJECTED
-    assert second.error is not None
-    assert (second.error.code, second.error.retry) == (
-        ErrorCode.RUNTIME_BUSY,
-        RetryClass.SAFE,
-    )
+    assert runner.info == workload.describe()
 
 
 async def test_blocking_calls_are_refused_inside_a_running_loop() -> None:
@@ -399,7 +381,7 @@ def test_a_failed_runner_init_closes_the_workload(
 
 def test_a_workload_class_instead_of_an_instance_is_refused() -> None:
     with pytest.raises(TypeError):
-        InProcessWorkloadRunner(_Workload)  # type: ignore[type-var]
+        InProcessWorkloadRunner(_Workload)  # type: ignore[arg-type]
 
 
 _VAR: contextvars.ContextVar[str] = contextvars.ContextVar("_VAR", default="unset")
@@ -524,7 +506,7 @@ def test_a_failing_workload_close_is_logged(caplog: pytest.LogCaptureFixture) ->
 
 def test_cancel_flags_every_run_with_the_exec_id() -> None:
     gate = _Gate(runs=3, then=_cancel_reason)
-    runner = InProcessWorkloadRunner(_Workload(gate, slots=3))
+    runner = InProcessWorkloadRunner(_Workload(gate))
 
     with ThreadPoolExecutor(3) as pool:
         runs = [

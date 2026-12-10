@@ -63,7 +63,6 @@ class _OneInstanceWorkload(Workload):
             name="one-instance",
             version="1.0",
             tasks=frozenset(_TASKS),
-            max_concurrency=2,
         )
 
     def run(self, request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
@@ -112,7 +111,7 @@ class _OneInstanceWorkload(Workload):
 
 def _make() -> Workload:
     return _OneInstanceWorkload.create(
-        WorkloadConfig(executor_id="test", max_concurrency=2), WorkloadResources()
+        WorkloadConfig(executor_id="test"), WorkloadResources()
     )
 
 
@@ -212,7 +211,6 @@ class _HangingWorkload(Workload):
             name="hang",
             version="1.0",
             tasks=frozenset({"hang"}),
-            max_concurrency=1,
         )
 
     def run(self, request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:

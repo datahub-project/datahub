@@ -12,7 +12,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Dict, Generic, List, Optional, Tuple, TypeVar, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 from datahub.executor.workload.contract import (
     CancelReason,
@@ -34,8 +34,6 @@ from datahub.executor.workload.contract import (
 
 logger = logging.getLogger(__name__)
 
-_W = TypeVar("_W", bound=Workload)
-
 
 class WorkloadRunner(ABC):
     """Runs requests for one workload and reports each run as a `WorkloadResult`.
@@ -56,6 +54,11 @@ class WorkloadRunner(ABC):
     methods are thread-safe. Hosts call `run_sync` and `close` only on a thread that
     runs no event loop.
     """
+
+    @property
+    @abstractmethod
+    def info(self) -> WorkloadInfo:
+        """What the workload runs, as its `describe()` reports it."""
 
     @abstractmethod
     def run_sync(self, request: WorkloadRequest) -> WorkloadResult:
@@ -88,16 +91,16 @@ class _Run:
     unexpected: Optional[BaseException] = None
 
 
-class InProcessWorkloadRunner(WorkloadRunner, Generic[_W]):
+class InProcessWorkloadRunner(WorkloadRunner):
     """Runs one `Workload` instance in this process.
 
     `run_sync` runs the workload on the calling thread, with a copy of the caller's
     context variables.
 
-    Admission: a run on a closing or closed runner, a task the workload does not
-    list, or a run beyond `info.max_concurrency` runs in flight is REJECTED at once,
-    never queued, and never reaches the workload. A slot is held until the workload's
-    `run` call returns.
+    Admission: a run on a closing or closed runner, or for a task the workload does
+    not list, is REJECTED at once and never reaches the workload. The runner does not
+    limit how many runs are in flight: a host calls `run_sync` from as many threads as
+    it chooses.
 
     Cancellation is cooperative: `cancel` and `cancel_all` set the run's context flag
     and the workload decides when to stop.
@@ -107,14 +110,14 @@ class InProcessWorkloadRunner(WorkloadRunner, Generic[_W]):
     exception (including `asyncio.CancelledError`) is FAILED with UNHANDLED_ERROR and
     logged at ERROR with its traceback, and returning anything else is FAILED with
     INVALID_OUTPUT. A `BaseException` that is not an `Exception` (e.g.
-    `KeyboardInterrupt`) is logged at ERROR with its traceback and re-raised after the
-    slot is released.
+    `KeyboardInterrupt`) is logged at ERROR with its traceback and re-raised once the
+    run is no longer in flight.
 
     The runner takes ownership of the workload and closes it in `close`. All methods
     are thread-safe.
     """
 
-    def __init__(self, workload: _W, *, name: Optional[str] = None) -> None:
+    def __init__(self, workload: Workload, *, name: Optional[str] = None) -> None:
         """Take ownership of `workload`. `name` labels log lines; it defaults to
         `describe().name`.
 
@@ -145,17 +148,13 @@ class InProcessWorkloadRunner(WorkloadRunner, Generic[_W]):
         self._runs: List[_Run] = []
 
     @property
-    def workload(self) -> _W:
-        return self._workload
-
-    @property
     def info(self) -> WorkloadInfo:
         """The workload's `describe()`, read once when the runner was built."""
         return self._info
 
     @property
     def in_flight(self) -> int:
-        """Runs holding a slot."""
+        """Runs admitted and not yet released."""
         return len(self._runs)
 
     def run_sync(self, request: WorkloadRequest) -> WorkloadResult:
@@ -241,20 +240,11 @@ class InProcessWorkloadRunner(WorkloadRunner, Generic[_W]):
                 error = _error(
                     ErrorCode.INVALID_REQUEST, f"unknown task {request.task!r}"
                 )
-            elif len(self._runs) >= self._info.max_concurrency:
-                error = _error(
-                    ErrorCode.RUNTIME_BUSY,
-                    f"all {self._info.max_concurrency} slots are in use",
-                )
             else:
                 ctx = WorkloadContext(request)
                 run = _Run(request, ctx, ContextControl(ctx))
                 self._runs.append(run)
                 return run
-        if error.code == ErrorCode.RUNTIME_BUSY:
-            logger.warning(
-                "%s: run %s rejected, %s", self._name, request.exec_id, error.message
-            )
         return self._result(request, 0, WorkloadStatus.REJECTED, error, None)
 
     def _call(self, run: _Run) -> WorkloadResult:
@@ -358,7 +348,6 @@ def _classify(
 
 _LAYER_AND_RETRY: Dict[str, Tuple[str, str]] = {
     ErrorCode.INVALID_REQUEST: (ErrorLayer.REQUEST, RetryClass.NEVER),
-    ErrorCode.RUNTIME_BUSY: (ErrorLayer.PLATFORM, RetryClass.SAFE),
     ErrorCode.RUNTIME_UNAVAILABLE: (ErrorLayer.PLATFORM, RetryClass.SAFE),
     ErrorCode.UNHANDLED_ERROR: (ErrorLayer.WORKLOAD, RetryClass.IF_IDEMPOTENT),
     ErrorCode.INVALID_OUTPUT: (ErrorLayer.WORKLOAD, RetryClass.NEVER),

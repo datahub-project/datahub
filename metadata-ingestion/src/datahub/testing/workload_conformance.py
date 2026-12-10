@@ -29,6 +29,7 @@ from datahub.executor.workload.contract import (
 from datahub.executor.workload.runner import InProcessWorkloadRunner, WorkloadRunner
 
 _TIMEOUT_SECONDS = 30.0
+_CONCURRENT_RUNS = 2
 _T = TypeVar("_T")
 
 
@@ -69,7 +70,7 @@ class WorkloadConformance:
 
         class TestMyWorkload(WorkloadConformance):
             def make_workload(self) -> Workload:
-                config = WorkloadConfig(executor_id="test", max_concurrency=2)
+                config = WorkloadConfig(executor_id="test")
                 return MyWorkload.create(config, WorkloadResources())
 
             def ok_request(self) -> WorkloadRequest:
@@ -85,8 +86,7 @@ class WorkloadConformance:
     """
 
     def make_workload(self) -> Workload:
-        """A new instance on every call. Keep `max_concurrency` small: one case runs
-        that many requests at once."""
+        """A new instance on every call."""
         raise NotImplementedError
 
     def ok_request(self) -> WorkloadRequest:
@@ -144,6 +144,10 @@ class WorkloadConformance:
         )
 
     def test_concurrent_ok_requests(self) -> None:
+        """Runs two copies of `ok_request` on one instance from two threads.
+
+        They overlap only if `run` takes a while.
+        """
         request = self.ok_request()
         runner = InProcessWorkloadRunner(self.make_workload())
         try:
@@ -151,7 +155,7 @@ class WorkloadConformance:
                 request.model_copy(
                     update={"exec_id": f"{request.exec_id}-{i}"}, deep=True
                 )
-                for i in range(runner.info.max_concurrency)
+                for i in range(_CONCURRENT_RUNS)
             ]
             results = _Thread(functools.partial(_run_all, runner, requests)).result(
                 _TIMEOUT_SECONDS
