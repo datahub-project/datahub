@@ -9,12 +9,14 @@ audit-log caching and cleanup are exercised together.
 import json
 import logging
 import pathlib
+import pickle
 from datetime import datetime, timezone
 from typing import Dict, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from datahub.configuration.common import ConfigurationError
 from datahub.configuration.time_window_config import BaseTimeWindowConfig
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import SourceReport
@@ -35,6 +37,10 @@ from datahub.metadata.schema_classes import UpstreamLineageClass
 from datahub.sql_parsing.sql_parsing_aggregator import (
     KnownLineageMapping,
     ObservedQuery,
+)
+from datahub.utilities.file_backed_collections import (
+    ConnectionWrapper,
+    FileBackedList,
 )
 from tests.unit.snowflake.conftest import (
     QueryHandler,
@@ -336,3 +342,72 @@ def test_queries_source_delegates_to_extractor_and_closes_connection() -> None:
 
     source.close()
     native.close.assert_called_once()
+
+
+# A pickle that names a class in a module that doesn't exist, as a cache written
+# before a class was moved or removed would.
+_STALE_PICKLE = b"cdatahub_removed_module\nGoneClass\n."
+
+
+def _write_cached_audit_log(path: pathlib.Path, *rows: object) -> pathlib.Path:
+    audit_log_file = path / "audit_log.sqlite"
+    with (
+        ConnectionWrapper(audit_log_file) as conn,
+        FileBackedList[object](
+            conn,
+            serializer=lambda row: row if isinstance(row, bytes) else pickle.dumps(row),
+        ) as cached,
+    ):
+        for row in rows:
+            cached.append(row)
+    return audit_log_file
+
+
+def test_stale_cached_audit_log_fails_with_actionable_error(
+    tmp_path: pathlib.Path,
+) -> None:
+    audit_log_file = _write_cached_audit_log(tmp_path, _STALE_PICKLE)
+    extractor = _make_extractor(
+        _dispatch_for({"SNOWFLAKE.ACCOUNT_USAGE.USERS": []}),
+        local_temp_path=tmp_path,
+    )
+    try:
+        with pytest.raises(ConfigurationError) as excinfo:
+            list(extractor.get_workunits_internal())
+    finally:
+        extractor.close()
+
+    message = str(excinfo.value)
+    assert str(audit_log_file) in message
+    assert "different version of DataHub" in message
+    assert "Delete this file" in message
+    assert isinstance(excinfo.value.__cause__, ModuleNotFoundError)
+    # The cache is the user's (explicit local_temp_path): reporting it must not delete it.
+    assert audit_log_file.exists()
+
+
+def test_errors_while_processing_cached_rows_are_not_reported_as_a_stale_cache(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Only reading a row is guarded: a bug downstream of the replay keeps its own type."""
+    _write_cached_audit_log(
+        tmp_path,
+        KnownLineageMapping(
+            upstream_urn="urn:li:dataset:(urn:li:dataPlatform:s3,bucket/path,PROD)",
+            downstream_urn="urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.target,PROD)",
+        ),
+    )
+    extractor = _make_extractor(
+        _dispatch_for({"SNOWFLAKE.ACCOUNT_USAGE.USERS": []}),
+        local_temp_path=tmp_path,
+    )
+    try:
+        with (
+            patch.object(
+                extractor.aggregator, "add", side_effect=AttributeError("bug")
+            ),
+            pytest.raises(AttributeError, match="bug"),
+        ):
+            list(extractor.get_workunits_internal())
+    finally:
+        extractor.close()
