@@ -4,7 +4,12 @@ import datahub.client.rest.RestEmitter;
 import datahub.client.rest.RestEmitterConfig;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import io.datahubproject.openlineage.registry.SnapshotPlatformInstanceRegistry;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -13,11 +18,12 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Keeps DataHub's platform instance registry snapshot per JVM and server. Fails open: when the
- * snapshot cannot be read the job emits the URNs it emits without the registry.
+ * Keeps DataHub's platform instance registry snapshot per JVM, server and credential. Fails open:
+ * when the snapshot cannot be read the job emits the URNs it emits without the registry.
  *
  * <p>The snapshot is fetched through a {@link RestEmitter} built from the job's emitter config, so
  * its TLS, proxy and header settings apply. The first load of a server is synchronous, so an
@@ -39,6 +45,8 @@ public final class PlatformInstanceRegistryLoader {
 
   private static final Map<String, Entry> LOADED = new ConcurrentHashMap<>();
   private static final PlatformInstanceRegistry EMPTY = (platform, connectionId) -> null;
+  // Exception messages can carry the server URL, which may hold credentials.
+  private static final Pattern URL = Pattern.compile("[a-zA-Z][a-zA-Z0-9+.-]*://\\S+");
   private static final ExecutorService REFRESHER =
       Executors.newSingleThreadExecutor(
           runnable -> {
@@ -52,13 +60,38 @@ public final class PlatformInstanceRegistryLoader {
 
   private PlatformInstanceRegistryLoader() {}
 
-  /** A registry for this server, shared by every application in the JVM. */
+  /**
+   * A registry for this server and credential, shared by every application in the JVM that reads it
+   * with the same token and headers. The snapshot holds only the claims its caller may read, so
+   * applications with different credentials each get their own.
+   */
   public static PlatformInstanceRegistry load(RestEmitterConfig config) {
     // The map only creates the entry; the fetch runs outside its lock, so a slow server does not
     // block lookups of other servers.
-    Entry entry = LOADED.computeIfAbsent(config.getServer(), server -> new Entry(config));
+    Entry entry = LOADED.computeIfAbsent(cacheKey(config), key -> new Entry(config));
     entry.ensureLoaded();
     return entry.view;
+  }
+
+  /** The server plus a hash of the credentials, so the raw token is never held in a key. */
+  private static String cacheKey(RestEmitterConfig config) {
+    MessageDigest digest;
+    try {
+      digest = MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+    digest.update(String.valueOf(config.getToken()).getBytes(StandardCharsets.UTF_8));
+    new TreeMap<>(config.getExtraHeaders())
+        .forEach(
+            (name, value) ->
+                digest.update(("\0" + name + "\0" + value).getBytes(StandardCharsets.UTF_8)));
+    return config.getServer() + '\0' + HexFormat.of().formatHex(digest.digest());
+  }
+
+  private static String redact(Throwable e) {
+    Throwable cause = e instanceof ExecutionException && e.getCause() != null ? e.getCause() : e;
+    return URL.matcher(cause.toString()).replaceAll("<url>");
   }
 
   private static final class Entry {
@@ -110,14 +143,19 @@ public final class PlatformInstanceRegistryLoader {
     }
 
     private synchronized void refresh() {
-      Fetched fetched = fetch();
-      // The deadline is written before the registry is published, so whoever sees the result of
-      // this refresh also sees when the next one is due.
-      expiresAt = clock.getAsLong() + (fetched.ok() ? REFRESH_AFTER_MILLIS : RETRY_AFTER_MILLIS);
-      if (fetched.registry() != null) {
-        registry = fetched.registry();
-      } else if (registry == null) {
-        registry = EMPTY;
+      Fetched fetched = new Fetched(null, false);
+      try {
+        fetched = fetch();
+      } finally {
+        // In a finally so that an Error the fetch did not catch still schedules a retry instead of
+        // one on every lookup. The deadline is written before the registry is published, so
+        // whoever sees the result of this refresh also sees when the next one is due.
+        expiresAt = clock.getAsLong() + (fetched.ok() ? REFRESH_AFTER_MILLIS : RETRY_AFTER_MILLIS);
+        if (fetched.registry() != null) {
+          registry = fetched.registry();
+        } else if (registry == null) {
+          registry = EMPTY;
+        }
       }
     }
 
@@ -128,8 +166,10 @@ public final class PlatformInstanceRegistryLoader {
     private record Fetched(PlatformInstanceRegistry registry, boolean ok) {}
 
     /**
-     * Fetches the snapshot. A timeout or server error keeps the last good snapshot, because a claim
-     * does not stop being true when GMS is briefly unreachable; a 401 or 403 drops it.
+     * Fetches the snapshot. A timeout, server error or 404 keeps the last good snapshot, because a
+     * claim does not stop being true when GMS is briefly unreachable; a 401 or 403 drops it.
+     * LinkageError is caught with RuntimeException, so a missing or broken class on the job's
+     * classpath fails open instead of aborting the listener.
      */
     private Fetched fetch() {
       RestEmitter.ConditionalGetResponse response;
@@ -141,10 +181,9 @@ public final class PlatformInstanceRegistryLoader {
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return new Fetched(null, false);
-      } catch (ExecutionException | TimeoutException | RuntimeException e) {
+      } catch (ExecutionException | TimeoutException | RuntimeException | LinkageError e) {
         log.warn(
-            "Could not load the platform instance registry; continuing without it: {}",
-            e.toString());
+            "Could not load the platform instance registry; continuing without it: {}", redact(e));
         return new Fetched(null, false);
       }
       switch (response.status()) {
@@ -155,18 +194,25 @@ public final class PlatformInstanceRegistryLoader {
             etag = response.etag();
             log.info("Loaded {} platform instance registry claims", loaded.size());
             return new Fetched(loaded, true);
-          } catch (RuntimeException e) {
+          } catch (RuntimeException | LinkageError e) {
             log.warn(
                 "Could not read the platform instance registry; continuing without it: {}",
-                e.toString());
+                redact(e));
             return new Fetched(null, false);
           }
         case 304:
           return new Fetched(null, true);
         case 404:
+          if (registry != null) {
+            // The server served a snapshot before, so this is more likely a transient routing
+            // error than a downgrade: keep the snapshot and retry soon, as for a 5xx.
+            log.warn(
+                "The platform instance registry was not found (HTTP 404); keeping the last"
+                    + " snapshot");
+            return new Fetched(null, false);
+          }
           // An older server: nothing to retry soon, so it is kept like a loaded snapshot.
-          log.info(
-              "DataHub at {} does not serve the platform instance registry", config.getServer());
+          log.info("DataHub does not serve the platform instance registry");
           etag = null;
           return new Fetched(EMPTY, true);
         case 401:

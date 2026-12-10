@@ -64,6 +64,10 @@ public class ConnectionKeysTest {
       String platform = account.get("platform").asText();
       Set<String> claims = new HashSet<>();
       account.get("claims").forEach(claim -> claims.add(claim.asText()));
+      // A claim must already be canonical, or a consumer's normalized form could never match it.
+      for (String claim : claims) {
+        assertEquals(ConnectionKeys.normalizeNamespace(claim, platform), claim, claim);
+      }
       for (JsonNode seen : account.get("seen")) {
         assertTrue(
             claims.contains(ConnectionKeys.normalizeNamespace(seen.asText(), platform)),
