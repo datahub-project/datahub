@@ -202,22 +202,23 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
-  public void testTheSystemActorIsCompleteWithoutAReadPolicy() {
-    List<String> checked = new ArrayList<>();
-    PlatformInstanceRegistryController controller =
-        controller(
-            TestOperationContexts.TEST_SYSTEM_AUTH.getActor().getId(),
-            resource -> false,
-            checked,
-            Set.of(),
-            CLAIM_A,
-            CLAIM_B);
+  public void testTheAuthorizerChainDecidesForTheSystemActor() {
+    String system = TestOperationContexts.TEST_SYSTEM_AUTH.getActor().getId();
+    // The default authorizer allows the system actor without a policy.
+    Snapshot allowed =
+        controller(system, resource -> true, new ArrayList<>(), Set.of(), CLAIM_A, CLAIM_B)
+            .getSnapshot(new MockHttpServletRequest(), null, null)
+            .getBody();
+    // With the default authorizer disabled, a custom one may deny it.
+    Snapshot denied =
+        controller(system, resource -> false, new ArrayList<>(), Set.of(), CLAIM_A, CLAIM_B)
+            .getSnapshot(new MockHttpServletRequest(), null, null)
+            .getBody();
 
-    Snapshot snapshot = controller.getSnapshot(new MockHttpServletRequest(), null, null).getBody();
-
-    assertTrue(snapshot.isComplete());
-    assertEquals(snapshot.getEntries().size(), 2);
-    assertEquals(checked, List.of());
+    assertTrue(allowed.isComplete());
+    assertEquals(allowed.getEntries().size(), 2);
+    assertFalse(denied.isComplete());
+    assertEquals(denied.getEntries(), List.of());
   }
 
   @Test

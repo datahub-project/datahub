@@ -176,6 +176,11 @@ public class PlatformInstanceRegistryController {
    * when a policy grants READ on every connection (see {@link #mayReadEveryConnection}); a caller
    * whose READ names, excludes or filters connections always gets {@code false}. Such a caller also
    * needs no per-claim check.
+   *
+   * <p>The system actor holds no policies, so the authorizer chain decides for it claim by claim:
+   * the default authorizer allows it without a policy, but it can be disabled in favour of a custom
+   * one. It is complete when every claim is readable; it may see every claim, so that reveals
+   * nothing.
    */
   private Visible readableClaims(HttpServletRequest request, String action, List<Claim> claims) {
     Authentication authentication = AuthenticationContext.getAuthentication();
@@ -191,14 +196,16 @@ public class PlatformInstanceRegistryController {
             authorizationChain,
             authentication,
             true);
-    if (mayReadEveryConnection(opContext.getSessionActorContext())) {
+    ActorContext actor = opContext.getSessionActorContext();
+    if (mayReadEveryConnection(actor)) {
       return new Visible(claims, true);
     }
     Predicate<Urn> canRead =
         urn ->
             EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
                 opContext, ApiOperation.READ, List.of(urn));
-    return new Visible(readable(claims, canRead), false);
+    List<Claim> readable = readable(claims, canRead);
+    return new Visible(readable, actor.isSystemAuth() && readable == claims);
   }
 
   /**
@@ -206,13 +213,12 @@ public class PlatformInstanceRegistryController {
    * is granted entirely by policies whose resources are all connections. That is read from the
    * policies, not by checking claims, so it neither depends on nor reveals which claims exist.
    * Policies that grant to resource owners, or that filter resources by anything but the entity
-   * type, do not count. The system actor reads everything, as the authorizer allows it without a
-   * policy. The policies are the ones the session already resolved, so they are not looked up
-   * again.
+   * type, do not count. The policies are the ones the session already resolved, so they are not
+   * looked up again.
    */
   @VisibleForTesting
   static boolean mayReadEveryConnection(ActorContext actor) {
-    if (!AuthUtil.isRestApiAuthorizationEnabled() || actor.isSystemAuth()) {
+    if (!AuthUtil.isRestApiAuthorizationEnabled()) {
       return true;
     }
     Set<String> granted =
