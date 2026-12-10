@@ -919,6 +919,14 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     return host or None, port
 
 
+def _host_of(server: str) -> Optional[str]:
+    """The host of a server address, or None when it cannot be read."""
+    try:
+        return split_server_address(server)[0]
+    except ValueError:
+        return None
+
+
 def database_server_address(
     server: Optional[str], port: Optional[Union[int, str]] = None
 ) -> Optional[str]:
@@ -970,6 +978,33 @@ class OverriddenInfoFn(Protocol):
     ) -> OverriddenInfo: ...
 
 
+def _recipe_hostname_keys(
+    upstream_db_id: Optional[str],
+    connection_address: Optional[str],
+    database_server_address_map: Optional[Dict[str, str]],
+    database_server_hostname_map: Optional[Dict[str, str]],
+) -> List[str]:
+    """The keys a recipe's ``database_hostname_to_platform_instance_map`` may use for
+    the server, most specific first. A key may be host:port or the bare host, and the
+    Metadata API may report the port in hostName or as its own field, so the server's
+    host:port comes first and each address is followed by its host. Without a Tableau
+    database id, the connection's own address names the server."""
+    servers: List[str] = []
+    if upstream_db_id is not None:
+        for server_map in (database_server_address_map, database_server_hostname_map):
+            server = server_map.get(upstream_db_id) if server_map is not None else None
+            if server is not None:
+                servers.append(server)
+    elif connection_address is not None:
+        servers.append(connection_address)
+    hostnames: List[str] = []
+    for server in servers:
+        for hostname in (server, _host_of(server)):
+            if hostname is not None and hostname not in hostnames:
+                hostnames.append(hostname)
+    return hostnames
+
+
 def get_overridden_info(
     connection_type: str,
     upstream_db: Optional[str],
@@ -1010,22 +1045,12 @@ def get_overridden_info(
     platform_instance = (
         platform_instance_map.get(original_platform) if platform_instance_map else None
     )
-    hostnames: List[str] = []
-    if upstream_db_id is not None:
-        # The Metadata API may report the port in hostName or as its own field, so
-        # the server's host:port is tried before its host, as for a connection.
-        for servers in (database_server_address_map, database_server_hostname_map):
-            hostname = servers.get(upstream_db_id) if servers is not None else None
-            if hostname is not None and hostname not in hostnames:
-                hostnames.append(hostname)
-    elif connection_address is not None:
-        # Without a Tableau database id, the connection's own address names the
-        # server, so the recipe's hostname mapping still applies. Tableau reports a
-        # server as host:port or as a bare host, so a recipe key may be either.
-        hostnames.append(connection_address)
-        hostname, _ = split_server_address(connection_address)
-        if hostname is not None and hostname != connection_address:
-            hostnames.append(hostname)
+    hostnames = _recipe_hostname_keys(
+        upstream_db_id,
+        connection_address,
+        database_server_address_map,
+        database_server_hostname_map,
+    )
     if database_hostname_to_platform_instance_map is not None:
         for hostname in hostnames:
             if hostname in database_hostname_to_platform_instance_map:
