@@ -1102,11 +1102,14 @@ def parse_database_server_hostname(server_connection: Optional[str]) -> Optional
     return urlparse(server_connection).hostname or server_connection
 
 
-def parse_database_server_address(server_connection: Optional[str]) -> Optional[str]:
+def parse_database_server_address(
+    server_connection: Optional[str], port: Optional[int] = None
+) -> Optional[str]:
     """The server's address for a registry lookup: like
-    parse_database_server_hostname, but a port in a URL is kept, so two servers on one
-    host do not resolve to the same claim."""
-    return database_server_address(server_connection)
+    parse_database_server_hostname, but with the port, so two servers on one host do
+    not resolve to the same claim. A port in ``server_connection`` wins over ``port``,
+    the server's own port field."""
+    return database_server_address(server_connection, port)
 
 
 def report_user_role(report: TableauSourceReport, server: Server) -> None:
@@ -1456,7 +1459,9 @@ class TableauSiteSource:
             # own database id is missing and misroute it to this server.
             if database_server_id and host_name:
                 self.database_server_hostname_map[str(database_server_id)] = host_name
-                address = parse_database_server_address(server_connection)
+                address = parse_database_server_address(
+                    server_connection, database_server.get(c.PORT)
+                )
                 if address:
                     self.database_server_address_map[str(database_server_id)] = address
 
