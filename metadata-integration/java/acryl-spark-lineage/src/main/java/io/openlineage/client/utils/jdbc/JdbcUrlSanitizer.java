@@ -117,24 +117,31 @@ class JdbcUrlSanitizer {
     return key.find() && key.start() < end;
   }
 
-  // host1[:port],host2[:port] with any userinfo removed, e.g. user:pw@h1:5432,user:pw@h2:5432.
-  // Every host must carry the same userinfo, or none does: anything else means a password held a
-  // "," or "@" and the split fell inside it. The trailing ":" or "," a removed parameter leaves
-  // (hostname:user=x;...) is dropped.
+  // host1[:port],host2[:port] with any userinfo removed, e.g. user:pw@h1:5432,h2:5432 or
+  // user:pw@h1:5432,user:pw@h2:5432. Only the first host carries userinfo, or every host carries
+  // the same. A "," inside a password always puts the "@" that ends it in a later part, with
+  // other userinfo than the first part's, so the split fell inside the password and null is
+  // returned. The trailing ":" or "," a removed parameter leaves (hostname:user=x;...) is dropped.
   private static String hostsWithoutUserinfo(String authority) {
     String[] parts = TRAILING_DELIMITERS.matcher(authority).replaceAll("").split(",", -1);
-    String userinfo = null;
+    String first = userinfo(parts[0]);
+    boolean firstOnly = !first.isEmpty();
+    boolean allSame = true;
     StringBuilder hosts = new StringBuilder();
     for (int i = 0; i < parts.length; i++) {
-      int at = parts[i].lastIndexOf('@');
-      String partUserinfo = at < 0 ? "" : parts[i].substring(0, at);
-      if (userinfo != null && !userinfo.equals(partUserinfo)) {
-        return null;
+      String partUserinfo = userinfo(parts[i]);
+      if (i > 0) {
+        firstOnly &= partUserinfo.isEmpty();
+        allSame &= partUserinfo.equals(first);
       }
-      userinfo = partUserinfo;
-      hosts.append(i == 0 ? "" : ",").append(parts[i].substring(at + 1));
+      hosts.append(i == 0 ? "" : ",").append(parts[i].substring(parts[i].lastIndexOf('@') + 1));
     }
-    return hosts.toString();
+    return firstOnly || allSame ? hosts.toString() : null;
+  }
+
+  private static String userinfo(String part) {
+    int at = part.lastIndexOf('@');
+    return at < 0 ? "" : part.substring(0, at);
   }
 
   private static int authorityEnd(String rest) {

@@ -276,11 +276,18 @@ public class OpenLineageToDataHub {
       // an emitted namespace (trailing slash, omitted port, sqlserver:// vs mssql, case when
       // lowerCaseUrns is off, or an authority-less namespace like hive/bigquery) is diagnosable —
       // otherwise the URN silently falls back to the global platform_instance/env and dangles.
+      // A matched key equals a configured one, so it is logged whole. An unmatched key may hold
+      // credentials, so the configured keys with its scheme are logged next to it instead.
       log.debug(
-          "Connection-instance lookup: namespace={} -> key={} -> matched={}",
+          "Connection-instance lookup: namespace={} -> key={} -> matched={}{}",
           redactedNamespace(namespace),
-          redactedNamespace(connectionKey),
-          connectionDetail != null);
+          connectionDetail != null ? connectionKey : redactedNamespace(connectionKey),
+          connectionDetail != null,
+          connectionDetail != null
+              ? ""
+              : ", configured keys with this scheme: "
+                  + configuredKeysWithScheme(
+                      mappingConfig.getConnectionInstanceMap().keySet(), connectionKey));
     }
     String platformInstance = getPlatformInstance(mappingConfig, platform, connectionDetail);
     FabricType env = getEnv(mappingConfig, platform, connectionDetail);
@@ -303,6 +310,19 @@ public class OpenLineageToDataHub {
     int separator = namespace.indexOf(SCHEME_SEPARATOR);
     return (separator > 0 ? namespace.substring(0, separator + SCHEME_SEPARATOR.length()) : "")
         + "<redacted>";
+  }
+
+  /** The configured connection keys with the same scheme as {@code key}, sorted. */
+  public static List<String> configuredKeysWithScheme(Set<String> configured, String key) {
+    int separator = key == null ? -1 : key.indexOf(SCHEME_SEPARATOR);
+    if (separator <= 0) {
+      return Collections.emptyList();
+    }
+    String scheme = key.substring(0, separator + SCHEME_SEPARATOR.length());
+    return configured.stream()
+        .filter(k -> k.startsWith(scheme))
+        .sorted()
+        .collect(Collectors.toList());
   }
 
   /**
@@ -454,7 +474,13 @@ public class OpenLineageToDataHub {
       jobBuilder.eventTime(event.getEventTime().toInstant().toEpochMilli());
     }
 
-    log.info("Emitting lineage: {}", OpenLineageClientUtils.toJson(event));
+    // The event is logged at debug only: producers other than our Spark agent may leave a JDBC
+    // password in a dataset namespace, and every OpenLineage endpoint call reaches this line.
+    log.info(
+        "Converting OpenLineage event {} for run {}",
+        event.getEventType(),
+        event.getRun() == null ? null : event.getRun().getRunId());
+    log.debug("Emitting lineage: {}", OpenLineageClientUtils.toJson(event));
     DataFlowInfo dfi = convertRunEventToDataFlowInfo(event, datahubConf.getPipelineName());
 
     String processingEngine = null;
