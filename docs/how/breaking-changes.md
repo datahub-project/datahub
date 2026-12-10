@@ -272,7 +272,7 @@ pre-commit validation failures, rather than being rejected when it is submitted.
 
 **Action:** none for the CLI. For SDK patches, upgrade the server first.
 
-### Tableau and LookML can pick up the platform instance from the upstream connector ([#21903](https://github.com/datahub-project/datahub/pull/21903))
+### Tableau and LookML can pick up the platform instance from the upstream connector ([#21972](https://github.com/datahub-project/datahub/pull/21972))
 
 The Snowflake, Redshift, Glue, Unity Catalog and Kafka sources, and the SQL database
 sources configured with `host_port` (Postgres, MySQL, SQL Server, Oracle and the rest of
