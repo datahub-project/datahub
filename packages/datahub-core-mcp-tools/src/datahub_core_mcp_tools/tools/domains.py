@@ -241,8 +241,8 @@ def _existing(urn: str, *, description_given: bool) -> dict:
     return response
 
 
-def _sibling_named(name: str, parent: Optional[str]) -> Optional[str]:
-    """The URN of the domain called exactly ``name`` directly under ``parent``."""
+def _siblings_named(name: str, parent: Optional[str]) -> list[str]:
+    urns: list[str] = []
     for domain in get_read_backend().domains_named(
         name, parent, _NAME_MATCH_CANDIDATES
     ):
@@ -250,8 +250,13 @@ def _sibling_named(name: str, parent: Optional[str]) -> Optional[str]:
         display = properties.get("name") if isinstance(properties, dict) else None
         # GMS compares names exactly, so this does too.
         if display == name and live_aspects(str(domain["urn"])) is not None:
-            return str(domain["urn"])
-    return None
+            urns.append(str(domain["urn"]))
+    return urns
+
+
+def _sibling_named(name: str, parent: Optional[str]) -> Optional[str]:
+    """The URN of the domain called exactly ``name`` directly under ``parent``."""
+    return next(iter(_siblings_named(name, parent)), None)
 
 
 @idempotent
@@ -442,17 +447,25 @@ def move_domain(
                 "own sub-domains. Pick a parent outside it, or leave "
                 "parent_domain_urn out for the top level."
             ) from e
-        if "already exists in the destination domain" in str(e):
-            properties = (live_aspects(domain) or {}).get("domainProperties")
-            name = properties.get("name") if isinstance(properties, dict) else None
+        if "already exists in the destination domain" not in str(e):
+            raise
+        properties = (live_aspects(domain) or {}).get("domainProperties")
+        name = properties.get("name") if isinstance(properties, dict) else None
+        if isinstance(name, str):
             # GMS's name check searches the lagging index and does not exclude the domain itself.
-            if isinstance(name, str) and _sibling_named(name, parent) in (None, domain):
+            others = [u for u in _siblings_named(name, parent) if u != domain]
+            if others:
                 raise ToolError(
-                    f"{tool}: DataHub's search index has not caught up with an "
-                    f"earlier move of {domain} and still lists it {destination}, "
-                    "so DataHub reports the domain's own name as taken there. Call "
-                    f"{tool} again in a few seconds."
+                    f"{tool}: cannot move {domain} {destination}: domain {others[0]} "
+                    f"is already named {name!r} there. Rename one of them, or "
+                    "pick another parent."
                 ) from e
+            raise ToolError(
+                f"{tool}: DataHub's search index has not caught up with an "
+                f"earlier move of {domain} and still lists it {destination}, "
+                "so DataHub reports the domain's own name as taken there. Call "
+                f"{tool} again in a few seconds."
+            ) from e
         raise
     if not result.get("moveDomain"):
         raise ToolError(

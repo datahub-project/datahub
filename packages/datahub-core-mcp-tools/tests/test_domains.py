@@ -705,7 +705,7 @@ def test_a_move_refused_over_the_domains_own_stale_listing_says_to_retry(
     assert lookup["variables"]["parentDomain"] is None
 
 
-def test_a_move_onto_another_domains_name_keeps_gms_reason(graph: MagicMock) -> None:
+def test_a_move_onto_another_domains_name_names_that_domain(graph: MagicMock) -> None:
     _hierarchy(
         graph, {CAMPAIGNS: MARKETING, MARKETING: None, "urn:li:domain:other": None}
     )
@@ -714,5 +714,32 @@ def test_a_move_onto_another_domains_name_keeps_gms_reason(graph: MagicMock) -> 
         _listed(("urn:li:domain:other", "campaigns")),
     ]
 
-    with pytest.raises(ToolError, match="already exists in the destination domain"):
+    with pytest.raises(ToolError, match="urn:li:domain:other is already named"):
+        move_domain(domain_urn=CAMPAIGNS)
+
+
+def test_an_older_namesake_behind_the_domains_own_listing_is_a_real_clash(
+    graph: MagicMock,
+) -> None:
+    older = "urn:li:domain:older"
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None, older: None})
+    graph.execute_graphql.side_effect = [
+        MOVE_CONFLICT,
+        _listed((CAMPAIGNS, "campaigns"), (older, "campaigns")),
+    ]
+
+    with pytest.raises(ToolError) as raised:
+        move_domain(domain_urn=CAMPAIGNS)
+
+    assert older in str(raised.value)
+    assert "a few seconds" not in str(raised.value)
+
+
+def test_a_move_refused_with_no_namesake_listed_says_to_retry(
+    graph: MagicMock,
+) -> None:
+    _hierarchy(graph, {CAMPAIGNS: MARKETING, MARKETING: None})
+    graph.execute_graphql.side_effect = [MOVE_CONFLICT, _listed()]
+
+    with pytest.raises(ToolError, match="again in a few seconds"):
         move_domain(domain_urn=CAMPAIGNS)
