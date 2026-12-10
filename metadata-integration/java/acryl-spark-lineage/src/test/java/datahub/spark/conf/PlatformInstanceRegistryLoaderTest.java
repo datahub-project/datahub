@@ -136,18 +136,25 @@ class PlatformInstanceRegistryLoaderTest {
   }
 
   @Test
-  void aRefusedRefreshDropsTheSnapshot() throws InterruptedException {
+  void aRefreshRefusedWith401DropsTheSnapshot() throws InterruptedException {
+    assertARefusedRefreshDropsTheSnapshot(401);
+  }
+
+  @Test
+  void aRefreshRefusedWith403DropsTheSnapshot() throws InterruptedException {
+    assertARefusedRefreshDropsTheSnapshot(403);
+  }
+
+  private void assertARefusedRefreshDropsTheSnapshot(int refusal) throws InterruptedException {
     AtomicLong now = new AtomicLong(1_000);
     PlatformInstanceRegistryLoader.clock = now::get;
     PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
     assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
 
-    status = 403;
+    status = refusal;
     now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
-    registry.lookup(PG, "postgres");
-    awaitRequests(2);
-
-    assertTrue(registry.lookup(PG, "postgres").isEmpty());
+    assertTrue(awaitNoInstance(registry), "the refused refresh should drop the snapshot");
+    assertEquals(2, requests.get());
 
     // Once access is back, the snapshot is fetched whole, not revalidated with the old ETag.
     status = 200;
@@ -193,6 +200,17 @@ class PlatformInstanceRegistryLoaderTest {
       Thread.sleep(10);
     }
     return null;
+  }
+
+  /** Looks the connection up until it stops resolving; a lookup also starts a due refresh. */
+  private boolean awaitNoInstance(PlatformInstanceRegistry registry) throws InterruptedException {
+    for (int i = 0; i < 200; i++) {
+      if (registry.lookup(PG, "postgres").isEmpty()) {
+        return true;
+      }
+      Thread.sleep(10);
+    }
+    return false;
   }
 
   private void awaitRequests(int expected) throws InterruptedException {
