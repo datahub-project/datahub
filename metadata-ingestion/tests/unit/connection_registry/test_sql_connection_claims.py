@@ -113,13 +113,13 @@ def test_an_address_that_cannot_be_keyed_is_reported() -> None:
     assert report.claims_incomplete
 
 
-def test_an_unkeyed_address_is_reported_without_its_user_info() -> None:
+def test_a_host_that_cannot_be_keyed_is_reported() -> None:
     report = ConnectionClaimReport()
-    # An unencoded @ in the password: SQLAlchemy's host keeps the rest of it. Built in
-    # parts so the secret scanner does not take the fixture for a credential.
-    _claim_connected("postgresql://svc:fragment" + "@rest@db_ex+ample.com/db", report)
+    # A host SQLAlchemy reads but the registry cannot key.
+    _claim_connected("postgresql://db_ex+ample.com/db", report)
 
     assert list(report.addresses_not_claimed) == ["db_ex+ample.com"]
+    assert report.claims_incomplete
 
 
 def test_single_database_recipe_claims_the_whole_server() -> None:

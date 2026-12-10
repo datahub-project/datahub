@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# Reported in place of a connection the caller asked not to show.
+NOT_SHOWN = "<connection not shown>"
+
+
 @dataclass(frozen=True)
 class RegistryEntry:
     instance: Optional[str]
@@ -171,19 +175,26 @@ class PlatformInstanceResolver:
         platform: str,
         connection: Optional[str],
         configured_instance: Optional[str] = None,
+        shown: bool = True,
     ) -> Resolution:
         """Rungs 1 and 2 of the ladder for one connection.
 
         ``configured_instance`` is what the consumer's own config gave (None when it
         configured nothing for this connection). It wins, and a disagreeing claim is
         reported as drift, unless ``registry_overrides_config`` is set.
+
+        ``shown`` False looks the connection up but reports ``NOT_SHOWN`` in its place:
+        for an address the caller cannot tell from credentials, such as a JDBC string
+        whose host and port may be a user name and password.
         """
         key = make_connection_key(connection, platform) if connection else None
         found = self.lookup(key) if key is not None else UNRESOLVED
+        reported = (key.namespace if shown else NOT_SHOWN) if key is not None else None
 
         if configured_instance is not None:
             if found.resolved and found.instance != configured_instance:
-                self._report_drift(key, configured_instance, found)
+                assert reported is not None
+                self._report_drift(reported, configured_instance, found)
                 if self.registry_overrides_config:
                     self.report.resolved_from_registry += 1
                     return found
@@ -193,16 +204,13 @@ class PlatformInstanceResolver:
             self.report.resolved_from_registry += 1
             return found
         self.report.unresolved += 1
-        if key is not None:
-            self.report.unresolved_namespaces.add(key.namespace)
+        if reported is not None:
+            self.report.unresolved_namespaces.add(reported)
         return UNRESOLVED
 
-    def _report_drift(
-        self, key: Optional[ConnectionKey], configured: str, found: Resolution
-    ) -> None:
-        assert key is not None
+    def _report_drift(self, reported: str, configured: str, found: Resolution) -> None:
         message = (
-            f"{key.namespace}: configured instance {configured!r}, "
+            f"{reported}: configured instance {configured!r}, "
             f"registry claim {found.instance!r}"
         )
         if message not in self._warned_drift:
