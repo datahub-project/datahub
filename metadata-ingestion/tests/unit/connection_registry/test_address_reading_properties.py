@@ -15,6 +15,7 @@ from datahub.ingestion.source.sql.sql_connection_claims import (
     build_sql_connection_claims,
 )
 from tests.unit.connection_registry.address_strategies import (
+    PASSWORD_MARKERS,
     Address,
     addresses,
     leaked_markers,
@@ -85,22 +86,38 @@ def _claim(text: str) -> Tuple[List[str], ConnectionClaimReport]:
     return [c.key.namespace for c in claims], report
 
 
+def _sqlalchemy_user_info(text: str) -> Tuple[bool, bool]:
+    """Whether SQLAlchemy reads a user name or password, and whether a password. A URI
+    it cannot read never connects, so it has neither."""
+    try:
+        url = make_url(text)
+    except Exception:
+        return False, False
+    return (
+        url.username is not None or url.password is not None,
+        url.password is not None,
+    )
+
+
 @_SETTINGS
 @given(addresses(schemes=_SQLALCHEMY_SCHEMES))
-def test_a_sql_claim_is_the_connected_server_and_nothing_else(
-    address: Address,
-) -> None:
+def test_a_sql_claim_never_holds_user_info(address: Address) -> None:
     host = _connected_host(address.text)
     if host is None:
         return
     namespaces, report = _claim(address.text)
+    has_user_info, _ = _sqlalchemy_user_info(address.text)
 
+    outputs = (namespaces, list(report.addresses_not_claimed), report.claims_incomplete)
+    leaked = set(leaked_markers(*outputs))
+    # No password piece, ever. A user name only when SQLAlchemy reads no user info:
+    # then the text before the first / is a host by the driver's own grammar
+    # (uq7/@db.example.com connects to "uq7"), as db.example.com/tenant@archive is.
+    assert not leaked & set(PASSWORD_MARKERS), address.text
+    if has_user_info:
+        assert not leaked, address.text
     for namespace in namespaces:
         assert f"://{host}" in namespace, address.text
-    # A server accepted the connection to that host, so it is no piece of the user
-    # info; nothing else from the URI may reach the claim or the report.
-    outputs = (namespaces, list(report.addresses_not_claimed), report.claims_incomplete)
-    assert set(leaked_markers(*outputs)) <= set(leaked_markers(host)), address.text
     if not namespaces:
         # Nothing presented for a server that is not local: the claim this pipeline
         # made before must survive the run.
@@ -108,13 +125,30 @@ def test_a_sql_claim_is_the_connected_server_and_nothing_else(
 
 
 @_SETTINGS
+@given(addresses(schemes=_SQLALCHEMY_SCHEMES))
+def test_an_at_after_a_password_claims_nothing(address: Address) -> None:
+    _, has_password = _sqlalchemy_user_info(address.text)
+    after_password = address.text.split("://", 1)[1].split(":", 1)[-1]
+    if not has_password or after_password.count("@") < 2:
+        return
+    namespaces, report = _claim(address.text)
+
+    # svc:secr@et/rest@db.example.com: "et" may be a piece of the password, and a
+    # server by that name accepting the connection would not settle it.
+    assert namespaces == [], address.text
+    assert report.claims_incomplete, address.text
+
+
+@_SETTINGS
 @given(addresses(schemes=_SQLALCHEMY_SCHEMES, tails=("", "/app", "/tenant@archive")))
 def test_a_plain_sql_uri_claims_its_host(address: Address) -> None:
     # SQLAlchemy itself reads db.example.com:1433/tenant@archive as user, password and
-    # host "archive", and connects there; the claim follows the connection.
+    # host "archive", and connects there. After user info, an @ in the database name
+    # is the one ambiguity left: it may be the password's.
     if (
         not address.plain_user_info
         or _connected_host(address.text) != address.expected_host
+        or (address.user_info is not None and "@" in address.tail)
     ):
         return
     namespaces, _ = _claim(address.text)
@@ -123,8 +157,8 @@ def test_a_plain_sql_uri_claims_its_host(address: Address) -> None:
     assert f"://{address.expected_host}" in namespaces[0], address.text
 
 
-# Every SQL address a review raised, with the server SQLAlchemy connects to. Built in
-# parts where the secret scanner would take a fixture for a credential.
+# Every SQL address a review raised: the server claimed, or None for no claim. Built
+# in parts where the secret scanner would take a fixture for a credential.
 @pytest.mark.parametrize(
     "uri, namespace",
     [
@@ -132,9 +166,9 @@ def test_a_plain_sql_uri_claims_its_host(address: Address) -> None:
             "postgresql://db.example.com/tenant@archive",
             "postgres://db.example.com:5432",
         ),
-        # SQLAlchemy ends the password at the first @: a claim follows only if a
-        # server named "et" accepted the connection.
-        ("postgresql://svc:secr" + "@et/rest@db.example.com/db", "postgres://et:5432"),
+        ("postgresql://svc:secr" + "@et/rest@db.example.com/db", None),
+        ("postgresql://admin:12" + "@frag34/x@db.example.com", None),
+        ("postgresql://svc@db.example.com/tenant@archive", None),
         (
             "postgresql://svc_user:1234?k=v@db.example.com",
             "postgres://db.example.com:5432",
@@ -143,8 +177,18 @@ def test_a_plain_sql_uri_claims_its_host(address: Address) -> None:
             "postgresql://svc_user:hunter#2@db.example.com",
             "postgres://db.example.com:5432",
         ),
+        # A user name holding an @, as Azure Database for PostgreSQL writes it.
+        (
+            "postgresql://svc@my-server:p" + "w@db.example.com/app",
+            "postgres://db.example.com:5432",
+        ),
         ("postgresql://[2001:db8::1]/app", "postgres://[2001:db8::1]:5432"),
     ],
 )
-def test_sql_addresses_from_reviews(uri: str, namespace: str) -> None:
-    assert _claim(uri)[0] == [namespace]
+def test_sql_addresses_from_reviews(uri: str, namespace: Optional[str]) -> None:
+    namespaces, report = _claim(uri)
+
+    if namespace is None:
+        assert namespaces == [] and report.claims_incomplete
+    else:
+        assert namespaces == [namespace]

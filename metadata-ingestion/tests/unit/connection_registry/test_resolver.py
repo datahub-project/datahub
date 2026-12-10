@@ -6,6 +6,7 @@ from datahub.ingestion.connection_registry.namespace import (
     make_connection_key,
 )
 from datahub.ingestion.connection_registry.resolver import (
+    NOT_SHOWN,
     PlatformInstanceRegistryReport,
     PlatformInstanceResolver,
 )
@@ -40,6 +41,20 @@ def test_tableau_host_resolves_to_snowflake_connector_claim() -> None:
 
     assert res.resolved and res.instance == "prod_a"
     assert resolver.report.resolved_from_registry == 1
+
+
+def test_a_connection_not_shown_resolves_but_reports_a_placeholder() -> None:
+    resolver = _resolver([_entry("postgres", "db.example.com", "pg_a")])
+
+    found = resolver.resolve("postgres", "db.example.com", shown=False)
+    resolver.resolve("postgres", "db.example.com", configured_instance="x", shown=False)
+    resolver.resolve("postgres", "other.example.com", shown=False)
+
+    assert found.resolved and found.instance == "pg_a"
+    reported = repr((resolver.report.drift, resolver.report.unresolved_namespaces))
+    assert "example.com" not in reported
+    assert list(resolver.report.unresolved_namespaces) == [NOT_SHOWN]
+    assert len(resolver.report.drift) == 1
 
 
 def test_claim_without_instance_is_a_hit() -> None:

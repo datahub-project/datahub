@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
@@ -42,6 +43,10 @@ def read_fingerprint(engine: Engine, query: FingerprintQuery) -> str:
     return f"{query.kind}:{value}".lower()
 
 
+# Reported in place of a sqlalchemy_uri whose host may be a piece of its password.
+UNREADABLE_URI_ADDRESS = "<sqlalchemy_uri: host not readable, not shown>"
+
+
 def _url_address(url: URL) -> Optional[str]:
     if not url.host:
         return None
@@ -49,6 +54,25 @@ def _url_address(url: URL) -> Optional[str]:
     # cannot be told apart from the address.
     host = f"[{url.host}]" if ":" in url.host else url.host
     return f"{host}:{url.port}" if url.port else host
+
+
+def _user_info_may_hold_the_host(uri: str, url: URL) -> bool:
+    """Whether the host SQLAlchemy read from ``uri`` may be a piece of the user info.
+
+    SQLAlchemy ends a password at its first @ and a user name at the last @ before
+    the first : or /. Another @ after that point may belong to the password
+    (svc:secr@et/rest@db.example.com connects to "et"), and nothing tells which, so a
+    connection that succeeded does not settle it. Without user info, an @ is a database
+    name's or a query value's (db.example.com/tenant@archive), and the host is the
+    server the source connected to."""
+    if url.username is None and url.password is None:
+        return False
+    rest = uri.split("://", 1)[-1]
+    if url.password is not None:
+        # A user name cannot hold a ":", so the first one starts the password.
+        return rest[rest.index(":") + 1 :].count("@") > 1
+    end = re.search("[:/]", rest)
+    return end is not None and "@" in rest[end.start() :]
 
 
 def _not_claimable(report: ConnectionClaimReport, shown: str) -> List[ConnectionClaim]:
@@ -76,6 +100,10 @@ def build_sql_connection_claims(
     unencoded password or database name holds an ``@`` and could be read more than one
     way. A source that connects to ``host_port`` without SQLAlchemy passes None."""
     if connected_url is not None:
+        if config.sqlalchemy_uri and _user_info_may_hold_the_host(
+            config.sqlalchemy_uri, connected_url
+        ):
+            return _not_claimable(report, UNREADABLE_URI_ADDRESS)
         address = _url_address(connected_url) or config.host_port
     elif config.sqlalchemy_uri:
         # Nothing says which host the URI was read as.
