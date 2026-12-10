@@ -87,9 +87,9 @@ def test_emitter_no_env_auth_is_unchanged(monkeypatch):
 
 
 def test_emitter_resolve_env_auth_false_suppresses_env_oauth(monkeypatch):
-    # A caller that does its own env-auth resolution (e.g. the datahub-rest sink,
-    # with its origin guard) passes resolve_env_auth=False; the emitter must NOT
-    # re-resolve env OAuth, even with DATAHUB_AUTH_TYPE set.
+    # A caller whose credentials are already settled (e.g. DataHubGraph.from_emitter)
+    # passes resolve_env_auth=False; the emitter must NOT re-resolve env OAuth,
+    # even with DATAHUB_AUTH_TYPE set.
     monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
     monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "http://idp/token")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")
@@ -182,3 +182,19 @@ def test_graph_follows_the_same_rule() -> None:
     assert graph._session.headers.get("Authorization") == "Basic system:secret"
     other = DataHubGraph(DatahubClientConfig(server="http://other:8080"))
     assert "Authorization" not in other._session.headers
+
+
+def test_emitter_env_oauth_wins_over_system_client(monkeypatch):
+    # Both DATAHUB_AUTH_TYPE and the system client credentials set, host matches:
+    # env OAuth is used and the system Basic header is not sent (same precedence
+    # as load_client_config).
+    monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
+    monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "http://idp/token")
+    monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")
+    monkeypatch.setenv("DATAHUB_AUTH_CLIENT_SECRET", "csecret")
+    monkeypatch.setenv("DATAHUB_SYSTEM_CLIENT_ID", "sys")
+    monkeypatch.setenv("DATAHUB_SYSTEM_CLIENT_SECRET", "sys-secret")
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms:8080")
+    emitter = DataHubRestEmitter(gms_server="http://gms:8080")
+    assert isinstance(emitter._session.auth, TokenProviderAuth)
+    assert "Authorization" not in emitter._session.headers

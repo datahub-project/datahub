@@ -382,8 +382,8 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             ),
             # Don't re-resolve env auth on the rebuild: the reconstructed config
             # looks credential-free (an auth=-built emitter has _token None), so
-            # the constructor would re-run DATAHUB_AUTH_TYPE — bypassing the
-            # sink's origin guard, or raising on a malformed value. The verbatim
+            # the constructor would re-run DATAHUB_AUTH_TYPE — overriding the
+            # source emitter's settled auth, or raising on a malformed value. The verbatim
             # copy below carries the already-settled credentials instead.
             resolve_env_auth=False,
         )
