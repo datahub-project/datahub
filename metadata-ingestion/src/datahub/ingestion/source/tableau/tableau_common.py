@@ -899,6 +899,7 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     the host could be a piece of a password, or a URL whose ``@`` comes after a ``/``,
     where urlparse and the userinfo rule name different hosts.
     """
+    server = (server or "").strip()
     if not server:
         return None, None
     body = server[len("jdbc:") :] if server.lower().startswith("jdbc:") else server
@@ -911,18 +912,24 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
         thin_host, _, thin_port = authority.partition(":")
         return thin_host.lower(), _positive_port(thin_port)
     is_url = "://" in server
-    rest = server.split("://", 1)[1] if is_url else server
-    # The userinfo ends at the last @ before any query or properties, as for a
-    # registry key: an unencoded password often contains /.
-    cut = userinfo_end(rest)
-    rest = rest[cut:]
-    boundary = AUTHORITY_END.search(rest)
-    authority, tail = (
-        (rest[: boundary.start()], rest[boundary.start() :]) if boundary else (rest, "")
-    )
-    if unexplained_at(tail, stripped=cut > 0):
-        # The messages leave the address out: it can carry credentials.
-        raise ValueError("ambiguous userinfo in a server address")
+    sql_server = is_url and body.lower().startswith(_SEMICOLON_PROPERTY_SCHEMES)
+    if sql_server:
+        authority = _sql_server_authority(body)
+    else:
+        rest = server.split("://", 1)[1] if is_url else server
+        # The userinfo ends at the last @ before any query or properties, as for a
+        # registry key: an unencoded password often contains /.
+        cut = userinfo_end(rest)
+        rest = rest[cut:]
+        boundary = AUTHORITY_END.search(rest)
+        authority, tail = (
+            (rest[: boundary.start()], rest[boundary.start() :])
+            if boundary
+            else (rest, "")
+        )
+        if unexplained_at(tail, stripped=cut > 0):
+            # The messages leave the address out: it can carry credentials.
+            raise ValueError("ambiguous userinfo in a server address")
     port_text: Optional[str] = None
     if authority.startswith("["):
         end = authority.find("]")
@@ -940,16 +947,7 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
         host, port_text = authority.rsplit(":", 1)
     else:
         host = authority
-    if is_url and body.lower().startswith(_SEMICOLON_PROPERTY_SCHEMES):
-        # Their grammar allows only ;key=value properties after the server (and one
-        # /database for jTDS). Anything else, such as user:1234;password, is not an
-        # address: the part taken for host and port can be credentials.
-        tail_grammar = (
-            _JTDS_TAIL if body.lower().startswith("jtds:") else _SQL_SERVER_TAIL
-        )
-        if not tail_grammar.fullmatch(tail):
-            raise ValueError("malformed properties in a SQL Server address")
-    elif "@" in body:
+    if not sql_server and "@" in body:
         # urlparse and the user-info rule must name the same host. An @ after a / is
         # part of an unencoded password (admin:pa/ss@host) or of the path
         # (host/tenant@archive); one after a ; is part of a password or of a
@@ -975,6 +973,41 @@ _SEMICOLON_PROPERTY_SCHEMES = ("sqlserver:", "jtds:")
 # braces is written }}.
 _PROPERTY = r";[^;={}]+=(?:\{(?:[^}]|\}\})*\}|[^;{}]*)"
 _SQL_SERVER_TAIL = re.compile(rf"(?:{_PROPERTY})*;?")
+_PROPERTY_PAIR = re.compile(r";([^;={}]+)=(\{(?:[^}]|\}\})*\}|[^;{}]*)")
+
+
+def _sql_server_authority(body: str) -> str:
+    """The server of a SQL Server JDBC URL, as Microsoft's grammar writes it:
+    ``sqlserver://[serverName[\\instanceName][:portNumber]][;property=value]...``,
+    and jTDS's ``jtds:sqlserver://server[:port][/database][;property=value]...``.
+    Neither has user info, so an @ before the properties is malformed, and anything
+    after the server must be ;key=value properties (an @ in a value, as in
+    user=me@corp.com or serverSpn=MSSQLSvc/host@REALM, is ordinary). An empty server
+    is read from the serverName and portNumber properties."""
+    rest = body.split("://", 1)[1]
+    jtds = body.lower().startswith("jtds:")
+    end = re.search("[;/]" if jtds else ";", rest)
+    authority, tail = (rest[: end.start()], rest[end.start() :]) if end else (rest, "")
+    if re.search(r"[@?#/\s]", authority):
+        # The grammar has no user info, query or fragment, and a server name holds
+        # none of these.
+        raise ValueError("malformed server in a SQL Server address")
+    if not (_JTDS_TAIL if jtds else _SQL_SERVER_TAIL).fullmatch(tail):
+        # Such as user:1234;password: the part taken for host and port can be
+        # credentials.
+        raise ValueError("malformed properties in a SQL Server address")
+    if authority:
+        return authority
+    properties = {
+        key.strip().lower(): value for key, value in _PROPERTY_PAIR.findall(tail)
+    }
+    server_name = properties.get("servername") or properties.get("server")
+    if not server_name:
+        raise ValueError("no server in a SQL Server address")
+    port = properties.get("portnumber") or properties.get("port")
+    return f"{server_name}:{port}" if port else server_name
+
+
 _JTDS_TAIL = re.compile(rf"(?:/[^;/?#@]*)?(?:{_PROPERTY})*;?")
 
 
@@ -1024,6 +1057,7 @@ def _every_at_ends_the_user_info(server: str) -> bool:
     """Whether the only @ in ``server``, if any, is the one that ends its user info.
     Without an @ the text holds no user info by any grammar: a driver would connect to
     what it names."""
+    server = server.strip()
     ats = server.count("@")
     if ats != 1:
         return ats == 0
@@ -1032,7 +1066,10 @@ def _every_at_ends_the_user_info(server: str) -> bool:
         # The @ always precedes an Oracle thin URL's host.
         return True
     rest = server.split("://", 1)[1] if "://" in server else server
-    return userinfo_end(rest) > 0
+    cut = userinfo_end(rest)
+    # Whitespace or = before the @ is no URL user info: a keyword string such as
+    # host=db.example.com user=svc password=pa@ss puts the @ in a value.
+    return cut > 0 and not re.search(r"[\s=]", rest[: cut - 1])
 
 
 def database_server_address(
