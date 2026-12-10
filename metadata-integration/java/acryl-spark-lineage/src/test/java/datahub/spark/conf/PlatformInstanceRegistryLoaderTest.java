@@ -1,6 +1,7 @@
 package datahub.spark.conf;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -74,9 +75,13 @@ class PlatformInstanceRegistryLoaderTest {
   }
 
   private RestEmitterConfig config() {
+    return config("secret");
+  }
+
+  private RestEmitterConfig config(String token) {
     return RestEmitterConfig.builder()
         .server("http://127.0.0.1:" + server.getAddress().getPort() + "/")
-        .token("secret")
+        .token(token)
         .build();
   }
 
@@ -98,6 +103,35 @@ class PlatformInstanceRegistryLoaderTest {
     PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
 
     assertTrue(registry.lookup(PG, "postgres").isEmpty());
+  }
+
+  @Test
+  void applicationsWithDifferentTokensDoNotShareASnapshot() {
+    PlatformInstanceRegistryLoader.load(config("token-a"));
+    assertEquals("Bearer token-a", authorization.get());
+
+    PlatformInstanceRegistryLoader.load(config("token-b"));
+
+    assertEquals(2, requests.get());
+    assertEquals("Bearer token-b", authorization.get());
+  }
+
+  @Test
+  void aLinkageErrorFailsOpenAndIsNotRetriedOnEveryLookup() {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    AtomicInteger attempts = new AtomicInteger();
+    PlatformInstanceRegistryLoader.emitterFactory =
+        config -> {
+          attempts.incrementAndGet();
+          throw new NoClassDefFoundError("a class missing from the job's classpath");
+        };
+
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
+    assertTrue(registry.lookup(PG, "postgres").isEmpty());
+    registry.lookup(PG, "postgres");
+
+    assertEquals(1, attempts.get());
   }
 
   @Test
@@ -133,6 +167,26 @@ class PlatformInstanceRegistryLoaderTest {
     awaitRequests(2);
 
     assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
+  }
+
+  @Test
+  void aRefreshAnswered404KeepsTheLoadedSnapshot() throws InterruptedException {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
+    assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
+
+    status = 404;
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+    registry.lookup(PG, "postgres");
+    awaitRequests(2);
+    assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
+
+    // Retried soon, as after a server error, rather than after the full refresh interval.
+    status = 200;
+    now.addAndGet(PlatformInstanceRegistryLoader.RETRY_AFTER_MILLIS);
+    registry.lookup(PG, "postgres");
+    awaitRequests(3);
   }
 
   @Test
@@ -234,7 +288,9 @@ class PlatformInstanceRegistryLoaderTest {
             null,
             emitter);
 
-    assertTrue(on.getOpenLineageConf().getPlatformInstanceRegistry() != null);
+    PlatformInstanceRegistry registry = on.getOpenLineageConf().getPlatformInstanceRegistry();
+    assertNotNull(registry);
+    assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
     assertNull(off.getOpenLineageConf().getPlatformInstanceRegistry());
   }
 }
