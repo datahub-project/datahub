@@ -36,10 +36,15 @@ from datahub.sdk._utils import replace_edges
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.sentinels import Unset, unset
+from datahub.utilities.urns.urn import guess_entity_type
 
 
 def _is_dataset_urn(urn: str) -> bool:
-    return urn.startswith("urn:li:dataset:")
+    # A string check, not a parse, so one malformed stored edge cannot break
+    # writes that do not touch it.
+    return (
+        urn.startswith("urn:li:") and guess_entity_type(urn) == DatasetUrn.ENTITY_TYPE
+    )
 
 
 class Chart(
@@ -360,6 +365,10 @@ class Chart(
         and only chart edges in ``inputEdges``, and the server treats both as
         lineage. Chart edges in ``inputEdges`` are not returned.
         """
+        return [DatasetUrn.from_string(urn) for urn in self._input_dataset_urn_strs()]
+
+    def _input_dataset_urn_strs(self) -> List[str]:
+        """The stored input dataset URNs, unparsed, de-duplicated in order."""
         props = self._ensure_chart_props()
         urns = [
             edge.destinationUrn
@@ -367,14 +376,17 @@ class Chart(
             if _is_dataset_urn(edge.destinationUrn)
         ]
         urns.extend(props.inputs or [])
-        return [DatasetUrn.from_string(urn) for urn in dict.fromkeys(urns)]
+        return list(dict.fromkeys(urns))
 
     def _set_input_dataset_urns(self, urns: Sequence[str]) -> None:
         props = self._ensure_chart_props()
         current = props.inputEdges or []
-        dataset_edges = [e for e in current if _is_dataset_urn(e.destinationUrn)]
-        other_edges = [e for e in current if not _is_dataset_urn(e.destinationUrn)]
-        props.inputEdges = replace_edges(dataset_edges, urns) + other_edges
+        # Dataset edges first, then the other edges (charts) in their stored
+        # order, so re-emitting a chart does not reorder its edges.
+        other_urns = [
+            e.destinationUrn for e in current if not _is_dataset_urn(e.destinationUrn)
+        ]
+        props.inputEdges = replace_edges(current, [*urns, *other_urns])
         # Clear the deprecated field so it cannot keep lineage to datasets
         # that were removed: the server indexes both fields as Consumes.
         props.inputs = None
@@ -404,7 +416,7 @@ class Chart(
                 input_dataset, input_name="input_datasets"
             )
         self._set_input_dataset_urns(
-            [str(urn) for urn in self.input_datasets] + [str(input_dataset_urn)]
+            [*self._input_dataset_urn_strs(), str(input_dataset_urn)]
         )
 
     def remove_input_dataset(
@@ -417,7 +429,7 @@ class Chart(
             input_dataset_urn = parse_dataset_urn_input(
                 input_dataset, input_name="input_datasets"
             )
-        current = [str(urn) for urn in self.input_datasets]
+        current = self._input_dataset_urn_strs()
         if str(input_dataset_urn) in current:
             self._set_input_dataset_urns(
                 [urn for urn in current if urn != str(input_dataset_urn)]

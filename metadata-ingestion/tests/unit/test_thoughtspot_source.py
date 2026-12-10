@@ -1706,8 +1706,12 @@ class TestThoughtSpotSourceLiveboardVisualizationReferences:
         mock_client.get_workspaces.return_value = []
         liveboard = LiveboardResponse(id="lb1", name="Sales Dashboard")
         liveboard.visualizations = [
-            VisualizationResponse(id="viz1", name="viz1", answer_id="ans1"),
-            VisualizationResponse(id="viz2", name="viz2", answer_id="ans2"),
+            VisualizationResponse(
+                id="viz1", name="viz1", answer_id="ans1", source_table_ids=["tbl-a"]
+            ),
+            VisualizationResponse(
+                id="viz2", name="viz2", answer_id="ans2", source_table_ids=["tbl-b"]
+            ),
         ]
         mock_client.iter_liveboards.return_value = [liveboard]
 
@@ -1733,13 +1737,13 @@ class TestThoughtSpotSourceLiveboardVisualizationReferences:
         # Should have 2 chart entities (one per visualization)
         assert len(chart_info_wus) == 2
 
-        # Verify visualizations have lineage to their answers
+        # Each visualization has exactly one upstream: its source table.
+        expected_table = {"viz1": "tbl-a", "viz2": "tbl-b"}
         for chart_info_wu in chart_info_wus:
             inputs = _input_urns(_aspect_as(chart_info_wu, ChartInfoClass))
-            if inputs:
-                # Each visualization with answer_id should have upstream lineage
-                assert len(inputs) == 1
-                assert "ans" in inputs[0]  # Should reference ans1 or ans2
+            assert len(inputs) == 1
+            viz_id = next(v for v in expected_table if v in chart_info_wu.get_urn())
+            assert expected_table[viz_id] in inputs[0]
 
     @patch("datahub.ingestion.source.thoughtspot.source.ThoughtSpotClient")
     def test_liveboard_with_no_visualizations_has_empty_charts_list(

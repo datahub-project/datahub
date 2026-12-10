@@ -1,6 +1,7 @@
 import pathlib
 import re
 from datetime import datetime
+from typing import List, Optional
 from unittest import mock
 
 import pytest
@@ -421,8 +422,22 @@ _USERS = DatasetUrn(platform="snowflake", name="users")
 _UPSTREAM_CHART = ChartUrn("looker", "upstream_chart")
 
 
-def _chart_from_info(info: models.ChartInfoClass) -> Chart:
+def _chart_from_info(
+    inputs: Optional[List[str]] = None,
+    input_edges: Optional[List[models.EdgeClass]] = None,
+) -> Chart:
+    info = models.ChartInfoClass(
+        title="t",
+        description="",
+        lastModified=models.ChangeAuditStampsClass(),
+        inputs=inputs,
+        inputEdges=input_edges,
+    )
     return Chart._new_from_graph(ChartUrn("looker", "graph_chart"), {"chartInfo": info})
+
+
+def _edge_urns(c: Chart) -> List[str]:
+    return [e.destinationUrn for e in c._ensure_chart_props().inputEdges or []]
 
 
 @pytest.mark.parametrize(
@@ -464,29 +479,19 @@ def _chart_from_info(info: models.ChartInfoClass) -> Chart:
         ),
     ],
 )
-def test_chart_input_datasets_read_fallback(
-    inputs: list, input_edges: list, expected: list
+def test_chart_input_datasets_read_merges_inputs_and_edges(
+    inputs: Optional[List[str]],
+    input_edges: Optional[List[models.EdgeClass]],
+    expected: List[DatasetUrn],
 ) -> None:
-    c = _chart_from_info(
-        models.ChartInfoClass(
-            title="t",
-            description="",
-            lastModified=models.ChangeAuditStampsClass(),
-            inputs=inputs,
-            inputEdges=input_edges,
-        )
-    )
+    c = _chart_from_info(inputs=inputs, input_edges=input_edges)
     assert c.input_datasets == expected
 
 
 def test_chart_input_datasets_write_input_edges() -> None:
     c = Chart(platform="looker", name="c", input_datasets=[_ORDERS, _ITEMS, _ORDERS])
-    info = c._ensure_chart_props()
-    assert info.inputs is None
-    assert [e.destinationUrn for e in info.inputEdges or []] == [
-        str(_ORDERS),
-        str(_ITEMS),
-    ]
+    assert c._ensure_chart_props().inputs is None
+    assert _edge_urns(c) == [str(_ORDERS), str(_ITEMS)]
 
     c.add_input_dataset(_USERS)
     c.remove_input_dataset(_ORDERS)
@@ -499,18 +504,13 @@ def test_chart_write_migrates_inputs_and_keeps_edge_metadata() -> None:
         time=1_700_000_000_000, actor="urn:li:corpuser:alice"
     )
     c = _chart_from_info(
-        models.ChartInfoClass(
-            title="t",
-            description="",
-            lastModified=models.ChangeAuditStampsClass(),
-            inputs=[str(_ORDERS)],
-            inputEdges=[
-                models.EdgeClass(destinationUrn=str(_UPSTREAM_CHART)),
-                models.EdgeClass(
-                    destinationUrn=str(_ITEMS), created=stamp, properties={"k": "v"}
-                ),
-            ],
-        )
+        inputs=[str(_ORDERS)],
+        input_edges=[
+            models.EdgeClass(destinationUrn=str(_UPSTREAM_CHART)),
+            models.EdgeClass(
+                destinationUrn=str(_ITEMS), created=stamp, properties={"k": "v"}
+            ),
+        ],
     )
 
     c.set_input_datasets([_USERS, _ITEMS])
@@ -528,36 +528,65 @@ def test_chart_write_migrates_inputs_and_keeps_edge_metadata() -> None:
 
 
 def test_chart_add_input_dataset_migrates_inputs() -> None:
-    c = _chart_from_info(
-        models.ChartInfoClass(
-            title="t",
-            description="",
-            lastModified=models.ChangeAuditStampsClass(),
-            inputs=[str(_ORDERS)],
-        )
-    )
+    c = _chart_from_info(inputs=[str(_ORDERS)])
     c.add_input_dataset(_ITEMS)
-    info = c._ensure_chart_props()
-    assert info.inputs is None
+    assert c._ensure_chart_props().inputs is None
     assert c.input_datasets == [_ORDERS, _ITEMS]
 
 
 def test_chart_add_input_dataset_keeps_inputs_beside_chart_edges() -> None:
     # Some sources keep datasets in `inputs` and only chart edges in `inputEdges`.
     c = _chart_from_info(
-        models.ChartInfoClass(
-            title="t",
-            description="",
-            lastModified=models.ChangeAuditStampsClass(),
-            inputs=[str(_ORDERS)],
-            inputEdges=[models.EdgeClass(destinationUrn=str(_UPSTREAM_CHART))],
-        )
+        inputs=[str(_ORDERS)],
+        input_edges=[models.EdgeClass(destinationUrn=str(_UPSTREAM_CHART))],
     )
     c.add_input_dataset(_ITEMS)
+    assert c._ensure_chart_props().inputs is None
+    assert _edge_urns(c) == [str(_ORDERS), str(_ITEMS), str(_UPSTREAM_CHART)]
+
+
+def test_chart_remove_input_dataset_stored_only_in_inputs() -> None:
+    c = _chart_from_info(inputs=[str(_ORDERS), str(_ITEMS)])
+    c.remove_input_dataset(_ORDERS)
+    assert c._ensure_chart_props().inputs is None
+    assert _edge_urns(c) == [str(_ITEMS)]
+
+
+def test_chart_set_input_datasets_empty_keeps_chart_edges() -> None:
+    c = _chart_from_info(
+        inputs=[str(_ORDERS)],
+        input_edges=[models.EdgeClass(destinationUrn=str(_UPSTREAM_CHART))],
+    )
+    c.set_input_datasets([])
+    assert c._ensure_chart_props().inputs is None
+    assert _edge_urns(c) == [str(_UPSTREAM_CHART)]
+    assert c.input_datasets == []
+
+
+def test_chart_set_input_datasets_rejects_bad_input_atomically() -> None:
+    c = _chart_from_info(
+        inputs=[str(_ORDERS)],
+        input_edges=[models.EdgeClass(destinationUrn=str(_ITEMS))],
+    )
+    with pytest.raises(InvalidUpstreamUrnError):
+        c.set_input_datasets(
+            [_USERS, "urn:li:metric:(urn:li:dataPlatform:snowflake,a,b)"]
+        )
     info = c._ensure_chart_props()
-    assert info.inputs is None
-    assert [e.destinationUrn for e in info.inputEdges or []] == [
-        str(_ORDERS),
-        str(_ITEMS),
-        str(_UPSTREAM_CHART),
-    ]
+    assert info.inputs == [str(_ORDERS)]
+    assert _edge_urns(c) == [str(_ITEMS)]
+
+
+def test_chart_add_remove_keep_unparseable_stored_urn() -> None:
+    # Stored URNs are not parsed on add/remove, so one that does not parse
+    # neither breaks the write nor loses its edge's stamp.
+    stamp = models.AuditStampClass(time=1, actor="urn:li:corpuser:alice")
+    odd = "urn:li:dataset:not-a-tuple"
+    c = _chart_from_info(
+        input_edges=[models.EdgeClass(destinationUrn=odd, created=stamp)]
+    )
+    c.add_input_dataset(_ITEMS)
+    c.remove_input_dataset(_ITEMS)
+    edges = c._ensure_chart_props().inputEdges or []
+    assert [e.destinationUrn for e in edges] == [odd]
+    assert edges[0].created == stamp
