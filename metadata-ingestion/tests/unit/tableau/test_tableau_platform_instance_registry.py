@@ -122,6 +122,7 @@ _TABLE = {
 def _upstream_urn(source: TableauSiteSource) -> str:
     source.platform_instance_resolver = _resolver("prod_a")
     source.database_server_hostname_map = dict(_HOSTNAMES)
+    source.database_server_address_map = dict(_HOSTNAMES)
     upstreams, _ = source.get_upstream_tables([_TABLE], "ds", None, False)
     assert len(upstreams) == 1
     return upstreams[0].dataset
@@ -646,3 +647,55 @@ def test_unreadable_address_with_credentials_stays_out_of_the_report(
     reported = repr(list(source.report.warnings))
     assert "hunter2" not in reported
     assert "svc_user" not in reported
+
+
+@pytest.mark.parametrize(
+    "host_name, fragment",
+    [
+        # urlparse ends the authority at ?, so its host is the user name.
+        ("postgresql://svc_user:1234?k=v@db.example.com", "svc_user"),
+        # ... and at #.
+        ("postgresql://svc_user:hunter#2@db.example.com", "svc_user"),
+        # ... and at the first @ and /, so its host is a piece of the password.
+        # Split so the secret scanner does not take the fixture for a credential.
+        ("postgresql://admin:12" + "@frag34/x@db.example.com", "frag34"),
+    ],
+)
+def test_user_info_is_not_taken_for_the_server_host(
+    site_source: Any, caplog: pytest.LogCaptureFixture, host_name: str, fragment: str
+) -> None:
+    source = site_source(
+        platform_instance_map={},
+        database_hostname_to_platform_instance_map={fragment: "pg_recipe"},
+    )
+    source.platform_instance_resolver = _postgres_resolver()
+
+    def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+        yield {"id": "pg-reporting", "hostName": host_name, "name": "Reporting DB"}
+
+    with (
+        mock.patch.object(source, "get_connection_objects", side_effect=servers),
+        caplog.at_level(logging.DEBUG),
+    ):
+        source._populate_database_server_hostname_map_for_registry()
+        upstreams, _ = source.get_upstream_tables([_POSTGRES_TABLE], "ds", None, False)
+
+    assert "pg_recipe" not in upstreams[0].dataset
+    assert fragment not in repr(source.database_server_hostname_map)
+    assert fragment not in caplog.text
+    assert source.platform_instance_resolver is not None
+    assert fragment not in repr(list(source.platform_instance_resolver.report.drift))
+    assert not list(source.platform_instance_resolver.report.unresolved_namespaces)
+
+
+def test_bracketed_ipv6_hostname_mapping_matches_a_server_with_a_port() -> None:
+    info = get_overridden_info(
+        connection_type="postgres",
+        upstream_db="catalog",
+        upstream_db_id="pg-v6",
+        platform_instance_map={},
+        database_hostname_to_platform_instance_map={"[2001:db8::1]": "pg_recipe"},
+        database_server_hostname_map={"pg-v6": "[2001:db8::1]:5440"},
+        database_server_address_map={"pg-v6": "[2001:db8::1]:5440"},
+    )
+    assert info.platform_instance == "pg_recipe"

@@ -1038,7 +1038,10 @@ def _recipe_hostname_keys(
         servers.append(connection_address)
     hostnames: List[str] = []
     for server in servers:
-        for hostname in (server, _host_of(server)):
+        host = _host_of(server)
+        # A portless IPv6 key may be written bracketed, as the address itself is.
+        bracketed = f"[{host}]" if host is not None and ":" in host else None
+        for hostname in (server, host, bracketed):
             if hostname is not None and hostname not in hostnames:
                 hostnames.append(hostname)
     return hostnames
@@ -1110,11 +1113,16 @@ def get_overridden_info(
     # sets registry_overrides_config.
     address = connection_address
     if address is None and upstream_db_id is not None:
-        # A caller without the address map still resolves, at the default port.
-        for servers in (database_server_address_map, database_server_hostname_map):
-            if servers is not None and upstream_db_id in servers:
-                address = servers[upstream_db_id]
-                break
+        # A caller without the address map still resolves, at the default port. A
+        # server missing from the map has an address that could not be read, so its
+        # host name, which can then be a piece of the user info, is not looked up.
+        servers = (
+            database_server_hostname_map
+            if database_server_address_map is None
+            else database_server_address_map
+        )
+        if servers is not None:
+            address = servers.get(upstream_db_id)
     if platform_instance_resolver is not None and address is not None:
         resolution = platform_instance_resolver.resolve(
             platform=platform,
