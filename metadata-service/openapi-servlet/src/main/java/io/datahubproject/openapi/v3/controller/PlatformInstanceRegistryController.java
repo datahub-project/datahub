@@ -177,10 +177,10 @@ public class PlatformInstanceRegistryController {
    * whose READ names, excludes or filters connections always gets {@code false}. Such a caller also
    * needs no per-claim check.
    *
-   * <p>The system actor holds no policies, so the authorizer chain decides for it claim by claim:
-   * the default authorizer allows it without a policy, but it can be disabled in favour of a custom
-   * one. It is complete when every claim is readable; it may see every claim, so that reveals
-   * nothing.
+   * <p>The system actor holds no policies. When the default authorizer is in the chain it allows
+   * the system actor, and the chain allows what any authorizer allows, so no claim needs a check.
+   * When it is disabled, the remaining authorizers decide claim by claim, and the system actor is
+   * complete when every claim is readable; it may see every claim, so that reveals nothing.
    */
   private Visible readableClaims(HttpServletRequest request, String action, List<Claim> claims) {
     Authentication authentication = AuthenticationContext.getAuthentication();
@@ -197,7 +197,8 @@ public class PlatformInstanceRegistryController {
             authentication,
             true);
     ActorContext actor = opContext.getSessionActorContext();
-    if (mayReadEveryConnection(actor)) {
+    if (mayReadEveryConnection(actor)
+        || (actor.isSystemAuth() && authorizationChain.isDefaultAuthorizerEnabled())) {
       return new Visible(claims, true);
     }
     Predicate<Urn> canRead =

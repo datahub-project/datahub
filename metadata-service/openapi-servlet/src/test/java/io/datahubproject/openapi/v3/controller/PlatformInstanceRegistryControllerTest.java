@@ -222,6 +222,28 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
+  public void testTheSystemActorSkipsPerClaimChecksWhenTheDefaultAuthorizerRuns() {
+    List<String> checked = new ArrayList<>();
+    PlatformInstanceRegistryController controller =
+        controller(
+            TestOperationContexts.TEST_SYSTEM_AUTH.getActor().getId(),
+            resource -> false,
+            checked,
+            Set.of(),
+            CLAIM_A,
+            CLAIM_B);
+    AuthorizerChain chain =
+        (AuthorizerChain) ReflectionTestUtils.getField(controller, "authorizationChain");
+    when(chain.isDefaultAuthorizerEnabled()).thenReturn(true);
+
+    Snapshot snapshot = controller.getSnapshot(new MockHttpServletRequest(), null, null).getBody();
+
+    assertTrue(snapshot.isComplete());
+    assertEquals(snapshot.getEntries().size(), 2);
+    assertEquals(checked, List.of());
+  }
+
+  @Test
   public void testOnlyAGrantOnEveryConnectionCoversEveryConnection() {
     DataHubPolicyInfo owners = readPolicy(null);
     owners.getActors().setResourceOwners(true);
@@ -240,6 +262,54 @@ public class PlatformInstanceRegistryControllerTest {
     assertFalse(PlatformInstanceRegistryController.coversEveryConnection(owners));
     assertFalse(PlatformInstanceRegistryController.coversEveryConnection(otherType));
     assertFalse(PlatformInstanceRegistryController.coversEveryConnection(byDomain));
+  }
+
+  @Test
+  public void testANarrowedGrantNeverCoversEveryConnection() {
+    PolicyMatchFilter typeAndUrn =
+        filter(
+            EntityFieldType.TYPE,
+            PolicyMatchCondition.EQUALS,
+            DATA_PLATFORM_CONNECTION_ENTITY_NAME);
+    typeAndUrn
+        .getCriteria()
+        .add(
+            new PolicyMatchCriterion()
+                .setField(EntityFieldType.URN.name())
+                .setCondition(PolicyMatchCondition.EQUALS)
+                .setValues(new StringArray(CLAIM_A.getUrn().toString())));
+    DataHubPolicyInfo inactive = readPolicy(null).setState(PoliciesConfig.INACTIVE_POLICY_STATE);
+
+    assertFalse(
+        PlatformInstanceRegistryController.coversEveryConnection(
+            readPolicy(new DataHubResourceFilter().setFilter(typeAndUrn))));
+    assertFalse(
+        PlatformInstanceRegistryController.coversEveryConnection(
+            readPolicy(
+                new DataHubResourceFilter()
+                    .setFilter(
+                        filter(
+                            EntityFieldType.TYPE,
+                            PolicyMatchCondition.NOT_EQUALS,
+                            DATA_PLATFORM_CONNECTION_ENTITY_NAME)))));
+    assertFalse(PlatformInstanceRegistryController.coversEveryConnection(inactive));
+    // The legacy form: a type, and a URN list unless allResources is set.
+    assertFalse(
+        PlatformInstanceRegistryController.coversEveryConnection(
+            readPolicy(new DataHubResourceFilter().setType("dataset").setAllResources(true))));
+    assertFalse(
+        PlatformInstanceRegistryController.coversEveryConnection(
+            readPolicy(
+                new DataHubResourceFilter()
+                    .setType(DATA_PLATFORM_CONNECTION_ENTITY_NAME)
+                    .setResources(new StringArray(CLAIM_A.getUrn().toString()))
+                    .setAllResources(false))));
+    assertTrue(
+        PlatformInstanceRegistryController.coversEveryConnection(
+            readPolicy(
+                new DataHubResourceFilter()
+                    .setType(DATA_PLATFORM_CONNECTION_ENTITY_NAME)
+                    .setAllResources(true))));
   }
 
   /** An active policy granting every privilege READ on a connection needs. */
