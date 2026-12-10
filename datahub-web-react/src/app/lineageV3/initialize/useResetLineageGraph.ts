@@ -17,7 +17,8 @@ export default function useResetLineageGraph(
     type: EntityType,
     makeInitialNode: () => LineageEntity,
 ) {
-    const { nodes, adjacencyList, edges, setNodeVersion, setDisplayVersion, showGhostEntities } = context;
+    const { nodes, adjacencyList, edges, setNodeVersion, setDataVersion, setDisplayVersion, showGhostEntities } =
+        context;
     const ignoreSchemaFieldStatus = useIgnoreSchemaFieldStatus();
     const { startTimeMillis, endTimeMillis } = useGetLineageTimeParams();
 
@@ -46,7 +47,10 @@ export default function useResetLineageGraph(
                 // eslint-disable-next-line no-param-reassign
                 node.entity = undefined;
             });
+            // Entity fetchers re-select on dataVersion. Their effects run before this parent one,
+            // so without the bump the cleared nodes are never refetched.
+            setDataVersion((version) => version + 1);
             setDisplayVersion([0, []]);
         }
-    }, [showGhostEntities, skipForSchemaField, nodes, adjacencyList, edges, setDisplayVersion]);
+    }, [showGhostEntities, skipForSchemaField, nodes, adjacencyList, edges, setDataVersion, setDisplayVersion]);
 }

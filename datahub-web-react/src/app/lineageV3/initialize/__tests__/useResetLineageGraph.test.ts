@@ -35,6 +35,7 @@ function makeContext(): NodeContext {
             [LineageDirection.Downstream]: new Map(),
         },
         setNodeVersion: vi.fn(),
+        setDataVersion: vi.fn(),
         setDisplayVersion: vi.fn(),
         showGhostEntities: false,
     } as unknown as NodeContext;
