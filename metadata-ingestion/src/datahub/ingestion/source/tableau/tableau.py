@@ -1114,16 +1114,17 @@ def loggable_host(host_name: Optional[str]) -> Optional[str]:
     return "<not a plain host, not shown>"
 
 
-# The characters user info, JDBC properties and query strings need to carry a secret.
-_CREDENTIAL_MARKS = re.compile(r"[@=;?]|://")
+# A display name of words, or a host with an optional port. Anything else, such as
+# user/password from an Oracle thin URL with no host, could be a credential.
+_PLAIN_NAME = re.compile(r"[\w .\-()]+(:\d+)?")
 
 
 def loggable_name(name: str) -> str:
     """A database server's display name. Tableau often sets it to the server's
-    address, so a name that could carry credentials is not logged either."""
-    if _CREDENTIAL_MARKS.search(name):
-        return "<may hold credentials, not shown>"
-    return name
+    address, so only a name that cannot carry credentials is logged."""
+    if _PLAIN_NAME.fullmatch(name) or not name:
+        return name
+    return "<not a plain name, not shown>"
 
 
 def parse_database_server_address(

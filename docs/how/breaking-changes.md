@@ -53,9 +53,10 @@ Initial SQL.
 
 **Now:** Initial SQL upstreams take the instance the hostname mapping gives their server, as table
 lineage does. A mapping key may be the host or `host:port`. The next run writes these upstreams with
-the new URNs. The old upstream edges and datasets are not deleted.
+the new URNs and replaces the edges to the old ones.
 
-**What to do:** nothing, to take the new behavior. Edges to the old URNs stay until you remove them.
+**What to do:** nothing, to take the new behavior. A dataset record at an old URN stays until you
+remove it.
 
 ### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 
