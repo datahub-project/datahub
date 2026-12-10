@@ -1438,10 +1438,12 @@ def test_glue_moto_cross_account_and_resource_link_lineage() -> None:
 
 
 _LINK_VIEW_OWNER_ACCOUNT = "222222222222"
+# An owning catalog mapped to the consumer's own instance.
+_LINK_VIEW_SAME_INSTANCE_ACCOUNT = "333333333333"
 
 
 @pytest.mark.parametrize(
-    "target_table, expected_upstream",
+    "target_table, expected_upstream, expected_missing, expected_self_referential",
     [
         pytest.param(
             {
@@ -1453,6 +1455,8 @@ _LINK_VIEW_OWNER_ACCOUNT = "222222222222"
                 "urn:li:dataset:(urn:li:dataPlatform:glue,owner_inst.owner_db.events_v,PROD)",
                 models.DatasetLineageTypeClass.COPY,
             ),
+            0,
+            0,
             id="owner_resolved_copy_edge_only",
         ),
         pytest.param(
@@ -1461,7 +1465,23 @@ _LINK_VIEW_OWNER_ACCOUNT = "222222222222"
                 "urn:li:dataset:(urn:li:dataPlatform:glue,owner_db.events,PROD)",
                 models.DatasetLineageTypeClass.VIEW,
             ),
+            1,
+            0,
             id="owner_unresolved_keeps_parsed_lineage",
+        ),
+        pytest.param(
+            {
+                "CatalogId": _LINK_VIEW_SAME_INSTANCE_ACCOUNT,
+                "DatabaseName": "consumer_db",
+                "Name": "events_v",
+            },
+            (
+                "urn:li:dataset:(urn:li:dataPlatform:glue,owner_db.events,PROD)",
+                models.DatasetLineageTypeClass.VIEW,
+            ),
+            0,
+            1,
+            id="owner_is_link_keeps_parsed_lineage",
         ),
     ],
 )
@@ -1469,6 +1489,8 @@ _LINK_VIEW_OWNER_ACCOUNT = "222222222222"
 def test_resource_link_to_view_lineage(
     target_table: "TableIdentifierTypeDef",
     expected_upstream: Tuple[str, str],
+    expected_missing: int,
+    expected_self_referential: int,
 ) -> None:
     # A link to a view carries the owner's SQL. With a COPY edge to the owner, parsing it
     # would overwrite that edge; without one, the parsed lineage is all the link has.
@@ -1511,6 +1533,9 @@ def test_resource_link_to_view_lineage(
                 f"arn:aws:glue:{region}:{owner_account}": {
                     "platform_instance": "owner_inst"
                 },
+                f"arn:aws:glue:{region}:{_LINK_VIEW_SAME_INSTANCE_ACCOUNT}": {
+                    "platform_instance": "consumer_inst"
+                },
             },
         ),
     )
@@ -1522,6 +1547,8 @@ def test_resource_link_to_view_lineage(
     upstreams = _upstream_lineage(wus, link_urn)
     assert len(upstreams) == 1
     assert [(u.dataset, u.type) for u in upstreams[0].upstreams] == [expected_upstream]
+    assert source.report.num_resource_link_missing_target == expected_missing
+    assert source.report.num_resource_link_self_referential == expected_self_referential
 
 
 def _expected_database_link_tables() -> List[Dict[str, Any]]:
