@@ -112,7 +112,7 @@ class PlatformInstanceRegistryLoaderTest {
   }
 
   @Test
-  void aServerWithoutTheRegistryIsNotPolledEveryMinute() throws InterruptedException {
+  void aServerWithoutTheRegistryIsNotPolledEveryMinute() throws Exception {
     AtomicLong now = new AtomicLong(1_000);
     PlatformInstanceRegistryLoader.clock = now::get;
     status = 404;
@@ -121,18 +121,17 @@ class PlatformInstanceRegistryLoaderTest {
     now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
     registry.lookup(PG, "postgres");
     awaitRequests(2);
-    // Let the refresh finish before moving the clock.
-    Thread.sleep(200);
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
 
     // A second 404 is still a server without the registry, not a transient error.
     now.addAndGet(PlatformInstanceRegistryLoader.RETRY_AFTER_MILLIS);
     registry.lookup(PG, "postgres");
-    Thread.sleep(300);
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
     assertEquals(2, requests.get());
   }
 
   @Test
-  void theEntryUsedLongestAgoIsEvictedAndItsClientClosed() throws IOException {
+  void theEntryLoadedLongestAgoIsEvictedAndItsClientClosed() throws Exception {
     List<RestEmitter> created = new ArrayList<>();
     PlatformInstanceRegistryLoader.emitterFactory =
         emitterConfig -> {
@@ -141,11 +140,15 @@ class PlatformInstanceRegistryLoaderTest {
           return emitter;
         };
 
+    List<PlatformInstanceRegistry> registries = new ArrayList<>();
     for (int i = 0; i <= PlatformInstanceRegistryLoader.MAX_ENTRIES; i++) {
-      PlatformInstanceRegistryLoader.load(config("token-" + i));
+      registries.add(PlatformInstanceRegistryLoader.load(config("token-" + i)));
     }
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
 
     verify(created.get(0)).close();
+    // An application holding the evicted entry keeps resolving.
+    assertEquals("pg_core", registries.get(0).lookup(PG, "postgres").get().instance());
     verify(created.get(1), never()).close();
   }
 
