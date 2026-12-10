@@ -1352,6 +1352,8 @@ public class DataHubAuthorizerTest {
                 groupWithAdminPermission, UrnUtils.getUrn("urn:li:dataHubRole:Admin")));
 
     OperationContext sessionOpContext = mock(OperationContext.class);
+    when(sessionOpContext.getOperationContextConfig())
+        .thenReturn(OperationContextConfig.builder().build());
     ActorContext actorContext = mock(ActorContext.class);
     when(sessionOpContext.getSessionActorContext()).thenReturn(actorContext);
     when(actorContext.getActorUrn()).thenReturn(userUrnWithoutPermissions);

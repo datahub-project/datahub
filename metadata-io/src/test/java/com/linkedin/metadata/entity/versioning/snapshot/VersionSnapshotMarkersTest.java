@@ -100,6 +100,16 @@ public class VersionSnapshotMarkersTest {
   }
 
   @Test
+  public void testMarkerNamingAnotherUrnIsNotTrusted() {
+    SystemMetadata forged = VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT);
+    forged.getProperties().put(VersionSnapshotMarker.HEAD_KEY, HEAD.toString());
+    storeKeyRow(TILDE_BUT_LIVE, forged);
+
+    assertFalse(VersionSnapshotMarkers.isSnapshot(ctx, TILDE_BUT_LIVE));
+    assertEquals(VersionSnapshotMarkers.headOf(ctx, TILDE_BUT_LIVE), Optional.empty());
+  }
+
+  @Test
   public void testPositiveResultsAreCachedNegativeAreNot() {
     SystemMetadata marked = VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT);
     marked.getProperties().put(VersionSnapshotMarker.HEAD_KEY, HEAD.toString());

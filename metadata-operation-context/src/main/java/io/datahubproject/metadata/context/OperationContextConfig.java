@@ -20,6 +20,12 @@ public class OperationContextConfig implements ContextInterface {
   /** Configuration for search authorization */
   private final ViewAuthorizationConfiguration viewAuthorizationConfiguration;
 
+  /**
+   * {@code featureFlags.entitySnapshotting}: when on, authorization and search treat version
+   * snapshots, their column copies and version sets as their HEAD.
+   */
+  private final boolean entitySnapshotting;
+
   /** Optional usage-metrics instrumentation hook for {@link OperationContext#asSession}. */
   @Builder.Default private final SessionContextEnricher sessionContextEnricher = null;
 

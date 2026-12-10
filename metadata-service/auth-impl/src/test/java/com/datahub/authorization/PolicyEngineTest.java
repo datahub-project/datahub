@@ -32,6 +32,8 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.net.URISyntaxException;
 import java.util.*;
+import java.util.function.Function;
+import javax.annotation.Nullable;
 import org.mockito.Mockito;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -3262,6 +3264,180 @@ public class PolicyEngineTest {
         new EnvelopedAspect().setValue(new Aspect(roleMembership.data())));
     entityResponse.setAspects(aspectMap);
     return Collections.singletonMap(groupUrn, entityResponse);
+  }
+
+  @Test
+  public void testOwnerPolicyOnSnapshotFollowsHeadOwners() throws Exception {
+    final Urn headUrn = resourceUrn;
+    final Urn snapshotUrn =
+        Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,SampleHiveDataset~1,PROD)");
+    final DataHubPolicyInfo ownerPolicy = ownerPolicy("dataset");
+    final ResolvedEntitySpec snapshotSpec = versionedSpec(snapshotUrn, headUrn);
+
+    // Frozen snapshot ownership names the user; HEAD no longer does.
+    stubOwnership(snapshotUrn, createOwnershipAspect(true, false));
+    stubOwnership(headUrn, createOwnershipAspect(false, false));
+    assertFalse(evaluateOwnerPolicy(ownerPolicy, snapshotSpec));
+
+    // Current HEAD owner is allowed on the snapshot even though the snapshot has no owners.
+    stubOwnership(snapshotUrn, createOwnershipAspect(false, false));
+    stubOwnership(headUrn, createOwnershipAspect(true, false));
+    assertTrue(evaluateOwnerPolicy(ownerPolicy, snapshotSpec));
+  }
+
+  @Test
+  public void testOwnerPolicyOnSnapshotsOfDifferentHeadsDoesNotShareOwners() throws Exception {
+    final Urn head1 = resourceUrn;
+    final Urn head2 =
+        Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,OtherDataset,PROD)");
+    final Urn snapshot1 =
+        Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,SampleHiveDataset~1,PROD)");
+    final Urn snapshot2 =
+        Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,OtherDataset~1,PROD)");
+    final DataHubPolicyInfo ownerPolicy = ownerPolicy("dataset");
+    stubOwnership(head1, createOwnershipAspect(true, false));
+    stubOwnership(head2, createOwnershipAspect(false, false));
+
+    final PolicyEngine.PolicyEvaluationContext sharedContext =
+        _policyEngine.createSeededEvaluationContext(
+            Collections.emptyList(), Collections.emptySet());
+    final Function<Urn, Boolean> evaluate =
+        snapshot ->
+            _policyEngine
+                .evaluatePolicy(
+                    systemOperationContext,
+                    ownerPolicy,
+                    resolvedAuthorizedUserSpec,
+                    "EDIT_ENTITY_TAGS",
+                    Optional.of(
+                        versionedSpec(snapshot, snapshot.equals(snapshot1) ? head1 : head2)),
+                    Collections.emptyList(),
+                    sharedContext)
+                .isGranted();
+
+    assertTrue(evaluate.apply(snapshot1));
+    assertFalse(evaluate.apply(snapshot2));
+  }
+
+  @Test
+  public void testOwnerPolicyOnUnresolvableSnapshotIsDenied() throws Exception {
+    final Urn snapshotUrn =
+        Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,SampleHiveDataset~1,PROD)");
+    // The snapshot's own frozen ownership names the user, but its HEAD is unknown. No type
+    // criterion, so only the owner check can deny.
+    stubOwnership(snapshotUrn, createOwnershipAspect(true, false));
+
+    assertFalse(evaluateOwnerPolicy(ownerPolicy(null), unresolvableSpec(snapshotUrn)));
+  }
+
+  @Test
+  public void testNotEqualsCriterionDoesNotMatchAnUnresolvableSnapshot() throws Exception {
+    final Urn snapshotUrn =
+        Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,SampleHiveDataset~1,PROD)");
+    final DataHubPolicyInfo policy = allUsersPolicy();
+    final DataHubResourceFilter resourceFilter = new DataHubResourceFilter();
+    resourceFilter.setFilter(
+        new PolicyMatchFilter()
+            .setCriteria(
+                new PolicyMatchCriterionArray(
+                    Collections.singleton(
+                        FilterUtils.newCriterion(
+                            EntityFieldType.DOMAIN,
+                            Collections.singletonList(DOMAIN_URN),
+                            PolicyMatchCondition.NOT_EQUALS)))));
+    policy.setResources(resourceFilter);
+
+    assertFalse(evaluateOwnerPolicy(policy, unresolvableSpec(snapshotUrn)));
+  }
+
+  @Test
+  public void testAllResourcesPolicyStillAppliesToAnUnresolvableSnapshot() throws Exception {
+    final Urn snapshotUrn =
+        Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,SampleHiveDataset~1,PROD)");
+    final DataHubPolicyInfo policy = allUsersPolicy();
+    final DataHubResourceFilter resourceFilter = new DataHubResourceFilter();
+    resourceFilter.setAllResources(true);
+    policy.setResources(resourceFilter);
+
+    assertTrue(evaluateOwnerPolicy(policy, unresolvableSpec(snapshotUrn)));
+  }
+
+  private static ResolvedEntitySpec unresolvableSpec(final Urn snapshot) {
+    return new VersionedResolvedEntitySpec(
+        new EntitySpec("dataset", snapshot.toString()), Map.of(), null);
+  }
+
+  private DataHubPolicyInfo allUsersPolicy() {
+    final DataHubPolicyInfo policy = new DataHubPolicyInfo();
+    policy.setType(METADATA_POLICY_TYPE);
+    policy.setState(ACTIVE_POLICY_STATE);
+    policy.setPrivileges(new StringArray("EDIT_ENTITY_TAGS"));
+    policy.setDisplayName("All users policy");
+    policy.setDescription("All users policy");
+    policy.setEditable(true);
+    final DataHubActorFilter actorFilter = new DataHubActorFilter();
+    actorFilter.setResourceOwners(false);
+    actorFilter.setAllUsers(true);
+    actorFilter.setAllGroups(false);
+    policy.setActors(actorFilter);
+    return policy;
+  }
+
+  private ResolvedEntitySpec versionedSpec(final Urn snapshot, final Urn head) {
+    return new VersionedResolvedEntitySpec(
+        new EntitySpec("dataset", snapshot.toString()),
+        buildEntityResolvers("dataset", snapshot.toString()).getFieldResolvers(),
+        head);
+  }
+
+  /** An owner policy on all resources, limited to {@code resourceType} unless it is null. */
+  private DataHubPolicyInfo ownerPolicy(@Nullable final String resourceType) {
+    final DataHubPolicyInfo ownerPolicy = new DataHubPolicyInfo();
+    ownerPolicy.setType(METADATA_POLICY_TYPE);
+    ownerPolicy.setState(ACTIVE_POLICY_STATE);
+    ownerPolicy.setPrivileges(new StringArray("EDIT_ENTITY_TAGS"));
+    ownerPolicy.setDisplayName("Owner policy");
+    ownerPolicy.setDescription("Owner policy");
+    ownerPolicy.setEditable(true);
+    final DataHubActorFilter actorFilter = new DataHubActorFilter();
+    actorFilter.setResourceOwners(true);
+    actorFilter.setAllUsers(false);
+    actorFilter.setAllGroups(false);
+    ownerPolicy.setActors(actorFilter);
+    final DataHubResourceFilter resourceFilter = new DataHubResourceFilter();
+    resourceFilter.setAllResources(true);
+    if (resourceType != null) {
+      resourceFilter.setType(resourceType);
+    }
+    ownerPolicy.setResources(resourceFilter);
+    return ownerPolicy;
+  }
+
+  private void stubOwnership(final Urn urn, final Ownership ownership) throws Exception {
+    final EntityResponse response = new EntityResponse();
+    final EnvelopedAspectMap aspectMap = new EnvelopedAspectMap();
+    aspectMap.put(
+        OWNERSHIP_ASPECT_NAME, new EnvelopedAspect().setValue(new Aspect(ownership.data())));
+    response.setAspects(aspectMap);
+    when(_entityClient.getV2(
+            eq(systemOperationContext),
+            eq(urn.getEntityType()),
+            eq(urn),
+            eq(Collections.singleton(Constants.OWNERSHIP_ASPECT_NAME))))
+        .thenReturn(response);
+  }
+
+  private boolean evaluateOwnerPolicy(
+      final DataHubPolicyInfo policy, final ResolvedEntitySpec resourceSpec) {
+    return _policyEngine
+        .evaluatePolicy(
+            systemOperationContext,
+            policy,
+            resolvedAuthorizedUserSpec,
+            "EDIT_ENTITY_TAGS",
+            Optional.of(resourceSpec),
+            Collections.emptyList())
+        .isGranted();
   }
 
   private Ownership createOwnershipAspect(final Boolean addUserOwner, final Boolean addGroupOwner)

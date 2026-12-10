@@ -769,7 +769,8 @@ final class TemplateVectorSearch {
             ? List.of()
             : new ArrayList<>(
                 survivors.subList(from, (int) Math.min((long) from + pageSize, survivors.size())));
-    ESAccessControlUtil.restrictSearchResult(opContext, page);
+    final List<SearchEntity> visible =
+        new ArrayList<>(ESAccessControlUtil.restrictSearchResult(opContext, page));
     final SearchResultMetadata metadata = new SearchResultMetadata().setAggregations(aggregations);
     if (Boolean.TRUE.equals(opContext.getSearchContext().getSearchFlags().isIncludeExplain())) {
       metadata.setVectorRetrieval(explanation);
@@ -782,14 +783,14 @@ final class TemplateVectorSearch {
     }
     final SearchResult result =
         new SearchResult()
-            .setEntities(new SearchEntityArray(page))
+            .setEntities(new SearchEntityArray(visible))
             .setNumEntities(survivors.size())
             .setFrom(from)
             .setPageSize(pageSize)
             .setMetadata(metadata);
     // A vector rung orders by vector score, never by a template sort
     return SearchTemplateWalk.AttemptResult.ok(
-        result, survivors.size(), page, List.of(), false, null, null, false);
+        result, survivors.size(), visible, List.of(), false, null, null, false);
   }
 
   /**
