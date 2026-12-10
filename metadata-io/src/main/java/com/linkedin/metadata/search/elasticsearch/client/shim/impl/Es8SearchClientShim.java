@@ -108,6 +108,7 @@ import com.linkedin.metadata.utils.elasticsearch.shim.KnnSearchResponse;
 import com.linkedin.metadata.utils.elasticsearch.shim.SemanticIndexSpec;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.json.JsonValue;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
@@ -1309,7 +1310,11 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     return meta.entrySet().stream()
         .collect(
             Collectors.toMap(
-                Map.Entry::getKey, entry -> JsonData.of(entry.getValue(), jacksonJsonpMapper)));
+                Map.Entry::getKey,
+                entry ->
+                    JsonData.of(
+                        entry.getValue() != null ? entry.getValue() : JsonValue.NULL,
+                        jacksonJsonpMapper)));
   }
 
   @Nonnull
