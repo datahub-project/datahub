@@ -12,6 +12,7 @@
 import type { APIRequestContext, Browser, Page } from '@playwright/test';
 import { test, expect } from '../../fixtures/base-test';
 import { users, type UserCredentials } from '../../data/users';
+import { BaseSettingsPage } from '../../pages/settings/base.settings.page';
 import { DATAHUB_GRAPHQL_PATH } from '../../utils/constants';
 import { DomainTag } from '../../utils/test-tags';
 
@@ -73,13 +74,11 @@ async function ensureReader(adminCtx: APIRequestContext, readerCtx: APIRequestCo
 /** A page in a fresh browser context logged in as the suite's Reader. */
 async function readerPage(browser: Browser): Promise<Page> {
   const ctx = await browser.newContext({ baseURL: FRONTEND_URL });
-  // A brand-new user gets the welcome modal and the onboarding tour, both of which overlay the page.
-  await ctx.addInitScript(() => {
-    localStorage.setItem('skipWelcomeModal', 'true');
-    localStorage.setItem('skipOnboardingTour', 'true');
-  });
   expect(await loginApi(ctx.request, READER.username, READER.password)).toBe(true);
-  return ctx.newPage();
+  const page = await ctx.newPage();
+  // A brand-new user gets the welcome modal and the onboarding tour, both of which overlay the page.
+  await new BaseSettingsPage(page).skipOnboardingOnLoad();
+  return page;
 }
 
 /** The first path segment under /settings of the page's current URL. */
