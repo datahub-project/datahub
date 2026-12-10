@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Protocol, Tuple, Type, Union
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 from pydantic.fields import Field
@@ -894,8 +895,9 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     A URL's host is lowercased, as on the Metadata API path; any other host keeps its
     case, so both paths match the recipe's ``database_hostname_to_platform_instance_map``
     keys the same way. Raises ``ValueError`` for an address that cannot be read, such
-    as an unclosed ``[`` or an ``@`` left after the userinfo, where the part taken for
-    the host could be a piece of a password.
+    as an unclosed ``[``, an ``@`` left after the userinfo, where the part taken for
+    the host could be a piece of a password, or a URL whose ``@`` comes after a ``/``,
+    where urlparse and the userinfo rule name different hosts.
     """
     if not server:
         return None, None
@@ -940,6 +942,11 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
         host = authority
     if is_url:
         host = host.lower()
+        if cut > 0 and urlsplit(body).hostname not in (None, host):
+            # An @ after a / is either part of an unencoded password
+            # (admin:pa/ss@host) or part of the path (host/tenant@archive). Nothing
+            # tells the two apart, so neither reading is used.
+            raise ValueError("user info and host cannot be told apart")
     return host or None, _positive_port(port_text)
 
 
