@@ -245,4 +245,20 @@ public class AuthorizerChainTest {
         chain.getActorGroups(UrnUtils.getUrn("urn:li:corpuser:testuser"), opContext), groups);
     verify(delegate, times(1)).getActorGroups(any());
   }
+
+  @Test
+  public void allowsEveryRequestOnlyWhenTheDefaultAuthorizerRunsWithPoliciesDisabled() {
+    Authorizer custom = mock(Authorizer.class);
+    when(defaultAuthorizer.mode()).thenReturn(DataHubAuthorizer.AuthorizationMode.ALLOW_ALL);
+
+    assertTrue(
+        new AuthorizerChain(List.of(custom, defaultAuthorizer), defaultAuthorizer)
+            .allowsEveryRequest());
+    assertFalse(new AuthorizerChain(List.of(custom), defaultAuthorizer).allowsEveryRequest());
+
+    when(defaultAuthorizer.mode()).thenReturn(DataHubAuthorizer.AuthorizationMode.DEFAULT);
+    assertFalse(
+        new AuthorizerChain(List.of(custom, defaultAuthorizer), defaultAuthorizer)
+            .allowsEveryRequest());
+  }
 }
