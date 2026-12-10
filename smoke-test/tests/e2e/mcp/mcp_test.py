@@ -7,13 +7,17 @@ rebinding are refused.
 """
 
 import logging
-from typing import Iterator, List
+from typing import Iterator, List, Optional
 
 import pytest
 import requests
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.metadata.schema_classes import DatasetPropertiesClass
+from datahub.metadata.schema_classes import (
+    DataProductPropertiesClass,
+    DatasetPropertiesClass,
+    DomainPropertiesClass,
+)
 from tests.e2e.mcp.mcp_client import McpClient
 from tests.e2e.utils import (
     delete_urn,
@@ -164,3 +168,90 @@ def test_create_tag_then_add_tags(auth_session, graph_client, mcp_url, created_u
     assert added["success"] is True
 
     _assert_tag_applied(auth_session, dataset_urn, tag_urn)
+
+
+def _product_assets(graph_client, product_urn: str) -> List[str]:
+    properties = graph_client.get_aspect(product_urn, DataProductPropertiesClass)
+    return [a.destinationUrn for a in (properties.assets or [])] if properties else []
+
+
+def _parent_domain(graph_client, domain_urn: str) -> Optional[str]:
+    properties = graph_client.get_aspect(domain_urn, DomainPropertiesClass)
+    assert properties is not None
+    return properties.parentDomain
+
+
+def test_domain_and_data_product_tools(
+    auth_session, graph_client, mcp_url, created_urns
+):
+    dataset_urn = unique_dataset_urn("mcp-e2e-dp")
+    created_urns.append(dataset_urn)
+    graph_client.emit_mcp(
+        MetadataChangeProposalWrapper(
+            entityUrn=dataset_urn,
+            aspect=DatasetPropertiesClass(name="mcp-e2e-dp"),
+        )
+    )
+    wait_for_writes_to_sync()
+
+    client = McpClient(mcp_url, token=auth_session.gms_token())
+    client.connect()
+    assert {
+        "create_domain",
+        "move_domain",
+        "create_data_product",
+        "add_assets_to_data_product",
+        "remove_assets_from_data_product",
+    } <= client.list_tool_names()
+
+    suffix = unique_suffix()
+    domain_name = f"mcp-e2e-domain-{suffix}"
+    first = client.call_tool("create_domain", {"name": domain_name})
+    domain_urn = first["domain_urn"]
+    created_urns.append(domain_urn)
+    assert first["success"] is True
+    assert first["created"] is True
+    wait_for_writes_to_sync()
+
+    second = client.call_tool("create_domain", {"name": domain_name})
+    assert second["domain_urn"] == domain_urn
+    assert second["created"] is False
+
+    parent = client.call_tool("create_domain", {"name": f"mcp-e2e-parent-{suffix}"})
+    parent_urn = parent["domain_urn"]
+    created_urns.append(parent_urn)
+
+    product = client.call_tool(
+        "create_data_product",
+        {"domain_urn": domain_urn, "name": f"mcp-e2e-product-{suffix}"},
+    )
+    product_urn = product["data_product_urn"]
+    created_urns.insert(0, product_urn)
+    assert product["created"] is True
+    wait_for_writes_to_sync()
+
+    added = client.call_tool(
+        "add_assets_to_data_product",
+        {"data_product_urn": product_urn, "entity_urns": [dataset_urn]},
+    )
+    assert added["added"] == [dataset_urn]
+    assert _product_assets(graph_client, product_urn) == [dataset_urn]
+    wait_for_writes_to_sync()
+
+    removed = client.call_tool(
+        "remove_assets_from_data_product",
+        {"data_product_urn": product_urn, "entity_urns": [dataset_urn]},
+    )
+    assert removed["removed"] == [dataset_urn]
+    assert _product_assets(graph_client, product_urn) == []
+
+    moved = client.call_tool(
+        "move_domain", {"domain_urn": domain_urn, "parent_domain_urn": parent_urn}
+    )
+    assert moved["success"] is True
+    assert _parent_domain(graph_client, domain_urn) == parent_urn
+    wait_for_writes_to_sync()
+
+    top = client.call_tool("move_domain", {"domain_urn": domain_urn})
+    assert top["success"] is True
+    assert _parent_domain(graph_client, domain_urn) is None
