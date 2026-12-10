@@ -182,12 +182,21 @@ class _ClaimingSourceReport(Protocol):
 
 
 def _is_authorization_error(error: Exception) -> bool:
-    status: object = None
-    if isinstance(error, OperationalError):
-        status = error.info.get("status")
-    elif isinstance(error, HTTPError) and error.response is not None:
-        status = error.response.status_code
-    return status in _AUTHORIZATION_STATUSES
+    # The status can sit on a wrapped error: a refusal without a JSON body (from a proxy,
+    # say) reaches us as a decode error raised while handling the HTTPError.
+    seen: Set[int] = set()
+    current: Optional[BaseException] = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        status: object = None
+        if isinstance(current, OperationalError):
+            status = current.info.get("status")
+        elif isinstance(current, HTTPError) and current.response is not None:
+            status = current.response.status_code
+        if status in _AUTHORIZATION_STATUSES:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _record_failure(
@@ -424,8 +433,8 @@ def _claim_and_report(
             title="Platform instance claim left as made by hand",
             message="This connection is claimed for the same platform instance by hand "
             "(or by a higher-precedence origin) with a different env, or that claim is "
-            "retired. This run did not change it; edit the claim to change its env or "
-            "state.",
+            "retired. This run left its env and state as they are; edit the claim to "
+            "change them.",
             context=str(list(claims_report.claims_outranked)),
         )
     if claims_report.claims_env_conflicts:
@@ -628,9 +637,19 @@ def _claim_one(
             )
             return None
         if desired.env != claim.env:
-            report.claims_env_conflicts.append(
-                f"{claim.key.namespace}: env cleared; this recipe uses {claim.env}"
-            )
+            if existing is not None and _precedence(existing.origin) > _precedence(
+                origin
+            ):
+                # Not another recipe disagreeing: the higher-origin claim keeps its env.
+                report.claims_outranked.append(
+                    f"{claim.key.namespace}: {existing.origin} claim for "
+                    f"{existing.instance or 'no instance'} has env {existing.env}; this "
+                    f"recipe uses env {claim.env}"
+                )
+            else:
+                report.claims_env_conflicts.append(
+                    f"{claim.key.namespace}: env cleared; this recipe uses {claim.env}"
+                )
         if existing == desired:
             report.claims_unchanged += 1
             return None
