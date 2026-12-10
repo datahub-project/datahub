@@ -150,6 +150,9 @@ extraEnvs:
 With `HOME=/tmp`, files you mount under `/home/datahub` (for example `~/.aws/config`) are no longer found through `~`.
 Point the tool at them with its own setting instead, for example `AWS_CONFIG_FILE`.
 
+If you enable the chart's `persistentVolume` (mounted at `/tmp/datahub` by default), set `UV_CACHE_DIR` to a path on it,
+such as `/tmp/datahub/uv-cache`. The `uv` cache then sits on the same volume as the virtual environments.
+
 </TabItem>
 <TabItem value="terraform" label="ECS (Terraform)">
 
@@ -166,8 +169,7 @@ module "datahub_remote_executor" {
 ```
 
 The module then mounts a writable volume at `/tmp` on the task's ephemeral storage, sets `HOME=/tmp` and
-`UV_CACHE_DIR=/tmp/uv-cache` (unless you set them in `environment`), and turns ECS Exec off (unless you set
-`enable_execute_command`).
+`UV_CACHE_DIR=/tmp/uv-cache` (unless you set them in `environment`), and turns ECS Exec off.
 
 </TabItem>
 <TabItem value="cloudformation" label="ECS (CloudFormation)">
@@ -194,7 +196,7 @@ before it starts. Don't also set `HOME` or `UV_CACHE_DIR` in `OptionalEnvVars`.
   `DATAHUB_EXECUTOR_EXTRA_PACKAGES_STRICT=true`. Build them into your own image instead.
 - **Inference v2.** Keep `DATAHUB_USE_INFERENCE_V2` off: its anomaly models write a cache outside `/tmp`.
 - **Disk space.** Everything the executor writes goes to the `/tmp` volume: virtual environments, the `uv` cache, and
-  connector state and caches. It is shared by all runs and lost when the executor restarts. Size the volume for it (see
-  [Storage](#storage)).
+  connector state and caches. It is shared by all runs and is lost when the Pod is removed or the ECS task is replaced
+  (data on the chart's `persistentVolume` is kept). Size the volume for it (see [Storage](#storage)).
 - **Keep `HOME` and `UV_CACHE_DIR` as set above.** Other values can put writes back on the read-only root, or move the
   `uv` cache off the `/tmp` volume, where `uv` copies files instead of linking them.
