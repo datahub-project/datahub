@@ -74,7 +74,7 @@ def _log_proxy_environment():
     """Log detected proxy environment variables for debugging."""
     proxy_env_vars = {}
     for var in PROXY_VARS:
-        value = os.environ.get(var)
+        value = os.environ.get(var)  # noqa: TID251  # standard proxy variables, read to report them in debug output
         if value:
             masked_value = mask_proxy_credentials(value)
             proxy_env_vars[var] = masked_value
@@ -136,7 +136,7 @@ def _handle_proxy_connection(self, original_open, pool_kwargs):
     proxy_headers = None
     proxy_env_found = None
     for env_var in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]:
-        proxy_url = os.environ.get(env_var)
+        proxy_url = os.environ.get(env_var)  # noqa: TID251  # standard proxy variables, read to report them in debug output
         if proxy_url:
             logger.debug(
                 f"Found proxy URL in {env_var}: {mask_proxy_credentials(proxy_url)}"

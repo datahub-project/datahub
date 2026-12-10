@@ -40,7 +40,7 @@ def resolve_local_base_url(endpoint: Optional[str]) -> str:
     """
     raw = (
         endpoint
-        or os.environ.get("LOCAL_EMBEDDING_ENDPOINT")
+        or os.environ.get("LOCAL_EMBEDDING_ENDPOINT")  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
         or "http://localhost:11434/v1/embeddings"
     )
     if raw.endswith("/embeddings"):
@@ -129,7 +129,7 @@ def _create_embedding_provider(
         # "no key" guard sees the same value the recipe-level validator did.
         return OpenAIEmbeddingProvider(
             model=model,
-            api_key=api_key or os.environ.get("OPENAI_API_KEY"),
+            api_key=api_key or os.environ.get("OPENAI_API_KEY"),  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
             timeout=timeout,
         )
 
@@ -155,7 +155,7 @@ def _create_embedding_provider(
 
         # If neither config nor env var is set, the provider falls back to the
         # project on Application Default Credentials.
-        project_id = config.vertex_project_id or os.environ.get("VERTEX_AI_PROJECT_ID")
+        project_id = config.vertex_project_id or os.environ.get("VERTEX_AI_PROJECT_ID")  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
         return VertexAIEmbeddingProvider(
             model=model,
             project_id=project_id,
@@ -171,7 +171,7 @@ def _create_embedding_provider(
         # The server config names the model but not where its files live; the
         # executor resolves that from the same env var GMS uses, so both sides
         # load the identical model.onnx + tokenizer.json.
-        model_dir = config.onnx_model_dir or os.environ.get("ONNX_EMBEDDING_MODEL_DIR")
+        model_dir = config.onnx_model_dir or os.environ.get("ONNX_EMBEDDING_MODEL_DIR")  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
         if not model_dir:
             raise ValueError(
                 "onnx provider requires a model directory. Set embedding.onnx_model_dir "

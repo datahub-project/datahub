@@ -44,11 +44,11 @@ from sqlglot.schema import MappingSchema, Schema
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
-    declare,
+    declare_env_var,
 )
 from datahub.configuration.env_vars import (
-    get_sql_agg_skip_joins,
-    get_sql_lineage_timeout_seconds,
+    SQL_AGG_SKIP_JOINS,
+    SQL_LINEAGE_TIMEOUT_SECONDS as TIMEOUT_SECONDS_VAR,
     get_sql_parse_cache_size,
 )
 from datahub.emitter.mce_builder import make_schema_field_urn
@@ -110,7 +110,7 @@ from datahub.utilities.cooperative_timeout import (
 )
 from datahub.utilities.ordered_set import OrderedSet
 
-_TIMEOUT_ENABLED = declare(
+TIMEOUT_ENABLED = declare_env_var(
     "SQL_LINEAGE_TIMEOUT_ENABLED",
     default="true",
     accepts=("true", "1", "false", "0"),
@@ -123,7 +123,7 @@ _TIMEOUT_ENABLED = declare(
         group=EnvVarGroup.SQL,
     ),
 )
-_PARSER_TRACE = declare(
+PARSER_TRACE = declare_env_var(
     "DATAHUB_SQL_PARSER_TRACE",
     default="",
     accepts=("true", "1", "false", "0"),
@@ -317,9 +317,9 @@ def _table_name_from_sqlglot_table(
 Urn = str
 
 SQL_PARSE_RESULT_CACHE_SIZE = get_sql_parse_cache_size()
-SQL_LINEAGE_TIMEOUT_ENABLED = _TIMEOUT_ENABLED.get_as_bool()
-SQL_LINEAGE_TIMEOUT_SECONDS = get_sql_lineage_timeout_seconds()
-SQL_PARSER_TRACE = _PARSER_TRACE.get_as_bool()
+SQL_LINEAGE_TIMEOUT_ENABLED = TIMEOUT_ENABLED.get_as_bool()
+SQL_LINEAGE_TIMEOUT_SECONDS = TIMEOUT_SECONDS_VAR.get_as_int()
+SQL_PARSER_TRACE = PARSER_TRACE.get_as_bool()
 
 
 def _qualify(
@@ -1888,7 +1888,7 @@ def _column_level_lineage(
     )
 
     joins: Optional[List[_JoinInfo]] = None
-    if not get_sql_agg_skip_joins():
+    if not SQL_AGG_SKIP_JOINS.get_as_bool():
         try:
             joins = _list_joins(
                 dialect=dialect,

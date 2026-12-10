@@ -26,12 +26,15 @@ import click
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
-    declare,
+    declare_env_var,
 )
-from datahub.configuration.env_vars import get_no_color, get_suppress_logging_manager
+from datahub.configuration.env_vars import (
+    NO_COLOR as NO_COLOR_VAR,
+    SUPPRESS_LOGGING_MANAGER,
+)
 from datahub.utilities.tee_io import TeeIO
 
-LOG_CONFIG_FILE = declare(
+LOG_CONFIG_FILE = declare_env_var(
     "DATAHUB_LOG_CONFIG_FILE",
     doc=Doc(
         summary=(
@@ -61,7 +64,7 @@ IN_MEMORY_LOG_BUFFER_SIZE = 2000  # lines
 IN_MEMORY_LOG_BUFFER_MAX_LINE_LENGTH = 2000  # characters
 
 
-NO_COLOR = get_no_color()
+NO_COLOR = NO_COLOR_VAR.get_as_bool()
 
 
 def extract_name_from_filename(filename: str, fallback_name: str) -> str:
@@ -287,13 +290,13 @@ _default_formatter = logging.Formatter(BASE_LOGGING_FORMAT)
 def configure_logging(debug: bool, log_file: Optional[str] = None) -> Iterator[None]:
     _log_buffer.clear()
 
-    if get_suppress_logging_manager() == "1":
+    if SUPPRESS_LOGGING_MANAGER.get() == "1":
         # If we're running in pytest, we don't want to configure logging.
         yield
         return
 
     # Check for external config file - if set, use it instead of default configuration
-    external_config = os.environ.get("DATAHUB_LOG_CONFIG_FILE")
+    external_config = os.environ.get("DATAHUB_LOG_CONFIG_FILE")  # noqa: TID251  # not yet behind an EnvVar
     if external_config:
         _reset_logging()
         logging.config.fileConfig(external_config, disable_existing_loggers=False)

@@ -1746,7 +1746,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         """Return proxy-related env vars (masked) that affect SQL connections."""
         proxy_env_debug = {}
         for var in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]:
-            value = os.environ.get(var)
+            value = os.environ.get(var)  # noqa: TID251  # standard proxy variables, read to report them in debug output
             if value:
                 proxy_env_debug[var] = mask_proxy_credentials(value)
         return proxy_env_debug

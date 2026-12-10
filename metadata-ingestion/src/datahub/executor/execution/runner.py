@@ -76,7 +76,7 @@ def referenced_env_values(
     different one -- setup_venv applies extra_env_vars on top -- pass it, so
     the value actually used is the value registered for masking.
     """
-    source = os.environ if env is None else env
+    source = os.environ if env is None else env  # noqa: TID251  # not yet behind an EnvVar
     values: dict[str, str] = {}
     for req in reqs:
         for name in _extract_env_var_names(req):
@@ -581,7 +581,7 @@ async def setup_venv(
     _registry.register_secrets_batch(
         referenced_env_values(
             venv_config.extra_pip_requirements,
-            {**os.environ, **venv_config.extra_env_vars},
+            {**os.environ, **venv_config.extra_env_vars},  # noqa: TID251  # not yet behind an EnvVar
         )
     )
 
@@ -634,7 +634,7 @@ async def setup_venv(
     # uv reads its config (and so which package index it uses), which would let a
     # recipe resolve even an allowlisted package from a different index. They still
     # reach the ingestion run through VenvReference.extra_envs().
-    venv_env = {**os.environ, "VIRTUAL_ENV": str(venv_loc)}
+    venv_env = {**os.environ, "VIRTUAL_ENV": str(venv_loc)}  # noqa: TID251  # not yet behind an EnvVar
 
     version = venv_config.version
 

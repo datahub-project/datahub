@@ -30,7 +30,7 @@ from typing import (
     runtime_checkable,
 )
 
-from datahub.configuration.env_vars import get_override_sqlite_version_req
+from datahub.configuration.env_vars import OVERRIDE_SQLITE_VERSION_REQ
 from datahub.ingestion.api.closeable import Closeable
 from datahub.utilities.sentinels import Unset, unset
 
@@ -39,7 +39,7 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 def _get_sqlite_version_override() -> bool:
     """Check if SQLite version requirement should be overridden at runtime."""
-    override_str = get_override_sqlite_version_req()
+    override_str = OVERRIDE_SQLITE_VERSION_REQ.get_as_str()
     return bool(override_str and override_str.lower() != "false")
 
 

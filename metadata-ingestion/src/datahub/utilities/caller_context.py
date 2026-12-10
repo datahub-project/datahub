@@ -21,10 +21,10 @@ from typing import Dict, List, Optional
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
-    declare,
+    declare_env_var,
 )
 
-CALLER = declare(
+CALLER = declare_env_var(
     "DATAHUB_CALLER",
     doc=Doc(
         summary=(
@@ -221,7 +221,7 @@ def identify_caller() -> str:
 
 def _identify_caller_inner() -> str:
     # Tier 1: explicit declaration
-    explicit = os.environ.get("DATAHUB_CALLER")
+    explicit = os.environ.get("DATAHUB_CALLER")  # noqa: TID251  # not yet behind an EnvVar
     if explicit:
         return _sanitize_label(explicit)
 
@@ -230,14 +230,14 @@ def _identify_caller_inner() -> str:
     for marker, label in _CALLER_SIGNATURES.items():
         if "=" in marker:
             key, value = marker.split("=", 1)
-            if os.environ.get(key) == value:
+            if os.environ.get(key) == value:  # noqa: TID251  # not yet behind an EnvVar
                 return label
         else:
-            if os.environ.get(marker):
+            if os.environ.get(marker):  # noqa: TID251  # not yet behind an EnvVar
                 return label
 
     # Also check CI generically
-    ci_val = os.environ.get("CI", "").lower()
+    ci_val = os.environ.get("CI", "").lower()  # noqa: TID251  # not yet behind an EnvVar
     if ci_val in ("true", "1", "yes"):
         return "ci"
 
@@ -281,7 +281,7 @@ def caller_debug_info() -> Dict[str, object]:
     for marker in _CALLER_SIGNATURES:
         if "=" in marker:
             key, value = marker.split("=", 1)
-            actual = os.environ.get(key)
+            actual = os.environ.get(key)  # noqa: TID251  # not yet behind an EnvVar
             if actual is not None:
                 matched_env_vars[key] = {
                     "expected": value,
@@ -289,13 +289,13 @@ def caller_debug_info() -> Dict[str, object]:
                     "match": actual == value,
                 }
         else:
-            val = os.environ.get(marker)
+            val = os.environ.get(marker)  # noqa: TID251  # not yet behind an EnvVar
             if val is not None:
                 matched_env_vars[marker] = val
 
     return {
         "result": identify_caller(),
-        "explicit_env": os.environ.get("DATAHUB_CALLER"),
+        "explicit_env": os.environ.get("DATAHUB_CALLER"),  # noqa: TID251  # not yet behind an EnvVar
         "matched_env_vars": matched_env_vars,
         "process_chain": _get_ancestor_chain(),
         "ppid": ppid,

@@ -11,10 +11,10 @@ from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
     EnvVarTier,
-    declare,
+    declare_env_var,
 )
 
-PGQUEUE_PRIORITY_BANDS = declare(
+PGQUEUE_PRIORITY_BANDS = declare_env_var(
     "DATAHUB_PGQUEUE_PRIORITY_BANDS",
     doc=Doc(
         summary=(
@@ -131,7 +131,7 @@ def resolve_priority_bands_json(
     env_val = (
         env_override
         if env_override is not None
-        else os.environ.get(PRIORITY_BANDS_ENV_VAR)
+        else os.environ.get(PRIORITY_BANDS_ENV_VAR)  # noqa: TID251  # not yet behind an EnvVar
     )
     if env_val:
         return env_val

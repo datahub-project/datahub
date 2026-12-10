@@ -43,7 +43,7 @@ _VersionToken = Hashable
 
 
 def is_masking_enabled() -> bool:
-    return os.getenv("DATAHUB_DISABLE_SECRET_MASKING", "").lower() not in (
+    return os.getenv("DATAHUB_DISABLE_SECRET_MASKING", "").lower() not in (  # noqa: TID251  # not yet behind an EnvVar
         "true",
         "1",
     )

@@ -19,7 +19,7 @@ import traceback
 import uuid
 from typing import Callable
 
-from datahub.configuration.env_vars import get_disable_executor_task_secret_scope
+from datahub.configuration.env_vars import DISABLE_EXECUTOR_TASK_SECRET_SCOPE
 from datahub.executor.dispatcher.dispatcher import Dispatcher
 from datahub.executor.execution.executor import Executor
 from datahub.executor.request.execution_request import ExecutionRequest
@@ -60,7 +60,7 @@ def dispatch_async(
         # comment claimed it was masked against this task's.
         scope = (
             contextlib.nullcontext()
-            if get_disable_executor_task_secret_scope()
+            if DISABLE_EXECUTOR_TASK_SECRET_SCOPE.get_as_bool()
             else task_secret_scope()
         )
         with scope:

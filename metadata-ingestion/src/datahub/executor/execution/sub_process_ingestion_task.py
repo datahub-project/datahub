@@ -30,7 +30,7 @@ from typing import IO, Any, Optional
 import pydantic
 from pydantic import Field
 
-from datahub.configuration.env_vars import get_debug
+from datahub.configuration.env_vars import DEBUG
 from datahub.executor.common.config import ConfigModel
 from datahub.executor.common.env_config import get_print_subprocess_logs
 from datahub.executor.context.execution_context import ExecutionContext
@@ -126,7 +126,7 @@ class SubProcessIngestionTaskArgs(SubProcessRecipeTaskArgs):
     # other secrets that should not be logged to UI or error messages. Only show input
     # values when DATAHUB_DEBUG is explicitly enabled for troubleshooting purposes.
     model_config = pydantic.ConfigDict(
-        populate_by_name=True, hide_input_in_errors=not get_debug()
+        populate_by_name=True, hide_input_in_errors=not DEBUG.get_as_bool()
     )
 
     @pydantic.field_validator("debug_mode", mode="before")

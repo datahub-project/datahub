@@ -27,7 +27,7 @@ from datahub.configuration.env_var import (
 )
 
 _SOURCE_ROOT = pathlib.Path(__file__).resolve().parent.parent / "src" / "datahub"
-_DECLARES = re.compile(r"^\s*\w+\s*=\s*declare\(", re.M)
+_DECLARES = re.compile(r"^\s*\w+\s*=\s*declare_env_var\(", re.M)
 
 _GROUP_BLURBS: Dict[EnvVarGroup, str] = {
     EnvVarGroup.CONNECTION: (
@@ -77,7 +77,7 @@ _BARE_NAME = re.compile(r"(?<![`\w])[A-Z][A-Z0-9_]{3,}(?![`\w])")
 def load_declaring_modules() -> List[str]:
     """Import every module containing a declaration, found by a plain text search.
 
-    A text search rather than an AST walk: a declaration is always ``NAME = declare(``, and the
+    A text search rather than an AST walk: a declaration is always ``NAME = declare_env_var(``, and the
     reads themselves are policed by ruff's ban on os.getenv, not by scanning.
     """
     failed = []

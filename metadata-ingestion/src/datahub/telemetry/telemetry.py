@@ -23,12 +23,12 @@ from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
     EnvVarTier,
-    declare,
+    declare_env_var,
 )
 from datahub.configuration.env_vars import (
-    get_sentry_dsn,
-    get_sentry_environment,
-    get_telemetry_timeout,
+    SENTRY_DSN as SENTRY_DSN_VAR,
+    SENTRY_ENVIRONMENT as SENTRY_ENVIRONMENT_VAR,
+    TELEMETRY_TIMEOUT,
 )
 from datahub.masking.masking_filter import SecretMaskingFilter
 from datahub.masking.secret_registry import SecretRegistry
@@ -36,7 +36,7 @@ from datahub.metadata.schema_classes import _custom_package_path
 from datahub.utilities.caller_context import identify_caller
 from datahub.utilities.perf_timer import PerfTimer
 
-TELEMETRY_ENABLED = declare(
+TELEMETRY_ENABLED = declare_env_var(
     "DATAHUB_TELEMETRY_ENABLED",
     default="true",
     accepts=("true", "1", "false", "0"),
@@ -126,18 +126,18 @@ CI_ENV_VARS = {
 }
 
 # disable when running in any CI
-if any(var in os.environ for var in CI_ENV_VARS):
+if any(var in os.environ for var in CI_ENV_VARS):  # noqa: TID251  # not yet behind an EnvVar
     ENV_ENABLED = False
 
 # Also disable if a custom metadata model package is in use.
 if _custom_package_path:
     ENV_ENABLED = False
 
-TIMEOUT = int(get_telemetry_timeout())
+TIMEOUT = int(TELEMETRY_TIMEOUT.get_as_str())
 MIXPANEL_ENDPOINT = "track.datahubproject.io/mp"
 MIXPANEL_TOKEN = "5ee83d940754d63cacbf7d34daa6f44a"
-SENTRY_DSN: Optional[str] = get_sentry_dsn()
-SENTRY_ENVIRONMENT: str = get_sentry_environment()
+SENTRY_DSN: Optional[str] = SENTRY_DSN_VAR.get()
+SENTRY_ENVIRONMENT: str = SENTRY_ENVIRONMENT_VAR.get_as_str()
 
 
 def _mask_sentry_event(event: "Event", hint: "Hint") -> Optional["Event"]:

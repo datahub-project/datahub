@@ -20,13 +20,13 @@ import yaml
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
-    declare,
+    declare_env_var,
 )
 from datahub.masking.bootstrap import initialize_secret_masking
 from datahub.masking.masking_filter import SecretMaskingFilter
 from datahub.masking.secret_registry import SecretRegistry, is_masking_enabled
 
-ENABLE_SECRET_MASKING = declare(
+ENABLE_SECRET_MASKING = declare_env_var(
     "DATAHUB_ENABLE_SECRET_MASKING",
     default="true",
     accepts=("true", "false"),
@@ -42,7 +42,7 @@ ENABLE_SECRET_MASKING = declare(
         risky=True,
     ),
 )
-EXECUTOR_TASK_MEMORY_LIMIT = declare(
+EXECUTOR_TASK_MEMORY_LIMIT = declare_env_var(
     "EXECUTOR_TASK_MEMORY_LIMIT",
     doc=Doc(
         summary=(
@@ -57,7 +57,7 @@ EXECUTOR_TASK_MEMORY_LIMIT = declare(
 
 def parse_bool_env(env_var: str, default: bool = True) -> bool:
     """Parse boolean from environment variable."""
-    value = os.getenv(env_var, "").lower()
+    value = os.getenv(env_var, "").lower()  # noqa: TID251  # not yet behind an EnvVar
     if value in ("true", "1", "yes"):
         return True
     elif value in ("false", "0", "no"):
@@ -67,7 +67,7 @@ def parse_bool_env(env_var: str, default: bool = True) -> bool:
 
 def setup_memory_limit() -> None:
     """Apply memory limit if EXECUTOR_TASK_MEMORY_LIMIT is set."""
-    memory_limit = os.environ.get("EXECUTOR_TASK_MEMORY_LIMIT")
+    memory_limit = os.environ.get("EXECUTOR_TASK_MEMORY_LIMIT")  # noqa: TID251  # not yet behind an EnvVar
     if not memory_limit:
         return
 
@@ -97,8 +97,8 @@ def validate_venv(venv_path: str) -> tuple[Path, Path]:
 
 def activate_venv(venv_path: str) -> None:
     """Activate virtual environment by setting PATH and VIRTUAL_ENV."""
-    os.environ["VIRTUAL_ENV"] = venv_path
-    os.environ["PATH"] = f"{venv_path}/bin:{os.environ.get('PATH', '')}"
+    os.environ["VIRTUAL_ENV"] = venv_path  # noqa: TID251  # not yet behind an EnvVar
+    os.environ["PATH"] = f"{venv_path}/bin:{os.environ.get('PATH', '')}"  # noqa: TID251  # not yet behind an EnvVar
 
 
 def register_secrets_for_masking(secrets: dict[str, str]) -> None:
@@ -301,7 +301,7 @@ def run_datahub_subprocess(cmd: list[str], stdin_data: str) -> int:
 
     process = subprocess.Popen(
         cmd,
-        env=os.environ.copy(),
+        env=os.environ.copy(),  # noqa: TID251  # not yet behind an EnvVar
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

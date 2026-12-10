@@ -82,7 +82,7 @@ def _sqlglot_c_disabled() -> bool:
     # interpreter startup (via .pth) before env_vars — which pulls in pydantic and
     # the rest of the datahub package — can be safely imported. The variable is
     # still declared for the docs, via register_env_var in env_vars.py.
-    return os.getenv("DATAHUB_SQLGLOT_DISABLE_C", "").strip().lower() not in (
+    return os.getenv("DATAHUB_SQLGLOT_DISABLE_C", "").strip().lower() not in (  # noqa: TID251  # not yet behind an EnvVar
         "",
         "0",
         "false",

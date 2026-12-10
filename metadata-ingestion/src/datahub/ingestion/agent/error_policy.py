@@ -42,7 +42,7 @@ from typing import (
 
 import pydantic
 
-from datahub.configuration.env_vars import get_probe_verbose_logs
+from datahub.configuration.env_vars import PROBE_VERBOSE_LOGS
 from datahub.ingestion.agent.redact import scrub_text
 from datahub.ingestion.agent.verdicts import (
     ProbeArgumentError,
@@ -400,7 +400,7 @@ def missing_module(exc: BaseException) -> Optional[str]:
 def verbose_detail(exc: BaseException) -> str:
     """`: <scrubbed text>` under DATAHUB_PROBE_VERBOSE_LOGS, else empty. Never
     raises."""
-    if not get_probe_verbose_logs():
+    if not PROBE_VERBOSE_LOGS.get_as_bool():
         return ""
     try:
         return f": {scrub_text(str(exc), set())}"

@@ -203,7 +203,7 @@ _REGISTRY: Dict[str, EnvVar] = {}
 _CONFLICTS: Dict[str, List[EnvVar]] = {}
 
 
-def declare(
+def declare_env_var(
     name: str,
     *,
     default: Optional[str] = None,
@@ -211,7 +211,11 @@ def declare(
     case_insensitive: bool = False,
     doc: Optional[Doc] = None,
 ) -> EnvVar:
-    """Declare a variable and register it. Returns the EnvVar to read through."""
+    """Declare an environment variable and register it.
+
+    Returns the EnvVar to read through, which is the only sanctioned way to read one: ruff
+    bans os.getenv and os.environ elsewhere in the package.
+    """
     var = EnvVar(
         name=name,
         default=default,

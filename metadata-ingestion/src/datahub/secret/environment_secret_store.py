@@ -15,11 +15,11 @@ class EnvironmentSecretStore(SecretStore):
     def get_secret_values(self, secret_names: List[str]) -> Dict[str, Union[str, None]]:
         values = {}
         for secret_name in secret_names:
-            values[secret_name] = os.getenv(secret_name)
+            values[secret_name] = os.getenv(secret_name)  # noqa: TID251  # not yet behind an EnvVar
         return values
 
     def get_secret_value(self, secret_name: str) -> Union[str, None]:
-        return os.getenv(secret_name)
+        return os.getenv(secret_name)  # noqa: TID251  # not yet behind an EnvVar
 
     def get_id(self) -> str:
         return "env"

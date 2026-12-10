@@ -45,9 +45,9 @@ from datahub.cli.quickstart_versioning import (
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
-    declare,
+    declare_env_var,
 )
-from datahub.configuration.env_vars import get_docker_compose_base
+from datahub.configuration.env_vars import DOCKER_COMPOSE_BASE
 from datahub.ingestion.run.pipeline import Pipeline
 from datahub.telemetry import telemetry
 from datahub.upgrade import upgrade
@@ -56,7 +56,7 @@ from datahub.utilities.perf_timer import PerfTimer
 # Consumed by the quickstart compose stack rather than by Python, so the registry's read
 # scanner cannot find them. Declared here, next to the command that launches that stack,
 # because they are variables a user sets when running quickstart.
-REPO = declare(
+REPO = declare_env_var(
     "DATAHUB_REPO",
     default="acryldata",
     doc=Doc(
@@ -68,7 +68,7 @@ REPO = declare(
         group=EnvVarGroup.DOCKER,
     ),
 )
-ACTIONS_IMAGE = declare(
+ACTIONS_IMAGE = declare_env_var(
     "DATAHUB_ACTIONS_IMAGE",
     default="acryldata/datahub-actions",
     doc=Doc(
@@ -80,7 +80,7 @@ ACTIONS_IMAGE = declare(
         group=EnvVarGroup.DOCKER,
     ),
 )
-ACTIONS_VERSION = declare(
+ACTIONS_VERSION = declare_env_var(
     "DATAHUB_ACTIONS_VERSION",
     doc=Doc(
         summary=(
@@ -93,7 +93,7 @@ ACTIONS_VERSION = declare(
 )
 
 # Quickstart generates these on first run and persists them so tokens survive a restart.
-TOKEN_SERVICE_SIGNING_KEY = declare(
+TOKEN_SERVICE_SIGNING_KEY = declare_env_var(
     "DATAHUB_TOKEN_SERVICE_SIGNING_KEY",
     doc=Doc(
         summary=(
@@ -105,7 +105,7 @@ TOKEN_SERVICE_SIGNING_KEY = declare(
         secret=True,
     ),
 )
-TOKEN_SERVICE_SALT = declare(
+TOKEN_SERVICE_SALT = declare_env_var(
     "DATAHUB_TOKEN_SERVICE_SALT",
     doc=Doc(
         summary=(
@@ -199,7 +199,7 @@ def _docker_subprocess_env() -> Dict[str, str]:
     DOCKER_COMPOSE_PLATFORM: str = "linux/" + platform.machine()
 
     env = {
-        **os.environ,
+        **os.environ,  # noqa: TID251  # not yet behind an EnvVar
         "DOCKER_BUILDKIT": "1",
     }
     if DOCKER_COMPOSE_PLATFORM:
@@ -264,10 +264,10 @@ def _resolve_token_service_secrets() -> None:
                 key, _, value = line.partition("=")
                 persisted[key.strip()] = value.strip()
 
-    signing_key = os.environ.get("DATAHUB_TOKEN_SERVICE_SIGNING_KEY") or persisted.get(
+    signing_key = os.environ.get("DATAHUB_TOKEN_SERVICE_SIGNING_KEY") or persisted.get(  # noqa: TID251  # not yet behind an EnvVar
         "DATAHUB_TOKEN_SERVICE_SIGNING_KEY"
     )
-    salt = os.environ.get("DATAHUB_TOKEN_SERVICE_SALT") or persisted.get(
+    salt = os.environ.get("DATAHUB_TOKEN_SERVICE_SALT") or persisted.get(  # noqa: TID251  # not yet behind an EnvVar
         "DATAHUB_TOKEN_SERVICE_SALT"
     )
 
@@ -290,8 +290,8 @@ def _resolve_token_service_secrets() -> None:
             f"Generated token service secrets saved to {secrets_file} for reuse across restarts"
         )
 
-    os.environ["DATAHUB_TOKEN_SERVICE_SIGNING_KEY"] = signing_key
-    os.environ["DATAHUB_TOKEN_SERVICE_SALT"] = salt
+    os.environ["DATAHUB_TOKEN_SERVICE_SIGNING_KEY"] = signing_key  # noqa: TID251  # not yet behind an EnvVar
+    os.environ["DATAHUB_TOKEN_SERVICE_SALT"] = salt  # noqa: TID251  # not yet behind an EnvVar
 
 
 def _set_environment_variables(
@@ -306,17 +306,17 @@ def _set_environment_variables(
                 f"Version passed in '{version}' doesn't start with v, substituting with 'v{version}'"
             )
             version = f"v{version}"
-        os.environ["DATAHUB_VERSION"] = version
+        os.environ["DATAHUB_VERSION"] = version  # noqa: TID251  # not yet behind an EnvVar
     if mysql_port is not None:
-        os.environ["DATAHUB_MAPPED_MYSQL_PORT"] = str(mysql_port)
+        os.environ["DATAHUB_MAPPED_MYSQL_PORT"] = str(mysql_port)  # noqa: TID251  # not yet behind an EnvVar
 
     if kafka_broker_port is not None:
-        os.environ["DATAHUB_MAPPED_KAFKA_BROKER_PORT"] = str(kafka_broker_port)
+        os.environ["DATAHUB_MAPPED_KAFKA_BROKER_PORT"] = str(kafka_broker_port)  # noqa: TID251  # not yet behind an EnvVar
 
     if elastic_port is not None:
-        os.environ["DATAHUB_MAPPED_ELASTIC_PORT"] = str(elastic_port)
+        os.environ["DATAHUB_MAPPED_ELASTIC_PORT"] = str(elastic_port)  # noqa: TID251  # not yet behind an EnvVar
 
-    os.environ["METADATA_SERVICE_AUTH_ENABLED"] = "false"
+    os.environ["METADATA_SERVICE_AUTH_ENABLED"] = "false"  # noqa: TID251  # not yet behind an EnvVar
     _resolve_token_service_secrets()
 
     cliVersion = nice_version_name()
@@ -326,10 +326,10 @@ def _set_environment_variables(
             f"Development build: Using {cliVersion} instead of '{__version__}' version of CLI for UI ingestion"
         )
 
-    os.environ["UI_INGESTION_DEFAULT_CLI_VERSION"] = cliVersion
+    os.environ["UI_INGESTION_DEFAULT_CLI_VERSION"] = cliVersion  # noqa: TID251  # not yet behind an EnvVar
 
 
-SEARCH_TAG = declare(
+SEARCH_TAG = declare_env_var(
     "DATAHUB_SEARCH_TAG",
     doc=Doc(
         summary=(
@@ -341,7 +341,7 @@ SEARCH_TAG = declare(
         risky=True,
     ),
 )
-SEARCH_VOLUME = declare(
+SEARCH_VOLUME = declare_env_var(
     "DATAHUB_SEARCH_VOLUME",
     doc=Doc(
         summary=(
@@ -491,10 +491,10 @@ def _keep_existing_opensearch2_install(client: DockerClient, version: str) -> No
     overrides = _opensearch2_overrides(
         has_opensearch2_data=bool(has_os2_data),
         opensearch3_initialized=bool(os3_initialized),
-        environ=os.environ,
+        environ=os.environ,  # noqa: TID251  # not yet behind an EnvVar
     )
     if overrides:
-        os.environ.update(overrides)
+        os.environ.update(overrides)  # noqa: TID251  # not yet behind an EnvVar
         click.secho(_opensearch2_kept_message(version), fg="yellow")
 
 
@@ -704,7 +704,7 @@ DATAHUB_MAE_CONSUMER_PORT=9091
 
             # continue to issue the restore indices command
             # TODO Use --version if passed
-            upgrade_tag = os.environ.get("DATAHUB_VERSION") or "quickstart"
+            upgrade_tag = os.environ.get("DATAHUB_VERSION") or "quickstart"  # noqa: TID251  # not yet behind an EnvVar
             network = f"{DOCKER_COMPOSE_PROJECT_NAME}_network"
             pull_cmd = f"docker pull acryldata/datahub-upgrade:{upgrade_tag}"
             run_cmd = (
@@ -713,7 +713,7 @@ DATAHUB_MAE_CONSUMER_PORT=9091
             )
             logger.info(
                 "Running index restore: DATAHUB_VERSION=%s image=acryldata/datahub-upgrade:%s network=%s",
-                os.environ.get("DATAHUB_VERSION", "<unset>"),
+                os.environ.get("DATAHUB_VERSION", "<unset>"),  # noqa: TID251  # not yet behind an EnvVar
                 upgrade_tag,
                 network,
             )
@@ -1113,7 +1113,7 @@ def quickstart(
 
 
 def get_docker_compose_base_url(version_tag: str) -> str:
-    docker_compose_base = get_docker_compose_base()
+    docker_compose_base = DOCKER_COMPOSE_BASE.get()
     if docker_compose_base:
         return docker_compose_base
 

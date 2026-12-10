@@ -230,7 +230,7 @@ class EmbeddingConfig(ConfigModel):
         # differs from the host-side URL needed by the Python client).
         endpoint: Optional[str] = None
         if provider == "local":
-            endpoint = os.environ.get(
+            endpoint = os.environ.get(  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
                 "LOCAL_EMBEDDING_ENDPOINT",
                 _LOCAL_EMBEDDING_DEFAULT_ENDPOINT,
             )
@@ -242,8 +242,8 @@ class EmbeddingConfig(ConfigModel):
         onnx_model_dir: Optional[str] = None
         onnx_pooling = "cls"
         if provider == "onnx":
-            onnx_model_dir = os.environ.get("ONNX_EMBEDDING_MODEL_DIR")
-            onnx_pooling = os.environ.get("ONNX_EMBEDDING_POOLING", "cls")
+            onnx_model_dir = os.environ.get("ONNX_EMBEDDING_MODEL_DIR")  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
+            onnx_pooling = os.environ.get("ONNX_EMBEDDING_POOLING", "cls")  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
 
         config = cls(
             provider=provider,
@@ -425,7 +425,7 @@ def _default_connection() -> Tuple[str, Optional[str]]:
             raise
         logger.debug(f"Could not load DataHub client config: {e}")
     # Nothing is configured: a local instance, with a token only if one is exported.
-    return _LOCAL_GMS_SERVER, env_vars.get_gms_token()
+    return _LOCAL_GMS_SERVER, env_vars.GMS_TOKEN.get()
 
 
 def _get_default_gms_server() -> str:

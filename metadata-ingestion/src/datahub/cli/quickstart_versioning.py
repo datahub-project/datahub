@@ -13,11 +13,11 @@ from packaging.version import parse
 from pydantic import BaseModel
 
 from datahub._version import nice_version_name
-from datahub.configuration.env_vars import get_force_local_quickstart_mapping
+from datahub.configuration.env_vars import FORCE_LOCAL_QUICKSTART_MAPPING
 
 logger = logging.getLogger(__name__)
 
-LOCAL_QUICKSTART_MAPPING_FILE = get_force_local_quickstart_mapping()
+LOCAL_QUICKSTART_MAPPING_FILE = FORCE_LOCAL_QUICKSTART_MAPPING.get_as_str()
 DEFAULT_LOCAL_CONFIG_PATH = "~/.datahub/quickstart/quickstart_version_mapping.yaml"
 DEFAULT_REMOTE_CONFIG_PATH = "https://raw.githubusercontent.com/datahub-project/datahub/master/docker/quickstart/quickstart_version_mapping.yaml"
 

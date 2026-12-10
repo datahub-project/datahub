@@ -4,9 +4,9 @@ from pydantic import Field, field_validator, model_validator
 
 from datahub.configuration.common import ConfigModel, ConfigurationError
 from datahub.configuration.env_vars import (
-    get_gms_base_path,
-    get_kafka_auto_register_schemas,
-    get_kafka_schema_registry_url,
+    GMS_BASE_PATH,
+    KAFKA_AUTO_REGISTER_SCHEMAS,
+    KAFKA_SCHEMAREGISTRY_URL,
 )
 from datahub.configuration.kafka_consumer_config import KafkaOAuthCallbackResolver
 from datahub.configuration.validate_host_port import validate_host_port
@@ -14,11 +14,11 @@ from datahub.configuration.validate_host_port import validate_host_port
 
 def _get_schema_registry_url() -> str:
     """Get schema registry URL with proper base path handling."""
-    explicit_url = get_kafka_schema_registry_url()
+    explicit_url = KAFKA_SCHEMAREGISTRY_URL.get()
     if explicit_url:
         return explicit_url
 
-    base_path = get_gms_base_path()
+    base_path = GMS_BASE_PATH.get_as_str()
     if base_path in ("/", ""):
         base_path = ""
 
@@ -122,7 +122,7 @@ class KafkaProducerConnectionConfig(_KafkaConnectionConfig):
         if isinstance(values, dict) and "auto_register_schemas" not in values:
             # Copy so applying the env-var default does not mutate the caller's mapping.
             values = dict(values)
-            values["auto_register_schemas"] = get_kafka_auto_register_schemas()
+            values["auto_register_schemas"] = KAFKA_AUTO_REGISTER_SCHEMAS.get_as_bool()
         return values
 
     @field_validator("producer_config", mode="after")

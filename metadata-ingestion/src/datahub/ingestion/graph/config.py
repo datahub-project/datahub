@@ -5,8 +5,8 @@ from pydantic import ConfigDict, field_validator, model_validator
 
 from datahub.configuration.common import ConfigModel
 from datahub.configuration.env_vars import (
-    get_datahub_component,
-    get_rest_sink_default_tcp_keepalive,
+    COMPONENT,
+    REST_SINK_DEFAULT_TCP_KEEPALIVE,
 )
 from datahub.configuration.gms_url import fixup_gms_url
 from datahub.emitter.emit_mode import EmitMode
@@ -19,8 +19,8 @@ class ClientMode(Enum):
     SDK = auto()
 
 
-DATAHUB_COMPONENT_ENV: str = get_datahub_component().lower()
-_DEFAULT_TCP_KEEPALIVE: bool = get_rest_sink_default_tcp_keepalive()
+DATAHUB_COMPONENT_ENV: str = COMPONENT.get_as_str().lower()
+_DEFAULT_TCP_KEEPALIVE: bool = REST_SINK_DEFAULT_TCP_KEEPALIVE.get_as_bool()
 
 
 class DatahubClientConfig(ConfigModel):

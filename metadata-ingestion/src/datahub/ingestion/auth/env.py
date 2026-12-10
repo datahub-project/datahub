@@ -54,16 +54,16 @@ def build_auth_config_from_env() -> Optional[AuthConfig]:
     the static ``DATAHUB_GMS_TOKEN`` / system-client behavior. Secrets are
     wrapped in :class:`pydantic.SecretStr` so config dumps/reprs mask them.
     """
-    auth_type = env_vars.get_auth_type()
+    auth_type = env_vars.AUTH_TYPE.get()
     if not auth_type:
         return None
 
-    gms_token = env_vars.get_gms_token()
+    gms_token = env_vars.GMS_TOKEN.get()
     static_token_ignored = gms_token is not None
 
     config: Dict[str, Any] = {}
     if auth_type == "pat":
-        if token_file := env_vars.get_auth_token_file():
+        if token_file := env_vars.AUTH_TOKEN_FILE.get():
             config["token_file"] = token_file
         elif gms_token:
             config["token"] = SecretStr(gms_token)
@@ -74,17 +74,17 @@ def build_auth_config_from_env() -> Optional[AuthConfig]:
                 "DATAHUB_GMS_TOKEN to be set."
             )
     elif auth_type == "k8s_oidc":
-        if token_file := env_vars.get_auth_token_file():
+        if token_file := env_vars.AUTH_TOKEN_FILE.get():
             config["token_file"] = token_file
-        if audience := env_vars.get_auth_audience():
+        if audience := env_vars.AUTH_AUDIENCE.get():
             config["audience"] = audience
     elif auth_type == "azure_entra":
         required = _require_env(
             auth_type,
             {
-                "DATAHUB_AUTH_AZURE_TENANT_ID": env_vars.get_auth_azure_tenant_id(),
-                "DATAHUB_AUTH_AZURE_CLIENT_ID": env_vars.get_auth_azure_client_id(),
-                "DATAHUB_AUTH_AZURE_SCOPE": env_vars.get_auth_azure_scope(),
+                "DATAHUB_AUTH_AZURE_TENANT_ID": env_vars.AUTH_AZURE_TENANT_ID.get(),
+                "DATAHUB_AUTH_AZURE_CLIENT_ID": env_vars.AUTH_AZURE_CLIENT_ID.get(),
+                "DATAHUB_AUTH_AZURE_SCOPE": env_vars.AUTH_AZURE_SCOPE.get(),
             },
         )
         config = {
@@ -92,15 +92,15 @@ def build_auth_config_from_env() -> Optional[AuthConfig]:
             "client_id": required["DATAHUB_AUTH_AZURE_CLIENT_ID"],
             "scope": required["DATAHUB_AUTH_AZURE_SCOPE"],
         }
-        if azure_secret := env_vars.get_auth_azure_client_secret():
+        if azure_secret := env_vars.AUTH_AZURE_CLIENT_SECRET.get():
             config["client_secret"] = SecretStr(azure_secret)
     elif auth_type == "oidc_client_credentials":
         required = _require_env(
             auth_type,
             {
-                "DATAHUB_AUTH_TOKEN_ENDPOINT": env_vars.get_auth_token_endpoint(),
-                "DATAHUB_AUTH_CLIENT_ID": env_vars.get_auth_client_id(),
-                "DATAHUB_AUTH_CLIENT_SECRET": env_vars.get_auth_client_secret(),
+                "DATAHUB_AUTH_TOKEN_ENDPOINT": env_vars.AUTH_TOKEN_ENDPOINT.get(),
+                "DATAHUB_AUTH_CLIENT_ID": env_vars.AUTH_CLIENT_ID.get(),
+                "DATAHUB_AUTH_CLIENT_SECRET": env_vars.AUTH_CLIENT_SECRET.get(),
             },
         )
         config = {
@@ -108,9 +108,9 @@ def build_auth_config_from_env() -> Optional[AuthConfig]:
             "client_id": required["DATAHUB_AUTH_CLIENT_ID"],
             "client_secret": SecretStr(required["DATAHUB_AUTH_CLIENT_SECRET"]),
         }
-        if scope := env_vars.get_auth_scope():
+        if scope := env_vars.AUTH_SCOPE.get():
             config["scope"] = scope
-        if audience := env_vars.get_auth_audience():
+        if audience := env_vars.AUTH_AUDIENCE.get():
             config["audience"] = audience
     else:
         raise ConfigurationError(

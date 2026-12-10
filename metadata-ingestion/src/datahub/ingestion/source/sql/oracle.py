@@ -1660,8 +1660,8 @@ class OracleSource(SQLAlchemySource):
     def test_connection(cls, config_dict: dict) -> TestConnectionReport:
         """Test Oracle connection."""
         # Force thin mode in test environments to avoid Oracle Client issues
-        os.environ["ORACLE_CLIENT_LIBRARY_DIR"] = ""
-        os.environ["TNS_ADMIN"] = ""
+        os.environ["ORACLE_CLIENT_LIBRARY_DIR"] = ""  # noqa: TID251  # Oracle client settings, set from recipe config
+        os.environ["TNS_ADMIN"] = ""  # noqa: TID251  # Oracle client settings, set from recipe config
 
         # Ensure oracledb stays in thin mode
         if hasattr(oracledb, "defaults"):

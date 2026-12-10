@@ -178,10 +178,10 @@ def current(output_format: str) -> None:
     if resolved.path.is_file() and resolved.source != "DATAHUB_GMS_URL":
         expiry = profile_token_expiry(_read_profile(resolved.name))
     elif resolved.source == "DATAHUB_GMS_URL":
-        from datahub.configuration.env_vars import get_gms_token
+        from datahub.configuration.env_vars import GMS_TOKEN
         from datahub.ingestion.auth.oauth_session import decode_jwt_exp
 
-        token = get_gms_token()
+        token = GMS_TOKEN.get()
         expiry = decode_jwt_exp(token) if token else None
     if output_format == "json":
         click.echo(

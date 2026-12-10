@@ -345,25 +345,25 @@ def _scoped_tobiko_cloud_env(
 
     keys = _tobiko_state_connection_env_keys(gateway)
     tracked = [keys["TYPE"], keys["TOKEN"], keys["URL"], "SQLMESH__DEFAULT_GATEWAY"]
-    saved: Dict[str, Optional[str]] = {k: os.environ.get(k) for k in tracked}
+    saved: Dict[str, Optional[str]] = {k: os.environ.get(k) for k in tracked}  # noqa: TID251  # SQLMesh's own gateway settings, scoped and restored
 
-    os.environ[keys["TYPE"]] = "cloud"
+    os.environ[keys["TYPE"]] = "cloud"  # noqa: TID251  # SQLMesh's own gateway settings, scoped and restored
     if url:
-        os.environ[keys["URL"]] = url
+        os.environ[keys["URL"]] = url  # noqa: TID251  # SQLMesh's own gateway settings, scoped and restored
     if token:
-        os.environ[keys["TOKEN"]] = token
+        os.environ[keys["TOKEN"]] = token  # noqa: TID251  # SQLMesh's own gateway settings, scoped and restored
     else:
         # No static token → SSO fallback via ~/.tcloud/auth.yaml. Clear any
         # ambient TOKEN so a stale value from the environment can't silently
         # authenticate this run (the previous value is restored on exit; the
         # key is already tracked in `saved`).
-        os.environ.pop(keys["TOKEN"], None)
-    os.environ["SQLMESH__DEFAULT_GATEWAY"] = gateway
+        os.environ.pop(keys["TOKEN"], None)  # noqa: TID251  # SQLMesh's own gateway settings, scoped and restored
+    os.environ["SQLMESH__DEFAULT_GATEWAY"] = gateway  # noqa: TID251  # SQLMesh's own gateway settings, scoped and restored
     try:
         yield
     finally:
         for k, original in saved.items():
             if original is None:
-                os.environ.pop(k, None)
+                os.environ.pop(k, None)  # noqa: TID251  # SQLMesh's own gateway settings, scoped and restored
             else:
-                os.environ[k] = original
+                os.environ[k] = original  # noqa: TID251  # SQLMesh's own gateway settings, scoped and restored

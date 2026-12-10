@@ -12,13 +12,13 @@ import docker.models.containers
 import yaml
 
 from datahub.configuration.common import ExceptionWithProps
-from datahub.configuration.env_vars import get_compose_project_name
+from datahub.configuration.env_vars import COMPOSE_PROJECT_NAME
 
 # Docker seems to under-report memory allocated, so we also need a bit of buffer to account for it.
 MIN_MEMORY_NEEDED = 4.3  # GB
 MIN_DISK_SPACE_NEEDED = 13  # GB
 
-DOCKER_COMPOSE_PROJECT_NAME = get_compose_project_name()
+DOCKER_COMPOSE_PROJECT_NAME = COMPOSE_PROJECT_NAME.get_as_str()
 logger = logging.getLogger(__name__)
 DATAHUB_COMPOSE_PROJECT_FILTER = {
     "label": f"com.docker.compose.project={DOCKER_COMPOSE_PROJECT_NAME}"

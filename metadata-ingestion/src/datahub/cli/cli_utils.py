@@ -78,7 +78,7 @@ def get_init_config_value(
         return arg_value
 
     # Priority 2: Environment variable
-    env_value = os.environ.get(env_var)
+    env_value = os.environ.get(env_var)  # noqa: TID251  # not yet behind an EnvVar
     if env_value:
         return env_value
 

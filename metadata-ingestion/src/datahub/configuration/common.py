@@ -31,7 +31,7 @@ from pydantic.functional_serializers import PlainSerializer
 from typing_extensions import Protocol, Self
 
 from datahub.configuration._config_enum import ConfigEnum as ConfigEnum
-from datahub.configuration.env_vars import get_debug
+from datahub.configuration.env_vars import DEBUG
 from datahub.masking.secret_registry import SecretRegistry, is_masking_enabled
 from datahub.utilities.dedup_list import deduplicate_list
 
@@ -220,7 +220,7 @@ class ConfigModel(BaseModel):
         extra="forbid",
         ignored_types=(cached_property, functools_cached_property),
         json_schema_extra=_config_model_schema_extra,
-        hide_input_in_errors=not get_debug(),
+        hide_input_in_errors=not DEBUG.get_as_bool(),
     )
 
     @model_validator(mode="wrap")
@@ -360,7 +360,9 @@ class PermissiveConfigModel(ConfigModel):
 class ConnectionModel(BaseModel):
     """Represents the config associated with a connection"""
 
-    model_config = ConfigDict(extra="allow", hide_input_in_errors=not get_debug())
+    model_config = ConfigDict(
+        extra="allow", hide_input_in_errors=not DEBUG.get_as_bool()
+    )
 
 
 class TransformerSemantics(ConfigEnum):

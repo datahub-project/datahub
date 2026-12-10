@@ -25,7 +25,9 @@ import typing_inspect
 from avrogen.dict_wrapper import DictWrapper
 from typing_extensions import assert_never
 
-from datahub.configuration.env_vars import get_dataset_urn_to_lower
+from datahub.configuration.env_vars import (
+    DATASET_URN_TO_LOWER as DATASET_URN_TO_LOWER_VAR,
+)
 from datahub.emitter.enum_helpers import get_enum_options
 from datahub.metadata.schema_classes import (
     AssertionKeyClass,
@@ -89,7 +91,7 @@ ALL_ENV_TYPES: Set[str] = set(get_enum_options(FabricTypeClass))
 DEFAULT_FLOW_CLUSTER = "prod"
 UNKNOWN_USER = "urn:li:corpuser:unknown"
 SYSTEM_ACTOR = "urn:li:corpuser:__datahub_system"
-DATASET_URN_TO_LOWER: bool = get_dataset_urn_to_lower() == "true"
+DATASET_URN_TO_LOWER: bool = DATASET_URN_TO_LOWER_VAR.get_as_str() == "true"
 
 if TYPE_CHECKING:
     from datahub.emitter.mcp_builder import DatahubKey

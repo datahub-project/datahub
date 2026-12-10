@@ -29,7 +29,7 @@ from datahub.cli.config_utils import (
 )
 from datahub.cli.datapack.models import DataPackInfo, LoadRecord, TrustTier
 from datahub.cli.datapack.time_shift import time_shift_file
-from datahub.configuration.env_vars import get_skip_config
+from datahub.configuration.env_vars import SKIP_CONFIG
 from datahub.ingestion.auth.env import build_auth_config_from_env
 from datahub.ingestion.auth.registry import AuthConfig, build_token_provider
 from datahub.ingestion.graph.config import DatahubClientConfig
@@ -747,15 +747,15 @@ def _build_datapack_sink_config(
 def _datapack_emit_mode(wait_for_completion: bool) -> Iterator[str]:
     """Set DATAHUB_EMIT_MODE for one datapack file pipeline run."""
     emit_mode = "async_wait" if wait_for_completion else "async"
-    prior = os.environ.get(EMIT_MODE_ENV)
-    os.environ[EMIT_MODE_ENV] = emit_mode
+    prior = os.environ.get(EMIT_MODE_ENV)  # noqa: TID251  # not yet behind an EnvVar
+    os.environ[EMIT_MODE_ENV] = emit_mode  # noqa: TID251  # not yet behind an EnvVar
     try:
         yield emit_mode
     finally:
         if prior is None:
-            os.environ.pop(EMIT_MODE_ENV, None)
+            os.environ.pop(EMIT_MODE_ENV, None)  # noqa: TID251  # not yet behind an EnvVar
         else:
-            os.environ[EMIT_MODE_ENV] = prior
+            os.environ[EMIT_MODE_ENV] = prior  # noqa: TID251  # not yet behind an EnvVar
 
 
 def _run_pipeline_for_file(
@@ -793,7 +793,7 @@ def _run_pipeline_for_file(
 
 def _can_fallback_to_quickstart_gms() -> bool:
     """True only when nothing is configured — not OAuth or DATAHUB_SKIP_CONFIG."""
-    if get_skip_config():
+    if SKIP_CONFIG.get_as_bool():
         return False
     if build_auth_config_from_env() is not None:
         return False

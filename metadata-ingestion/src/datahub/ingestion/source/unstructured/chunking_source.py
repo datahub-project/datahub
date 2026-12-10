@@ -292,7 +292,7 @@ class DocumentChunkingSource(Source):
         if (
             provider == "cohere"
             and not has_key
-            and not os.environ.get("COHERE_API_KEY")
+            and not os.environ.get("COHERE_API_KEY")  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
         ):
             raise ValueError(
                 "Cohere API key is required when using cohere provider. "
@@ -301,7 +301,7 @@ class DocumentChunkingSource(Source):
         if (
             provider == "openai"
             and not has_key
-            and not os.environ.get("OPENAI_API_KEY")
+            and not os.environ.get("OPENAI_API_KEY")  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
         ):
             raise ValueError(
                 "OpenAI API key is required when using openai provider. "
@@ -310,7 +310,7 @@ class DocumentChunkingSource(Source):
         if (
             provider == "vertex_ai"
             and not embedding_config.vertex_project_id
-            and not os.environ.get("VERTEX_AI_PROJECT_ID")
+            and not os.environ.get("VERTEX_AI_PROJECT_ID")  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
         ):
             raise ValueError(
                 "vertex_project_id is required when using vertex_ai provider. "
@@ -319,7 +319,7 @@ class DocumentChunkingSource(Source):
         if (
             provider == "onnx"
             and not embedding_config.onnx_model_dir
-            and not os.environ.get("ONNX_EMBEDDING_MODEL_DIR")
+            and not os.environ.get("ONNX_EMBEDDING_MODEL_DIR")  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
         ):
             raise ValueError(
                 "onnx_model_dir is required when using onnx provider. "
@@ -1359,7 +1359,7 @@ class DocumentChunkingSource(Source):
                     failure_reason="Cohere model not specified in embedding config",
                     mitigation_message="Set embedding.model to a valid Cohere model (e.g., 'embed-english-v3.0')",
                 )
-            if not embedding_config.api_key and not os.environ.get("COHERE_API_KEY"):
+            if not embedding_config.api_key and not os.environ.get("COHERE_API_KEY"):  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
                 return None, CapabilityReport(
                     capable=False,
                     failure_reason="Cohere API key not provided",
@@ -1375,7 +1375,7 @@ class DocumentChunkingSource(Source):
                     failure_reason="OpenAI model not specified in embedding config",
                     mitigation_message="Set embedding.model to a valid OpenAI model (e.g., 'text-embedding-3-small')",
                 )
-            if not embedding_config.api_key and not os.environ.get("OPENAI_API_KEY"):
+            if not embedding_config.api_key and not os.environ.get("OPENAI_API_KEY"):  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
                 return None, CapabilityReport(
                     capable=False,
                     failure_reason="OpenAI API key not provided",
@@ -1400,7 +1400,7 @@ class DocumentChunkingSource(Source):
                     failure_reason="Vertex AI model not specified in embedding config",
                     mitigation_message="Set embedding.model to a valid Vertex AI model (e.g., 'gemini-embedding-001')",
                 )
-            if not embedding_config.vertex_project_id and not os.environ.get(
+            if not embedding_config.vertex_project_id and not os.environ.get(  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
                 "VERTEX_AI_PROJECT_ID"
             ):
                 return None, CapabilityReport(
@@ -1418,7 +1418,7 @@ class DocumentChunkingSource(Source):
                     failure_reason="ONNX model not specified in embedding config",
                     mitigation_message="Set embedding.model to the model name (e.g., 'snowflake_arctic_embed_s')",
                 )
-            if not embedding_config.onnx_model_dir and not os.environ.get(
+            if not embedding_config.onnx_model_dir and not os.environ.get(  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
                 "ONNX_EMBEDDING_MODEL_DIR"
             ):
                 return None, CapabilityReport(

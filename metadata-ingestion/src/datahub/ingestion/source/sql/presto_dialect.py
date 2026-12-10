@@ -124,10 +124,10 @@ def _kerberos_authentication(
     # environment, as PyHive did; these are file locations, not secrets.
     keytab_path = params.pop("KerberosKeytabPath", None)
     if keytab_path is not None:
-        os.environ["KRB5_CLIENT_KTNAME"] = keytab_path
+        os.environ["KRB5_CLIENT_KTNAME"] = keytab_path  # noqa: TID251  # Kerberos settings, set for the dialect
     credential_cache_path = params.pop("KerberosCredentialCachePath", None)
     if credential_cache_path is not None:
-        os.environ["KRB5CCNAME"] = credential_cache_path
+        os.environ["KRB5CCNAME"] = credential_cache_path  # noqa: TID251  # Kerberos settings, set for the dialect
 
     use_canonical_hostname = params.pop("KerberosUseCanonicalHostname", None)
     hostname_override = (

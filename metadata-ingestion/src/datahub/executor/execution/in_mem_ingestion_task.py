@@ -14,7 +14,7 @@
 
 from pydantic import BaseModel, ConfigDict
 
-from datahub.configuration.env_vars import get_debug
+from datahub.configuration.env_vars import DEBUG
 from datahub.executor.common.config import ConfigModel
 from datahub.executor.context.execution_context import ExecutionContext
 from datahub.executor.context.executor_context import ExecutorContext
@@ -33,7 +33,7 @@ class InMemoryIngestionTaskArgs(BaseModel):
     # Ingestion recipes may contain credentials, connection strings, API keys, and other
     # secrets that should not be logged to UI or error messages. Only show input values
     # when DATAHUB_DEBUG is explicitly enabled for troubleshooting purposes.
-    model_config = ConfigDict(hide_input_in_errors=not get_debug())
+    model_config = ConfigDict(hide_input_in_errors=not DEBUG.get_as_bool())
 
 
 class InMemoryIngestionTask(Task):

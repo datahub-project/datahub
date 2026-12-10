@@ -22,9 +22,9 @@ from datahub.configuration.common import (
     OperationalError,
 )
 from datahub.configuration.env_vars import (
-    get_emit_mode,
+    EMIT_MODE,
+    REST_SINK_DEFAULT_MODE,
     get_rest_sink_default_max_threads,
-    get_rest_sink_default_mode,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import mcps_from_mce
@@ -77,7 +77,7 @@ class RestSinkMode(ConfigEnum):
 
 
 _DEFAULT_REST_SINK_MODE = pydantic.TypeAdapter(RestSinkMode).validate_python(
-    get_rest_sink_default_mode() or RestSinkMode.ASYNC_BATCH
+    REST_SINK_DEFAULT_MODE.get() or RestSinkMode.ASYNC_BATCH
 )
 
 
@@ -149,7 +149,7 @@ def _configured_gms_emit_mode() -> EmitMode:
     the module-level default has already been computed.
     """
     return pydantic.TypeAdapter(EmitMode).validate_python(
-        get_emit_mode() or EmitMode.SYNC_PRIMARY
+        EMIT_MODE.get() or EmitMode.SYNC_PRIMARY
     )
 
 

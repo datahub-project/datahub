@@ -11,7 +11,7 @@ from google.cloud.resourcemanager_v3 import ProjectsClient
 from google.oauth2 import service_account
 from typing_extensions import LiteralString
 
-from datahub.configuration.env_vars import get_vertexai_disable_parallelism
+from datahub.configuration.env_vars import VERTEXAI_DISABLE_PARALLELISM
 from datahub.emitter.mce_builder import make_dataplatform_instance_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ProjectIdKey, gen_containers
@@ -729,7 +729,10 @@ class VertexAISource(StatefulIngestionSourceBase):
                 (resource_type, project_id, region)
                 for (resource_type,) in phase1_resources
             ]
-            if not get_vertexai_disable_parallelism() and len(phase1_resources) > 1:
+            if (
+                not VERTEXAI_DISABLE_PARALLELISM.get_as_bool()
+                and len(phase1_resources) > 1
+            ):
                 max_workers = len(phase1_resources)
                 logger.info(
                     "Fetching resources for project=%s region=%s with %d threads",

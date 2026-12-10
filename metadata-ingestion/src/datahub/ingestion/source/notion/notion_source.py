@@ -379,8 +379,8 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
         know upfront if credentials are missing.
         """
         if self.config.embedding.provider == "bedrock":
-            has_creds = bool(os.environ.get("AWS_ACCESS_KEY_ID"))
-            has_profile = bool(os.environ.get("AWS_PROFILE"))
+            has_creds = bool(os.environ.get("AWS_ACCESS_KEY_ID"))  # noqa: TID251  # AWS SDK credentials, presence check only
+            has_profile = bool(os.environ.get("AWS_PROFILE"))  # noqa: TID251  # AWS SDK credentials, presence check only
             has_config = Path.home().joinpath(".aws", "credentials").exists()
 
             if not (has_creds or has_profile or has_config):

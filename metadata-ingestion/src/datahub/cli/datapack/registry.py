@@ -15,10 +15,10 @@ from datahub.cli.datapack.models import DataPackInfo, RegistryManifest
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
-    declare,
+    declare_env_var,
 )
 
-DATAPACK_REGISTRY_URL = declare(
+DATAPACK_REGISTRY_URL = declare_env_var(
     "DATAHUB_DATAPACK_REGISTRY_URL",
     doc=Doc(
         summary=(
@@ -48,7 +48,7 @@ def _load_bundled_registry() -> RegistryManifest:
 
 
 def _get_registry_url() -> str:
-    return os.environ.get(REGISTRY_URL_ENV, DEFAULT_REGISTRY_URL)
+    return os.environ.get(REGISTRY_URL_ENV, DEFAULT_REGISTRY_URL)  # noqa: TID251  # not yet behind an EnvVar
 
 
 def _read_cache() -> Optional[RegistryManifest]:

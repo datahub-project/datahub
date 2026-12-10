@@ -11,7 +11,7 @@ from datahub.configuration.env_var import (
     EnvVarGroup,
     all_declared,
     conflicts,
-    declare,
+    declare_env_var,
     documented,
 )
 
@@ -113,8 +113,8 @@ def test_a_conflicting_declaration_keeps_the_first_without_raising(
 
     monkeypatch.setattr(module, "_REGISTRY", {})
     monkeypatch.setattr(module, "_CONFLICTS", {})
-    first = module.declare("DATAHUB_TEST_DUP", default="a")
-    assert module.declare("DATAHUB_TEST_DUP", default="b") == first
+    first = module.declare_env_var("DATAHUB_TEST_DUP", default="a")
+    assert module.declare_env_var("DATAHUB_TEST_DUP", default="b") == first
     assert "DATAHUB_TEST_DUP" in module.conflicts()
 
 
@@ -133,5 +133,5 @@ def test_package_imports_under_optimized_python() -> None:
 
 
 def test_declare_registers_and_returns_the_variable() -> None:
-    var = declare("DATAHUB_TEST_REGISTER", doc=Doc("Probe.", EnvVarGroup.MISC))
+    var = declare_env_var("DATAHUB_TEST_REGISTER", doc=Doc("Probe.", EnvVarGroup.MISC))
     assert var in all_declared()

@@ -26,8 +26,8 @@ from typing import (
 )
 
 from datahub.configuration.env_vars import (
-    get_disable_agent_probe_raw_access,
-    get_probe_disabled,
+    PROBE_DISABLE_RAW_ACCESS,
+    PROBE_DISABLED,
 )
 from datahub.ingestion.agent.api_gate import READ_METHOD, check_api_request
 from datahub.ingestion.agent.config_validation import validate_source_config
@@ -772,7 +772,7 @@ def _refuse_withheld_passthrough(spec: ProbeMethodSpec, source_type: str) -> Non
     error. The refusal names the commands that still work for this connector."""
     if spec.scoped_sql_param is None and spec.scoped_path_param is None:
         return
-    if not get_disable_agent_probe_raw_access():
+    if not PROBE_DISABLE_RAW_ACCESS.get_as_bool():
         return
     others = sorted(
         other.command
@@ -1236,7 +1236,7 @@ def run_probe_method(
     # SECURITY: every command that touches the source runs through here, so this
     # is where the whole-probe switch is enforced. It precedes the command lookup
     # so the refusal does not depend on naming a real command.
-    if get_probe_disabled():
+    if PROBE_DISABLED.get_as_bool():
         raise ProbeArgumentError(
             "the probe is switched off here (DATAHUB_PROBE_DISABLED), so no "
             "command that connects to the source will run. The commands that "

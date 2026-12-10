@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterator, Sequence, Set, Tuple
 
-from datahub.configuration.env_vars import get_probe_verbose_logs
+from datahub.configuration.env_vars import PROBE_VERBOSE_LOGS
 from datahub.ingestion.agent.redact import scrub_text
 
 # Loggers whose text the framework writes itself, and so may show as logged,
@@ -173,7 +173,7 @@ def quiet_reused_logs(
     and each silenced level is restored unless someone else changed it.
     DATAHUB_PROBE_VERBOSE_LOGS=1 turns the guard off.
     """
-    if get_probe_verbose_logs():
+    if PROBE_VERBOSE_LOGS.get_as_bool():
         yield
         return
     guard = _Guard(secret_values, tuple(silenced))

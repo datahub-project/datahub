@@ -195,7 +195,7 @@ def _libpq_connect_timeout(
         or _LIBPQ_CONNECT_TIMEOUT in _probe_url_query(config)
         # libpq reads this when no connect_timeout is passed, so an operator
         # who set it gets their value, as ingestion does.
-        or os.environ.get("PGCONNECT_TIMEOUT")
+        or os.environ.get("PGCONNECT_TIMEOUT")  # noqa: TID251  # libpq setting; DataHub defers to an operator-set value
     ):
         return {}
     timeout = _LIBPQ_CONNECT_TIMEOUT_SECONDS

@@ -30,7 +30,7 @@ class SecretResolver(Protocol):
 
 class EnvVarResolver:
     def resolve(self, ref: str) -> Optional[str]:
-        return os.environ.get(ref)
+        return os.environ.get(ref)  # noqa: TID251  # not yet behind an EnvVar
 
 
 class MappingResolver:

@@ -183,7 +183,7 @@ def find_credential_redirects(
 def _credential_values() -> list[str]:
     values = []
     for name in _CREDENTIAL_ENV_VARS:
-        credential = os.environ.get(name)
+        credential = os.environ.get(name)  # noqa: TID251  # not yet behind an EnvVar
         if not credential:
             continue
         if len(credential) < _MIN_COMPARED_CREDENTIAL_LENGTH:
@@ -441,7 +441,7 @@ class SubProcessTaskUtil:
                 secret_name not in secret_values_dict
                 or secret_values_dict[secret_name] is None
             ):
-                env_value = os.environ.get(secret_name)
+                env_value = os.environ.get(secret_name)  # noqa: TID251  # not yet behind an EnvVar
                 if env_value is not None:
                     logger.info(
                         f"Secret '{secret_name}' not found in secret stores, using value from environment variable"
@@ -887,7 +887,7 @@ class SubProcessRecipeTaskArgs(PermissiveConfigModel):
         # non-empty system environment variables with empty values
         filtered_extra_vars = {k: v for k, v in self.extra_env_vars.items() if v != ""}
         combined = {
-            **os.environ,  # System vars as base
+            **os.environ,  # System vars as base  # noqa: TID251  # not yet behind an EnvVar
             **filtered_extra_vars,  # User vars override (non-empty only)
         }
 

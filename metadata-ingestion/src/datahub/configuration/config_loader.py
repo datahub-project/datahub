@@ -50,7 +50,7 @@ def resolve_env_variables(config: dict, environ: Environ) -> dict:
 
 def list_referenced_env_variables(config: dict) -> Set[str]:
     # TODO: This is kept around for backwards compatibility.
-    return EnvResolver(environ=os.environ).list_referenced_variables(config)
+    return EnvResolver(environ=os.environ).list_referenced_variables(config)  # noqa: TID251  # not yet behind an EnvVar
 
 
 class EnvResolver:
@@ -370,9 +370,9 @@ def load_config_file(
 
     config = raw_config.copy()
     if resolve_env_vars:
-        environ: Environ = os.environ
+        environ: Environ = os.environ  # noqa: TID251  # not yet behind an EnvVar
         if extra_env_vars:
-            environ = {**os.environ, **extra_env_vars}
+            environ = {**os.environ, **extra_env_vars}  # noqa: TID251  # not yet behind an EnvVar
         config = EnvResolver(environ=environ).resolve(config)
     if process_directives:
         config = _process_directives(config)

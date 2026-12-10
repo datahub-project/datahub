@@ -90,14 +90,14 @@ def prepare_jvm_settings() -> List[str]:
     derived from the system CA bundle, the returned arguments point TLS trust
     at that store instead of jdk4py's bundled one.
     """
-    if "JAVA_HOME" not in os.environ and not _usable_system_jvm_discoverable():
+    if "JAVA_HOME" not in os.environ and not _usable_system_jvm_discoverable():  # noqa: TID251  # standard JVM location
         try:
             from jdk4py import JAVA_HOME as JDK4PY_JAVA_HOME
         except ImportError:
             # No system JVM and no jdk4py: let jpype.startJVM raise its own
             # descriptive JVMNotFoundException.
             return []
-        os.environ["JAVA_HOME"] = str(JDK4PY_JAVA_HOME)
+        os.environ["JAVA_HOME"] = str(JDK4PY_JAVA_HOME)  # noqa: TID251  # standard JVM location
 
     if _jvm_is_jdk4py():
         if SYSTEM_JAVA_TRUST_STORE.is_file():

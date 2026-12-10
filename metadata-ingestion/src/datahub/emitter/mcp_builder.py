@@ -7,7 +7,7 @@ from datahub.cli.env_utils import get_boolean_env_variable
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
-    declare,
+    declare_env_var,
 )
 from datahub.emitter.mce_builder import (
     ALL_ENV_TYPES,
@@ -51,7 +51,7 @@ from datahub.specific.aspect_helpers.structured_properties import (
 )
 from datahub.utilities.str_enum import StrEnum
 
-INCLUDE_ENV_IN_CONTAINER_PROPERTIES = declare(
+INCLUDE_ENV_IN_CONTAINER_PROPERTIES = declare_env_var(
     "DATAHUB_INCLUDE_ENV_IN_CONTAINER_PROPERTIES",
     default="true",
     accepts=("true", "1", "false", "0"),

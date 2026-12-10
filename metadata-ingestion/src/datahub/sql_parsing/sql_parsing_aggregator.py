@@ -15,10 +15,10 @@ from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union, 
 import datahub.emitter.mce_builder as builder
 import datahub.metadata.schema_classes as models
 from datahub.configuration.env_vars import (
+    SQL_AGG_QUERY_LOG,
+    SQL_AGG_SKIP_JOINS,
     get_report_info_sample_size,
     get_sql_agg_max_queries_per_downstream,
-    get_sql_agg_query_log,
-    get_sql_agg_skip_joins,
 )
 from datahub.configuration.time_window_config import get_time_bucket
 from datahub.emitter.mce_builder import get_sys_time, make_ts_millis
@@ -104,7 +104,7 @@ class QueryLogSetting(enum.Enum):
 _DEFAULT_USER_URN = CorpUserUrn("_ingestion")
 _MISSING_SESSION_ID = "__MISSING_SESSION_ID"
 _DEFAULT_QUERY_LOG_SETTING = QueryLogSetting[
-    get_sql_agg_query_log() or QueryLogSetting.DISABLED.name
+    SQL_AGG_QUERY_LOG.get_as_str() or QueryLogSetting.DISABLED.name
 ]
 MAX_UPSTREAM_TABLES_COUNT = 300
 MAX_FINEGRAINEDLINEAGE_COUNT = 2000
@@ -622,7 +622,7 @@ class SqlParsingAggregator(Closeable):
         )
 
         # Log join processing configuration
-        if get_sql_agg_skip_joins():
+        if SQL_AGG_SKIP_JOINS.get_as_bool():
             logger.info("Skipping join processing in column-level lineage")
         else:
             logger.info("Processing join clauses in column-level lineage")

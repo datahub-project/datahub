@@ -26,14 +26,14 @@ from datahub.configuration.common import (
 from datahub.configuration.env_vars import (
     DEFAULT_SINK_KAFKA,
     DEFAULT_SINK_REST,
+    KAFKA_BOOTSTRAP_SERVER,
+    KAFKA_SCHEMAREGISTRY_URL,
+    KAFKA_SINK_INIT_PROBE_TIMEOUT,
+    KAFKA_SINK_LINGER_MS,
+    KAFKA_SINK_MAX_MESSAGE_BYTES,
+    KAFKA_SINK_QUEUE_MAX_KBYTES,
+    KAFKA_SINK_QUEUE_MAX_MESSAGES,
     get_ingestion_default_sink,
-    get_kafka_schema_registry_url,
-    get_kafka_sink_bootstrap,
-    get_kafka_sink_init_probe_timeout,
-    get_kafka_sink_linger_ms,
-    get_kafka_sink_max_message_bytes,
-    get_kafka_sink_queue_max_kbytes,
-    get_kafka_sink_queue_max_messages,
 )
 from datahub.ingestion.api.committable import CommitPolicy
 from datahub.ingestion.api.common import EndOfStream, PipelineContext, RecordEnvelope
@@ -176,7 +176,7 @@ def _kafka_endpoints_reachable(bootstrap: str, schema_registry_url: str) -> bool
     logs why). Does NOT close the reachable-but-wrong-broker case (a valid broker
     on the wrong cluster still answers) -- that's a coordinator-side concern.
     """
-    timeout_s = get_kafka_sink_init_probe_timeout()
+    timeout_s = KAFKA_SINK_INIT_PROBE_TIMEOUT.get_as_int()
 
     # Broker: a metadata fetch round-trips to the bootstrap server and raises
     # within `timeout_s` if it's unreachable.
@@ -205,7 +205,7 @@ def _kafka_endpoints_reachable(bootstrap: str, schema_registry_url: str) -> bool
         )
         resp.raise_for_status()
     except Exception as e:
-        if not get_kafka_schema_registry_url():
+        if not KAFKA_SCHEMAREGISTRY_URL.get():
             # URL was never set, so it resolved to a localhost default that is
             # wrong in a container. Flag as a config gap, not a Kafka outage, so
             # ops sets KAFKA_SCHEMAREGISTRY_URL instead of chasing a phantom
@@ -240,7 +240,7 @@ def _make_default_kafka_sink(ctx: PipelineContext) -> Sink:
     # a container. If it's unset, the Kafka default was selected without a broker
     # configured -- degrade to REST rather than using a bogus default and failing
     # the run.
-    bootstrap = get_kafka_sink_bootstrap()
+    bootstrap = KAFKA_BOOTSTRAP_SERVER.get()
     if not bootstrap:
         logger.warning(
             "DATAHUB_INGESTION_DEFAULT_SINK=datahub-kafka but KAFKA_BOOTSTRAP_SERVER "
@@ -270,10 +270,10 @@ def _make_default_kafka_sink(ctx: PipelineContext) -> Sink:
             # fallback (parity with the REST sink's ~16 MiB cap); with no fallback
             # it fails the record (reported), never silently.
             "producer_config": {
-                "queue.buffering.max.kbytes": get_kafka_sink_queue_max_kbytes(),
-                "queue.buffering.max.messages": get_kafka_sink_queue_max_messages(),
-                "linger.ms": get_kafka_sink_linger_ms(),
-                "message.max.bytes": get_kafka_sink_max_message_bytes(),
+                "queue.buffering.max.kbytes": KAFKA_SINK_QUEUE_MAX_KBYTES.get_as_int(),
+                "queue.buffering.max.messages": KAFKA_SINK_QUEUE_MAX_MESSAGES.get_as_int(),
+                "linger.ms": KAFKA_SINK_LINGER_MS.get_as_int(),
+                "message.max.bytes": KAFKA_SINK_MAX_MESSAGE_BYTES.get_as_int(),
             },
         },
         rest_fallback=rest_fallback,

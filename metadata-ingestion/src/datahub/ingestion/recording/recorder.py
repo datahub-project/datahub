@@ -26,7 +26,7 @@ from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
     EnvVarTier,
-    declare,
+    declare_env_var,
 )
 from datahub.ingestion.recording.archive import (
     DB_DIR,
@@ -42,7 +42,7 @@ from datahub.ingestion.recording.db_proxy import QueryRecorder
 from datahub.ingestion.recording.http_recorder import HTTPRecorder
 from datahub.ingestion.recording.patcher import ModulePatcher
 
-ARTIFACT_DIR = declare(
+ARTIFACT_DIR = declare_env_var(
     "INGESTION_ARTIFACT_DIR",
     doc=Doc(
         summary=(
@@ -52,7 +52,7 @@ ARTIFACT_DIR = declare(
         group=EnvVarGroup.RECORDING,
     ),
 )
-S3_RECORDINGS_BUCKET = declare(
+S3_RECORDINGS_BUCKET = declare_env_var(
     "DATAHUB_S3_RECORDINGS_BUCKET",
     doc=Doc(
         summary=(
@@ -252,7 +252,7 @@ class IngestionRecorder:
             # Check INGESTION_ARTIFACT_DIR env var, fallback to temp
             import os
 
-            artifact_dir = os.getenv("INGESTION_ARTIFACT_DIR")
+            artifact_dir = os.getenv("INGESTION_ARTIFACT_DIR")  # noqa: TID251  # not yet behind an EnvVar
             if artifact_dir:
                 artifact_path = Path(artifact_dir)
                 artifact_path.mkdir(parents=True, exist_ok=True)
@@ -348,7 +348,7 @@ class IngestionRecorder:
         import os
 
         # Try environment variable first (for testing/override)
-        bucket = os.getenv("DATAHUB_S3_RECORDINGS_BUCKET")
+        bucket = os.getenv("DATAHUB_S3_RECORDINGS_BUCKET")  # noqa: TID251  # not yet behind an EnvVar
         if bucket:
             return bucket
 

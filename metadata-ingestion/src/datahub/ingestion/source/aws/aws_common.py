@@ -33,14 +33,14 @@ from datahub.configuration.common import (
     TransparentSecretStr,
 )
 from datahub.configuration.env_vars import (
-    get_aws_app_runner_service_id,
-    get_aws_execution_env,
-    get_aws_lambda_function_name,
-    get_aws_role_arn,
-    get_aws_web_identity_token_file,
-    get_ecs_container_metadata_uri,
-    get_ecs_container_metadata_uri_v4,
-    get_elastic_beanstalk_environment_name,
+    AWS_APP_RUNNER_SERVICE_ID,
+    AWS_EXECUTION_ENV,
+    AWS_LAMBDA_FUNCTION_NAME,
+    AWS_ROLE_ARN,
+    AWS_WEB_IDENTITY_TOKEN_FILE,
+    ECS_CONTAINER_METADATA_URI,
+    ECS_CONTAINER_METADATA_URI_V4,
+    ELASTIC_BEANSTALK_ENVIRONMENT_NAME,
 )
 from datahub.configuration.source_common import EnvConfigMixin
 
@@ -140,25 +140,25 @@ def detect_aws_environment() -> AwsEnvironment:
     Order matters as some environments may have multiple indicators.
     """
     # Check Lambda first as it's most specific
-    if get_aws_lambda_function_name():
-        if (get_aws_execution_env() or "").startswith("CloudFormation"):
+    if AWS_LAMBDA_FUNCTION_NAME.get():
+        if (AWS_EXECUTION_ENV.get() or "").startswith("CloudFormation"):
             return AwsEnvironment.CLOUD_FORMATION
         return AwsEnvironment.LAMBDA
 
     # Check EKS (IRSA)
-    if get_aws_web_identity_token_file() and get_aws_role_arn():
+    if AWS_WEB_IDENTITY_TOKEN_FILE.get() and AWS_ROLE_ARN.get():
         return AwsEnvironment.EKS
 
     # Check App Runner
-    if get_aws_app_runner_service_id():
+    if AWS_APP_RUNNER_SERVICE_ID.get():
         return AwsEnvironment.APP_RUNNER
 
     # Check ECS
-    if get_ecs_container_metadata_uri_v4() or get_ecs_container_metadata_uri():
+    if ECS_CONTAINER_METADATA_URI_V4.get() or ECS_CONTAINER_METADATA_URI.get():
         return AwsEnvironment.ECS
 
     # Check Elastic Beanstalk
-    if get_elastic_beanstalk_environment_name():
+    if ELASTIC_BEANSTALK_ENVIRONMENT_NAME.get():
         return AwsEnvironment.BEANSTALK
 
     if is_running_on_ec2():
@@ -193,7 +193,7 @@ def get_instance_role_arn() -> Optional[str]:
 def get_lambda_role_arn() -> Optional[str]:
     """Get the Lambda function's role ARN"""
     try:
-        function_name = get_aws_lambda_function_name()
+        function_name = AWS_LAMBDA_FUNCTION_NAME.get()
         if not function_name:
             return None
 
@@ -219,7 +219,7 @@ def get_current_identity() -> Tuple[Optional[str], Optional[str]]:
         return role_arn, AwsServicePrincipal.LAMBDA.value
 
     elif env == AwsEnvironment.EKS:
-        role_arn = get_aws_role_arn()
+        role_arn = AWS_ROLE_ARN.get()
         return role_arn, AwsServicePrincipal.EKS.value
 
     elif env == AwsEnvironment.APP_RUNNER:
@@ -233,7 +233,7 @@ def get_current_identity() -> Tuple[Optional[str], Optional[str]]:
     elif env == AwsEnvironment.ECS:
         try:
             metadata_uri = (
-                get_ecs_container_metadata_uri_v4() or get_ecs_container_metadata_uri()
+                ECS_CONTAINER_METADATA_URI_V4.get() or ECS_CONTAINER_METADATA_URI.get()
             )
             if metadata_uri:
                 response = requests.get(f"{metadata_uri}/task", timeout=1)

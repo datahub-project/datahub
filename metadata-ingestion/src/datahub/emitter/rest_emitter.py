@@ -52,19 +52,19 @@ from datahub.configuration.common import (
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
-    declare,
+    declare_env_var,
 )
 from datahub.configuration.env_vars import (
-    get_emit_mode,
-    get_emitter_trace,
+    EMIT_MODE,
+    EMITTER_TRACE,
+    REST_EMITTER_DEFAULT_ENDPOINT,
+    REST_EMITTER_DEFAULT_RETRY_MAX_TIMES,
+    REST_SINK_DEFAULT_TCP_KEEPALIVE,
     get_rest_emitter_429_retry_multiplier,
     get_rest_emitter_batch_max_payload_bytes,
     get_rest_emitter_batch_max_payload_length,
-    get_rest_emitter_default_endpoint,
     get_rest_emitter_default_pool_connections,
     get_rest_emitter_default_pool_maxsize,
-    get_rest_emitter_default_retry_max_times,
-    get_rest_sink_default_tcp_keepalive,
 )
 
 # Re-exported (`as EmitMode`) so existing `from datahub.emitter.rest_emitter import
@@ -105,7 +105,7 @@ from datahub.utilities.caller_context import identify_caller
 from datahub.utilities.server_config_util import RestServiceConfig, ServiceFeature
 
 # Read inline in DataHubRestEmitter._build_session.
-CLIENT_CERT_PATH = declare(
+CLIENT_CERT_PATH = declare_env_var(
     "DATAHUB_CLIENT_CERT_PATH",
     doc=Doc(
         summary=(
@@ -118,7 +118,7 @@ CLIENT_CERT_PATH = declare(
         group=EnvVarGroup.CONNECTION,
     ),
 )
-CLIENT_KEY_PATH = declare(
+CLIENT_KEY_PATH = declare_env_var(
     "DATAHUB_CLIENT_KEY_PATH",
     doc=Doc(
         summary=(
@@ -146,15 +146,15 @@ _DEFAULT_RETRY_STATUS_CODES = [  # Additional status codes to retry on
     504,
 ]
 _DEFAULT_RETRY_METHODS = ["HEAD", "GET", "POST", "PUT", "DELETE", "OPTIONS", "TRACE"]
-_DEFAULT_RETRY_MAX_TIMES = int(get_rest_emitter_default_retry_max_times())
+_DEFAULT_RETRY_MAX_TIMES = int(REST_EMITTER_DEFAULT_RETRY_MAX_TIMES.get_as_str())
 _DEFAULT_POOL_CONNECTIONS = get_rest_emitter_default_pool_connections()
 _DEFAULT_POOL_MAXSIZE = get_rest_emitter_default_pool_maxsize()
-_DEFAULT_TCP_KEEPALIVE = get_rest_sink_default_tcp_keepalive()
+_DEFAULT_TCP_KEEPALIVE = REST_SINK_DEFAULT_TCP_KEEPALIVE.get_as_bool()
 
 # Multiplier to increase number of retries on 429s
 _429_RETRY_MULTIPLIER = get_rest_emitter_429_retry_multiplier()
 
-_DATAHUB_EMITTER_TRACE = get_emitter_trace()
+_DATAHUB_EMITTER_TRACE = EMITTER_TRACE.get_as_bool()
 
 _DEFAULT_CLIENT_MODE: ClientMode = ClientMode.SDK
 
@@ -310,7 +310,7 @@ def preserve_unicode_escapes(obj: Any) -> Any:
 
 
 _DEFAULT_EMIT_MODE = pydantic.TypeAdapter(EmitMode).validate_python(
-    get_emit_mode() or EmitMode.SYNC_PRIMARY,
+    EMIT_MODE.get() or EmitMode.SYNC_PRIMARY,
 )
 
 
@@ -320,7 +320,7 @@ class RestSinkEndpoint(ConfigEnum):
 
 
 DEFAULT_REST_EMITTER_ENDPOINT = pydantic.TypeAdapter(RestSinkEndpoint).validate_python(
-    get_rest_emitter_default_endpoint() or RestSinkEndpoint.RESTLI,
+    REST_EMITTER_DEFAULT_ENDPOINT.get() or RestSinkEndpoint.RESTLI,
 )
 
 
@@ -361,10 +361,10 @@ class RequestsSessionConfig(ConfigModel):
         headers = {**base_headers, **self.extra_headers}
         session.headers.update(headers)
 
-        cert_path = self.client_certificate_path or os.environ.get(
+        cert_path = self.client_certificate_path or os.environ.get(  # noqa: TID251  # not yet behind an EnvVar
             "DATAHUB_CLIENT_CERT_PATH"
         )
-        key_path = self.client_key_path or os.environ.get("DATAHUB_CLIENT_KEY_PATH")
+        key_path = self.client_key_path or os.environ.get("DATAHUB_CLIENT_KEY_PATH")  # noqa: TID251  # not yet behind an EnvVar
 
         if cert_path:
             # requests accepts either a single PEM file (cert + key concatenated)
@@ -760,7 +760,7 @@ class DataHubRestEmitter(Closeable, Emitter):
         if self._openapi_ingestion is None:
             # No constructor parameter
             if (
-                not get_rest_emitter_default_endpoint()
+                not REST_EMITTER_DEFAULT_ENDPOINT.get()
                 and self._session_config.client_mode == ClientMode.SDK
                 and self._server_config.supports_feature(ServiceFeature.OPEN_API_SDK)
             ):

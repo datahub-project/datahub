@@ -24,7 +24,7 @@ class CohereEmbeddingProvider(EmbeddingProvider):
         api_key: Optional[str],
         timeout: float = DEFAULT_HTTP_TIMEOUT_SECONDS,
     ):
-        resolved_key = api_key or os.environ.get("COHERE_API_KEY")
+        resolved_key = api_key or os.environ.get("COHERE_API_KEY")  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
         if not resolved_key:
             raise ValueError(
                 "Cohere API key is required. Set embedding.api_key or COHERE_API_KEY."

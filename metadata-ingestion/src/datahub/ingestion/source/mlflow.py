@@ -185,8 +185,8 @@ class MLflowSource(StatefulIngestionSourceBase):
             raise ValueError("Both username and password must be set together")
 
         if self.config.username and self.config.password:
-            os.environ["MLFLOW_TRACKING_USERNAME"] = self.config.username
-            os.environ["MLFLOW_TRACKING_PASSWORD"] = (
+            os.environ["MLFLOW_TRACKING_USERNAME"] = self.config.username  # noqa: TID251  # MLflow client credentials, set from recipe config
+            os.environ["MLFLOW_TRACKING_PASSWORD"] = (  # noqa: TID251  # MLflow client credentials, set from recipe config
                 self.config.password.get_secret_value()
             )
 

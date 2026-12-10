@@ -99,7 +99,7 @@ class OnnxEmbeddingProvider(EmbeddingProvider):
         self._query_instruction = (
             query_instruction
             if query_instruction is not None
-            else os.environ.get("ONNX_EMBEDDING_QUERY_INSTRUCTION", "")
+            else os.environ.get("ONNX_EMBEDDING_QUERY_INSTRUCTION", "")  # noqa: TID251  # embedding provider credentials and settings, owned by those SDKs
         )
         self._pooling = pooling_normalized
         self.model_id = f"onnx/{model}"

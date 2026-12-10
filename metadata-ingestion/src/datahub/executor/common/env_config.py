@@ -18,7 +18,7 @@ from typing import Optional
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
-    declare,
+    declare_env_var,
 )
 
 # ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH keeps its original name on purpose:
@@ -30,7 +30,7 @@ def string_to_bool(string: str) -> bool:
     return string.lower() == "true"
 
 
-ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH = declare(
+ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH = declare_env_var(
     "ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH",
     default="15368520",
     doc=Doc(
@@ -46,11 +46,11 @@ ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH = declare(
 
 
 def get_payload_max_length() -> int:
-    val = os.environ.get("ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH")
+    val = os.environ.get("ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH")  # noqa: TID251  # not yet behind an EnvVar
     return int(val) if val and val.isdigit() else DEFAULT_GMS_PAYLOAD_MAX_LENGTH
 
 
-BUNDLED_VENV_PATH = declare(
+BUNDLED_VENV_PATH = declare_env_var(
     "DATAHUB_BUNDLED_VENV_PATH",
     default="/opt/datahub/venvs",
     doc=Doc(
@@ -64,10 +64,10 @@ BUNDLED_VENV_PATH = declare(
 
 
 def get_bundled_venv_path() -> str:
-    return os.environ.get("DATAHUB_BUNDLED_VENV_PATH", "/opt/datahub/venvs")
+    return os.environ.get("DATAHUB_BUNDLED_VENV_PATH", "/opt/datahub/venvs")  # noqa: TID251  # not yet behind an EnvVar
 
 
-DEPENDENCY_RESOLUTION_ENABLED = declare(
+DEPENDENCY_RESOLUTION_ENABLED = declare_env_var(
     "INGESTION_DEPENDENCY_RESOLUTION_ENABLED",
     default="true",
     accepts=("true",),
@@ -84,11 +84,11 @@ DEPENDENCY_RESOLUTION_ENABLED = declare(
 
 def get_dependency_resolution_enabled() -> bool:
     return string_to_bool(
-        os.environ.get("INGESTION_DEPENDENCY_RESOLUTION_ENABLED", "true")
+        os.environ.get("INGESTION_DEPENDENCY_RESOLUTION_ENABLED", "true")  # noqa: TID251  # not yet behind an EnvVar
     )
 
 
-EXECUTOR_PRINT_SUBPROCESS_LOGS = declare(
+EXECUTOR_PRINT_SUBPROCESS_LOGS = declare_env_var(
     "DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS",
     default="true",
     accepts=("true",),
@@ -105,14 +105,14 @@ EXECUTOR_PRINT_SUBPROCESS_LOGS = declare(
 
 def get_print_subprocess_logs() -> bool:
     return string_to_bool(
-        os.environ.get("DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS", "true")
+        os.environ.get("DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS", "true")  # noqa: TID251  # not yet behind an EnvVar
     )
 
 
 EXTRA_PIP_REQUIREMENTS_ENABLED_ENV = "INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED"
 EXTRA_PIP_REQUIREMENTS_ALLOWLIST_ENV = "INGESTION_EXTRA_PIP_REQUIREMENTS_ALLOWLIST"
 
-EXTRA_PIP_REQUIREMENTS_ENABLED = declare(
+EXTRA_PIP_REQUIREMENTS_ENABLED = declare_env_var(
     "INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED",
     default="true",
     accepts=("true",),
@@ -128,10 +128,10 @@ EXTRA_PIP_REQUIREMENTS_ENABLED = declare(
 
 
 def get_extra_pip_requirements_enabled() -> bool:
-    return string_to_bool(os.environ.get(EXTRA_PIP_REQUIREMENTS_ENABLED_ENV, "true"))
+    return string_to_bool(os.environ.get(EXTRA_PIP_REQUIREMENTS_ENABLED_ENV, "true"))  # noqa: TID251  # not yet behind an EnvVar
 
 
-EXTRA_PIP_REQUIREMENTS_ALLOWLIST = declare(
+EXTRA_PIP_REQUIREMENTS_ALLOWLIST = declare_env_var(
     "INGESTION_EXTRA_PIP_REQUIREMENTS_ALLOWLIST",
     doc=Doc(
         summary=(
@@ -145,7 +145,7 @@ EXTRA_PIP_REQUIREMENTS_ALLOWLIST = declare(
 
 def get_extra_pip_requirements_allowlist() -> Optional[str]:
     """The raw allowlist, or None when the operator has not set one (no restriction)."""
-    value = os.environ.get(EXTRA_PIP_REQUIREMENTS_ALLOWLIST_ENV)
+    value = os.environ.get(EXTRA_PIP_REQUIREMENTS_ALLOWLIST_ENV)  # noqa: TID251  # not yet behind an EnvVar
     if value is None or not value.strip():
         return None
     return value

@@ -5,11 +5,13 @@ import logging
 import os
 from typing import Optional
 
+from typing_extensions import deprecated
+
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
     EnvVarTier,
-    declare,
+    declare_env_var,
 )
 
 logger = logging.getLogger(__name__)
@@ -23,7 +25,7 @@ DEFAULT_SINK_KAFKA = "datahub-kafka"
 # Core DataHub Configuration
 # ============================================================================
 
-_GMS_URL = declare(
+GMS_URL = declare_env_var(
     "DATAHUB_GMS_URL",
     doc=Doc(
         summary=(
@@ -38,11 +40,12 @@ _GMS_URL = declare(
 )
 
 
+@deprecated("Read GMS_URL directly.")
 def get_gms_url() -> Optional[str]:
-    return _GMS_URL.get()
+    return GMS_URL.get()
 
 
-_GMS_HOST = declare(
+GMS_HOST = declare_env_var(
     "DATAHUB_GMS_HOST",
     doc=Doc(
         summary=(
@@ -56,11 +59,12 @@ _GMS_HOST = declare(
 )
 
 
+@deprecated("Read GMS_HOST directly.")
 def get_gms_host() -> Optional[str]:
-    return _GMS_HOST.get()
+    return GMS_HOST.get()
 
 
-_GMS_PORT = declare(
+GMS_PORT = declare_env_var(
     "DATAHUB_GMS_PORT",
     doc=Doc(
         summary=(
@@ -73,11 +77,12 @@ _GMS_PORT = declare(
 )
 
 
+@deprecated("Read GMS_PORT directly.")
 def get_gms_port() -> Optional[str]:
-    return _GMS_PORT.get()
+    return GMS_PORT.get()
 
 
-_GMS_PROTOCOL = declare(
+GMS_PROTOCOL = declare_env_var(
     "DATAHUB_GMS_PROTOCOL",
     default="http",
     accepts=("http", "https"),
@@ -89,11 +94,12 @@ _GMS_PROTOCOL = declare(
 )
 
 
+@deprecated("Read GMS_PROTOCOL directly.")
 def get_gms_protocol() -> str:
-    return _GMS_PROTOCOL.get_as_str()
+    return GMS_PROTOCOL.get_as_str()
 
 
-_GMS_TOKEN = declare(
+GMS_TOKEN = declare_env_var(
     "DATAHUB_GMS_TOKEN",
     doc=Doc(
         summary="Authentication token for GMS.",
@@ -104,11 +110,12 @@ _GMS_TOKEN = declare(
 )
 
 
+@deprecated("Read GMS_TOKEN directly.")
 def get_gms_token() -> Optional[str]:
-    return _GMS_TOKEN.get()
+    return GMS_TOKEN.get()
 
 
-_USERNAME = declare(
+USERNAME = declare_env_var(
     "DATAHUB_USERNAME",
     doc=Doc(
         summary="Username for generating access tokens.",
@@ -118,11 +125,12 @@ _USERNAME = declare(
 )
 
 
+@deprecated("Read USERNAME directly.")
 def get_username() -> Optional[str]:
-    return _USERNAME.get()
+    return USERNAME.get()
 
 
-_PASSWORD = declare(
+PASSWORD = declare_env_var(
     "DATAHUB_PASSWORD",
     doc=Doc(
         summary="Password for generating access tokens.",
@@ -133,11 +141,12 @@ _PASSWORD = declare(
 )
 
 
+@deprecated("Read PASSWORD directly.")
 def get_password() -> Optional[str]:
-    return _PASSWORD.get()
+    return PASSWORD.get()
 
 
-_SYSTEM_CLIENT_ID = declare(
+SYSTEM_CLIENT_ID = declare_env_var(
     "DATAHUB_SYSTEM_CLIENT_ID",
     doc=Doc(
         summary="System client id, for service-to-service authentication against GMS.",
@@ -146,11 +155,12 @@ _SYSTEM_CLIENT_ID = declare(
 )
 
 
+@deprecated("Read SYSTEM_CLIENT_ID directly.")
 def get_system_client_id() -> Optional[str]:
-    return _SYSTEM_CLIENT_ID.get()
+    return SYSTEM_CLIENT_ID.get()
 
 
-_SYSTEM_CLIENT_SECRET = declare(
+SYSTEM_CLIENT_SECRET = declare_env_var(
     "DATAHUB_SYSTEM_CLIENT_SECRET",
     doc=Doc(
         summary="System client secret paired with DATAHUB_SYSTEM_CLIENT_ID.",
@@ -160,11 +170,12 @@ _SYSTEM_CLIENT_SECRET = declare(
 )
 
 
+@deprecated("Read SYSTEM_CLIENT_SECRET directly.")
 def get_system_client_secret() -> Optional[str]:
-    return _SYSTEM_CLIENT_SECRET.get()
+    return SYSTEM_CLIENT_SECRET.get()
 
 
-_SKIP_CONFIG = declare(
+SKIP_CONFIG = declare_env_var(
     "DATAHUB_SKIP_CONFIG",
     default="",
     accepts=("true",),
@@ -182,11 +193,12 @@ _SKIP_CONFIG = declare(
 )
 
 
+@deprecated("Read SKIP_CONFIG directly.")
 def get_skip_config() -> bool:
-    return _SKIP_CONFIG.get_as_bool()
+    return SKIP_CONFIG.get_as_bool()
 
 
-_GMS_BASE_PATH = declare(
+GMS_BASE_PATH = declare_env_var(
     "DATAHUB_GMS_BASE_PATH",
     default="",
     doc=Doc(
@@ -201,15 +213,16 @@ _GMS_BASE_PATH = declare(
 )
 
 
+@deprecated("Read GMS_BASE_PATH directly.")
 def get_gms_base_path() -> str:
-    return _GMS_BASE_PATH.get_as_str()
+    return GMS_BASE_PATH.get_as_str()
 
 
 # ============================================================================
 # Ingestion Sink Configuration
 # ============================================================================
 
-DEFAULT_SINK = declare(
+DEFAULT_SINK = declare_env_var(
     "DATAHUB_INGESTION_DEFAULT_SINK",
     default="datahub-rest",
     accepts=("datahub-rest", "datahub-kafka"),
@@ -242,7 +255,7 @@ def get_ingestion_default_sink() -> str:
     return raw
 
 
-_KAFKA_BOOTSTRAP_SERVER = declare(
+KAFKA_BOOTSTRAP_SERVER = declare_env_var(
     "KAFKA_BOOTSTRAP_SERVER",
     doc=Doc(
         summary=(
@@ -256,8 +269,9 @@ _KAFKA_BOOTSTRAP_SERVER = declare(
 )
 
 
+@deprecated("Read KAFKA_BOOTSTRAP_SERVER directly.")
 def get_kafka_sink_bootstrap() -> Optional[str]:
-    return _KAFKA_BOOTSTRAP_SERVER.get()
+    return KAFKA_BOOTSTRAP_SERVER.get()
 
 
 def _get_int_env(var: str, default: int) -> int:
@@ -266,7 +280,7 @@ def _get_int_env(var: str, default: int) -> int:
     Avoids a bare ValueError ("invalid literal for int()...") that operators
     can't trace back to a specific env var / ConfigMap key.
     """
-    raw = os.getenv(var)
+    raw = os.getenv(var)  # noqa: TID251  # not yet behind an EnvVar
     if raw is None or raw.strip() == "":
         return default
     try:
@@ -277,7 +291,7 @@ def _get_int_env(var: str, default: int) -> int:
         ) from None
 
 
-_KAFKA_SINK_QUEUE_MAX_KBYTES = declare(
+KAFKA_SINK_QUEUE_MAX_KBYTES = declare_env_var(
     "DATAHUB_KAFKA_SINK_QUEUE_MAX_KBYTES",
     default="131072",
     doc=Doc(
@@ -292,11 +306,12 @@ _KAFKA_SINK_QUEUE_MAX_KBYTES = declare(
 )
 
 
+@deprecated("Read KAFKA_SINK_QUEUE_MAX_KBYTES directly.")
 def get_kafka_sink_queue_max_kbytes() -> int:
-    return _KAFKA_SINK_QUEUE_MAX_KBYTES.get_as_int()
+    return KAFKA_SINK_QUEUE_MAX_KBYTES.get_as_int()
 
 
-_KAFKA_SINK_QUEUE_MAX_MESSAGES = declare(
+KAFKA_SINK_QUEUE_MAX_MESSAGES = declare_env_var(
     "DATAHUB_KAFKA_SINK_QUEUE_MAX_MESSAGES",
     default="20000",
     doc=Doc(
@@ -310,11 +325,12 @@ _KAFKA_SINK_QUEUE_MAX_MESSAGES = declare(
 )
 
 
+@deprecated("Read KAFKA_SINK_QUEUE_MAX_MESSAGES directly.")
 def get_kafka_sink_queue_max_messages() -> int:
-    return _KAFKA_SINK_QUEUE_MAX_MESSAGES.get_as_int()
+    return KAFKA_SINK_QUEUE_MAX_MESSAGES.get_as_int()
 
 
-_KAFKA_SINK_LINGER_MS = declare(
+KAFKA_SINK_LINGER_MS = declare_env_var(
     "DATAHUB_KAFKA_SINK_LINGER_MS",
     default="100",
     doc=Doc(
@@ -328,11 +344,12 @@ _KAFKA_SINK_LINGER_MS = declare(
 )
 
 
+@deprecated("Read KAFKA_SINK_LINGER_MS directly.")
 def get_kafka_sink_linger_ms() -> int:
-    return _KAFKA_SINK_LINGER_MS.get_as_int()
+    return KAFKA_SINK_LINGER_MS.get_as_int()
 
 
-_KAFKA_SINK_MAX_MESSAGE_BYTES = declare(
+KAFKA_SINK_MAX_MESSAGE_BYTES = declare_env_var(
     "DATAHUB_KAFKA_SINK_MAX_MESSAGE_BYTES",
     default="5242880",
     doc=Doc(
@@ -352,11 +369,12 @@ _KAFKA_SINK_MAX_MESSAGE_BYTES = declare(
 )
 
 
+@deprecated("Read KAFKA_SINK_MAX_MESSAGE_BYTES directly.")
 def get_kafka_sink_max_message_bytes() -> int:
-    return _KAFKA_SINK_MAX_MESSAGE_BYTES.get_as_int()
+    return KAFKA_SINK_MAX_MESSAGE_BYTES.get_as_int()
 
 
-_KAFKA_SINK_INIT_PROBE_TIMEOUT = declare(
+KAFKA_SINK_INIT_PROBE_TIMEOUT = declare_env_var(
     "DATAHUB_KAFKA_SINK_INIT_PROBE_TIMEOUT",
     default="10",
     doc=Doc(
@@ -373,15 +391,16 @@ _KAFKA_SINK_INIT_PROBE_TIMEOUT = declare(
 )
 
 
+@deprecated("Read KAFKA_SINK_INIT_PROBE_TIMEOUT directly.")
 def get_kafka_sink_init_probe_timeout() -> int:
-    return _KAFKA_SINK_INIT_PROBE_TIMEOUT.get_as_int()
+    return KAFKA_SINK_INIT_PROBE_TIMEOUT.get_as_int()
 
 
 # Env-configured OAuth (DATAHUB_AUTH_TYPE)
 # Parsed into an AuthConfig by datahub.ingestion.auth.env.
 # ============================================================================
 
-_AUTH_TYPE = declare(
+AUTH_TYPE = declare_env_var(
     "DATAHUB_AUTH_TYPE",
     accepts=("k8s_oidc", "azure_entra", "oidc_client_credentials"),
     doc=Doc(
@@ -394,11 +413,12 @@ _AUTH_TYPE = declare(
 )
 
 
+@deprecated("Read AUTH_TYPE directly.")
 def get_auth_type() -> Optional[str]:
-    return _AUTH_TYPE.get()
+    return AUTH_TYPE.get()
 
 
-_AUTH_TOKEN_FILE = declare(
+AUTH_TOKEN_FILE = declare_env_var(
     "DATAHUB_AUTH_TOKEN_FILE",
     doc=Doc(
         summary="Path to the projected service-account token file (k8s_oidc).",
@@ -407,11 +427,12 @@ _AUTH_TOKEN_FILE = declare(
 )
 
 
+@deprecated("Read AUTH_TOKEN_FILE directly.")
 def get_auth_token_file() -> Optional[str]:
-    return _AUTH_TOKEN_FILE.get()
+    return AUTH_TOKEN_FILE.get()
 
 
-_AUTH_AUDIENCE = declare(
+AUTH_AUDIENCE = declare_env_var(
     "DATAHUB_AUTH_AUDIENCE",
     doc=Doc(
         summary="Expected token audience (k8s_oidc, oidc_client_credentials).",
@@ -420,11 +441,12 @@ _AUTH_AUDIENCE = declare(
 )
 
 
+@deprecated("Read AUTH_AUDIENCE directly.")
 def get_auth_audience() -> Optional[str]:
-    return _AUTH_AUDIENCE.get()
+    return AUTH_AUDIENCE.get()
 
 
-_AUTH_SCOPE = declare(
+AUTH_SCOPE = declare_env_var(
     "DATAHUB_AUTH_SCOPE",
     doc=Doc(
         summary="OAuth scope (oidc_client_credentials).",
@@ -433,11 +455,12 @@ _AUTH_SCOPE = declare(
 )
 
 
+@deprecated("Read AUTH_SCOPE directly.")
 def get_auth_scope() -> Optional[str]:
-    return _AUTH_SCOPE.get()
+    return AUTH_SCOPE.get()
 
 
-_AUTH_TOKEN_ENDPOINT = declare(
+AUTH_TOKEN_ENDPOINT = declare_env_var(
     "DATAHUB_AUTH_TOKEN_ENDPOINT",
     doc=Doc(
         summary="IdP token endpoint URL (oidc_client_credentials).",
@@ -446,11 +469,12 @@ _AUTH_TOKEN_ENDPOINT = declare(
 )
 
 
+@deprecated("Read AUTH_TOKEN_ENDPOINT directly.")
 def get_auth_token_endpoint() -> Optional[str]:
-    return _AUTH_TOKEN_ENDPOINT.get()
+    return AUTH_TOKEN_ENDPOINT.get()
 
 
-_AUTH_CLIENT_ID = declare(
+AUTH_CLIENT_ID = declare_env_var(
     "DATAHUB_AUTH_CLIENT_ID",
     doc=Doc(
         summary="OAuth client id (oidc_client_credentials).",
@@ -459,11 +483,12 @@ _AUTH_CLIENT_ID = declare(
 )
 
 
+@deprecated("Read AUTH_CLIENT_ID directly.")
 def get_auth_client_id() -> Optional[str]:
-    return _AUTH_CLIENT_ID.get()
+    return AUTH_CLIENT_ID.get()
 
 
-_AUTH_CLIENT_SECRET = declare(
+AUTH_CLIENT_SECRET = declare_env_var(
     "DATAHUB_AUTH_CLIENT_SECRET",
     doc=Doc(
         summary="OAuth client secret (oidc_client_credentials).",
@@ -473,11 +498,12 @@ _AUTH_CLIENT_SECRET = declare(
 )
 
 
+@deprecated("Read AUTH_CLIENT_SECRET directly.")
 def get_auth_client_secret() -> Optional[str]:
-    return _AUTH_CLIENT_SECRET.get()
+    return AUTH_CLIENT_SECRET.get()
 
 
-_AUTH_AZURE_TENANT_ID = declare(
+AUTH_AZURE_TENANT_ID = declare_env_var(
     "DATAHUB_AUTH_AZURE_TENANT_ID",
     doc=Doc(
         summary="Azure Entra tenant id (azure_entra).",
@@ -486,11 +512,12 @@ _AUTH_AZURE_TENANT_ID = declare(
 )
 
 
+@deprecated("Read AUTH_AZURE_TENANT_ID directly.")
 def get_auth_azure_tenant_id() -> Optional[str]:
-    return _AUTH_AZURE_TENANT_ID.get()
+    return AUTH_AZURE_TENANT_ID.get()
 
 
-_AUTH_AZURE_CLIENT_ID = declare(
+AUTH_AZURE_CLIENT_ID = declare_env_var(
     "DATAHUB_AUTH_AZURE_CLIENT_ID",
     doc=Doc(
         summary="Azure Entra client id (azure_entra).",
@@ -499,11 +526,12 @@ _AUTH_AZURE_CLIENT_ID = declare(
 )
 
 
+@deprecated("Read AUTH_AZURE_CLIENT_ID directly.")
 def get_auth_azure_client_id() -> Optional[str]:
-    return _AUTH_AZURE_CLIENT_ID.get()
+    return AUTH_AZURE_CLIENT_ID.get()
 
 
-_AUTH_AZURE_SCOPE = declare(
+AUTH_AZURE_SCOPE = declare_env_var(
     "DATAHUB_AUTH_AZURE_SCOPE",
     doc=Doc(
         summary="Azure Entra token scope (azure_entra).",
@@ -512,11 +540,12 @@ _AUTH_AZURE_SCOPE = declare(
 )
 
 
+@deprecated("Read AUTH_AZURE_SCOPE directly.")
 def get_auth_azure_scope() -> Optional[str]:
-    return _AUTH_AZURE_SCOPE.get()
+    return AUTH_AZURE_SCOPE.get()
 
 
-_AUTH_AZURE_CLIENT_SECRET = declare(
+AUTH_AZURE_CLIENT_SECRET = declare_env_var(
     "DATAHUB_AUTH_AZURE_CLIENT_SECRET",
     doc=Doc(
         summary="Azure Entra client secret; omit for workload identity (azure_entra).",
@@ -526,15 +555,16 @@ _AUTH_AZURE_CLIENT_SECRET = declare(
 )
 
 
+@deprecated("Read AUTH_AZURE_CLIENT_SECRET directly.")
 def get_auth_azure_client_secret() -> Optional[str]:
-    return _AUTH_AZURE_CLIENT_SECRET.get()
+    return AUTH_AZURE_CLIENT_SECRET.get()
 
 
 # ============================================================================
 # REST Emitter Configuration
 # ============================================================================
 
-_REST_EMITTER_DEFAULT_RETRY_MAX_TIMES = declare(
+REST_EMITTER_DEFAULT_RETRY_MAX_TIMES = declare_env_var(
     "DATAHUB_REST_EMITTER_DEFAULT_RETRY_MAX_TIMES",
     default="4",
     doc=Doc(
@@ -545,11 +575,12 @@ _REST_EMITTER_DEFAULT_RETRY_MAX_TIMES = declare(
 )
 
 
+@deprecated("Read REST_EMITTER_DEFAULT_RETRY_MAX_TIMES directly.")
 def get_rest_emitter_default_retry_max_times() -> str:
-    return _REST_EMITTER_DEFAULT_RETRY_MAX_TIMES.get_as_str()
+    return REST_EMITTER_DEFAULT_RETRY_MAX_TIMES.get_as_str()
 
 
-REST_EMITTER_429_RETRY_MULTIPLIER = declare(
+REST_EMITTER_429_RETRY_MULTIPLIER = declare_env_var(
     "DATAHUB_REST_EMITTER_429_RETRY_MULTIPLIER",
     default="2",
     doc=Doc(
@@ -568,7 +599,7 @@ def get_rest_emitter_429_retry_multiplier() -> int:
     return int(REST_EMITTER_429_RETRY_MULTIPLIER.get_as_str()) or 1
 
 
-REST_EMITTER_DEFAULT_POOL_CONNECTIONS = declare(
+REST_EMITTER_DEFAULT_POOL_CONNECTIONS = declare_env_var(
     "DATAHUB_REST_EMITTER_DEFAULT_POOL_CONNECTIONS",
     default="100",
     doc=Doc(
@@ -583,7 +614,7 @@ def get_rest_emitter_default_pool_connections() -> int:
     return int(REST_EMITTER_DEFAULT_POOL_CONNECTIONS.get_as_str())
 
 
-REST_EMITTER_DEFAULT_POOL_MAXSIZE = declare(
+REST_EMITTER_DEFAULT_POOL_MAXSIZE = declare_env_var(
     "DATAHUB_REST_EMITTER_DEFAULT_POOL_MAXSIZE",
     default="100",
     doc=Doc(
@@ -598,7 +629,7 @@ def get_rest_emitter_default_pool_maxsize() -> int:
     return int(REST_EMITTER_DEFAULT_POOL_MAXSIZE.get_as_str())
 
 
-REST_EMITTER_BATCH_MAX_PAYLOAD_BYTES = declare(
+REST_EMITTER_BATCH_MAX_PAYLOAD_BYTES = declare_env_var(
     "DATAHUB_REST_EMITTER_BATCH_MAX_PAYLOAD_BYTES",
     default="15728640",
     doc=Doc(
@@ -613,7 +644,7 @@ def get_rest_emitter_batch_max_payload_bytes() -> int:
     return int(REST_EMITTER_BATCH_MAX_PAYLOAD_BYTES.get_as_str())
 
 
-REST_EMITTER_BATCH_MAX_PAYLOAD_LENGTH = declare(
+REST_EMITTER_BATCH_MAX_PAYLOAD_LENGTH = declare_env_var(
     "DATAHUB_REST_EMITTER_BATCH_MAX_PAYLOAD_LENGTH",
     default="200",
     doc=Doc(
@@ -628,7 +659,7 @@ def get_rest_emitter_batch_max_payload_length() -> int:
     return int(REST_EMITTER_BATCH_MAX_PAYLOAD_LENGTH.get_as_str())
 
 
-_EMIT_MODE = declare(
+EMIT_MODE = declare_env_var(
     "DATAHUB_EMIT_MODE",
     accepts=("SYNC_PRIMARY", "SYNC_WAIT", "ASYNC", "ASYNC_WAIT"),
     doc=Doc(
@@ -644,11 +675,12 @@ _EMIT_MODE = declare(
 )
 
 
+@deprecated("Read EMIT_MODE directly.")
 def get_emit_mode() -> Optional[str]:
-    return _EMIT_MODE.get()
+    return EMIT_MODE.get()
 
 
-_REST_EMITTER_DEFAULT_ENDPOINT = declare(
+REST_EMITTER_DEFAULT_ENDPOINT = declare_env_var(
     "DATAHUB_REST_EMITTER_DEFAULT_ENDPOINT",
     accepts=("RESTLI", "OPENAPI"),
     doc=Doc(
@@ -663,11 +695,12 @@ _REST_EMITTER_DEFAULT_ENDPOINT = declare(
 )
 
 
+@deprecated("Read REST_EMITTER_DEFAULT_ENDPOINT directly.")
 def get_rest_emitter_default_endpoint() -> Optional[str]:
-    return _REST_EMITTER_DEFAULT_ENDPOINT.get()
+    return REST_EMITTER_DEFAULT_ENDPOINT.get()
 
 
-_EMITTER_TRACE = declare(
+EMITTER_TRACE = declare_env_var(
     "DATAHUB_EMITTER_TRACE",
     default="",
     accepts=("true",),
@@ -679,15 +712,16 @@ _EMITTER_TRACE = declare(
 )
 
 
+@deprecated("Read EMITTER_TRACE directly.")
 def get_emitter_trace() -> bool:
-    return _EMITTER_TRACE.get_as_bool()
+    return EMITTER_TRACE.get_as_bool()
 
 
 # ============================================================================
 # REST Sink Configuration
 # ============================================================================
 
-REST_SINK_DEFAULT_MAX_THREADS = declare(
+REST_SINK_DEFAULT_MAX_THREADS = declare_env_var(
     "DATAHUB_REST_SINK_DEFAULT_MAX_THREADS",
     default="15",
     doc=Doc(
@@ -706,7 +740,7 @@ def get_rest_sink_default_max_threads() -> int:
     return int(REST_SINK_DEFAULT_MAX_THREADS.get_as_str())
 
 
-_REST_SINK_DEFAULT_MODE = declare(
+REST_SINK_DEFAULT_MODE = declare_env_var(
     "DATAHUB_REST_SINK_DEFAULT_MODE",
     accepts=("SYNC", "ASYNC", "ASYNC_BATCH"),
     doc=Doc(
@@ -720,11 +754,12 @@ _REST_SINK_DEFAULT_MODE = declare(
 )
 
 
+@deprecated("Read REST_SINK_DEFAULT_MODE directly.")
 def get_rest_sink_default_mode() -> Optional[str]:
-    return _REST_SINK_DEFAULT_MODE.get()
+    return REST_SINK_DEFAULT_MODE.get()
 
 
-_REST_SINK_DEFAULT_TCP_KEEPALIVE = declare(
+REST_SINK_DEFAULT_TCP_KEEPALIVE = declare_env_var(
     "DATAHUB_REST_SINK_DEFAULT_TCP_KEEPALIVE",
     default="",
     accepts=("true",),
@@ -741,15 +776,16 @@ _REST_SINK_DEFAULT_TCP_KEEPALIVE = declare(
 )
 
 
+@deprecated("Read REST_SINK_DEFAULT_TCP_KEEPALIVE directly.")
 def get_rest_sink_default_tcp_keepalive() -> bool:
-    return _REST_SINK_DEFAULT_TCP_KEEPALIVE.get_as_bool()
+    return REST_SINK_DEFAULT_TCP_KEEPALIVE.get_as_bool()
 
 
 # ============================================================================
 # Telemetry & Monitoring
 # ============================================================================
 
-_TELEMETRY_TIMEOUT = declare(
+TELEMETRY_TIMEOUT = declare_env_var(
     "DATAHUB_TELEMETRY_TIMEOUT",
     default="10",
     doc=Doc(
@@ -763,11 +799,12 @@ _TELEMETRY_TIMEOUT = declare(
 )
 
 
+@deprecated("Read TELEMETRY_TIMEOUT directly.")
 def get_telemetry_timeout() -> str:
-    return _TELEMETRY_TIMEOUT.get_as_str()
+    return TELEMETRY_TIMEOUT.get_as_str()
 
 
-_SENTRY_DSN = declare(
+SENTRY_DSN = declare_env_var(
     "SENTRY_DSN",
     doc=Doc(
         summary="Sentry error tracking DSN.",
@@ -777,11 +814,12 @@ _SENTRY_DSN = declare(
 )
 
 
+@deprecated("Read SENTRY_DSN directly.")
 def get_sentry_dsn() -> Optional[str]:
-    return _SENTRY_DSN.get()
+    return SENTRY_DSN.get()
 
 
-_SENTRY_ENVIRONMENT = declare(
+SENTRY_ENVIRONMENT = declare_env_var(
     "SENTRY_ENVIRONMENT",
     default="dev",
     doc=Doc(
@@ -791,15 +829,16 @@ _SENTRY_ENVIRONMENT = declare(
 )
 
 
+@deprecated("Read SENTRY_ENVIRONMENT directly.")
 def get_sentry_environment() -> str:
-    return _SENTRY_ENVIRONMENT.get_as_str()
+    return SENTRY_ENVIRONMENT.get_as_str()
 
 
 # ============================================================================
 # Report Configuration
 # ============================================================================
 
-REPORT_FAILURE_SAMPLE_SIZE = declare(
+REPORT_FAILURE_SAMPLE_SIZE = declare_env_var(
     "DATAHUB_REPORT_FAILURE_SAMPLE_SIZE",
     default="10",
     doc=Doc(
@@ -815,7 +854,7 @@ def get_report_failure_sample_size() -> int:
     return int(REPORT_FAILURE_SAMPLE_SIZE.get_as_str())
 
 
-REPORT_WARNING_SAMPLE_SIZE = declare(
+REPORT_WARNING_SAMPLE_SIZE = declare_env_var(
     "DATAHUB_REPORT_WARNING_SAMPLE_SIZE",
     default="10",
     doc=Doc(
@@ -831,7 +870,7 @@ def get_report_warning_sample_size() -> int:
     return int(REPORT_WARNING_SAMPLE_SIZE.get_as_str())
 
 
-REPORT_INFO_SAMPLE_SIZE = declare(
+REPORT_INFO_SAMPLE_SIZE = declare_env_var(
     "DATAHUB_REPORT_INFO_SAMPLE_SIZE",
     default="10",
     doc=Doc(
@@ -847,7 +886,7 @@ def get_report_info_sample_size() -> int:
     return int(REPORT_INFO_SAMPLE_SIZE.get_as_str())
 
 
-PROGRESS_REPORT_MAX_FAILURES = declare(
+PROGRESS_REPORT_MAX_FAILURES = declare_env_var(
     "DATAHUB_PROGRESS_REPORT_MAX_FAILURES",
     default="10",
     doc=Doc(
@@ -863,7 +902,7 @@ def get_progress_report_max_failures() -> int:
     return int(PROGRESS_REPORT_MAX_FAILURES.get_as_str())
 
 
-PROGRESS_REPORT_MAX_WARNINGS = declare(
+PROGRESS_REPORT_MAX_WARNINGS = declare_env_var(
     "DATAHUB_PROGRESS_REPORT_MAX_WARNINGS",
     default="10",
     doc=Doc(
@@ -879,7 +918,7 @@ def get_progress_report_max_warnings() -> int:
     return int(PROGRESS_REPORT_MAX_WARNINGS.get_as_str())
 
 
-PROGRESS_REPORT_MAX_INFOS = declare(
+PROGRESS_REPORT_MAX_INFOS = declare_env_var(
     "DATAHUB_PROGRESS_REPORT_MAX_INFOS",
     default="10",
     doc=Doc(
@@ -899,16 +938,17 @@ def get_progress_report_max_infos() -> int:
 # Logging & Debug Configuration
 # ============================================================================
 
-_SUPPRESS_LOGGING_MANAGER = declare(
+SUPPRESS_LOGGING_MANAGER = declare_env_var(
     "DATAHUB_SUPPRESS_LOGGING_MANAGER",
 )
 
 
+@deprecated("Read SUPPRESS_LOGGING_MANAGER directly.")
 def get_suppress_logging_manager() -> Optional[str]:
-    return _SUPPRESS_LOGGING_MANAGER.get()
+    return SUPPRESS_LOGGING_MANAGER.get()
 
 
-_NO_COLOR = declare(
+NO_COLOR = declare_env_var(
     "NO_COLOR",
     default="",
     accepts=("true",),
@@ -925,20 +965,22 @@ _NO_COLOR = declare(
 )
 
 
+@deprecated("Read NO_COLOR directly.")
 def get_no_color() -> bool:
-    return _NO_COLOR.get_as_bool()
+    return NO_COLOR.get_as_bool()
 
 
-_TEST_MODE = declare(
+TEST_MODE = declare_env_var(
     "DATAHUB_TEST_MODE",
 )
 
 
+@deprecated("Read TEST_MODE directly.")
 def get_test_mode() -> Optional[str]:
-    return _TEST_MODE.get()
+    return TEST_MODE.get()
 
 
-_DEBUG = declare(
+DEBUG = declare_env_var(
     "DATAHUB_DEBUG",
     default="",
     accepts=("true", "1"),
@@ -956,11 +998,12 @@ _DEBUG = declare(
 )
 
 
+@deprecated("Read DEBUG directly.")
 def get_debug() -> bool:
-    return _DEBUG.get_as_bool()
+    return DEBUG.get_as_bool()
 
 
-_DISABLE_SECRET_MASKING = declare(
+DISABLE_SECRET_MASKING = declare_env_var(
     "DATAHUB_DISABLE_SECRET_MASKING",
     default="",
     accepts=("true", "1"),
@@ -977,11 +1020,12 @@ _DISABLE_SECRET_MASKING = declare(
 )
 
 
+@deprecated("Read DISABLE_SECRET_MASKING directly.")
 def get_disable_secret_masking() -> bool:
-    return _DISABLE_SECRET_MASKING.get_as_bool()
+    return DISABLE_SECRET_MASKING.get_as_bool()
 
 
-_PROBE_DISABLE_RAW_ACCESS = declare(
+PROBE_DISABLE_RAW_ACCESS = declare_env_var(
     "DATAHUB_PROBE_DISABLE_RAW_ACCESS",
     default="",
     accepts=("true", "1"),
@@ -1001,11 +1045,12 @@ _PROBE_DISABLE_RAW_ACCESS = declare(
 )
 
 
+@deprecated("Read PROBE_DISABLE_RAW_ACCESS directly.")
 def get_disable_agent_probe_raw_access() -> bool:
-    return _PROBE_DISABLE_RAW_ACCESS.get_as_bool()
+    return PROBE_DISABLE_RAW_ACCESS.get_as_bool()
 
 
-_PROBE_DISABLED = declare(
+PROBE_DISABLED = declare_env_var(
     "DATAHUB_PROBE_DISABLED",
     default="",
     accepts=("true", "1"),
@@ -1028,11 +1073,12 @@ _PROBE_DISABLED = declare(
 )
 
 
+@deprecated("Read PROBE_DISABLED directly.")
 def get_probe_disabled() -> bool:
-    return _PROBE_DISABLED.get_as_bool()
+    return PROBE_DISABLED.get_as_bool()
 
 
-_PROBE_VERBOSE_LOGS = declare(
+PROBE_VERBOSE_LOGS = declare_env_var(
     "DATAHUB_PROBE_VERBOSE_LOGS",
     default="",
     accepts=("true", "1"),
@@ -1051,15 +1097,16 @@ _PROBE_VERBOSE_LOGS = declare(
 )
 
 
+@deprecated("Read PROBE_VERBOSE_LOGS directly.")
 def get_probe_verbose_logs() -> bool:
-    return _PROBE_VERBOSE_LOGS.get_as_bool()
+    return PROBE_VERBOSE_LOGS.get_as_bool()
 
 
 # ============================================================================
 # Data Processing Configuration
 # ============================================================================
 
-_DISABLE_EXECUTOR_TASK_SECRET_SCOPE = declare(
+DISABLE_EXECUTOR_TASK_SECRET_SCOPE = declare_env_var(
     "DATAHUB_DISABLE_EXECUTOR_TASK_SECRET_SCOPE",
     default="",
     accepts=("true", "1"),
@@ -1080,11 +1127,12 @@ _DISABLE_EXECUTOR_TASK_SECRET_SCOPE = declare(
 )
 
 
+@deprecated("Read DISABLE_EXECUTOR_TASK_SECRET_SCOPE directly.")
 def get_disable_executor_task_secret_scope() -> bool:
-    return _DISABLE_EXECUTOR_TASK_SECRET_SCOPE.get_as_bool()
+    return DISABLE_EXECUTOR_TASK_SECRET_SCOPE.get_as_bool()
 
 
-_SQL_AGG_QUERY_LOG = declare(
+SQL_AGG_QUERY_LOG = declare_env_var(
     "DATAHUB_SQL_AGG_QUERY_LOG",
     default="DISABLED",
     accepts=("DISABLED", "STORE_ALL", "STORE_FAILED"),
@@ -1100,11 +1148,12 @@ _SQL_AGG_QUERY_LOG = declare(
 )
 
 
+@deprecated("Read SQL_AGG_QUERY_LOG directly.")
 def get_sql_agg_query_log() -> str:
-    return _SQL_AGG_QUERY_LOG.get_as_str()
+    return SQL_AGG_QUERY_LOG.get_as_str()
 
 
-_SQL_AGG_SKIP_JOINS = declare(
+SQL_AGG_SKIP_JOINS = declare_env_var(
     "DATAHUB_SQL_AGG_SKIP_JOINS",
     default="",
     accepts=("true",),
@@ -1116,11 +1165,12 @@ _SQL_AGG_SKIP_JOINS = declare(
 )
 
 
+@deprecated("Read SQL_AGG_SKIP_JOINS directly.")
 def get_sql_agg_skip_joins() -> bool:
-    return _SQL_AGG_SKIP_JOINS.get_as_bool()
+    return SQL_AGG_SKIP_JOINS.get_as_bool()
 
 
-SQL_AGG_MAX_QUERIES_PER_DOWNSTREAM = declare(
+SQL_AGG_MAX_QUERIES_PER_DOWNSTREAM = declare_env_var(
     "DATAHUB_SQL_AGG_MAX_QUERIES_PER_DOWNSTREAM",
     default="0",
     doc=Doc(
@@ -1148,7 +1198,7 @@ def get_sql_agg_max_queries_per_downstream() -> int:
     return limit
 
 
-SQL_PARSE_CACHE_SIZE = declare(
+SQL_PARSE_CACHE_SIZE = declare_env_var(
     "DATAHUB_SQL_PARSE_CACHE_SIZE",
     default="1000",
     doc=Doc(
@@ -1163,7 +1213,7 @@ def get_sql_parse_cache_size() -> int:
     return int(SQL_PARSE_CACHE_SIZE.get_as_str())
 
 
-_SQL_LINEAGE_TIMEOUT_SECONDS = declare(
+SQL_LINEAGE_TIMEOUT_SECONDS = declare_env_var(
     "SQL_LINEAGE_TIMEOUT_SECONDS",
     default="10",
     doc=Doc(
@@ -1179,11 +1229,12 @@ _SQL_LINEAGE_TIMEOUT_SECONDS = declare(
 )
 
 
+@deprecated("Read SQL_LINEAGE_TIMEOUT_SECONDS directly.")
 def get_sql_lineage_timeout_seconds() -> int:
-    return _SQL_LINEAGE_TIMEOUT_SECONDS.get_as_int()
+    return SQL_LINEAGE_TIMEOUT_SECONDS.get_as_int()
 
 
-MAX_TRANSFORM_OPERATION_LENGTH = declare(
+MAX_TRANSFORM_OPERATION_LENGTH = declare_env_var(
     "DATAHUB_MAX_TRANSFORM_OPERATION_LENGTH",
     doc=Doc(
         summary=(
@@ -1212,7 +1263,7 @@ def get_max_transform_operation_length() -> Optional[int]:
     return length
 
 
-_DATASET_URN_TO_LOWER = declare(
+DATASET_URN_TO_LOWER = declare_env_var(
     "DATAHUB_DATASET_URN_TO_LOWER",
     default="false",
     accepts=("true", "false"),
@@ -1227,15 +1278,16 @@ _DATASET_URN_TO_LOWER = declare(
 )
 
 
+@deprecated("Read DATASET_URN_TO_LOWER directly.")
 def get_dataset_urn_to_lower() -> str:
-    return _DATASET_URN_TO_LOWER.get_as_str()
+    return DATASET_URN_TO_LOWER.get_as_str()
 
 
 # ============================================================================
 # Integration-Specific Configuration
 # ============================================================================
 
-_KAFKA_SCHEMAREGISTRY_URL = declare(
+KAFKA_SCHEMAREGISTRY_URL = declare_env_var(
     "KAFKA_SCHEMAREGISTRY_URL",
     doc=Doc(
         summary=(
@@ -1247,11 +1299,12 @@ _KAFKA_SCHEMAREGISTRY_URL = declare(
 )
 
 
+@deprecated("Read KAFKA_SCHEMAREGISTRY_URL directly.")
 def get_kafka_schema_registry_url() -> Optional[str]:
-    return _KAFKA_SCHEMAREGISTRY_URL.get()
+    return KAFKA_SCHEMAREGISTRY_URL.get()
 
 
-_KAFKA_AUTO_REGISTER_SCHEMAS = declare(
+KAFKA_AUTO_REGISTER_SCHEMAS = declare_env_var(
     "DATAHUB_KAFKA_AUTO_REGISTER_SCHEMAS",
     default="true",
     accepts=("true",),
@@ -1268,11 +1321,12 @@ _KAFKA_AUTO_REGISTER_SCHEMAS = declare(
 )
 
 
+@deprecated("Read KAFKA_AUTO_REGISTER_SCHEMAS directly.")
 def get_kafka_auto_register_schemas() -> bool:
-    return _KAFKA_AUTO_REGISTER_SCHEMAS.get_as_bool()
+    return KAFKA_AUTO_REGISTER_SCHEMAS.get_as_bool()
 
 
-_SPARK_VERSION = declare(
+SPARK_VERSION = declare_env_var(
     "SPARK_VERSION",
     doc=Doc(
         summary="Spark version (for S3 source).",
@@ -1281,11 +1335,12 @@ _SPARK_VERSION = declare(
 )
 
 
+@deprecated("Read SPARK_VERSION directly.")
 def get_spark_version() -> Optional[str]:
-    return _SPARK_VERSION.get()
+    return SPARK_VERSION.get()
 
 
-_VERTEXAI_DISABLE_PARALLELISM = declare(
+VERTEXAI_DISABLE_PARALLELISM = declare_env_var(
     "DATAHUB_VERTEXAI_DISABLE_PARALLELISM",
     default="",
     accepts=("true", "1"),
@@ -1297,11 +1352,12 @@ _VERTEXAI_DISABLE_PARALLELISM = declare(
 )
 
 
+@deprecated("Read VERTEXAI_DISABLE_PARALLELISM directly.")
 def get_vertexai_disable_parallelism() -> bool:
-    return _VERTEXAI_DISABLE_PARALLELISM.get_as_bool()
+    return VERTEXAI_DISABLE_PARALLELISM.get_as_bool()
 
 
-BIGQUERY_SCHEMA_PARALLELISM = declare(
+BIGQUERY_SCHEMA_PARALLELISM = declare_env_var(
     "DATAHUB_BIGQUERY_SCHEMA_PARALLELISM",
     default="20",
     doc=Doc(
@@ -1316,7 +1372,7 @@ def get_bigquery_schema_parallelism() -> int:
     return int(BIGQUERY_SCHEMA_PARALLELISM.get_as_str())
 
 
-SNOWFLAKE_SCHEMA_PARALLELISM = declare(
+SNOWFLAKE_SCHEMA_PARALLELISM = declare_env_var(
     "DATAHUB_SNOWFLAKE_SCHEMA_PARALLELISM",
     default="20",
     doc=Doc(
@@ -1331,7 +1387,7 @@ def get_snowflake_schema_parallelism() -> int:
     return int(SNOWFLAKE_SCHEMA_PARALLELISM.get_as_str())
 
 
-POWERBI_M_QUERY_PARSE_TIMEOUT = declare(
+POWERBI_M_QUERY_PARSE_TIMEOUT = declare_env_var(
     "DATAHUB_POWERBI_M_QUERY_PARSE_TIMEOUT",
     default="60",
     doc=Doc(
@@ -1346,7 +1402,7 @@ def get_powerbi_m_query_parse_timeout() -> int:
     return int(POWERBI_M_QUERY_PARSE_TIMEOUT.get_as_str())
 
 
-_TRACE_POWERBI_MQUERY_PARSER = declare(
+TRACE_POWERBI_MQUERY_PARSER = declare_env_var(
     "DATAHUB_TRACE_POWERBI_MQUERY_PARSER",
     default="",
     accepts=("true",),
@@ -1358,24 +1414,26 @@ _TRACE_POWERBI_MQUERY_PARSER = declare(
 )
 
 
+@deprecated("Read TRACE_POWERBI_MQUERY_PARSER directly.")
 def get_trace_powerbi_mquery_parser() -> bool:
-    return _TRACE_POWERBI_MQUERY_PARSER.get_as_bool()
+    return TRACE_POWERBI_MQUERY_PARSER.get_as_bool()
 
 
-_LOOKML_GIT_TEST_SSH_KEY = declare(
+LOOKML_GIT_TEST_SSH_KEY = declare_env_var(
     "DATAHUB_LOOKML_GIT_TEST_SSH_KEY",
 )
 
 
+@deprecated("Read LOOKML_GIT_TEST_SSH_KEY directly.")
 def get_lookml_git_test_ssh_key() -> Optional[str]:
-    return _LOOKML_GIT_TEST_SSH_KEY.get()
+    return LOOKML_GIT_TEST_SSH_KEY.get()
 
 
 # ============================================================================
 # AWS/Cloud Configuration
 # ============================================================================
 
-_AWS_LAMBDA_FUNCTION_NAME = declare(
+AWS_LAMBDA_FUNCTION_NAME = declare_env_var(
     "AWS_LAMBDA_FUNCTION_NAME",
     doc=Doc(
         summary="Indicates running in AWS Lambda.",
@@ -1385,11 +1443,12 @@ _AWS_LAMBDA_FUNCTION_NAME = declare(
 )
 
 
+@deprecated("Read AWS_LAMBDA_FUNCTION_NAME directly.")
 def get_aws_lambda_function_name() -> Optional[str]:
-    return _AWS_LAMBDA_FUNCTION_NAME.get()
+    return AWS_LAMBDA_FUNCTION_NAME.get()
 
 
-_AWS_EXECUTION_ENV = declare(
+AWS_EXECUTION_ENV = declare_env_var(
     "AWS_EXECUTION_ENV",
     doc=Doc(
         summary="AWS execution environment.",
@@ -1399,11 +1458,12 @@ _AWS_EXECUTION_ENV = declare(
 )
 
 
+@deprecated("Read AWS_EXECUTION_ENV directly.")
 def get_aws_execution_env() -> Optional[str]:
-    return _AWS_EXECUTION_ENV.get()
+    return AWS_EXECUTION_ENV.get()
 
 
-_AWS_WEB_IDENTITY_TOKEN_FILE = declare(
+AWS_WEB_IDENTITY_TOKEN_FILE = declare_env_var(
     "AWS_WEB_IDENTITY_TOKEN_FILE",
     doc=Doc(
         summary="OIDC token file path.",
@@ -1413,11 +1473,12 @@ _AWS_WEB_IDENTITY_TOKEN_FILE = declare(
 )
 
 
+@deprecated("Read AWS_WEB_IDENTITY_TOKEN_FILE directly.")
 def get_aws_web_identity_token_file() -> Optional[str]:
-    return _AWS_WEB_IDENTITY_TOKEN_FILE.get()
+    return AWS_WEB_IDENTITY_TOKEN_FILE.get()
 
 
-_AWS_ROLE_ARN = declare(
+AWS_ROLE_ARN = declare_env_var(
     "AWS_ROLE_ARN",
     doc=Doc(
         summary="AWS role ARN for OIDC.",
@@ -1427,11 +1488,12 @@ _AWS_ROLE_ARN = declare(
 )
 
 
+@deprecated("Read AWS_ROLE_ARN directly.")
 def get_aws_role_arn() -> Optional[str]:
-    return _AWS_ROLE_ARN.get()
+    return AWS_ROLE_ARN.get()
 
 
-_AWS_APP_RUNNER_SERVICE_ID = declare(
+AWS_APP_RUNNER_SERVICE_ID = declare_env_var(
     "AWS_APP_RUNNER_SERVICE_ID",
     doc=Doc(
         summary="AWS App Runner service ID.",
@@ -1441,11 +1503,12 @@ _AWS_APP_RUNNER_SERVICE_ID = declare(
 )
 
 
+@deprecated("Read AWS_APP_RUNNER_SERVICE_ID directly.")
 def get_aws_app_runner_service_id() -> Optional[str]:
-    return _AWS_APP_RUNNER_SERVICE_ID.get()
+    return AWS_APP_RUNNER_SERVICE_ID.get()
 
 
-_ECS_CONTAINER_METADATA_URI_V4 = declare(
+ECS_CONTAINER_METADATA_URI_V4 = declare_env_var(
     "ECS_CONTAINER_METADATA_URI_V4",
     doc=Doc(
         summary="ECS metadata endpoint v4.",
@@ -1455,11 +1518,12 @@ _ECS_CONTAINER_METADATA_URI_V4 = declare(
 )
 
 
+@deprecated("Read ECS_CONTAINER_METADATA_URI_V4 directly.")
 def get_ecs_container_metadata_uri_v4() -> Optional[str]:
-    return _ECS_CONTAINER_METADATA_URI_V4.get()
+    return ECS_CONTAINER_METADATA_URI_V4.get()
 
 
-_ECS_CONTAINER_METADATA_URI = declare(
+ECS_CONTAINER_METADATA_URI = declare_env_var(
     "ECS_CONTAINER_METADATA_URI",
     doc=Doc(
         summary="ECS metadata endpoint v3.",
@@ -1469,11 +1533,12 @@ _ECS_CONTAINER_METADATA_URI = declare(
 )
 
 
+@deprecated("Read ECS_CONTAINER_METADATA_URI directly.")
 def get_ecs_container_metadata_uri() -> Optional[str]:
-    return _ECS_CONTAINER_METADATA_URI.get()
+    return ECS_CONTAINER_METADATA_URI.get()
 
 
-_ELASTIC_BEANSTALK_ENVIRONMENT_NAME = declare(
+ELASTIC_BEANSTALK_ENVIRONMENT_NAME = declare_env_var(
     "ELASTIC_BEANSTALK_ENVIRONMENT_NAME",
     doc=Doc(
         summary="Elastic Beanstalk environment.",
@@ -1483,15 +1548,16 @@ _ELASTIC_BEANSTALK_ENVIRONMENT_NAME = declare(
 )
 
 
+@deprecated("Read ELASTIC_BEANSTALK_ENVIRONMENT_NAME directly.")
 def get_elastic_beanstalk_environment_name() -> Optional[str]:
-    return _ELASTIC_BEANSTALK_ENVIRONMENT_NAME.get()
+    return ELASTIC_BEANSTALK_ENVIRONMENT_NAME.get()
 
 
 # ============================================================================
 # Docker & Local Development
 # ============================================================================
 
-_COMPOSE_PROJECT_NAME = declare(
+COMPOSE_PROJECT_NAME = declare_env_var(
     "DATAHUB_COMPOSE_PROJECT_NAME",
     default="datahub",
     doc=Doc(
@@ -1501,11 +1567,12 @@ _COMPOSE_PROJECT_NAME = declare(
 )
 
 
+@deprecated("Read COMPOSE_PROJECT_NAME directly.")
 def get_compose_project_name() -> str:
-    return _COMPOSE_PROJECT_NAME.get_as_str()
+    return COMPOSE_PROJECT_NAME.get_as_str()
 
 
-_DOCKER_COMPOSE_BASE = declare(
+DOCKER_COMPOSE_BASE = declare_env_var(
     "DOCKER_COMPOSE_BASE",
     doc=Doc(
         summary="Base path for Docker Compose files.",
@@ -1514,11 +1581,12 @@ _DOCKER_COMPOSE_BASE = declare(
 )
 
 
+@deprecated("Read DOCKER_COMPOSE_BASE directly.")
 def get_docker_compose_base() -> Optional[str]:
-    return _DOCKER_COMPOSE_BASE.get()
+    return DOCKER_COMPOSE_BASE.get()
 
 
-_VERSION = declare(
+VERSION = declare_env_var(
     "DATAHUB_VERSION",
     doc=Doc(
         summary=(
@@ -1531,11 +1599,12 @@ _VERSION = declare(
 )
 
 
+@deprecated("Read VERSION directly.")
 def get_datahub_version() -> Optional[str]:
-    return _VERSION.get()
+    return VERSION.get()
 
 
-_MAPPED_MYSQL_PORT = declare(
+MAPPED_MYSQL_PORT = declare_env_var(
     "DATAHUB_MAPPED_MYSQL_PORT",
     doc=Doc(
         summary="MySQL port mapping (set during docker init).",
@@ -1545,11 +1614,12 @@ _MAPPED_MYSQL_PORT = declare(
 )
 
 
+@deprecated("Read MAPPED_MYSQL_PORT directly.")
 def get_mapped_mysql_port() -> Optional[str]:
-    return _MAPPED_MYSQL_PORT.get()
+    return MAPPED_MYSQL_PORT.get()
 
 
-_MAPPED_KAFKA_BROKER_PORT = declare(
+MAPPED_KAFKA_BROKER_PORT = declare_env_var(
     "DATAHUB_MAPPED_KAFKA_BROKER_PORT",
     doc=Doc(
         summary="Kafka broker port mapping (set during docker init).",
@@ -1559,11 +1629,12 @@ _MAPPED_KAFKA_BROKER_PORT = declare(
 )
 
 
+@deprecated("Read MAPPED_KAFKA_BROKER_PORT directly.")
 def get_mapped_kafka_broker_port() -> Optional[str]:
-    return _MAPPED_KAFKA_BROKER_PORT.get()
+    return MAPPED_KAFKA_BROKER_PORT.get()
 
 
-_MAPPED_ELASTIC_PORT = declare(
+MAPPED_ELASTIC_PORT = declare_env_var(
     "DATAHUB_MAPPED_ELASTIC_PORT",
     doc=Doc(
         summary="Elasticsearch port mapping (set during docker init).",
@@ -1573,11 +1644,12 @@ _MAPPED_ELASTIC_PORT = declare(
 )
 
 
+@deprecated("Read MAPPED_ELASTIC_PORT directly.")
 def get_mapped_elastic_port() -> Optional[str]:
-    return _MAPPED_ELASTIC_PORT.get()
+    return MAPPED_ELASTIC_PORT.get()
 
 
-_METADATA_SERVICE_AUTH_ENABLED = declare(
+METADATA_SERVICE_AUTH_ENABLED = declare_env_var(
     "METADATA_SERVICE_AUTH_ENABLED",
     default="false",
     accepts=("true", "false"),
@@ -1592,11 +1664,12 @@ _METADATA_SERVICE_AUTH_ENABLED = declare(
 )
 
 
+@deprecated("Read METADATA_SERVICE_AUTH_ENABLED directly.")
 def get_metadata_service_auth_enabled() -> str:
-    return _METADATA_SERVICE_AUTH_ENABLED.get_as_str()
+    return METADATA_SERVICE_AUTH_ENABLED.get_as_str()
 
 
-_UI_INGESTION_DEFAULT_CLI_VERSION = declare(
+UI_INGESTION_DEFAULT_CLI_VERSION = declare_env_var(
     "UI_INGESTION_DEFAULT_CLI_VERSION",
     doc=Doc(
         summary="CLI version for UI ingestion (set during init).",
@@ -1606,15 +1679,16 @@ _UI_INGESTION_DEFAULT_CLI_VERSION = declare(
 )
 
 
+@deprecated("Read UI_INGESTION_DEFAULT_CLI_VERSION directly.")
 def get_ui_ingestion_default_cli_version() -> Optional[str]:
-    return _UI_INGESTION_DEFAULT_CLI_VERSION.get()
+    return UI_INGESTION_DEFAULT_CLI_VERSION.get()
 
 
 # ============================================================================
 # Utility & Helper Configuration
 # ============================================================================
 
-_COMPONENT = declare(
+COMPONENT = declare_env_var(
     "DATAHUB_COMPONENT",
     default="datahub",
     doc=Doc(
@@ -1628,21 +1702,23 @@ _COMPONENT = declare(
 )
 
 
+@deprecated("Read COMPONENT directly.")
 def get_datahub_component() -> str:
-    return _COMPONENT.get_as_str()
+    return COMPONENT.get_as_str()
 
 
-_FORCE_LOCAL_QUICKSTART_MAPPING = declare(
+FORCE_LOCAL_QUICKSTART_MAPPING = declare_env_var(
     "FORCE_LOCAL_QUICKSTART_MAPPING",
     default="",
 )
 
 
+@deprecated("Read FORCE_LOCAL_QUICKSTART_MAPPING directly.")
 def get_force_local_quickstart_mapping() -> str:
-    return _FORCE_LOCAL_QUICKSTART_MAPPING.get_as_str()
+    return FORCE_LOCAL_QUICKSTART_MAPPING.get_as_str()
 
 
-_DATAPRODUCT_EXTERNAL_URL = declare(
+DATAPRODUCT_EXTERNAL_URL = declare_env_var(
     "DATAHUB_DATAPRODUCT_EXTERNAL_URL",
     doc=Doc(
         summary="External URL for data products.",
@@ -1651,34 +1727,37 @@ _DATAPRODUCT_EXTERNAL_URL = declare(
 )
 
 
+@deprecated("Read DATAPRODUCT_EXTERNAL_URL directly.")
 def get_dataproduct_external_url() -> Optional[str]:
-    return _DATAPRODUCT_EXTERNAL_URL.get()
+    return DATAPRODUCT_EXTERNAL_URL.get()
 
 
-_OVERRIDE_SQLITE_VERSION_REQ = declare(
+OVERRIDE_SQLITE_VERSION_REQ = declare_env_var(
     "OVERRIDE_SQLITE_VERSION_REQ",
     default="",
 )
 
 
+@deprecated("Read OVERRIDE_SQLITE_VERSION_REQ directly.")
 def get_override_sqlite_version_req() -> str:
-    return _OVERRIDE_SQLITE_VERSION_REQ.get_as_str()
+    return OVERRIDE_SQLITE_VERSION_REQ.get_as_str()
 
 
-_UPDATE_ENTITY_REGISTRY = declare(
+UPDATE_ENTITY_REGISTRY = declare_env_var(
     "UPDATE_ENTITY_REGISTRY",
     default="false",
 )
 
 
+@deprecated("Read UPDATE_ENTITY_REGISTRY directly.")
 def get_update_entity_registry() -> str:
-    return _UPDATE_ENTITY_REGISTRY.get_as_str()
+    return UPDATE_ENTITY_REGISTRY.get_as_str()
 
 
 # Declared here rather than at its read site: _force_pure_python_sqlglot runs at interpreter
 # startup from a .pth file, before this package can be imported, so it keeps its own read with
 # a noqa. See _force_pure_python_sqlglot._sqlglot_c_disabled.
-SQLGLOT_DISABLE_C = declare(
+SQLGLOT_DISABLE_C = declare_env_var(
     "DATAHUB_SQLGLOT_DISABLE_C",
     default="",
     accepts=("true", "1", "yes"),
@@ -1695,7 +1774,7 @@ SQLGLOT_DISABLE_C = declare(
 
 
 # Read by is_ci() below, which has no accessor of its own for it.
-GITHUB_ACTIONS = declare(
+GITHUB_ACTIONS = declare_env_var(
     "GITHUB_ACTIONS",
     doc=Doc(
         summary=(
@@ -1708,7 +1787,7 @@ GITHUB_ACTIONS = declare(
 )
 
 
-_CI = declare(
+CI = declare_env_var(
     "CI",
     doc=Doc(
         summary=(
@@ -1720,8 +1799,9 @@ _CI = declare(
 )
 
 
+@deprecated("Read CI directly.")
 def get_ci() -> Optional[str]:
-    return _CI.get()
+    return CI.get()
 
 
 def is_ci() -> bool:
@@ -1738,10 +1818,10 @@ def is_ci() -> bool:
     the standard CI variable.
     """
     # Check standard CI variable (set by most CI systems)
-    ci_value = os.getenv("CI", "").lower()
+    ci_value = os.getenv("CI", "").lower()  # noqa: TID251  # not yet behind an EnvVar
     if ci_value in ("true", "1", "yes"):
         return True
 
     # Fallback: GitHub Actions always sets GITHUB_ACTIONS=true
     # This handles Depot runners and other custom GitHub Actions runners
-    return os.getenv("GITHUB_ACTIONS") == "true"
+    return os.getenv("GITHUB_ACTIONS") == "true"  # noqa: TID251  # not yet behind an EnvVar

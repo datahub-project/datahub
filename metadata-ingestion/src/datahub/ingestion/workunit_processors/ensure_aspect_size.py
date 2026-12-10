@@ -7,7 +7,7 @@ from typing import Callable, Dict, Iterable, List, Optional
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
-    declare,
+    declare_env_var,
 )
 from datahub.emitter.rest_emitter import INGEST_MAX_PAYLOAD_BYTES
 from datahub.emitter.serialization_helper import pre_json_transform
@@ -38,7 +38,7 @@ from datahub.metadata.schema_classes import (
     ViewPropertiesClass,
 )
 
-_STATEMENT_MAX_PAYLOAD_BYTES = declare(
+STATEMENT_MAX_PAYLOAD_BYTES = declare_env_var(
     "QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES",
     default="5242880",
     doc=Doc(
@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 # `max.request.size` defaults to 5MB. GMS's 16MB AspectSizePayloadValidator
 # is not the binding limit here.
 DEFAULT_QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES = 5 * 1024 * 1024  # 5MB
-QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES = _STATEMENT_MAX_PAYLOAD_BYTES.get_as_int()
+QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES = STATEMENT_MAX_PAYLOAD_BYTES.get_as_int()
 QUERY_STATEMENT_TRUNCATION_BUFFER = 100
 
 

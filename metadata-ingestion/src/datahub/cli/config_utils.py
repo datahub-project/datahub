@@ -26,17 +26,17 @@ from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
     EnvVarTier,
-    declare,
+    declare_env_var,
 )
 from datahub.configuration.env_vars import (
-    get_gms_host,
-    get_gms_port,
-    get_gms_protocol,
-    get_gms_token,
-    get_gms_url,
-    get_skip_config,
-    get_system_client_id,
-    get_system_client_secret,
+    GMS_HOST,
+    GMS_PORT,
+    GMS_PROTOCOL,
+    GMS_TOKEN,
+    GMS_URL,
+    SKIP_CONFIG,
+    SYSTEM_CLIENT_ID,
+    SYSTEM_CLIENT_SECRET,
 )
 from datahub.ingestion.auth.env import ENV_AUTH_TYPE, build_auth_config_from_env
 from datahub.ingestion.auth.oauth_session import (
@@ -70,15 +70,15 @@ class MissingConfigError(Exception):
 
 
 def get_system_auth() -> Optional[str]:
-    system_client_id = get_system_client_id()
-    system_client_secret = get_system_client_secret()
+    system_client_id = SYSTEM_CLIENT_ID.get()
+    system_client_secret = SYSTEM_CLIENT_SECRET.get()
     if system_client_id is not None and system_client_secret is not None:
         return f"Basic {system_client_id}:{system_client_secret}"
     return None
 
 
 def _should_skip_config() -> bool:
-    return get_skip_config()
+    return SKIP_CONFIG.get_as_bool()
 
 
 @dataclass(frozen=True)
@@ -165,7 +165,7 @@ def available_profile_message() -> str:
     )
 
 
-PROFILE = declare(
+PROFILE = declare_env_var(
     "DATAHUB_PROFILE",
     doc=Doc(
         summary=(
@@ -182,7 +182,7 @@ PROFILE = declare(
 
 def env_profile() -> Optional[str]:
     """DATAHUB_PROFILE, treating an empty value (e.g. `export DATAHUB_PROFILE=`) as unset."""
-    return os.environ.get("DATAHUB_PROFILE", "").strip() or None
+    return os.environ.get("DATAHUB_PROFILE", "").strip() or None  # noqa: TID251  # not yet behind an EnvVar
 
 
 def explicit_profile_selected() -> bool:
@@ -368,11 +368,11 @@ class DatahubConfig(BaseModel):
 def _get_config_from_env(
     *, warn_deprecated: bool = True
 ) -> Tuple[Optional[str], Optional[str]]:
-    host = get_gms_host()
-    port = get_gms_port()
-    token = get_gms_token()
-    protocol = get_gms_protocol()
-    url = get_gms_url()
+    host = GMS_HOST.get()
+    port = GMS_PORT.get()
+    token = GMS_TOKEN.get()
+    protocol = GMS_PROTOCOL.get_as_str()
+    url = GMS_URL.get()
     if port is not None:
         url = f"{protocol}://{host}:{port}"
         return url, token
@@ -429,7 +429,7 @@ def load_client_config(
             f"because profile {resolved.name!r} was selected."
         )
         auth_env = None
-    if auth_env is not None and get_system_client_id() is not None:
+    if auth_env is not None and SYSTEM_CLIENT_ID.get() is not None:
         logger.warning(
             f"Both {ENV_AUTH_TYPE} and {ENV_DATAHUB_SYSTEM_CLIENT_ID} are set; "
             f"using {ENV_AUTH_TYPE} and ignoring the system client credentials."

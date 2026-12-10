@@ -62,7 +62,7 @@ from datahub.cli.specific.user_cli import user
 from datahub.cli.state_cli import state
 from datahub.cli.timeline_cli import timeline
 from datahub.configuration.common import should_show_stack_trace
-from datahub.configuration.env_vars import get_debug, get_password, get_username
+from datahub.configuration.env_vars import DEBUG, PASSWORD, USERNAME
 from datahub.ingestion.graph.client import get_default_graph
 from datahub.ingestion.graph.config import ClientMode
 from datahub.utilities._custom_package_loader import model_version_name
@@ -126,7 +126,7 @@ def datahub(
     context_pairs: tuple,
     profile: Optional[str] = None,
 ) -> None:
-    debug = debug or get_debug()
+    debug = debug or DEBUG.get_as_bool()
 
     # Parse --context key=value pairs and store on Click context for telemetry.
     ctx.ensure_object(dict)
@@ -218,12 +218,12 @@ def _validate_init_inputs(
 
     # OAuth PKCE is mutually exclusive with all credential options
     if oauth:
-        if token or os.environ.get("DATAHUB_GMS_TOKEN"):
+        if token or os.environ.get("DATAHUB_GMS_TOKEN"):  # noqa: TID251  # not yet behind an EnvVar
             raise click.UsageError(
                 "--oauth cannot be used with --token. "
                 "Use --oauth alone to authenticate via browser OAuth2 login."
             )
-        if username or password or get_username() or get_password():
+        if username or password or USERNAME.get() or PASSWORD.get():
             raise click.UsageError(
                 "--oauth cannot be used with --username/--password. "
                 "Use --oauth alone to authenticate via browser OAuth2 login."
@@ -237,12 +237,12 @@ def _validate_init_inputs(
 
     # SSO is mutually exclusive with other auth methods
     if sso:
-        if token or os.environ.get("DATAHUB_GMS_TOKEN"):
+        if token or os.environ.get("DATAHUB_GMS_TOKEN"):  # noqa: TID251  # not yet behind an EnvVar
             raise click.UsageError(
                 "--sso cannot be used with --token. "
                 "Use --sso alone to authenticate via browser SSO."
             )
-        if username or password or get_username() or get_password():
+        if username or password or USERNAME.get() or PASSWORD.get():
             raise click.UsageError(
                 "--sso cannot be used with --username/--password. "
                 "Use --sso alone to authenticate via browser SSO."
@@ -250,9 +250,9 @@ def _validate_init_inputs(
         return
 
     # Check if credentials will come from CLI args or env vars
-    username_provided = username or get_username()
-    password_provided = password or get_password()
-    token_provided = token or os.environ.get("DATAHUB_GMS_TOKEN")
+    username_provided = username or USERNAME.get()
+    password_provided = password or PASSWORD.get()
+    token_provided = token or os.environ.get("DATAHUB_GMS_TOKEN")  # noqa: TID251  # not yet behind an EnvVar
 
     # Auto-detect token generation mode
     should_generate_token = bool(username_provided and password_provided)
@@ -491,13 +491,13 @@ def init(
     # When credentials are supplied non-interactively, skip the prompt and default to
     # localhost:8080 — users connecting to a different host will pass --host explicitly.
     _credentials_non_interactive = (
-        bool((username or get_username()) and (password or get_password()))
-        or bool(token or os.environ.get("DATAHUB_GMS_TOKEN"))
+        bool((username or USERNAME.get()) and (password or PASSWORD.get()))
+        or bool(token or os.environ.get("DATAHUB_GMS_TOKEN"))  # noqa: TID251  # not yet behind an EnvVar
         or sso
     )
     if (
         host is None
-        and not os.environ.get("DATAHUB_GMS_URL")
+        and not os.environ.get("DATAHUB_GMS_URL")  # noqa: TID251  # not yet behind an EnvVar
         and _credentials_non_interactive
     ):
         host_value = "http://localhost:8080"
@@ -584,8 +584,8 @@ def init(
     )
 
     # Determine token acquisition mode (check both CLI args and env vars)
-    username_provided = username or get_username()
-    password_provided = password or get_password()
+    username_provided = username or USERNAME.get()
+    password_provided = password or PASSWORD.get()
     should_generate_token = bool(username_provided and password_provided)
 
     if oauth:
@@ -747,15 +747,15 @@ enable_auto_decorators(datahub)
 
 @contextmanager
 def _exported_profile(name: str) -> Iterator[None]:
-    previous = os.environ.get("DATAHUB_PROFILE")
-    os.environ["DATAHUB_PROFILE"] = name
+    previous = os.environ.get("DATAHUB_PROFILE")  # noqa: TID251  # not yet behind an EnvVar
+    os.environ["DATAHUB_PROFILE"] = name  # noqa: TID251  # not yet behind an EnvVar
     try:
         yield
     finally:
         if previous is None:
-            os.environ.pop("DATAHUB_PROFILE", None)
+            os.environ.pop("DATAHUB_PROFILE", None)  # noqa: TID251  # not yet behind an EnvVar
         else:
-            os.environ["DATAHUB_PROFILE"] = previous
+            os.environ["DATAHUB_PROFILE"] = previous  # noqa: TID251  # not yet behind an EnvVar
 
 
 def lift_profile_args(args: list[str]) -> list[str]:

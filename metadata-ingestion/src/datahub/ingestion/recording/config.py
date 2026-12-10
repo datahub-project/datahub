@@ -9,10 +9,10 @@ from datahub.configuration.common import ConfigModel
 from datahub.configuration.env_var import (
     Doc,
     EnvVarGroup,
-    declare,
+    declare_env_var,
 )
 
-RECORDING_PASSWORD = declare(
+RECORDING_PASSWORD = declare_env_var(
     "DATAHUB_RECORDING_PASSWORD",
     doc=Doc(
         summary=(
@@ -23,7 +23,7 @@ RECORDING_PASSWORD = declare(
         secret=True,
     ),
 )
-ADMIN_PASSWORD = declare(
+ADMIN_PASSWORD = declare_env_var(
     "ADMIN_PASSWORD",
     doc=Doc(
         summary=(
@@ -133,7 +133,7 @@ def get_recording_password_from_env() -> Optional[str]:
     Checks DATAHUB_RECORDING_PASSWORD first, then falls back to ADMIN_PASSWORD.
     Returns None if neither is set.
     """
-    return os.getenv("DATAHUB_RECORDING_PASSWORD") or os.getenv("ADMIN_PASSWORD")
+    return os.getenv("DATAHUB_RECORDING_PASSWORD") or os.getenv("ADMIN_PASSWORD")  # noqa: TID251  # not yet behind an EnvVar
 
 
 def check_recording_dependencies() -> None:
