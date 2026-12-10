@@ -1102,6 +1102,18 @@ def parse_database_server_hostname(server_connection: Optional[str]) -> Optional
     return urlparse(server_connection).hostname or server_connection
 
 
+_PLAIN_HOST = re.compile(r"[\w.\-]+(:\d+)?|\[[0-9A-Fa-f:.%\w]+\](:\d+)?")
+
+
+def loggable_host(host_name: Optional[str]) -> Optional[str]:
+    """``host_name`` when it is a plain host or host:port. A hostName that is not a
+    URL is kept as Tableau returns it, and a JDBC string can carry a password in its
+    user info, path or properties, so anything else is not logged."""
+    if host_name is None or _PLAIN_HOST.fullmatch(host_name):
+        return host_name
+    return "<not a plain host, not shown>"
+
+
 def parse_database_server_address(
     server_connection: Optional[str], port: Optional[int] = None
 ) -> Optional[str]:
@@ -1468,13 +1480,12 @@ class TableauSiteSource:
                     self.database_server_address_map[str(database_server_id)] = address
 
             # Log every server so users can find ids for the id routing map
-            # without hitting the Tableau Metadata API directly. A hostName that is
-            # not a URL is kept as is, so drop any user:password@ before logging it.
+            # without hitting the Tableau Metadata API directly.
             logger.info(
                 "Tableau database server: id=%s name=%r hostName=%s connectionType=%s",
                 database_server_id,
                 name,
-                host_name.rsplit("@", 1)[-1] if host_name else host_name,
+                loggable_host(host_name),
                 connection_type,
             )
 
