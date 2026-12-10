@@ -170,8 +170,8 @@ public class BackfillEntityIndicesStep implements UpgradeStep {
                     Collectors.toMap(
                         ReindexConfig::name, Function.identity(), (left, right) -> left));
         // Phase 1 keeps rows for indices no longer managed in the current mode (for example, V3
-        // rows left behind after switching entityIndex.mode from v3 back to v2) so progress is not
-        // lost if that mode is re-enabled. Skip them here rather than failing the non-blocking run.
+        // rows left behind after switching entityIndex.mode from v3 back to v2). Skip them here
+        // rather than failing the non-blocking run.
         List<String> managedPending = new ArrayList<>();
         for (String indexName : pending) {
           if (!configsByName.containsKey(indexName)) {

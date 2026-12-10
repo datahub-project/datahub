@@ -1,5 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.indexbuilder;
 
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultConditionalPersist;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
@@ -303,6 +304,18 @@ public final class IncrementalReindexState {
     return get(resultMap, indexName, INDEX_VERSION)
         .map(EntityIndexVersion::valueOf)
         .orElse(EntityIndexVersion.V2);
+  }
+
+  /** Returns true when {@code version} is disabled in {@code entityIndexConfig}. */
+  public static boolean isIndexVersionDisabled(
+      @Nonnull EntityIndexVersion version, @Nullable EntityIndexConfiguration entityIndexConfig) {
+    if (entityIndexConfig == null) {
+      return false;
+    }
+    return switch (version) {
+      case V3 -> entityIndexConfig.getV3() == null || !entityIndexConfig.getV3().isEnabled();
+      case V2 -> entityIndexConfig.getV2() != null && !entityIndexConfig.getV2().isEnabled();
+    };
   }
 
   /** Marks {@code indexName}'s old backing index as holding documents under another id scheme. */

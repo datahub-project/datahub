@@ -50,6 +50,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -106,7 +107,7 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
   private final String upgradeVersion;
   private final BuildIndicesConfiguration buildIndicesConfig;
   @Nullable private final UpdateIndicesService updateIndicesService;
-  @Nullable private final EntityIndexConfiguration entityIndexConfig;
+  @Nonnull private final EntityIndexConfiguration entityIndexConfig;
   private final Urn upgradeIdUrn;
   private final Urn phase1UpgradeIdUrn;
 
@@ -118,29 +119,8 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
       Supplier<Set<Pair<Urn, StructuredPropertyDefinition>>> structuredProperties,
       String upgradeVersion,
       @Nullable BuildIndicesConfiguration buildIndicesConfig,
-      @Nullable UpdateIndicesService updateIndicesService) {
-    this(
-        opContext,
-        entityService,
-        aspectDao,
-        indexedServices,
-        structuredProperties,
-        upgradeVersion,
-        buildIndicesConfig,
-        updateIndicesService,
-        null);
-  }
-
-  public IncrementalReindexCatchUpStep(
-      OperationContext opContext,
-      EntityService<?> entityService,
-      AspectDao aspectDao,
-      List<ElasticSearchIndexed> indexedServices,
-      Supplier<Set<Pair<Urn, StructuredPropertyDefinition>>> structuredProperties,
-      String upgradeVersion,
-      @Nullable BuildIndicesConfiguration buildIndicesConfig,
       @Nullable UpdateIndicesService updateIndicesService,
-      @Nullable EntityIndexConfiguration entityIndexConfig) {
+      @Nonnull EntityIndexConfiguration entityIndexConfig) {
     this.opContext = opContext;
     this.entityService = entityService;
     this.aspectDao = aspectDao;
@@ -150,7 +130,8 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
     this.buildIndicesConfig =
         buildIndicesConfig != null ? buildIndicesConfig : new BuildIndicesConfiguration();
     this.updateIndicesService = updateIndicesService;
-    this.entityIndexConfig = entityIndexConfig;
+    this.entityIndexConfig =
+        Objects.requireNonNull(entityIndexConfig, "entityIndexConfig must not be null");
     this.upgradeIdUrn = BootstrapStep.getUpgradeUrn(UPGRADE_ID_PREFIX + "_" + upgradeVersion);
     this.phase1UpgradeIdUrn =
         BootstrapStep.getUpgradeUrn(
@@ -199,6 +180,10 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
             && !fillOutstanding(phase1State)
             && IncrementalReindexState.isCatchUpCompleteForAllIndices(
                 phase1State, catchUpState, indexName -> !isEntityIndexDisabled(indexName))) {
+          if (!buildIndicesConfig.isRollbackDualWriteEnabled()) {
+            retireRollbackDualWriteTargets(
+                allIndexStates, catchUpState, phase1Result.get().getState());
+          }
           log.info("Catch-up already completed for all indices, skipping");
           return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.SUCCEEDED);
         }
@@ -286,28 +271,8 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
         if (!buildIndicesConfig.isRollbackDualWriteEnabled()
             && !anyIndexFailed
             && !fillLeftFailed) {
-          for (Map.Entry<String, Map<String, String>> entry : allIndexStates.entrySet()) {
-            String indexName = entry.getKey();
-            if (isEntityIndexDisabled(indexName)) {
-              continue;
-            }
-            String status = entry.getValue().get(IncrementalReindexState.STATUS);
-            Optional<CatchUpStatus> catchUpStatus =
-                IncrementalReindexState.getCatchUpStatus(catchUpState, indexName);
-            if (IncrementalReindexState.Status.COMPLETED.name().equals(status)
-                && catchUpStatus.isPresent()
-                && catchUpStatus.get() == CatchUpStatus.COMPLETED) {
-              DataHubUpgradeState phaseState = phase1Result.get().getState();
-              DataHubUpgradeResultConditionalPersist.mergeAndPersist(
-                  opContext,
-                  entityService,
-                  phase1UpgradeIdUrn,
-                  IncrementalReindexState.persistDualWriteDisabledMerge(indexName, phaseState));
-              log.info(
-                  "Marked index {} as DUAL_WRITE_DISABLED (rollbackDualWriteEnabled=false)",
-                  indexName);
-            }
-          }
+          retireRollbackDualWriteTargets(
+              allIndexStates, catchUpState, phase1Result.get().getState());
         }
 
         if (anyIndexFailed || fillLeftFailed) {
@@ -324,6 +289,30 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
         return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
       }
     };
+  }
+
+  private void retireRollbackDualWriteTargets(
+      Map<String, Map<String, String>> allIndexStates,
+      Map<String, String> catchUpState,
+      DataHubUpgradeState phaseState)
+      throws Exception {
+    for (Map.Entry<String, Map<String, String>> entry : allIndexStates.entrySet()) {
+      String indexName = entry.getKey();
+      String status = entry.getValue().get(IncrementalReindexState.STATUS);
+      Optional<CatchUpStatus> catchUpStatus =
+          IncrementalReindexState.getCatchUpStatus(catchUpState, indexName);
+      if (IncrementalReindexState.Status.COMPLETED.name().equals(status)
+          && catchUpStatus.isPresent()
+          && catchUpStatus.get() == CatchUpStatus.COMPLETED) {
+        DataHubUpgradeResultConditionalPersist.mergeAndPersist(
+            opContext,
+            entityService,
+            phase1UpgradeIdUrn,
+            IncrementalReindexState.persistDualWriteDisabledMerge(indexName, phaseState));
+        log.info(
+            "Marked index {} as DUAL_WRITE_DISABLED (rollbackDualWriteEnabled=false)", indexName);
+      }
+    }
   }
 
   private CatchUpStatus catchUpIndex(
@@ -551,18 +540,15 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
   }
 
   private boolean isEntityIndexDisabled(@Nonnull String indexName) {
-    if (entityIndexConfig == null) {
-      return false;
+    IndexConvention indexConvention = opContext.getSearchContext().getIndexConvention();
+    if (indexConvention.isSemanticEntityIndexOrBackingType(indexName)) {
+      return (entityIndexConfig.getV2() != null && !entityIndexConfig.getV2().isEnabled())
+          || entityIndexConfig.getSemanticSearch() == null
+          || !entityIndexConfig.getSemanticSearch().isEnabled();
     }
-    Optional<EntityIndexVersion> version =
-        opContext.getSearchContext().getIndexConvention().entityIndexVersionOf(indexName);
-    if (version.isEmpty()) {
-      return false;
-    }
-    return switch (version.get()) {
-      case V3 -> entityIndexConfig.getV3() == null || !entityIndexConfig.getV3().isEnabled();
-      case V2 -> entityIndexConfig.getV2() != null && !entityIndexConfig.getV2().isEnabled();
-    };
+    Optional<EntityIndexVersion> version = indexConvention.entityIndexVersionOf(indexName);
+    return version.isPresent()
+        && IncrementalReindexState.isIndexVersionDisabled(version.get(), entityIndexConfig);
   }
 
   /**
