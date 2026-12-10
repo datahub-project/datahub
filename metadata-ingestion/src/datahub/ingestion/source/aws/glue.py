@@ -2644,7 +2644,8 @@ class GlueSource(StatefulIngestionSourceBase):
             platform_instance=resolved.platform_instance,
         )
 
-        # Computed once: it bumps counters and reports warnings.
+        # Computed once: it bumps counters and reports warnings, and it decides below
+        # whether a resource link to a view has its SQL parsed.
         link_owner_urn = self._resource_link_upstream_urn(table, dataset_urn)
         yield from self._extract_record(
             dataset_urn, table, full_table_name, resource_link_owner_urn=link_owner_urn
