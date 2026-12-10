@@ -18,6 +18,7 @@ extend type DataJob implements HasDomain
 extend type DataProduct implements HasDomain
 extend type Dataset implements HasDomain
 extend type Document implements HasDomain
+extend type GenericEntity implements HasDomain
 extend type GlossaryNode implements HasDomain
 extend type GlossaryTerm implements HasDomain
 extend type MLFeature implements HasDomain

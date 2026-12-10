@@ -375,7 +375,7 @@ public class StatefulTokenServiceTest {
     tokenService.revokeAccessToken(opContext, tokenService.hash(token));
 
     // Validation should fail.
-    assertThrows(TokenException.class, () -> tokenService.validateAccessToken(token));
+    assertThrows(TokenRevokedException.class, () -> tokenService.validateAccessToken(token));
   }
 
   private void mockStateful() {}

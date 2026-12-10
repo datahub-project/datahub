@@ -219,11 +219,13 @@ def ai_scenarios(root: Path, tmp: Path) -> list[Scenario]:
 
 def zdu_scenarios(root: Path) -> list[Scenario]:
     # .github/workflows/zdu-e2e-daily.yml; per-phase image tags the framework sets are left out.
-    env = {
-        **base_env(),
-        "DATAHUB_LOCAL_COMMON_ENV": "zdu-test.env",
-        "DATAHUB_VERSION": "quickstart",
-    }
+    env = {**base_env(), "DATAHUB_VERSION": "quickstart"}
+    # The framework's runner selects the job folder; older trees used the ad-hoc zdu-test.env.
+    job_dir = root / "smoke-test/env/zdu"
+    if job_dir.is_dir():
+        env["DATAHUB_ENV_JOB_DIR"] = str(job_dir.resolve())
+    else:
+        env["DATAHUB_LOCAL_COMMON_ENV"] = "zdu-test.env"
     files = ["-f", "docker-compose.yml", "-f", "docker-compose.zdu-test-override.yml"]
     return [
         Scenario(f"zdu/{p}", root / "docker/profiles", files + ["--profile", p], env)

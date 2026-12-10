@@ -176,6 +176,44 @@ public class SemanticSearchAcrossEntitiesResolverTest {
   }
 
   @Test
+  public void testSemanticSearchHonoursEntityTypeNames() throws Exception {
+    SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();
+    input.setTypes(Collections.singletonList(EntityType.DATASET));
+    input.setEntityTypeNames(Collections.singletonList("chart"));
+    input.setQuery("revenue");
+    when(mockEnvironment.getArgument("input")).thenReturn(input);
+    when(mockSemanticSearchService.semanticSearchAcrossEntities(
+            any(OperationContext.class),
+            anyList(),
+            anyString(),
+            any(),
+            anyList(),
+            anyInt(),
+            anyInt(),
+            anyList()))
+        .thenReturn(
+            new SearchResult()
+                .setEntities(new SearchEntityArray())
+                .setFrom(0)
+                .setPageSize(10)
+                .setNumEntities(0)
+                .setMetadata(new SearchResultMetadata()));
+
+    resolver.get(mockEnvironment).get();
+
+    verify(mockSemanticSearchService)
+        .semanticSearchAcrossEntities(
+            any(OperationContext.class),
+            eq(Arrays.asList("dataset", "chart")),
+            eq("revenue"),
+            any(),
+            anyList(),
+            anyInt(),
+            anyInt(),
+            anyList());
+  }
+
+  @Test
   public void testSemanticSearchSingleEntityType() throws Exception {
     // Given: Single entity type search (should still work)
     SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();

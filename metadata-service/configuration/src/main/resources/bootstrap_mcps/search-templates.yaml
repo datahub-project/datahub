@@ -591,7 +591,7 @@
   changeType: UPSERT
   aspect:
     name: Light
-    description: "Cheaper text query for a relevance-sorted page that does not filter on a column and has fewer than four tokens. A longer query skips this rung and continues to fulltext. Keeps the result when it finds a hit, or when an empty result is an identifier or a long name. Otherwise continues to fulltext."
+    description: "Cheaper text query for a relevance-sorted page that does not filter on a column and has fewer than four tokens. A longer query skips this rung and continues to fulltext-plain without fuzzy matching; a miss there continues to fulltext. Keeps the result when it finds a hit, or when an empty result is an identifier or a long name. Otherwise continues through fulltext-plain to fulltext."
     dialect: ELASTICSEARCH
     apiVersion: 1
     editable: false
@@ -1091,6 +1091,28 @@
         - pageSize
         - -columnFilter
         - -longQuery
+      stop:
+        - minHits: 1
+        - emptyWhen: spacelessIdentifier
+      next: urn:li:searchTemplate:fulltext-plain
+- entityUrn: urn:li:searchTemplate:fulltext-plain
+  entityType: searchTemplate
+  aspectName: searchTemplateProperties
+  changeType: UPSERT
+  aspect:
+    name: Fulltext without fuzzy
+    description: "First rung for a query of four or more tokens: fulltext without fuzzy matching, which costs the most on a long query. Keeps the result when it finds a hit, or when an empty result is an identifier or a long name. Otherwise continues to fulltext, which matches near spellings."
+    dialect: ELASTICSEARCH
+    apiVersion: 1
+    editable: false
+    parent: urn:li:searchTemplate:fulltext
+    # Zero edits leave every word without a fuzzy suffix.
+    normalization:
+      shortFuzzyEdits: 0
+      mediumFuzzyEdits: 0
+    ladder:
+      select:
+        - longQuery
       stop:
         - minHits: 1
         - emptyWhen: spacelessIdentifier

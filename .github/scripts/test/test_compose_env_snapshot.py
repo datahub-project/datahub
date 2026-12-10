@@ -45,3 +45,13 @@ def test_known_broken_counts_only_with_its_recorded_error() -> None:
     }
 
     assert snapshot.unexpected_failures(result) == ["shell/debug-frontend"]
+
+
+def test_zdu_scenarios_use_the_job_folder_when_the_tree_has_one(tmp_path: Path) -> None:
+    (old,) = {s.env.get("DATAHUB_LOCAL_COMMON_ENV") for s in snapshot.zdu_scenarios(tmp_path)}
+    assert old == "zdu-test.env"
+
+    (tmp_path / "smoke-test/env/zdu").mkdir(parents=True)
+    for scenario in snapshot.zdu_scenarios(tmp_path):
+        assert scenario.env["DATAHUB_ENV_JOB_DIR"] == str(tmp_path.resolve() / "smoke-test/env/zdu")
+        assert "DATAHUB_LOCAL_COMMON_ENV" not in scenario.env

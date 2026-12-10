@@ -35,6 +35,7 @@ import com.linkedin.metadata.models.annotation.SearchableAnnotation.FieldType;
 import com.linkedin.metadata.models.annotation.SearchableRefAnnotation;
 import com.linkedin.metadata.models.extractor.FieldExtractor;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.search.elasticsearch.index.entity.SemanticEmbeddingMappings;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.search.utils.SearchDocumentSanitizer;
 import com.linkedin.metadata.utils.AuditStampUtils;
@@ -198,6 +199,26 @@ public class SearchDocumentTransformer {
   }
 
   /**
+   * The document to write to a V2 base entity index: a copy without the semantic-only root fields
+   * ({@link SemanticEmbeddingMappings#V2_BASE_EXCLUDED_ROOT_FIELDS}), which belong to the semantic
+   * sidecar. Empty when stripping removed those fields and left nothing but {@code urn}, so a
+   * semanticContent-only event has nothing to write to the base index. A document that carried none
+   * of those fields is returned unchanged, including a urn-only one from an aspect with no
+   * searchable fields.
+   */
+  public static Optional<ObjectNode> toV2BaseIndexDocument(@Nonnull ObjectNode searchDocument) {
+    final ObjectNode copy = searchDocument.deepCopy();
+    boolean removedAny = false;
+    for (String field : SemanticEmbeddingMappings.V2_BASE_EXCLUDED_ROOT_FIELDS) {
+      removedAny |= copy.remove(field) != null;
+    }
+    if (removedAny && copy.size() == 1 && copy.has("urn")) {
+      return Optional.empty();
+    }
+    return Optional.of(copy);
+  }
+
+  /**
    * While initially created to handle object type UPSERTS where the new value to upsert removes a
    * previous key for enabling structured properties, this has been extended for removing other
    * fields and nested values.
@@ -275,8 +296,10 @@ public class SearchDocumentTransformer {
       final Boolean forDelete,
       final AuditStamp mclCreateAuditStamp)
       throws RemoteInvocationException, URISyntaxException {
+    final EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
     final Map<SearchableFieldSpec, List<Object>> extractedSearchableFields =
-        FieldExtractor.extractFields(aspect, aspectSpec.getSearchableFieldSpecs(), maxValueLength);
+        FieldExtractor.extractFields(
+            aspect, entityDocumentFieldSpecs(entitySpec, aspectSpec), maxValueLength);
     final Map<SearchableRefFieldSpec, List<Object>> extractedSearchRefFields =
         FieldExtractor.extractFields(
             aspect, aspectSpec.getSearchableRefFieldSpecs(), maxValueLength);
@@ -289,7 +312,6 @@ public class SearchDocumentTransformer {
     searchDocument.put("urn", urn.toString());
 
     // Check if the entity has any searchable aspects
-    EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
     boolean entityHasSearchableAspects = !entitySpec.getSearchableFieldSpecs().isEmpty();
 
     if (!extractedSearchableFields.isEmpty()
@@ -334,6 +356,29 @@ public class SearchDocumentTransformer {
       }
     }
     return result;
+  }
+
+  /**
+   * A timeseries aspect is written into the entity document as a partial update, so a field it
+   * shares with a versioned aspect of the same entity (both include the same record, e.g.
+   * CustomProperties or ExternalReference) would replace that aspect's value on every event, or
+   * clear it when the event does not carry the field. The versioned aspect owns such a field.
+   */
+  private static List<SearchableFieldSpec> entityDocumentFieldSpecs(
+      @Nonnull final EntitySpec entitySpec, @Nonnull final AspectSpec aspectSpec) {
+    if (!aspectSpec.isTimeseries()) {
+      return aspectSpec.getSearchableFieldSpecs();
+    }
+    final Set<String> versionedFieldNames =
+        entitySpec.getAspectSpecs().stream()
+            .filter(spec -> !spec.isTimeseries())
+            .flatMap(spec -> spec.getSearchableFieldSpecs().stream())
+            .map(spec -> spec.getSearchableAnnotation().getFieldName())
+            .collect(Collectors.toSet());
+    return aspectSpec.getSearchableFieldSpecs().stream()
+        .filter(
+            spec -> !versionedFieldNames.contains(spec.getSearchableAnnotation().getFieldName()))
+        .collect(Collectors.toList());
   }
 
   public void setSearchableValue(

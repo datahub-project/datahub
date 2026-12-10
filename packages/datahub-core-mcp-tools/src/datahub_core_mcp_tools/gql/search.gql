@@ -21,6 +21,28 @@ fragment SearchEntityInfo on Entity {
     }
   }
   ... on Document {
+    # Shown to the agent as a card (document_card.py).
+    okfProperties { #[since oss=1.10.0]
+      type
+      description
+      status
+      staleAfter
+      conceptId
+      declaredId
+      bundle {
+        location
+        rootPath
+      }
+      frontmatter
+      verified {
+        by
+        at
+      }
+      generated {
+        by
+        at
+      }
+    }
     info {
       title
       lastModified {
