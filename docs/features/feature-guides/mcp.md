@@ -43,6 +43,8 @@ Once connected, try questions like:
 
 With **DataHub Cloud**, you can also create [scoped custom MCP servers](./scoped-mcp-servers.md) — named endpoints with their own tools, instructions, and views for domain-specific agents (Context Platform private beta).
 
+From **DataHub Cloud v2.5.0**, the DataHub MCP server can also expose the tools of your [AI plugins](./ask-datahub-plugins/overview.md), such as Snowflake, Databricks, or BigQuery. Connect the warehouse inside DataHub with a shared API key or OAuth, and your agent gets DataHub's tools and the warehouse's tools from a single MCP server. See [Expose AI Plugin Tools](./scoped-mcp-servers.md#expose-ai-plugin-tools).
+
 ## Tools
 
 The DataHub MCP Server provides the following tools, grouped by whether they read from or write to DataHub. All tools are annotated with MCP-standard hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so compatible clients (e.g. Claude) can surface which tools modify catalog state and prompt for confirmation accordingly.
