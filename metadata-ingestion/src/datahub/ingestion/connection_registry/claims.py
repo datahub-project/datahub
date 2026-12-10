@@ -35,6 +35,7 @@ from datahub.ingestion.api.report import Report
 from datahub.ingestion.connection_registry.namespace import (
     ConnectionKey,
 )
+from datahub.ingestion.graph.client import ClaimedConnectionUrns
 from datahub.ingestion.source_report.ingestion_stage import (
     PLATFORM_INSTANCE_CLAIMS,
     IngestionHighStage,
@@ -90,7 +91,7 @@ class ClaimsGraph(Protocol):
 
     def get_connections_claimed_by(
         self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
-    ) -> Optional[List[str]]: ...
+    ) -> Optional[ClaimedConnectionUrns]: ...
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,9 @@ class ConnectionClaimReport(Report):
     # Why the claim set may be missing addresses it would normally hold. Nothing is
     # retired on such a run, so a transient read failure cannot retire an alias.
     claims_incomplete: Optional[str] = None
+    # Set when the ingestion token cannot read every claim that lists this pipeline.
+    # Those claims are neither released nor retired.
+    claims_not_readable: Optional[str] = None
     # Local addresses (localhost, loopback IPs) that were not claimed, because every
     # local setup uses them. The source's other addresses are still claimed.
     addresses_not_claimed: LossyList[str] = field(default_factory=LossyList)
@@ -343,6 +347,14 @@ def _claim_and_report(
             "retired, so consumers may not resolve this connector's platform instance. "
             "Check that the ingestion token may edit dataPlatformConnection entities.",
             context=str(list(claims_report.claims_failed)),
+        )
+    if claims_report.claims_not_readable:
+        report.warning(
+            title="Platform instance claims not readable",
+            message=f"Some {platform_name} claims of this pipeline are hidden from the "
+            "ingestion token, so they were not released or retired. Grant the token "
+            "READ on dataPlatformConnection entities.",
+            context=claims_report.claims_not_readable,
         )
     if claims_report.claims_incomplete:
         report.info(
@@ -651,7 +663,11 @@ def _release_unpresented(
     )
     if candidates is None:
         return
-    for urn in candidates:
+    if not candidates.complete:
+        report.claims_not_readable = (
+            f"The ingestion token cannot read every claim of pipeline {pipeline_name}."
+        )
+    for urn in candidates.urns:
         if urn in presented_urns:
             continue
         # One claim that cannot be read must not leave the rest active.

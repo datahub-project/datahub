@@ -5,7 +5,6 @@ import static com.linkedin.metadata.connectionregistry.ConnectionKeys.NORMALIZER
 
 import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
-import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
@@ -16,7 +15,6 @@ import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
-import io.datahubproject.openapi.exception.UnauthorizedException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -91,7 +89,7 @@ public class PlatformInstanceRegistryController {
     Snapshot snapshot =
         readable == candidates
             ? snapshotFor(claims, platformFilter)
-            : buildSnapshot(toEntries(readable, null));
+            : buildSnapshot(toEntries(readable, null), false);
     String etag = "\"" + snapshot.getVersion() + "\"";
     if (etag.equals(ifNoneMatch)) {
       return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
@@ -109,12 +107,10 @@ public class PlatformInstanceRegistryController {
       @RequestParam(value = "claimedBy") String claimedBy,
       @RequestParam(value = "platforms", required = false) String platforms) {
     Set<String> platformFilter = parsePlatforms(platforms);
-    List<Claim> readable =
-        readableClaims(
-            request,
-            "getPlatformInstanceClaims",
-            candidates(registryCache.getClaims(), claimedBy, platformFilter));
-    return ResponseEntity.ok(claimedBy(readable, claimedBy, platformFilter));
+    List<Claim> candidates = candidates(registryCache.getClaims(), claimedBy, platformFilter);
+    List<Claim> readable = readableClaims(request, "getPlatformInstanceClaims", candidates);
+    return ResponseEntity.ok(
+        claimedBy(readable, claimedBy, platformFilter, readable == candidates));
   }
 
   /**
@@ -147,7 +143,7 @@ public class PlatformInstanceRegistryController {
     Optional<Set<String>> filter = Optional.ofNullable(platforms);
     Snapshot snapshot = memo.byFilter().get(filter);
     if (snapshot == null) {
-      snapshot = buildSnapshot(toEntries(claims, platforms));
+      snapshot = buildSnapshot(toEntries(claims, platforms), true);
       // Filters come from the request, so the memo is bounded.
       if (memo.byFilter().size() < MAX_MEMOIZED_FILTERS) {
         memo.byFilter().put(filter, snapshot);
@@ -160,8 +156,11 @@ public class PlatformInstanceRegistryController {
    * The claims the caller may read, each checked on its own connection URN, so a policy scoped to
    * some connections, or excluding some, applies per claim. Returns {@code claims} itself when
    * every claim is readable. The claims are read from the cache as the system, so this is the only
-   * check. The type-level check only decides between a 403 and an empty answer; it never makes a
-   * claim readable.
+   * check.
+   *
+   * <p>A claim the caller may not read is left out rather than failing the request: a type-level
+   * check cannot tell a caller with no access from one whose policy names other connections, so it
+   * would answer 403 to the second. The response says when something was left out instead.
    */
   private List<Claim> readableClaims(
       HttpServletRequest request, String action, List<Claim> claims) {
@@ -178,21 +177,11 @@ public class PlatformInstanceRegistryController {
             authorizationChain,
             authentication,
             true);
-    List<Claim> readable =
-        readable(
-            claims,
-            urn ->
-                EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
-                    opContext, ApiOperation.READ, List.of(urn)));
-    if (readable.isEmpty()
-        && !AuthUtil.isAPIAuthorizedEntityType(
-            opContext, ApiOperation.READ, DATA_PLATFORM_CONNECTION_ENTITY_NAME)) {
-      throw new UnauthorizedException(
-          authentication.getActor().toUrnStr()
-              + " is unauthorized to read "
-              + DATA_PLATFORM_CONNECTION_ENTITY_NAME);
-    }
-    return readable;
+    return readable(
+        claims,
+        urn ->
+            EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                opContext, ApiOperation.READ, List.of(urn)));
   }
 
   private static List<Claim> readable(List<Claim> claims, Predicate<Urn> canRead) {
@@ -229,23 +218,30 @@ public class PlatformInstanceRegistryController {
 
   @VisibleForTesting
   static ClaimedConnections claimedBy(
-      @Nonnull List<Claim> claims, @Nonnull String pipeline, @Nullable Set<String> platforms) {
+      @Nonnull List<Claim> claims,
+      @Nonnull String pipeline,
+      @Nullable Set<String> platforms,
+      boolean complete) {
     return new ClaimedConnections(
         claims.stream()
             .filter(c -> c.getClaimedBy().contains(pipeline))
             .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
             .map(c -> new ClaimedConnection(c.getUrn().toString(), c.getPlatform(), c.getState()))
             .sorted(Comparator.comparing(ClaimedConnection::getUrn))
-            .toList());
+            .toList(),
+        complete);
   }
 
   @VisibleForTesting
-  static Snapshot buildSnapshot(@Nonnull List<Entry> unsorted) {
+  static Snapshot buildSnapshot(@Nonnull List<Entry> unsorted, boolean complete) {
     List<Entry> entries =
         unsorted.stream()
             .sorted(Comparator.comparing(Entry::getPlatform).thenComparing(Entry::getKey))
             .toList();
-    StringBuilder canonical = new StringBuilder().append(NORMALIZER_VERSION);
+    // Completeness is part of the version, so a caller whose hidden claims change does not get a
+    // 304 for a body that says otherwise.
+    StringBuilder canonical =
+        new StringBuilder().append(NORMALIZER_VERSION).append(complete ? "" : "|partial");
     for (Entry e : entries) {
       canonical
           .append('\n')
@@ -263,6 +259,7 @@ public class PlatformInstanceRegistryController {
         .version(ConnectionKeys.sha256Hex(canonical.toString()).substring(0, 16))
         .normalizerVersion(NORMALIZER_VERSION)
         .entries(entries)
+        .complete(complete)
         .build();
   }
 
@@ -274,11 +271,17 @@ public class PlatformInstanceRegistryController {
 
     int normalizerVersion;
     List<Entry> entries;
+
+    /** False when claims the caller may not read were left out. */
+    boolean complete;
   }
 
   @Value
   public static class ClaimedConnections {
     List<ClaimedConnection> connections;
+
+    /** False when claims the caller may not read were left out. */
+    boolean complete;
   }
 
   @Value

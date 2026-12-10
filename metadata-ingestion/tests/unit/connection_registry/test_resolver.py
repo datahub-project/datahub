@@ -119,3 +119,11 @@ def test_normalizer_version_mismatch_is_reported() -> None:
     )
 
     assert report.normalizer_version_mismatch is not None
+
+
+def test_snapshot_with_hidden_claims_is_reported() -> None:
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {"normalizerVersion": NORMALIZER_VERSION, "entries": [], "complete": False}
+    )
+
+    assert not resolver.report.snapshot_complete
