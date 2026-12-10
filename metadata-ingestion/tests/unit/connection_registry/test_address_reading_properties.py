@@ -10,7 +10,9 @@ from sqlalchemy.engine.url import make_url
 
 from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
 from datahub.ingestion.connection_registry.namespace import normalize_namespace
+from datahub.ingestion.source.sql.mysql import MySQLConfig
 from datahub.ingestion.source.sql.postgres.source import PostgresConfig
+from datahub.ingestion.source.sql.sql_config import BasicSQLAlchemyConfig
 from datahub.ingestion.source.sql.sql_connection_claims import (
     build_sql_connection_claims,
 )
@@ -75,13 +77,27 @@ def _connected_host(text: str) -> Optional[str]:
     return (f"[{host}]" if ":" in host else host).lower().rstrip(".")
 
 
+def _config(text: str) -> BasicSQLAlchemyConfig:
+    if text.startswith("mysql"):
+        return MySQLConfig(sqlalchemy_uri=text, host_port="fallback.example.com")
+    return PostgresConfig(sqlalchemy_uri=text, host_port="fallback.example.com")
+
+
 def _claim(text: str) -> Tuple[List[str], ConnectionClaimReport]:
+    """Claims as the source makes them: after connecting with the URL the config
+    builds, which for some configs is not SQLAlchemy's reading of the URI."""
     report = ConnectionClaimReport()
+    config = _config(text)
+    try:
+        connected_url = make_url(config.get_sql_alchemy_url())
+    except Exception:
+        # The source cannot build a URL, so it never connects or claims.
+        return [], ConnectionClaimReport(claims_incomplete="not connected")
     claims = build_sql_connection_claims(
-        PostgresConfig(sqlalchemy_uri=text, host_port="fallback.example.com"),
-        "postgres",
+        config,
+        "mysql" if text.startswith("mysql") else "postgres",
         report,
-        connected_url=make_url(text),
+        connected_url=connected_url,
     )
     return [c.key.namespace for c in claims], report
 
@@ -140,6 +156,23 @@ def test_an_at_after_a_password_claims_nothing(address: Address) -> None:
 
 
 @_SETTINGS
+@given(
+    addresses(
+        schemes=_SQLALCHEMY_SCHEMES,
+        tails=("/db?host=other.example.com", "/db?port=6000", "/db?unix_socket=/tmp/s"),
+    )
+)
+def test_a_query_that_redirects_the_connection_claims_nothing(address: Address) -> None:
+    # With a ? in the user info, SQLAlchemy's query starts there instead.
+    if not address.plain_user_info or _connected_host(address.text) is None:
+        return
+    namespaces, report = _claim(address.text)
+
+    assert namespaces == [], address.text
+    assert report.claims_incomplete, address.text
+
+
+@_SETTINGS
 @given(addresses(schemes=_SQLALCHEMY_SCHEMES, tails=("", "/app", "/tenant@archive")))
 def test_a_plain_sql_uri_claims_its_host(address: Address) -> None:
     # SQLAlchemy itself reads db.example.com:1433/tenant@archive as user, password and
@@ -183,6 +216,20 @@ def test_a_plain_sql_uri_claims_its_host(address: Address) -> None:
             "postgres://db.example.com:5432",
         ),
         ("postgresql://[2001:db8::1]/app", "postgres://[2001:db8::1]:5432"),
+        # The driver connects to the host in the query, which the URL does not name.
+        ("postgresql://u:p" + "w@/db?host=prod.example.com", None),
+        ("postgresql:///db?host=prod.example.com", None),
+        # psycopg2 is handed the query's host and port over the URL's.
+        ("postgresql://db.example.com/db?host=other.example.com", None),
+        (
+            "postgresql://db.example.com/db?sslmode=require",
+            "postgres://db.example.com:5432",
+        ),
+        ("mysql+pymysql://u:p" + "w@db.example.com/db?unix_socket=/tmp/s", None),
+        # MySQL's config rebuilds the URL with urlsplit, which reads host "dbadmin".
+        ("mysql+pymysql://dbadmin:1234?ab" + "cd@db.example.com/db", None),
+        ("mysql+pymysql://dbadmin:1234#ab" + "cd@db.example.com/db", None),
+        ("mysql+pymysql://u:p" + "w@db.example.com/db", "mysql://db.example.com:3306"),
     ],
 )
 def test_sql_addresses_from_reviews(uri: str, namespace: Optional[str]) -> None:

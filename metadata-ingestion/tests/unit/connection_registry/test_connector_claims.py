@@ -1,6 +1,8 @@
 from typing import Dict
+from unittest import mock
 
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine
+from sqlalchemy.engine.url import make_url
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.sql.cockroachdb import (
@@ -35,8 +37,12 @@ def test_failed_fingerprint_query_claims_without_it() -> None:
     )
     graph = _FakeGraph()
     source.ctx.graph = graph  # type: ignore[assignment]
-    # SQLite has no @@server_uuid, so the query fails like a missing grant would.
-    inspector = inspect(create_engine("sqlite://"))
+    # SQLite has no @@server_uuid, so the query fails like a missing grant would. The
+    # engine stands in for a connection to the recipe's server, whose host the claim
+    # is taken from.
+    engine = create_engine("sqlite://")
+    engine.url = make_url("mysql+pymysql://db.internal:3306")
+    inspector = mock.MagicMock(engine=engine)
 
     source._claim_platform_instance_connections(inspector)
 

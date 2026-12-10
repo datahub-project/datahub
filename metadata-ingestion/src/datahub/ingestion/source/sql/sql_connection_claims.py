@@ -5,7 +5,7 @@ from typing import List, Optional, Sequence
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
-from sqlalchemy.engine.url import URL
+from sqlalchemy.engine.url import URL, make_url
 
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
@@ -75,6 +75,26 @@ def _user_info_may_hold_the_host(uri: str, url: URL) -> bool:
     return end is not None and "@" in rest[end.start() :]
 
 
+# Query parameters that send the driver somewhere other than the URL's host and port.
+_REDIRECTING_QUERY_KEYS = frozenset(
+    {"host", "hostaddr", "port", "service", "unix_socket", "odbc_connect"}
+)
+
+
+def _uri_names_the_connected_host(uri: str, connected_url: URL) -> bool:
+    """Whether SQLAlchemy's own reading of ``uri`` names the host the engine connected
+    to, with no user info that may hold it. Some configs rebuild the URL with another
+    parser (urlsplit reads mysql://dbadmin:1234?x@db.example.com as host "dbadmin"),
+    and then the connection does not settle which part was the password."""
+    try:
+        written = make_url(uri)
+    except Exception:
+        return False
+    # Host names are compared without case: urlsplit lowercases them.
+    same_host = (written.host or "").lower() == (connected_url.host or "").lower()
+    return same_host and not _user_info_may_hold_the_host(uri, written)
+
+
 def _not_claimable(report: ConnectionClaimReport, shown: str) -> List[ConnectionClaim]:
     report.addresses_not_claimed.append(shown)
     # The run cannot tell which server it presents, so it must not retire the claim it
@@ -100,11 +120,19 @@ def build_sql_connection_claims(
     unencoded password or database name holds an ``@`` and could be read more than one
     way. A source that connects to ``host_port`` without SQLAlchemy passes None."""
     if connected_url is not None:
-        if config.sqlalchemy_uri and _user_info_may_hold_the_host(
+        if config.sqlalchemy_uri and not _uri_names_the_connected_host(
             config.sqlalchemy_uri, connected_url
         ):
             return _not_claimable(report, UNREADABLE_URI_ADDRESS)
-        address = _url_address(connected_url) or config.host_port
+        connected = _url_address(connected_url)
+        redirected = _REDIRECTING_QUERY_KEYS & {k.lower() for k in connected_url.query}
+        if connected is None or redirected:
+            # The driver reached a host the URL does not name, or not the one it names:
+            # SQLAlchemy passes query parameters over the URL's host and port (libpq's
+            # host=, hostaddr=, service=; pymysql's unix_socket=), and an ODBC connect
+            # string names its own. host_port may not be it either.
+            return _not_claimable(report, "<connection URL without a usable host>")
+        address = connected
     elif config.sqlalchemy_uri:
         # Nothing says which host the URI was read as.
         return _not_claimable(report, "<sqlalchemy_uri without a connection>")
