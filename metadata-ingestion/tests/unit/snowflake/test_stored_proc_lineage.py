@@ -230,11 +230,13 @@ def test_column_lineage_of_a_statement_inside_a_procedure_is_kept() -> None:
     fine_grained = _lineage(workunits)["final_b"].fineGrainedLineages or []
     assert len(fine_grained) == 1
     urn = extractor.identifiers.gen_dataset_urn
+    # The audit log reports COL_A; its casing in URNs follows the identifier config.
+    col_a = extractor.identifiers.snowflake_column_identifier("COL_A")
     assert fine_grained[0].upstreams == [
-        make_schema_field_urn(urn("db.s.raw_a"), "col_a")
+        make_schema_field_urn(urn("db.s.raw_a"), col_a)
     ]
     assert fine_grained[0].downstreams == [
-        make_schema_field_urn(urn("db.s.final_b"), "col_a")
+        make_schema_field_urn(urn("db.s.final_b"), col_a)
     ]
 
 
