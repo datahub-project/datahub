@@ -56,7 +56,8 @@ class WorkloadRunner(ABC):
 
     A runner does not mask secrets: a host that calls it directly masks
     `error.message`, `logs`, `report` and progress text before it stores or shows
-    them.
+    them. `datahub.executor.workload.executor.WorkloadExecutor` does that for its
+    host.
     """
 
     @property
@@ -213,12 +214,12 @@ class InProcessWorkloadRunner(WorkloadRunner):
 
         Does not cancel: call `cancel_all` first to ask runs to stop. Returns False if
         runs are still in flight, or another `close` is still closing the workload,
-        after `timeout` seconds; the runner then stays closing and a later `close`
-        can finish. `timeout` bounds only the wait, not the workload's `close`. A
-        `close` on the thread that is already closing the workload (e.g. from a signal
-        handler) returns False at once. Returns True once
-        the workload is closed. A workload `close` that raises is logged. Raises
-        RuntimeError if the calling thread runs an asyncio event loop.
+        after `timeout` seconds, logged at WARNING (at DEBUG when `timeout` is 0); the
+        runner then stays closing and a later `close` can finish. `timeout` bounds only
+        the wait, not the workload's `close`. A `close` on the thread that is already
+        closing the workload (e.g. from a signal handler) returns False at once.
+        Returns True once the workload is closed. A workload `close` that raises is
+        logged. Raises RuntimeError if the calling thread runs an asyncio event loop.
         """
         _refuse_in_event_loop("close")
         with self._cond:
@@ -234,12 +235,17 @@ class InProcessWorkloadRunner(WorkloadRunner):
                 self._closed = True
                 self._closer = threading.get_ident()
         if not ready:
+            level = logging.DEBUG if timeout == 0 else logging.WARNING
             if pending:
-                logger.warning(
-                    "%s: close timed out with runs in flight: %s", self._name, pending
+                logger.log(
+                    level,
+                    "%s: close timed out with runs in flight: %s",
+                    self._name,
+                    pending,
                 )
             else:
-                logger.warning(
+                logger.log(
+                    level,
                     "%s: close timed out while another close closes the workload",
                     self._name,
                 )
