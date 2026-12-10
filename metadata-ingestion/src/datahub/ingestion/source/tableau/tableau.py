@@ -138,7 +138,6 @@ from datahub.ingestion.source.tableau.tableau_common import (
     published_datasource_graphql_query,
     query_metadata_cursor_based_pagination,
     sheet_graphql_query,
-    split_server_address,
     tableau_field_to_schema_field,
     with_inherited_field_descriptions,
     workbook_graphql_query,
@@ -1098,24 +1097,25 @@ class TableauSourceReport(
 def parse_database_server_hostname(server_connection: Optional[str]) -> Optional[str]:
     """A connection string that is a URL is reduced to its host; anything else
     is returned as is. The key database_hostname_to_platform_instance_map uses.
-    None for a URL whose host cannot be told apart from its user info."""
+
+    This is urlparse's reading, as before the registry: a recipe key only selects a
+    map entry, so it keeps matching what earlier versions matched. With an
+    unencoded password it can be the user name; that is why the registry and the
+    server log use database_server_address, which refuses such an address."""
     if server_connection is None:
         return None
-    host_name = urlparse(server_connection).hostname
-    if host_name is None:
-        return server_connection
-    if "@" in server_connection:
-        # urlparse ends the user info at the first @ and the authority at the first
-        # / ? or #, so with an unencoded password its "host" can be the user name or
-        # a piece of the password. The host is read as the registry key reads it.
-        try:
-            return split_server_address(server_connection)[0]
-        except ValueError:
-            return None
-    return host_name
+    return urlparse(server_connection).hostname or server_connection
 
 
 _PLAIN_HOST = re.compile(r"[\w.\-]+(:\d+)?|\[[0-9A-Fa-f:.%\w]+\](:\d+)?")
+
+
+def _is_readable_address(server_connection: Optional[str]) -> bool:
+    try:
+        database_server_address(server_connection)
+    except ValueError:
+        return False
+    return True
 
 
 def loggable_host(host_name: Optional[str]) -> Optional[str]:
@@ -1492,6 +1492,10 @@ class TableauSiteSource:
             name = database_server.get(c.NAME) or ""
             connection_type = database_server.get(c.CONNECTION_TYPE) or ""
 
+            # The parsed host is logged only when the address reads one way: otherwise
+            # it can be a user name or a piece of a password.
+            readable = _is_readable_address(server_connection)
+
             # An id-less server gets no map entry: None is the only "absent id"
             # sentinel, so a placeholder key here could collide with a table whose
             # own database id is missing and misroute it to this server.
@@ -1514,7 +1518,7 @@ class TableauSiteSource:
                 "Tableau database server: id=%s name=%r hostName=%s connectionType=%s",
                 database_server_id,
                 loggable_name(name),
-                loggable_host(host_name or server_connection),
+                loggable_host(host_name) if readable else "<not readable, not shown>",
                 connection_type,
             )
 
