@@ -44,34 +44,26 @@ class TestFivetranLogQuery:
         assert f"WHERE rn <= {custom_limit}" in sql
 
     def test_table_lineage_query_uses_configured_limit(self):
-        """Test that get_table_lineage_query uses the configured max_table_lineage_per_connector limit."""
-        custom_limit = 333
-        query = FivetranLogQuery(max_table_lineage_per_connector=custom_limit)
-        query.set_schema("test_schema")
+        """The query keeps max_table_lineage_per_connector pairs per connector."""
+        query = FivetranLogQuery(max_table_lineage_per_connector=7)
+        query.set_schema(LOG_SCHEMA)
 
-        sql = query.get_table_lineage_query(
-            connector_ids=["connector1", "connector2"],
+        rows = run_sql(
+            create_log([WIDE]), query.get_table_lineage_query([WIDE.connection_id])
         )
 
-        assert (
-            "QUALIFY ROW_NUMBER() OVER (PARTITION BY connection_id ORDER BY created_at DESC, "
-            f"source_table_id, destination_table_id) <= {custom_limit}" in sql
-        )
+        assert len(rows) == 7
 
     def test_column_lineage_query_uses_configured_limit(self):
-        """Test that get_column_lineage_query uses the configured max_column_lineage_per_connector limit."""
-        custom_limit = 5555
-        query = FivetranLogQuery(max_column_lineage_per_connector=custom_limit)
-        query.set_schema("test_schema")
+        """The query keeps max_column_lineage_per_connector pairs per connector."""
+        query = FivetranLogQuery(max_column_lineage_per_connector=55)
+        query.set_schema(LOG_SCHEMA)
 
-        sql = query.get_column_lineage_query(
-            connector_ids=["connector1", "connector2"],
+        rows = run_sql(
+            create_log([WIDE]), query.get_column_lineage_query([WIDE.connection_id])
         )
 
-        assert (
-            "QUALIFY ROW_NUMBER() OVER (PARTITION BY connection_id ORDER BY created_at DESC, "
-            f"source_column_id, destination_column_id) <= {custom_limit}" in sql
-        )
+        assert len(rows) == 55
 
     def test_is_valid_unquoted_identifier_valid_cases(self):
         """Test _is_valid_unquoted_identifier with valid identifiers."""
@@ -342,7 +334,12 @@ def test_lineage_limit_keeps_the_same_rows_when_created_at_ties():
             )
         }
         columns = {
-            (r["source_column_id"], r["destination_column_id"])
+            (
+                r["source_table_id"],
+                r["destination_table_id"],
+                r["source_column_name"],
+                r["destination_column_name"],
+            )
             for r in run_sql(
                 con, query.get_column_lineage_query([connector.connection_id])
             )

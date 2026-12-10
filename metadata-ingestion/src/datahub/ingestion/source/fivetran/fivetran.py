@@ -247,8 +247,8 @@ class FivetranSource(StatefulIngestionSourceBase):
             # Metadata API is plan-restricted. REST still owns connector
             # listing, schemas, users; DB plays both jobs+lineage backup
             # roles via the same instance.
-            # Both readers write into self.report from the REST worker
-            # threads, so they share one lock.
+            # In hybrid mode both readers write into self.report from the
+            # REST reader's worker threads, so they must share one lock.
             report_lock = threading.Lock()
             db_log_reader: Optional[FivetranLogDbReader] = (
                 self._build_db_log_reader(report_lock)
@@ -266,11 +266,9 @@ class FivetranSource(StatefulIngestionSourceBase):
                 db_lineage_reader=db_log_reader,
                 report_lock=report_lock,
             )
-        return self._build_db_log_reader()
+        return self._build_db_log_reader(threading.Lock())
 
-    def _build_db_log_reader(
-        self, report_lock: Optional[threading.Lock] = None
-    ) -> FivetranLogDbReader:
+    def _build_db_log_reader(self, report_lock: threading.Lock) -> FivetranLogDbReader:
         assert self.config.fivetran_log_config is not None  # validated upstream
         return FivetranLogDbReader(
             self.config.fivetran_log_config,
@@ -278,6 +276,7 @@ class FivetranSource(StatefulIngestionSourceBase):
             max_jobs_per_connector=self.config.max_jobs_per_connector,
             max_table_lineage_per_connector=self.config.max_table_lineage_per_connector,
             max_column_lineage_per_connector=self.config.max_column_lineage_per_connector,
+            include_column_lineage=self.config.include_column_lineage,
             report_lock=report_lock,
         )
 
@@ -1025,10 +1024,6 @@ class FivetranSource(StatefulIngestionSourceBase):
         )
         owner_email = self.log_reader.get_user_email(connector.user_id)
         owners = [CorpUserUrn(owner_email)] if owner_email else None
-
-        # Lineage truncation by max_table_lineage_per_connector /
-        # max_column_lineage_per_connector is reported by the log reader that
-        # applied the limit, where the exact number of dropped entries is known.
 
         # Connector-level DataJob: anchors sync run-history and connector
         # metadata, with no dataset I/O (lineage lives on the per-table jobs).

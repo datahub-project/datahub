@@ -4,11 +4,12 @@ import logging
 import threading
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import sqlglot
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
+from typing_extensions import LiteralString
 
 from datahub.configuration.common import AllowDenyPattern, ConfigurationError
 from datahub.ingestion.source.bigquery_v2.bigquery_connection import (
@@ -47,19 +48,42 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class _LineageLimit:
-    """One per-connector lineage limit, as the truncation warning names it."""
+    """One per-connector lineage limit, as its truncation warning names it."""
 
-    kind: Literal["table", "column"]
-    title: str
-    message: str
+    title: LiteralString
+    message: LiteralString
     config_field: str
-    limit: int
-    # Query column carrying the per-connector row count before the cut.
+    # Query column carrying the connector's row count from before the cut.
     total_key: str
 
 
 TABLE_LINEAGE_TRUNCATED_TITLE = "Fivetran connector table lineage truncated"
 COLUMN_LINEAGE_TRUNCATED_TITLE = "Fivetran connector column lineage truncated"
+
+_TABLE_LINEAGE_LIMIT = _LineageLimit(
+    title=TABLE_LINEAGE_TRUNCATED_TITLE,
+    message=(
+        "The connector has more distinct table pairs in the Fivetran log than "
+        "max_table_lineage_per_connector allows, so only the most recent ones were "
+        "ingested. Table pairs past the limit get no lineage from this run. Raise "
+        "max_table_lineage_per_connector to ingest them all."
+    ),
+    config_field="max_table_lineage_per_connector",
+    total_key=Constant.TOTAL_TABLE_LINEAGE_ROWS,
+)
+_COLUMN_LINEAGE_LIMIT = _LineageLimit(
+    title=COLUMN_LINEAGE_TRUNCATED_TITLE,
+    message=(
+        "The connector has more distinct column pairs in the Fivetran log than "
+        "max_column_lineage_per_connector allows, so only the most recent ones were "
+        "ingested. Tables whose column lineage did not fit still get table-level "
+        "lineage, but their column lineage is emitted empty and replaces any column "
+        "lineage earlier runs published for them. Raise "
+        "max_column_lineage_per_connector to keep it all."
+    ),
+    config_field="max_column_lineage_per_connector",
+    total_key=Constant.TOTAL_COLUMN_LINEAGE_ROWS,
+)
 
 
 def connector_from_log_row(row: Dict[str, Any], *, user_id: str) -> Connector:
@@ -102,47 +126,19 @@ class FivetranLogDbReader:
         max_jobs_per_connector: int = MAX_JOBS_PER_CONNECTOR_DEFAULT,
         max_table_lineage_per_connector: int = MAX_TABLE_LINEAGE_PER_CONNECTOR_DEFAULT,
         max_column_lineage_per_connector: int = MAX_COLUMN_LINEAGE_PER_CONNECTOR_DEFAULT,
-        report_lock: Optional[threading.Lock] = None,
+        include_column_lineage: bool = True,
+        *,
+        report_lock: threading.Lock,
     ) -> None:
         self.fivetran_log_config = fivetran_log_config
         self._report = report
         self._max_jobs_per_connector = max_jobs_per_connector
         self._max_table_lineage_per_connector = max_table_lineage_per_connector
         self._max_column_lineage_per_connector = max_column_lineage_per_connector
-        # REST-primary hybrid mode calls fetch_lineage_for_connectors from
-        # its worker threads, and this reader writes truncation warnings into
-        # the shared report from there: pass the REST reader's lock so every
-        # write to that report is serialised by the same lock.
-        self._report_lock = report_lock or threading.Lock()
-        self._table_lineage_limit = _LineageLimit(
-            kind="table",
-            title=TABLE_LINEAGE_TRUNCATED_TITLE,
-            message=(
-                "The connector has more table lineage entries in the Fivetran log than "
-                "max_table_lineage_per_connector allows, so only the most recent ones "
-                "were ingested. Table pairs past the limit get no lineage from this run. "
-                "To ingest them all, raise max_table_lineage_per_connector to at least "
-                "the total shown."
-            ),
-            config_field="max_table_lineage_per_connector",
-            limit=max_table_lineage_per_connector,
-            total_key=Constant.TOTAL_TABLE_LINEAGE_ROWS,
-        )
-        self._column_lineage_limit = _LineageLimit(
-            kind="column",
-            title=COLUMN_LINEAGE_TRUNCATED_TITLE,
-            message=(
-                "The connector has more column lineage entries in the Fivetran log than "
-                "max_column_lineage_per_connector allows, so only the most recent ones "
-                "were ingested. Tables whose column lineage did not fit still get "
-                "table-level lineage, but their column lineage is emitted empty and "
-                "replaces any column lineage earlier runs published for them. To keep "
-                "it all, raise max_column_lineage_per_connector to at least the total shown."
-            ),
-            config_field="max_column_lineage_per_connector",
-            limit=max_column_lineage_per_connector,
-            total_key=Constant.TOTAL_COLUMN_LINEAGE_ROWS,
-        )
+        self._include_column_lineage = include_column_lineage
+        # Shared with every other writer of `report` that may run concurrently
+        # (see FivetranSource._build_log_reader).
+        self._report_lock = report_lock
         (
             self.engine,
             self.fivetran_log_query,
@@ -316,9 +312,11 @@ class FivetranLogDbReader:
         self,
         rows: List[Dict[str, Any]],
         limit: _LineageLimit,
+        max_rows: int,
         connector_names: Mapping[str, str],
-    ) -> None:
-        """Warn once per connector whose lineage the query cut at `limit`.
+    ) -> int:
+        """Warn once per connector whose lineage the query cut at `max_rows`,
+        and return how many rows were dropped across all connectors.
 
         Each row carries its connector's row count from before the cut, so
         the dropped count is exact rather than inferred from hitting the limit.
@@ -328,15 +326,15 @@ class FivetranLogDbReader:
         for row in rows:
             connector_id = row[Constant.CONNECTOR_ID]
             kept_by_connector[connector_id] += 1
-            total = row.get(limit.total_key)
-            if total is not None:
-                total_by_connector[connector_id] = int(total)
+            total_by_connector[connector_id] = int(row[limit.total_key])
 
+        dropped_overall = 0
         for connector_id, total in total_by_connector.items():
             kept = kept_by_connector[connector_id]
             if total <= kept:
                 continue
             dropped = total - kept
+            dropped_overall += dropped
             name = connector_names.get(connector_id)
             label = (
                 f"{name} (connector_id: {connector_id})"
@@ -344,25 +342,21 @@ class FivetranLogDbReader:
                 else f"connector_id: {connector_id}"
             )
             with self._report_lock:
-                if limit.kind == "table":
-                    self._report.num_table_lineage_entries_dropped_by_limit += dropped
-                else:
-                    self._report.num_column_lineage_entries_dropped_by_limit += dropped
                 self._report.warning(
                     title=limit.title,
                     message=limit.message,
                     context=(
-                        f"{label}: {total} entries in the log, "
-                        f"{kept} ingested, {dropped} dropped; "
-                        f"{limit.config_field}={limit.limit}, "
+                        f"{label}: {total} in the log, {kept} ingested, "
+                        f"{dropped} dropped; {limit.config_field}={max_rows}, "
                         f"set it to {total} to ingest all of them"
                     ),
                 )
+        return dropped_overall
 
     def _get_column_lineage_metadata(
         self,
         connector_ids: List[str],
-        connector_names: Optional[Mapping[str, str]] = None,
+        connector_names: Mapping[str, str],
     ) -> Dict[Tuple[str, str], List[Dict[str, Any]]]:
         """
         Returns dict of column lineage metadata with key as (<SOURCE_TABLE_ID>, <DESTINATION_TABLE_ID>).
@@ -380,9 +374,14 @@ class FivetranLogDbReader:
                 connector_ids=connector_ids
             )
         )
-        self._report_lineage_truncation(
-            column_lineage_result, self._column_lineage_limit, connector_names or {}
+        dropped = self._report_lineage_truncation(
+            column_lineage_result,
+            _COLUMN_LINEAGE_LIMIT,
+            self._max_column_lineage_per_connector,
+            connector_names,
         )
+        with self._report_lock:
+            self._report.num_column_lineage_entries_dropped_by_limit += dropped
         for column_lineage in column_lineage_result:
             key = (
                 column_lineage[Constant.SOURCE_TABLE_ID],
@@ -394,7 +393,7 @@ class FivetranLogDbReader:
     def _get_table_lineage_metadata(
         self,
         connector_ids: List[str],
-        connector_names: Optional[Mapping[str, str]] = None,
+        connector_names: Mapping[str, str],
     ) -> Dict[str, List[Dict[str, Any]]]:
         """
         Returns dict of table lineage metadata with key as 'CONNECTOR_ID'.
@@ -410,9 +409,14 @@ class FivetranLogDbReader:
         table_lineage_result = self._query(
             self.fivetran_log_query.get_table_lineage_query(connector_ids=connector_ids)
         )
-        self._report_lineage_truncation(
-            table_lineage_result, self._table_lineage_limit, connector_names or {}
+        dropped = self._report_lineage_truncation(
+            table_lineage_result,
+            _TABLE_LINEAGE_LIMIT,
+            self._max_table_lineage_per_connector,
+            connector_names,
         )
+        with self._report_lock:
+            self._report.num_table_lineage_entries_dropped_by_limit += dropped
         for table_lineage in table_lineage_result:
             connectors_table_lineage_metadata[
                 table_lineage[Constant.CONNECTOR_ID]
@@ -546,7 +550,7 @@ class FivetranLogDbReader:
             connector.lineage = lineage_by_id.get(connector.connector_id, [])
 
     def fetch_lineage_for_connectors(
-        self, connector_ids: List[str]
+        self, connector_ids: List[str], connector_names: Mapping[str, str]
     ) -> Dict[str, List[TableLineage]]:
         """Standalone batched lineage fetch — used by `FivetranLogRestReader`
         in REST-primary hybrid mode as a fallback when Fivetran's Metadata
@@ -557,31 +561,34 @@ class FivetranLogDbReader:
         Type-based column-lineage opt-outs (e.g. Google Sheets) are not
         applied here — the caller doesn't pass connector types. Callers
         that need that opt-out should filter `connector_ids` themselves.
+        `connector_names` (by connector id) labels truncation warnings.
         """
         if not connector_ids:
             return {}
         return self._fetch_lineage_internal(
             tll_connector_ids=connector_ids,
             cll_connector_ids=connector_ids,
+            connector_names=connector_names,
         )
 
     def _fetch_lineage_internal(
         self,
         tll_connector_ids: List[str],
         cll_connector_ids: List[str],
-        connector_names: Optional[Mapping[str, str]] = None,
+        connector_names: Mapping[str, str],
     ) -> Dict[str, List[TableLineage]]:
         """Run the two warehouse queries and stitch the rows into
         TableLineage objects keyed by connector_id.
 
-        `connector_names` only labels truncation warnings; connectors
-        missing from it are named by id.
+        With `include_column_lineage` off the column query is not run at
+        all, so it costs nothing and reports no column-lineage truncation.
         """
         table_lineage_metadata = self._get_table_lineage_metadata(
             tll_connector_ids, connector_names
         )
         column_lineage_metadata = self._get_column_lineage_metadata(
-            cll_connector_ids, connector_names
+            cll_connector_ids if self._include_column_lineage else [],
+            connector_names,
         )
         result: Dict[str, List[TableLineage]] = {}
         for connector_id in tll_connector_ids:

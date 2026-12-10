@@ -185,11 +185,11 @@ FROM (
 )
 -- Ensure that we only get back one entry per source and destination pair.
 WHERE table_combo_rn = 1
--- The total is counted over the same rows the limit ranks, before the cut,
--- so the reader can tell exactly whether (and by how much) a connector was truncated.
--- The table ids break ties on created_at so the same log always keeps the same rows.
+-- The total above is counted over the same rows this limit ranks, before the cut,
+-- so the reader knows exactly how many a connector loses to it.
+-- The table ids order rows whose created_at is equal, so the same log always keeps the same rows.
 QUALIFY ROW_NUMBER() OVER (PARTITION BY connection_id ORDER BY created_at DESC, source_table_id, destination_table_id) <= {self.max_table_lineage_per_connector}
-ORDER BY connection_id, created_at DESC, source_table_id, destination_table_id
+ORDER BY connection_id, created_at DESC
 """
 
     def get_column_lineage_query(self, connector_ids: List[str]) -> str:
@@ -201,11 +201,8 @@ SELECT
     connection_id,
     source_table_id,
     destination_table_id,
-    source_column_id,
-    destination_column_id,
     source_column_name,
     destination_column_name,
-    created_at,
     COUNT(*) OVER (PARTITION BY connection_id) as {Constant.TOTAL_COLUMN_LINEAGE_ROWS}
 FROM (
     SELECT
@@ -230,9 +227,9 @@ FROM (
 )
 -- Ensure that we only get back one entry per (connector, source column, destination column) pair.
 WHERE column_combo_rn = 1
--- The total is counted over the same rows the limit ranks, before the cut,
--- so the reader can tell exactly whether (and by how much) a connector was truncated.
--- The column ids break ties on created_at so the same log always keeps the same rows.
+-- The total above is counted over the same rows this limit ranks, before the cut,
+-- so the reader knows exactly how many a connector loses to it.
+-- The column ids order rows whose created_at is equal, so the same log always keeps the same rows.
 QUALIFY ROW_NUMBER() OVER (PARTITION BY connection_id ORDER BY created_at DESC, source_column_id, destination_column_id) <= {self.max_column_lineage_per_connector}
-ORDER BY connection_id, created_at DESC, source_column_id, destination_column_id
+ORDER BY connection_id, created_at DESC
 """

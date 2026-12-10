@@ -95,7 +95,7 @@ class FivetranMetadataProbe(ProbeProviderBase):
     ) -> None:
         self._config = config
         self._report = _ProbeReport()
-        # Shared by the log and REST readers, which both write into _report.
+        # Both readers write into _report; see FivetranSource._build_log_reader.
         self._report_lock = threading.Lock()
         self._api_client = api_client
         if api_client is not None:
@@ -146,6 +146,7 @@ class FivetranMetadataProbe(ProbeProviderBase):
                 max_jobs_per_connector=self._config.max_jobs_per_connector,
                 max_table_lineage_per_connector=self._config.max_table_lineage_per_connector,
                 max_column_lineage_per_connector=self._config.max_column_lineage_per_connector,
+                include_column_lineage=self._config.include_column_lineage,
                 report_lock=self._report_lock,
             )
         except DEFECT_TYPES:
@@ -443,16 +444,15 @@ class FivetranMetadataProbe(ProbeProviderBase):
         /columns request, as it does in ingestion."""
         target = self._resolve(connector)
         if self._uses_rest:
-            fetched = self._rest_reader().fetch_lineage_with_source(target.connector_id)
+            fetched = self._rest_reader().fetch_lineage_with_source(
+                target.connector_id, target.connector_name
+            )
             lineage, lineage_source = fetched.lineage, fetched.source
         else:
             # The same call get_allowed_connectors_list makes, so the Google
             # Sheets column-lineage opt-out applies as it does in ingestion.
             self._db()._fill_connectors_lineage([target])
             lineage, lineage_source = target.lineage, LINEAGE_FROM_DB_LOG
-        # Truncation by max_table_lineage_per_connector /
-        # max_column_lineage_per_connector reaches probe_report from the reader
-        # that applied it, as it does in ingestion.
         emits_columns = self._config.include_column_lineage
         if not emits_columns:
             self._warn(

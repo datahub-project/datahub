@@ -1,12 +1,15 @@
 """The Fivetran Platform Connector log in an in-memory DuckDB, so the
-connector's own Snowflake SQL can be run for real (transpiled by sqlglot, as
-`FivetranLogDbReader._query` does) instead of matched against canned rows.
+connector's own SQL (written for Snowflake) runs for real instead of being
+matched against canned rows. sqlglot transpiles it to DuckDB here; the reader
+itself sends it to Snowflake as is and transpiles it only for BigQuery and
+Databricks.
 
 Columns follow https://fivetran.com/docs/logs/fivetran-platform/table-reference.
 """
 
 import json
 import pathlib
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -23,7 +26,7 @@ from datahub.ingestion.source.fivetran.config import (
 from datahub.ingestion.source.fivetran.fivetran_log_db_reader import (
     FivetranLogDbReader,
 )
-from tests.integration.fivetran._mock_engine import wire_sa2_engine_mock
+from tests.test_helpers.sa2_engine_mock import wire_sa2_engine_mock
 
 LOG_SCHEMA = "FIVETRAN_LOG"
 DESTINATION_ID = "my_destination_id"
@@ -227,7 +230,7 @@ def _query_handler(
     return handler
 
 
-_SNOWFLAKE_DESTINATION_CONFIG: Dict[str, Any] = {
+SNOWFLAKE_DESTINATION_CONFIG: Dict[str, Any] = {
     "account_id": "testid",
     "warehouse": "test_wh",
     "username": "test",
@@ -239,7 +242,8 @@ _SNOWFLAKE_DESTINATION_CONFIG: Dict[str, Any] = {
 
 
 @contextmanager
-def _engine_on(con: duckdb.DuckDBPyConnection) -> Iterator[None]:
+def log_engine_on(con: duckdb.DuckDBPyConnection) -> Iterator[None]:
+    """Every `FivetranLogDbReader` built inside this block queries `con`."""
     engine_mock = MagicMock()
     wire_sa2_engine_mock(engine_mock, _query_handler(con))
     with (
@@ -259,15 +263,21 @@ def _engine_on(con: duckdb.DuckDBPyConnection) -> Iterator[None]:
 def log_db_reader(
     con: duckdb.DuckDBPyConnection,
     report: FivetranSourceReport,
+    report_lock: threading.Lock,
+    max_table_lineage_per_connector: int,
+    max_column_lineage_per_connector: int,
 ) -> Iterator[FivetranLogDbReader]:
     """A `FivetranLogDbReader` (Snowflake destination) reading `con`."""
-    with _engine_on(con):
+    with log_engine_on(con):
         yield FivetranLogDbReader(
             FivetranLogConfig(
                 destination_platform="snowflake",
-                snowflake_destination_config=_SNOWFLAKE_DESTINATION_CONFIG,
+                snowflake_destination_config=SNOWFLAKE_DESTINATION_CONFIG,
             ),
             report,
+            max_table_lineage_per_connector=max_table_lineage_per_connector,
+            max_column_lineage_per_connector=max_column_lineage_per_connector,
+            report_lock=report_lock,
         )
 
 
@@ -287,7 +297,7 @@ def run_pipeline(
             "config": {
                 "fivetran_log_config": {
                     "destination_platform": "snowflake",
-                    "snowflake_destination_config": _SNOWFLAKE_DESTINATION_CONFIG,
+                    "snowflake_destination_config": SNOWFLAKE_DESTINATION_CONFIG,
                 },
                 "sources_to_platform_instance": {
                     c.connection_id: {
@@ -309,7 +319,7 @@ def run_pipeline(
         },
         "sink": {"type": "file", "config": {"filename": str(output_path)}},
     }
-    with _engine_on(con):
+    with log_engine_on(con):
         pipeline = Pipeline.create(recipe)
         pipeline.run()
         pipeline.raise_from_status()
