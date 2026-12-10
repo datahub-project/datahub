@@ -1010,20 +1010,25 @@ def get_overridden_info(
     platform_instance = (
         platform_instance_map.get(original_platform) if platform_instance_map else None
     )
-    hostname: Optional[str] = None
+    hostnames: List[str] = []
     if upstream_db_id is not None:
         if database_server_hostname_map is not None:
             hostname = database_server_hostname_map.get(upstream_db_id)
-    else:
+            if hostname is not None:
+                hostnames.append(hostname)
+    elif connection_address is not None:
         # Without a Tableau database id, the connection's own address names the
-        # server, so the recipe's hostname mapping still applies.
+        # server, so the recipe's hostname mapping still applies. Tableau reports a
+        # server as host:port or as a bare host, so a recipe key may be either.
+        hostnames.append(connection_address)
         hostname, _ = split_server_address(connection_address)
-    if (
-        hostname is not None
-        and database_hostname_to_platform_instance_map is not None
-        and hostname in database_hostname_to_platform_instance_map
-    ):
-        platform_instance = database_hostname_to_platform_instance_map[hostname]
+        if hostname is not None and hostname != connection_address:
+            hostnames.append(hostname)
+    if database_hostname_to_platform_instance_map is not None:
+        for hostname in hostnames:
+            if hostname in database_hostname_to_platform_instance_map:
+                platform_instance = database_hostname_to_platform_instance_map[hostname]
+                break
 
     # Applied after hostname so it wins: one id is one connection, whereas a hostname
     # can be shared (e.g. Athena workgroups behind a regional endpoint).
