@@ -550,6 +550,7 @@ public class AutocompleteRequestHandlerTest {
             .filter(filter -> filter instanceof BoolQueryBuilder)
             .flatMap(filter -> ((BoolQueryBuilder) filter).must().stream())
             .filter(must -> must instanceof BoolQueryBuilder)
+            .flatMap(must -> withoutSnapshotExclusion((BoolQueryBuilder) must))
             .flatMap(must -> ((BoolQueryBuilder) must).should().stream())
             .filter(should -> should instanceof BoolQueryBuilder)
             .flatMap(
@@ -607,6 +608,7 @@ public class AutocompleteRequestHandlerTest {
             .filter(filter -> filter instanceof BoolQueryBuilder)
             .flatMap(filter -> ((BoolQueryBuilder) filter).must().stream())
             .filter(must -> must instanceof BoolQueryBuilder)
+            .flatMap(must -> withoutSnapshotExclusion((BoolQueryBuilder) must))
             .flatMap(must -> ((BoolQueryBuilder) must).should().stream())
             .filter(should -> should instanceof BoolQueryBuilder)
             .flatMap(
@@ -1191,5 +1193,15 @@ public class AutocompleteRequestHandlerTest {
                 });
 
     assertTrue(hasKeyPart1, "Should have default keyPart1 field when config doesn't exist");
+  }
+
+  /**
+   * Under the default useHeadInsteadOfLatestSnapshot=true, the latest clause is wrapped as
+   * must(latest) + must_not(isSnapshot); returns the latest clause either way.
+   */
+  private static Stream<QueryBuilder> withoutSnapshotExclusion(BoolQueryBuilder query) {
+    boolean excludesSnapshots =
+        query.mustNot().stream().anyMatch(q -> q.toString().contains("\"isSnapshot\""));
+    return excludesSnapshots ? query.must().stream() : Stream.of(query);
   }
 }
