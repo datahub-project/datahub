@@ -904,7 +904,8 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     if netloc.startswith("["):
         end = netloc.find("]")
         if end == -1:
-            raise ValueError(f"unclosed IPv6 bracket in {server!r}")
+            # The message leaves the address out: it can carry credentials.
+            raise ValueError("unclosed IPv6 bracket in a server address")
         host, rest = netloc[1:end], netloc[end + 1 :]
         port_text = rest[1:] if rest.startswith(":") else None
     elif netloc.count(":") > 1:
