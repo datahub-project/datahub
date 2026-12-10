@@ -1,5 +1,6 @@
 package io.datahubproject.openapi.v3.controller;
 
+import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -18,10 +19,23 @@ import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizationRequest;
 import com.datahub.authorization.AuthorizationResult;
 import com.datahub.authorization.AuthorizerChain;
+import com.datahub.authorization.EntityFieldType;
 import com.datahub.authorization.EntitySpec;
+import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.StringArray;
+import com.linkedin.metadata.authorization.ApiGroup;
+import com.linkedin.metadata.authorization.ApiOperation;
+import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
+import com.linkedin.policy.DataHubActorFilter;
+import com.linkedin.policy.DataHubPolicyInfo;
+import com.linkedin.policy.DataHubResourceFilter;
+import com.linkedin.policy.PolicyMatchCondition;
+import com.linkedin.policy.PolicyMatchCriterion;
+import com.linkedin.policy.PolicyMatchCriterionArray;
+import com.linkedin.policy.PolicyMatchFilter;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ClaimedConnection;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ClaimedConnections;
@@ -88,7 +102,7 @@ public class PlatformInstanceRegistryControllerTest {
 
   @Test
   public void testUnrequestedClaimsAreNotAuthorized() {
-    // READ on every connection by URN but not on the type, so no registry-wide check runs.
+    // READ on every connection by URN, but through no policy, so each candidate is checked.
     Predicate<String> byUrn = resource -> !resource.isEmpty();
     List<String> checked = new ArrayList<>();
     controller("snapshot-for-snowflake", byUrn, checked)
@@ -128,28 +142,115 @@ public class PlatformInstanceRegistryControllerTest {
 
   @Test
   public void testAPolicyExcludingAConnectionIsNeverComplete() {
-    // The type check passes for a policy that excludes B, but B is hidden, whichever platform is
-    // asked for.
-    PlatformInstanceRegistryController controller =
-        controller(
-            "excludes-b-complete", resource -> !resource.equals(CLAIM_B.getUrn().toString()));
+    // Same caller and request, with and without the excluded claim in the registry: the flag and
+    // the ETag must not tell them apart.
+    Set<DataHubPolicyInfo> excludesB =
+        Set.of(
+            readPolicy(
+                new DataHubResourceFilter()
+                    .setFilter(
+                        filter(
+                            EntityFieldType.URN,
+                            PolicyMatchCondition.NOT_EQUALS,
+                            CLAIM_B.getUrn().toString()))));
+    Predicate<String> allowed = resource -> !resource.equals(CLAIM_B.getUrn().toString());
 
-    Snapshot snowflake =
-        controller.getSnapshot(new MockHttpServletRequest(), "snowflake", null).getBody();
-    Snapshot postgres =
-        controller.getSnapshot(new MockHttpServletRequest(), "postgres", null).getBody();
+    Snapshot withB =
+        controller("excludes-b-with", allowed, new ArrayList<>(), excludesB, CLAIM_A, CLAIM_B)
+            .getSnapshot(new MockHttpServletRequest(), "snowflake", null)
+            .getBody();
+    Snapshot withoutB =
+        controller("excludes-b-without", allowed, new ArrayList<>(), excludesB, CLAIM_A)
+            .getSnapshot(new MockHttpServletRequest(), "snowflake", null)
+            .getBody();
 
-    assertEquals(snowflake.getEntries().size(), 1);
-    assertFalse(snowflake.isComplete());
-    assertFalse(postgres.isComplete());
+    assertFalse(withB.isComplete());
+    assertEquals(withB, withoutB);
   }
 
   @Test
-  public void testReadOnTheWholeTypeIsComplete() {
-    PlatformInstanceRegistryController controller = controller("reads-all", resource -> true);
+  public void testReadOnEveryConnectionIsCompleteWithoutPerClaimChecks() {
+    List<String> checked = new ArrayList<>();
+    for (DataHubResourceFilter resources :
+        new DataHubResourceFilter[] {
+          null,
+          new DataHubResourceFilter()
+              .setFilter(
+                  filter(
+                      EntityFieldType.TYPE,
+                      PolicyMatchCondition.EQUALS,
+                      DATA_PLATFORM_CONNECTION_ENTITY_NAME))
+        }) {
+      PlatformInstanceRegistryController controller =
+          controller(
+              "reads-all-" + (resources == null),
+              resource -> true,
+              checked,
+              Set.of(readPolicy(resources)),
+              CLAIM_A,
+              CLAIM_B);
 
-    assertTrue(
-        controller.getSnapshot(new MockHttpServletRequest(), null, null).getBody().isComplete());
+      assertTrue(
+          controller.getSnapshot(new MockHttpServletRequest(), null, null).getBody().isComplete());
+      assertTrue(
+          controller
+              .getClaimedConnections(new MockHttpServletRequest(), "pipeline", "postgres")
+              .getBody()
+              .isComplete());
+    }
+    assertEquals(checked, List.of());
+  }
+
+  @Test
+  public void testOnlyAGrantOnEveryConnectionCoversEveryConnection() {
+    DataHubPolicyInfo owners = readPolicy(null);
+    owners.getActors().setResourceOwners(true);
+    DataHubPolicyInfo otherType =
+        readPolicy(
+            new DataHubResourceFilter()
+                .setFilter(filter(EntityFieldType.TYPE, PolicyMatchCondition.EQUALS, "dataset")));
+    DataHubPolicyInfo byDomain =
+        readPolicy(
+            new DataHubResourceFilter()
+                .setFilter(
+                    filter(
+                        EntityFieldType.DOMAIN, PolicyMatchCondition.EQUALS, "urn:li:domain:a")));
+
+    assertTrue(PlatformInstanceRegistryController.coversEveryConnection(readPolicy(null)));
+    assertFalse(PlatformInstanceRegistryController.coversEveryConnection(owners));
+    assertFalse(PlatformInstanceRegistryController.coversEveryConnection(otherType));
+    assertFalse(PlatformInstanceRegistryController.coversEveryConnection(byDomain));
+  }
+
+  /** An active policy granting every privilege READ on a connection needs. */
+  private static DataHubPolicyInfo readPolicy(DataHubResourceFilter resources) {
+    List<String> privileges =
+        AuthUtil.lookupAPIPrivilege(
+                ApiGroup.ENTITY, ApiOperation.READ, DATA_PLATFORM_CONNECTION_ENTITY_NAME)
+            .get(0)
+            .stream()
+            .map(PoliciesConfig.Privilege::getType)
+            .toList();
+    DataHubPolicyInfo policy =
+        new DataHubPolicyInfo()
+            .setDisplayName("read")
+            .setType(PoliciesConfig.METADATA_POLICY_TYPE)
+            .setState(PoliciesConfig.ACTIVE_POLICY_STATE)
+            .setPrivileges(new StringArray(privileges))
+            .setActors(new DataHubActorFilter().setAllUsers(true))
+            .setEditable(true);
+    return resources == null ? policy : policy.setResources(resources);
+  }
+
+  private static PolicyMatchFilter filter(
+      EntityFieldType field, PolicyMatchCondition condition, String value) {
+    return new PolicyMatchFilter()
+        .setCriteria(
+            new PolicyMatchCriterionArray(
+                new PolicyMatchCriterion()
+                    .setField(field.name())
+                    .setCondition(condition)
+                    .setValues(new StringArray(value))));
   }
 
   private static Claim claim(String platform, char key, List<String> claimedBy) {
@@ -257,6 +358,16 @@ public class PlatformInstanceRegistryControllerTest {
   /** As above, adding each connection URN the authorizer is asked about to {@code checked}. */
   private static PlatformInstanceRegistryController controller(
       String actor, Predicate<String> allowed, List<String> checked) {
+    return controller(actor, allowed, checked, Set.of(), CLAIM_A, CLAIM_B);
+  }
+
+  /** As above, with the caller's policies and the registry's claims. */
+  private static PlatformInstanceRegistryController controller(
+      String actor,
+      Predicate<String> allowed,
+      List<String> checked,
+      Set<DataHubPolicyInfo> policies,
+      Claim... claims) {
     AuthenticationContext.setAuthentication(
         new Authentication(new Actor(ActorType.USER, actor), ""));
     AuthorizerChain authorizer = mock(AuthorizerChain.class);
@@ -279,7 +390,8 @@ public class PlatformInstanceRegistryControllerTest {
             any(AuthorizationRequest.class), any(Map.class), any(OperationContext.class)))
         .thenAnswer(answer);
     PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
-    when(cache.getClaims()).thenReturn(List.of(CLAIM_A, CLAIM_B));
+    when(authorizer.getActorPolicies(any(Urn.class))).thenReturn(policies);
+    when(cache.getClaims()).thenReturn(List.of(claims));
 
     PlatformInstanceRegistryController controller = new PlatformInstanceRegistryController();
     ReflectionTestUtils.setField(controller, "registryCache", cache);
