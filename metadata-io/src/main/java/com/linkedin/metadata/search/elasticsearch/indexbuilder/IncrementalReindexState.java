@@ -761,15 +761,18 @@ public final class IncrementalReindexState {
 
   /**
    * Merge for Phase 1 {@link DataHubUpgradeResult} after disabling dual-write for {@code
-   * indexName}.
+   * indexName}. Only transitions from {@link Status#COMPLETED}; if a concurrent Phase 1 rebuild or
+   * fill has already moved the row to another status, leaves the latest row untouched.
    */
   @Nonnull
   public static DataHubUpgradeResultConditionalPersist.Merge persistDualWriteDisabledMerge(
       @Nonnull String indexName, @Nullable DataHubUpgradeState phaseState) {
     return (map, existingState) -> {
-      Map<String, String> updated = setDualWriteDisabled(new HashMap<>(map), indexName);
-      map.clear();
-      map.putAll(updated);
+      if (getStatus(map, indexName).orElse(null) == Status.COMPLETED) {
+        Map<String, String> updated = setDualWriteDisabled(new HashMap<>(map), indexName);
+        map.clear();
+        map.putAll(updated);
+      }
       return existingState != null ? existingState : phaseState;
     };
   }
