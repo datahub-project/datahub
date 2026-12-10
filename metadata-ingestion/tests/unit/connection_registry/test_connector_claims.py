@@ -8,6 +8,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine.url import make_url
 
 from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
@@ -178,11 +179,16 @@ def test_glue_claims_its_catalog_with_the_arn_as_fingerprint() -> None:
     assert claim.instance == "lake"
 
 
-def test_glue_claims_a_mapped_catalog_as_its_tables_are_emitted() -> None:
+@pytest.mark.parametrize("catalog_id", ["123456789012", None])
+def test_glue_claims_a_mapped_catalog_as_its_tables_are_emitted(
+    catalog_id: Optional[str],
+) -> None:
+    # The catalog is mapped to another instance and env than the recipe's own. Without
+    # catalog_id, the recipe ingests the catalog of the account STS reports.
     source = GlueSource(
         config=GlueSourceConfig(
             aws_region="eu-west-1",
-            catalog_id="123456789012",
+            catalog_id=catalog_id,
             platform_instance="ingestion_lake",
             catalog_to_platform_instance={
                 "arn:aws:glue:eu-west-1:123456789012": {
@@ -194,18 +200,34 @@ def test_glue_claims_a_mapped_catalog_as_its_tables_are_emitted() -> None:
         ),
         ctx=PipelineContext(run_id="t"),
     )
+    sts = MagicMock(**{"get_caller_identity.return_value": {"Account": "123456789012"}})
+    with patch.object(GlueSourceConfig, "get_sts_client", return_value=sts):
+        [claim] = source._build_catalog_claims()
+    table = {
+        "Name": "orders",
+        "DatabaseName": "sales",
+        "CatalogId": "123456789012",
+        "StorageDescriptor": {"Columns": [{"Name": "id", "Type": "int"}]},
+    }
 
-    [claim] = source._build_catalog_claims()
+    emitted = {
+        wu.metadata.entityUrn
+        for wu in source._gen_table_wu(table)
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and wu.metadata.entityUrn
+        and wu.metadata.entityUrn.startswith("urn:li:dataset:")
+    }
 
+    assert claim.key.namespace == "glue://eu-west-1:123456789012"
     assert claim.env is not None
-    assert source._resource_link_owner_urn(
-        {"CatalogId": "123456789012", "DatabaseName": "sales", "Name": "orders"}
-    ) == make_dataset_urn_with_platform_instance(
-        platform="glue",
-        name="sales.orders",
-        platform_instance=claim.instance,
-        env=claim.env,
-    )
+    assert emitted == {
+        make_dataset_urn_with_platform_instance(
+            platform="glue",
+            name="sales.orders",
+            platform_instance=claim.instance,
+            env=claim.env,
+        )
+    }
     assert (claim.instance, claim.env) == ("owner_lake", "DEV")
 
 
