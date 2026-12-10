@@ -90,27 +90,31 @@ public class ESAccessControlUtilTest {
       new Authentication(new Actor(ActorType.USER, TEST_USER_A.getId()), "");
   private static final Authentication USER_B_AUTH =
       new Authentication(new Actor(ActorType.USER, TEST_USER_B.getId()), "");
-  private static final OperationContext ENABLED_CONTEXT =
-      TestOperationContexts.systemContext(
-          () ->
-              OperationContextConfig.builder()
-                  .allowSystemAuthentication(true)
-                  .viewAuthorizationConfiguration(
-                      ViewAuthorizationConfiguration.builder()
-                          .enabled(true)
-                          // Empty overlay: all entity types are view-restricted in this fixture.
-                          // Production baseline comes from entity-registry.yml viewUnrestricted.
-                          .effectiveUnrestrictedEntityTypes(Set.of())
-                          .build())
-                  .build(),
-          () -> SYSTEM_AUTH,
-          () ->
-              ServicesRegistryContext.builder().restrictedService(mockRestrictedService()).build(),
-          null,
-          null,
-          null,
-          null,
-          null);
+  private static final OperationContext ENABLED_CONTEXT = viewAuthorizationContext(false);
+  private static final OperationContext SNAPSHOTS_ENABLED_CONTEXT = viewAuthorizationContext(true);
+
+  private static OperationContext viewAuthorizationContext(boolean entitySnapshotting) {
+    return TestOperationContexts.systemContext(
+        () ->
+            OperationContextConfig.builder()
+                .allowSystemAuthentication(true)
+                .entitySnapshotting(entitySnapshotting)
+                .viewAuthorizationConfiguration(
+                    ViewAuthorizationConfiguration.builder()
+                        .enabled(true)
+                        // Empty overlay: all entity types are view-restricted in this fixture.
+                        // Production baseline comes from entity-registry.yml viewUnrestricted.
+                        .effectiveUnrestrictedEntityTypes(Set.of())
+                        .build())
+                .build(),
+        () -> SYSTEM_AUTH,
+        () -> ServicesRegistryContext.builder().restrictedService(mockRestrictedService()).build(),
+        null,
+        null,
+        null,
+        null,
+        null);
+  }
 
   private static final String VIEW_PRIVILEGE = "VIEW_ENTITY_PAGE";
 
@@ -582,12 +586,12 @@ public class ESAccessControlUtilTest {
     try {
       final SearchResult allowed = snapshotAndHeadResult(snapshotUrn);
       ESAccessControlUtil.restrictSearchResult(
-          sessionWithUserAGroupAandC(List.of(TEST_POLICIES.get("urnPrefixAllUsers"))), allowed);
+          snapshotsEnabledSession(List.of(TEST_POLICIES.get("urnPrefixAllUsers"))), allowed);
       assertEquals(urnsOf(allowed), List.of(snapshotUrn, PREFIX_MATCH_URN));
 
       final SearchResult denied = snapshotAndHeadResult(snapshotUrn);
       ESAccessControlUtil.restrictSearchResult(
-          sessionWithUserAGroupAandC(List.of(TEST_POLICIES.get("domainA"))), denied);
+          snapshotsEnabledSession(List.of(TEST_POLICIES.get("domainA"))), denied);
       assertEquals(
           urnsOf(denied),
           List.of(PREFIX_MATCH_URN),
@@ -608,7 +612,7 @@ public class ESAccessControlUtilTest {
     try {
       final SearchResult result = snapshotAndHeadResult(snapshotUrn);
       ESAccessControlUtil.restrictSearchResult(
-          sessionWithUserAGroupAandC(List.of(TEST_POLICIES.get("domainA")))
+          snapshotsEnabledSession(List.of(TEST_POLICIES.get("domainA")))
               .withSearchFlags(flags -> flags.setIncludeRestricted(true)),
           result);
       assertEquals(
@@ -617,6 +621,23 @@ public class ESAccessControlUtilTest {
               UrnUtils.getUrn(
                   snapshotUrn.toString().replace("urn:li:dataset", "urn:li:restricted")),
               RESTRICTED_PREFIX_MATCH_URN));
+    } finally {
+      VersionSnapshotMarkers.clearCache();
+    }
+  }
+
+  @Test
+  public void testSnapshotHitsAreUntouchedWhenSnapshottingIsOff()
+      throws RemoteInvocationException, URISyntaxException {
+    final Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,snapshot_of_humans~1,PROD)");
+    VersionSnapshotMarkers.clearCache();
+    VersionSnapshotMarkers.remember(snapshotUrn, PREFIX_MATCH_URN);
+    try {
+      final SearchResult result = snapshotAndHeadResult(snapshotUrn);
+      ESAccessControlUtil.restrictSearchResult(
+          sessionWithUserAGroupAandC(List.of(TEST_POLICIES.get("domainA"))), result);
+      assertEquals(urnsOf(result), List.of(snapshotUrn, PREFIX_MATCH_URN));
     } finally {
       VersionSnapshotMarkers.clearCache();
     }
@@ -681,22 +702,32 @@ public class ESAccessControlUtilTest {
 
   private static OperationContext sessionWithUserAGroupAandC(List<DataHubPolicyInfo> policies)
       throws RemoteInvocationException, URISyntaxException {
-    return sessionWithUserGroups(USER_A_AUTH, policies, List.of(TEST_GROUP_A, TEST_GROUP_C));
+    return sessionWithUserGroups(
+        ENABLED_CONTEXT, USER_A_AUTH, policies, List.of(TEST_GROUP_A, TEST_GROUP_C));
+  }
+
+  private static OperationContext snapshotsEnabledSession(List<DataHubPolicyInfo> policies)
+      throws RemoteInvocationException, URISyntaxException {
+    return sessionWithUserGroups(
+        SNAPSHOTS_ENABLED_CONTEXT, USER_A_AUTH, policies, List.of(TEST_GROUP_A, TEST_GROUP_C));
   }
 
   private static OperationContext sessionWithUserBNoGroup(List<DataHubPolicyInfo> policies)
       throws RemoteInvocationException, URISyntaxException {
-    return sessionWithUserGroups(USER_B_AUTH, policies, List.of());
+    return sessionWithUserGroups(ENABLED_CONTEXT, USER_B_AUTH, policies, List.of());
   }
 
   private static OperationContext sessionWithUserGroups(
-      Authentication auth, List<DataHubPolicyInfo> policies, List<Urn> groups)
+      OperationContext systemContext,
+      Authentication auth,
+      List<DataHubPolicyInfo> policies,
+      List<Urn> groups)
       throws RemoteInvocationException, URISyntaxException {
     Urn actorUrn = UrnUtils.getUrn(auth.getActor().toUrnStr());
     Authorizer dataHubAuthorizer =
         new TestDataHubAuthorizer(
-            ENABLED_CONTEXT, policies, Map.of(actorUrn, groups), TEST_OWNERSHIP);
-    return ENABLED_CONTEXT.asSession(RequestContext.TEST, dataHubAuthorizer, auth);
+            systemContext, policies, Map.of(actorUrn, groups), TEST_OWNERSHIP);
+    return systemContext.asSession(RequestContext.TEST, dataHubAuthorizer, auth);
   }
 
   public static class TestDataHubAuthorizer extends DataHubAuthorizer {

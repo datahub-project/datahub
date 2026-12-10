@@ -769,8 +769,6 @@ final class TemplateVectorSearch {
             ? List.of()
             : new ArrayList<>(
                 survivors.subList(from, (int) Math.min((long) from + pageSize, survivors.size())));
-    // Masks restricted hits in place and drops snapshots the caller cannot view, so use what it
-    // returns rather than the page passed in.
     final List<SearchEntity> visible =
         new ArrayList<>(ESAccessControlUtil.restrictSearchResult(opContext, page));
     final SearchResultMetadata metadata = new SearchResultMetadata().setAggregations(aggregations);

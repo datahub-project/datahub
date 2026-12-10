@@ -28,6 +28,7 @@ import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.versionset.VersionSetProperties;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.OperationContextConfig;
 import io.datahubproject.metadata.context.ReadPreference;
 import java.util.Map;
 import java.util.Optional;
@@ -69,11 +70,17 @@ public class DefaultEntitySpecResolverTest {
     when(opContext.getEntityRegistry()).thenReturn(registry);
     when(opContext.withReadPreference(ReadPreference.PRIMARY)).thenReturn(opContext);
     when(opContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    setEntitySnapshotting(true);
 
     entityClient = mock(SystemEntityClient.class);
     stubOwner(HEAD, HEAD_OWNER);
     stubOwner(SNAPSHOT, SNAPSHOT_OWNER);
     resolver = new DefaultEntitySpecResolver(opContext, entityClient, mock(GroupService.class));
+  }
+
+  private void setEntitySnapshotting(boolean enabled) {
+    when(opContext.getOperationContextConfig())
+        .thenReturn(OperationContextConfig.builder().entitySnapshotting(enabled).build());
   }
 
   @AfterMethod
@@ -236,5 +243,26 @@ public class DefaultEntitySpecResolverTest {
     assertEquals(resolved.getFieldValues(EntityFieldType.URN), Set.of(HEAD.toString()));
     verify(aspectRetriever, never()).getLatestSystemAspects(any(), any());
     verify(opContext, never()).withReadPreference(any());
+  }
+
+  @Test
+  public void testSnapshotAndVersionSetResolveAsThemselvesWhenSnapshottingIsOff() throws Exception {
+    setEntitySnapshotting(false);
+    VersionSnapshotMarkers.remember(SNAPSHOT, HEAD);
+    stubVersionSetHead(true);
+
+    final ResolvedEntitySpec snapshot = resolve(SNAPSHOT);
+    final ResolvedEntitySpec versionSet = resolve(VERSION_SET);
+
+    assertEquals(snapshot.getClass(), ResolvedEntitySpec.class);
+    assertEquals(snapshot.getOwners(), Set.of(SNAPSHOT_OWNER));
+    assertEquals(snapshot.getFieldValues(EntityFieldType.URN), Set.of(SNAPSHOT.toString()));
+    assertEquals(versionSet.getFieldValues(EntityFieldType.URN), Set.of(VERSION_SET.toString()));
+    verify(entityClient, never())
+        .getV2(
+            any(),
+            eq(Constants.VERSION_SET_ENTITY_NAME),
+            eq(VERSION_SET),
+            eq(Set.of(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME)));
   }
 }

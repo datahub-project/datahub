@@ -42,9 +42,9 @@ public class ESAccessControlUtil {
 
   /**
    * Applies view authorization to search hits. In restricted-search mode, hits the caller cannot
-   * view are masked in place. Otherwise snapshots whose HEAD the caller cannot view are dropped, so
-   * the result can be a different, shorter collection. Callers must use the returned collection,
-   * not the one passed in.
+   * view are masked in place. Otherwise, with {@code entitySnapshotting} on, snapshots whose HEAD
+   * the caller cannot view are dropped, so the result can be a different, shorter collection.
+   * Callers must use the returned collection, not the one passed in.
    *
    * @return the hits to return to the caller
    */
@@ -79,7 +79,7 @@ public class ESAccessControlUtil {
             }
           }
         }
-      } else {
+      } else if (opContext.getOperationContextConfig().isEntitySnapshotting()) {
         return dropUnviewableSnapshots(opContext, searchEntities);
       }
     }
