@@ -11,8 +11,10 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * Applies DataHub's platform instance registry to one dataset, after the recipe's own config. The
- * config always wins: a claim only fills an instance the config leaves empty, and an env the config
- * did not set. A claim that disagrees with a configured instance is reported as drift.
+ * config always wins: a claim only fills an instance the config leaves empty. The claim's env is
+ * used only when the instance also comes from the claim and the config did not set an env; with a
+ * configured instance the config's env (or its default) is kept, as in the Python resolver. A claim
+ * that disagrees with a configured instance is reported as drift.
  */
 @Slf4j
 public final class PlatformInstanceResolution {
