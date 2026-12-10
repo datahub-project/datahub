@@ -50,10 +50,13 @@ final class UrnFieldReferenceApplier {
 
   @Value
   static class Result {
-    static final Result EMPTY = new Result(Map.of(), Map.of());
+    static final Result EMPTY = new Result(Map.of(), Map.of(), List.of());
 
     @Nonnull Map<String, EntitySpec> entities;
     @Nonnull Map<String, AspectSpec> aspects;
+
+    /** The new declarations as applied, each naming its entity as the entity spec spells it. */
+    @Nonnull List<DeclaredUrnFieldReference> references;
   }
 
   private UrnFieldReferenceApplier() {}
@@ -80,8 +83,9 @@ final class UrnFieldReferenceApplier {
     if (newReferences.isEmpty() && priorReferences.isEmpty()) {
       return Result.EMPTY;
     }
+    List<DeclaredUrnFieldReference> declared = new ArrayList<>(newReferences.size());
     for (DeclaredUrnFieldReference reference : newReferences) {
-      checkDeclaringEntity(reference, pendingEntities, coreEntityNames);
+      declared.add(checkDeclaringEntity(reference, pendingEntities, coreEntityNames));
     }
 
     Map<String, EntitySpec> rewrittenEntities = new HashMap<>();
@@ -90,7 +94,7 @@ final class UrnFieldReferenceApplier {
     allEntityKeys.addAll(pendingEntities.keySet());
 
     List<DeclaredUrnFieldReference> references = new ArrayList<>(priorReferences);
-    references.addAll(newReferences);
+    references.addAll(declared);
     for (int i = 0; i < references.size(); i++) {
       DeclaredUrnFieldReference reference = references.get(i);
       try {
@@ -115,7 +119,7 @@ final class UrnFieldReferenceApplier {
                 + e.getMessage());
       }
     }
-    return new Result(rewrittenEntities, rewrittenAspects);
+    return new Result(rewrittenEntities, rewrittenAspects, List.copyOf(declared));
   }
 
   private static void applyOne(
@@ -179,7 +183,13 @@ final class UrnFieldReferenceApplier {
     }
   }
 
-  private static void checkDeclaringEntity(
+  /**
+   * Checks the declaring entity is one the registry being merged defines, and returns the
+   * declaration naming it as its entity spec does. The lookup ignores case, but writes compare the
+   * type in a URN exactly, and a later plugin version keeps the name the first one gave the entity.
+   */
+  @Nonnull
+  private static DeclaredUrnFieldReference checkDeclaringEntity(
       @Nonnull final DeclaredUrnFieldReference reference,
       @Nonnull final Map<String, EntitySpec> pendingEntities,
       @Nonnull final Set<String> coreEntityNames)
@@ -191,12 +201,18 @@ final class UrnFieldReferenceApplier {
               + reference.getEntityName()
               + "' is a core entity type");
     }
-    if (!pendingEntities.containsKey(key)) {
+    EntitySpec declaring = pendingEntities.get(key);
+    if (declaring == null) {
       throw new UrnFieldReferenceException(
           "referenceableFrom is declared on '"
               + reference.getEntityName()
               + "', which is not an entity defined by the plugin registry");
     }
+    if (declaring.getName().equals(reference.getEntityName())) {
+      return reference;
+    }
+    return new DeclaredUrnFieldReference(
+        declaring.getName(), reference.getAspect(), reference.getPath());
   }
 
   @Nonnull

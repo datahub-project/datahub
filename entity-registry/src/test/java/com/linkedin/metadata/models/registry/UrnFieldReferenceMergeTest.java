@@ -415,6 +415,25 @@ public class UrnFieldReferenceMergeTest {
   }
 
   @Test
+  public void testLaterVersionSpellingTheEntityDifferentlyAddsTheFirstName()
+      throws Exception, EntityRegistryException {
+    MergedEntityRegistry merged = newMerged();
+    merged.apply(
+        patchRegistry(pluginYaml("datasetMetadata", "dataProductProperties", ASSETS_PATH)));
+    // The merged spec keeps the first version's name, and writes compare URN types exactly.
+    merged.apply(
+        patchRegistry(
+            pluginYaml("DatasetMetadata", "dataJobInputOutput", OUTPUT_EDGES_PATH), "0.0.2"));
+
+    assertEquals(merged.getEntitySpec("datasetMetadata").getName(), "datasetMetadata");
+    List<String> outputs =
+        requireField(merged.getEntitySpec("dataJob"), "dataJobInputOutput", OUTPUT_EDGES_PATH)
+            .getValidDestinationTypes();
+    assertTrue(outputs.contains("datasetMetadata"));
+    assertFalse(outputs.contains("DatasetMetadata"));
+  }
+
+  @Test
   public void testMalformedEntryFailsTheLoad() {
     String missingPath =
         ""

@@ -162,7 +162,7 @@ public class MergedEntityRegistry implements EntityRegistry {
       _aspectNameToSpec.putAll(patchEntityRegistry.getAspectSpecs());
     }
     _aspectNameToSpec.putAll(referenceResult.getAspects());
-    appliedUrnFieldReferences.addAll(patchEntityRegistry.getUrnFieldReferences());
+    appliedUrnFieldReferences.addAll(referenceResult.getReferences());
 
     entityNameToSpec.putAll(pendingEntitySpecs);
     entityNameToSpec.putAll(extendedEntitySpecs);
