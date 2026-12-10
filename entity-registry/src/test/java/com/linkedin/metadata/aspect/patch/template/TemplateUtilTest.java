@@ -2,8 +2,14 @@ package com.linkedin.metadata.aspect.patch.template;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.linkedin.common.GlobalTags;
+import com.linkedin.dataset.DatasetProperties;
+import com.linkedin.schema.SchemaMetadata;
 import jakarta.json.Json;
 import jakarta.json.JsonPatch;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -71,5 +77,98 @@ public class TemplateUtilTest {
     JsonNode node = TemplateUtil.OBJECT_MAPPER.readTree(json);
 
     Assert.assertTrue(node.has(longName), "Property name beyond the default limit must parse");
+  }
+
+  @Test
+  public void testUnknownPaths() {
+    JsonPatch patch =
+        Json.createPatch(
+            Json.createArrayBuilder()
+                .add(op("add", "/customProperties/any~1key"))
+                .add(op("remove", "/tags/0/context"))
+                .add(op("add", "/description"))
+                .add(op("add", "/noSuchField/x"))
+                .add(op("add", "/description/tooDeep"))
+                .build());
+
+    Assert.assertEquals(
+        TemplateUtil.unknownPaths(patch, new DatasetProperties().schema(), Map.of()),
+        List.of("/tags/0/context", "/noSuchField/x", "/description/tooDeep"));
+  }
+
+  @Test
+  public void testUnknownPathsChecksMoveAndCopySource() {
+    JsonPatch patch =
+        Json.createPatch(
+            Json.createArrayBuilder()
+                .add(
+                    Json.createObjectBuilder()
+                        .add("op", "copy")
+                        .add("from", "/noSuchField")
+                        .add("path", "/description"))
+                .build());
+
+    Assert.assertEquals(
+        TemplateUtil.unknownPaths(patch, new DatasetProperties().schema(), Map.of()),
+        List.of("/noSuchField"));
+  }
+
+  @Test
+  public void testUnknownPathsWithKeyedArray() {
+    JsonPatch patch =
+        Json.createPatch(
+            Json.createArrayBuilder()
+                .add(op("add", "/tags//urn:li:tag:foo/context"))
+                .add(op("add", "/tags//urn:li:tag:foo/noSuchField"))
+                .build());
+
+    Assert.assertEquals(
+        TemplateUtil.unknownPaths(
+            patch,
+            new GlobalTags().schema(),
+            Map.of("tags", List.of("attribution\u241fsource", "tag"))),
+        List.of("/tags//urn:li:tag:foo/noSuchField"));
+  }
+
+  @Test
+  public void testPopulateTopLevelKeysCreatesArraysFromSchema() {
+    JsonPatch append =
+        Json.createPatch(Json.createArrayBuilder().add(op("add", "/tags/-")).build());
+    JsonNode empty = JsonNodeFactory.instance.objectNode();
+
+    Assert.assertTrue(
+        TemplateUtil.populateTopLevelKeys(empty, append, new GlobalTags().schema(), Set.of())
+            .get("tags")
+            .isArray());
+    // A keyed array is a map until the template turns it back into an array.
+    Assert.assertTrue(
+        TemplateUtil.populateTopLevelKeys(empty, append, new GlobalTags().schema(), Set.of("tags"))
+            .get("tags")
+            .isObject());
+    // Without a schema every missing parent is an object, as templates expect.
+    Assert.assertTrue(TemplateUtil.populateTopLevelKeys(empty, append).get("tags").isObject());
+  }
+
+  @Test
+  public void testPopulateTopLevelKeysDescendsIntoArrayElements() throws Exception {
+    JsonNode stored = TemplateUtil.OBJECT_MAPPER.readTree("{\"fields\":[{\"fieldPath\":\"a\"}]}");
+    JsonPatch patch =
+        Json.createPatch(
+            Json.createArrayBuilder()
+                .add(op("add", "/fields/0/globalTags/tags/-"))
+                .add(op("add", "/fields/9/globalTags/tags/-"))
+                .add(op("add", "/fields/-/globalTags/tags/-"))
+                .build());
+
+    JsonNode populated =
+        TemplateUtil.populateTopLevelKeys(stored, patch, new SchemaMetadata().schema(), Set.of());
+
+    Assert.assertTrue(populated.at("/fields/0/globalTags/tags").isArray());
+    // No element to enter for an out-of-range index or "-": the patch reports the bad path.
+    Assert.assertEquals(populated.get("fields").size(), 1);
+  }
+
+  private static jakarta.json.JsonObjectBuilder op(String op, String path) {
+    return Json.createObjectBuilder().add("op", op).add("path", path).add("value", "x");
   }
 }

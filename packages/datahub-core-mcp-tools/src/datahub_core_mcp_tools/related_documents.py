@@ -96,7 +96,8 @@ def collect_published_related_documents(
             if offset == 0:
                 return None
             # The list was cut short, not read to the end, so the total stays an
-            # estimate from the server's count.
+            # estimate from the server's count, as when a later page fails.
+            incomplete = True
             break
         documents = related.get("documents") or []
         if not isinstance(documents, list):

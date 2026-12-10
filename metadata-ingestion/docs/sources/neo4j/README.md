@@ -6,12 +6,9 @@ The DataHub integration for Neo4J covers core metadata entities such as datasets
 
 ## Concept Mapping
 
-While the specific concept mapping is still pending, this shows the generic concept mapping in DataHub.
-
-| Source Concept                                           | DataHub Concept              | Notes                                                            |
-| -------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| Platform/account/project scope                           | Platform Instance, Container | Organizes assets within the platform context.                    |
-| Core technical asset (for example table/view/topic/file) | Dataset                      | Primary ingested technical asset.                                |
-| Schema fields / columns                                  | SchemaField                  | Included when schema extraction is supported.                    |
-| Ownership and collaboration principals                   | CorpUser, CorpGroup          | Emitted by modules that support ownership and identity metadata. |
-| Dependencies and processing relationships                | Lineage edges                | Available when lineage extraction is supported and enabled.      |
+| Source Concept    | DataHub Concept                                                                | Notes                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `"neo4j"`         | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)         |                                                                                        |
+| Node label        | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Neo4j Node`)         | Description lists its relationship patterns.                                           |
+| Relationship type | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Neo4j Relationship`) | Description lists the node labels it connects.                                         |
+| Property          | [Schema Field](../../metamodel/entities/schemaField.md) (subtype: —)           | From `apoc.meta.schema()`; relationship-typed properties on nodes are typed as `node`. |

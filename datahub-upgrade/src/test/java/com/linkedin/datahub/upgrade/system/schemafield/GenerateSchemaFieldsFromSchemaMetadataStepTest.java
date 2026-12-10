@@ -46,8 +46,6 @@ import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.schemafields.sideeffects.SchemaFieldSideEffect;
-import com.linkedin.metadata.timeline.eventgenerator.EntityChangeEventGeneratorRegistry;
-import com.linkedin.metadata.timeline.eventgenerator.SchemaMetadataChangeEventGenerator;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.schema.BooleanType;
 import com.linkedin.schema.SchemaField;
@@ -408,11 +406,6 @@ public class GenerateSchemaFieldsFromSchemaMetadataStepTest {
               .build());
     }
 
-    EntityChangeEventGeneratorRegistry changeEventRegistry =
-        new EntityChangeEventGeneratorRegistry();
-    changeEventRegistry.register(
-        SCHEMA_METADATA_ASPECT_NAME, new SchemaMetadataChangeEventGenerator());
-
     return new SchemaFieldSideEffect()
         .setConfig(
             AspectPluginConfig.builder()
@@ -423,8 +416,7 @@ public class GenerateSchemaFieldsFromSchemaMetadataStepTest {
                 .supportedEntityAspectNames(supported)
                 .build())
         .setDomainEnabled(domainEnabled)
-        .setOwnershipEnabled(ownershipEnabled)
-        .setEntityChangeEventGeneratorRegistry(changeEventRegistry);
+        .setOwnershipEnabled(ownershipEnabled);
   }
 
   private static SystemAspect mockSchemaMetadataSystemAspect(

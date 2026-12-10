@@ -272,6 +272,76 @@ public class ReindexConfigTest {
   }
 
   @Test
+  void testV2BaseIndexHoldingSemanticOnlyFieldsRequiresReindex() {
+    ReindexConfig rebuilt =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), baseMappings(), true);
+
+    Assert.assertTrue(rebuilt.hasLeakedSemanticFields());
+    Assert.assertTrue(rebuilt.requiresReindex());
+    Assert.assertTrue(rebuilt.requiresApplyMappings());
+    // The target is unchanged, so only the marker lets a completed row see this as new work.
+    ReindexConfig clean =
+        embeddingReindexConfig("datasetindex_v2", baseMappings(), baseMappings(), true);
+    Assert.assertNotEquals(rebuilt.targetStateHash(), clean.targetStateHash());
+  }
+
+  @Test
+  void testV2BaseIndexHoldingSemanticOnlyFieldsWaitsForTheReindexFlag() {
+    ReindexConfig held =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), baseMappings(), false);
+
+    Assert.assertTrue(held.hasLeakedSemanticFields());
+    Assert.assertFalse(held.requiresReindex());
+  }
+
+  @Test
+  void testSemanticSidecarAndCleanOrDeclaringIndicesDoNotReindexForSemanticFields() {
+    ReindexConfig sidecar =
+        embeddingReindexConfig(
+            "datasetindex_v2_semantic", leakedBaseMappings(), baseMappings(), true);
+    Assert.assertFalse(sidecar.hasLeakedSemanticFields());
+    Assert.assertFalse(sidecar.requiresReindex());
+
+    ReindexConfig clean =
+        embeddingReindexConfig("datasetindex_v2", baseMappings(), baseMappings(), true);
+    Assert.assertFalse(clean.hasLeakedSemanticFields());
+    Assert.assertFalse(clean.requiresReindex());
+
+    ReindexConfig declared =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), leakedBaseMappings(), true);
+    Assert.assertFalse(declared.hasLeakedSemanticFields());
+    Assert.assertFalse(declared.requiresReindex());
+  }
+
+  private static Map<String, Object> baseMappings() {
+    Map<String, Object> properties = new HashMap<>();
+    properties.put("name", Map.of(TYPE_KEY, "keyword"));
+    return new HashMap<>(Map.of(PROPERTIES_KEY, properties));
+  }
+
+  /** A V2 base index as Elasticsearch 8 maps leaked vectors dynamically. */
+  private static Map<String, Object> leakedBaseMappings() {
+    Map<String, Object> mappings = baseMappings();
+    @SuppressWarnings("unchecked")
+    Map<String, Object> properties = (Map<String, Object>) mappings.get(PROPERTIES_KEY);
+    properties.put(
+        "embeddings",
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "model_a",
+                Map.of(
+                    PROPERTIES_KEY,
+                    Map.of(
+                        "chunks",
+                        Map.of(
+                            PROPERTIES_KEY,
+                            Map.of("vector", Map.of(TYPE_KEY, "dense_vector"))))))));
+    properties.put("skipReason", Map.of(TYPE_KEY, "keyword"));
+    return mappings;
+  }
+
+  @Test
   void testNewProfileKeyWithAGeneratedAtTypeChangeReindexes() {
     // An index built when generatedAt was dynamically mapped as long reindexes to the declared
     // date. The new profile key rides on that reindex, but is never what forces it.

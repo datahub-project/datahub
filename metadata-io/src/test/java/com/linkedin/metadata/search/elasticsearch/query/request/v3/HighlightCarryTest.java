@@ -11,6 +11,7 @@ import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchHitMatches;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.testng.annotations.Test;
 
@@ -131,7 +132,7 @@ public class HighlightCarryTest {
       StageMatchedFields.stash(
           "urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)",
           Map.of("name", "orders"),
-          new MatchedFields("orders", 3),
+          new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of()),
           Map.of());
       StageMatchedFields.fill(
           List.of(
@@ -151,7 +152,10 @@ public class HighlightCarryTest {
     HighlightCarry.begin();
     try {
       StageMatchedFields.stash(
-          urn, Map.of("name", "orders"), new MatchedFields("orders", 3), Map.of());
+          urn,
+          Map.of("name", "orders"),
+          new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of()),
+          Map.of());
       HighlightCarry.begin();
       SearchEntity hit = new SearchEntity().setEntity(UrnUtils.getUrn(urn));
       StageMatchedFields.fill(List.of(hit), List.of("name"));
