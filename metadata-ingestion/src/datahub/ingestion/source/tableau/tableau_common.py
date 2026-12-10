@@ -945,7 +945,7 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
         if (
             "@" in body
             and not body.lower().startswith(_SEMICOLON_PROPERTY_SCHEMES)
-            and urlsplit(body).hostname not in (None, host)
+            and _urlsplit_hostname(body) not in (None, host)
         ):
             # urlparse and the user-info rule name different hosts. An @ after a / is
             # part of an unencoded password (admin:pa/ss@host) or of the path
@@ -981,6 +981,15 @@ def _host_of(server: str) -> Optional[str]:
     """The host of a server address, or None when it cannot be read."""
     try:
         return split_server_address(server)[0]
+    except ValueError:
+        return None
+
+
+def _urlsplit_hostname(body: str) -> Optional[str]:
+    """urlsplit's host, or None when urlsplit cannot read the URL at all (an unbalanced
+    "[" in a password): there is then no second reading to disagree with."""
+    try:
+        return urlsplit(body).hostname
     except ValueError:
         return None
 

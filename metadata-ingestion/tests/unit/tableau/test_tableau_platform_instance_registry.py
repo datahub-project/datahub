@@ -465,6 +465,8 @@ def test_unreadable_server_address_without_the_registry_is_not_reported(
             ("jdbc:oracle:thin:svc/hunter2@//ora.example.com/svc", 1522),
             "ora.example.com:1522",
         ),
+        # A ] in a password makes urlsplit raise; there is no second reading then.
+        (("postgres://u:p]x@db.example.com:5432/db", None), "db.example.com:5432"),
     ],
 )
 def test_server_address_takes_the_host_after_the_userinfo(
@@ -596,6 +598,71 @@ def test_server_credentials_stay_out_of_the_server_log(
     assert "id=pg-2" in caplog.text
     assert "hunter2" not in caplog.text
     assert "svc_user" not in caplog.text
+
+
+def test_the_server_log_shows_the_address_the_registry_reads(
+    site_source: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = site_source(platform_instance_map={})
+
+    def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+        yield {
+            "id": "pg-1",
+            "hostName": "postgresql://svc_user:hunter2" + "@db.example.com:5432/app",
+        }
+
+    with (
+        mock.patch.object(source, "get_connection_objects", side_effect=servers),
+        caplog.at_level(logging.INFO),
+    ):
+        source._populate_database_server_hostname_map()
+
+    assert "id=pg-1 name='' hostName=db.example.com:5432" in caplog.text
+    assert "svc_user" not in caplog.text
+
+
+# An unbalanced [ after a scheme makes urlparse raise.
+_UNPARSEABLE_SERVER = "postgresql://svc_user:hunter2" + "@[2001:db8::1"
+
+
+def test_an_unparseable_server_neither_stops_nor_logs_the_server_map(
+    site_source: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = site_source(platform_instance_map={})
+
+    def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+        yield {"id": "pg-broken", "hostName": _UNPARSEABLE_SERVER}
+        yield {"id": "pg-1", "hostName": "db.example.com:5432"}
+
+    with (
+        mock.patch.object(source, "get_connection_objects", side_effect=servers),
+        caplog.at_level(logging.INFO),
+    ):
+        source._populate_database_server_hostname_map()
+
+    assert source.database_server_hostname_map == {"pg-1": "db.example.com:5432"}
+    assert "id=pg-broken" in caplog.text
+    assert "hunter2" not in caplog.text
+    assert "svc_user" not in caplog.text
+
+
+def test_an_unparseable_initial_sql_server_keeps_the_recipe_instance(
+    site_source: Any,
+) -> None:
+    source = _source_mapping_the_host(site_source)
+
+    result = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(
+            _TDS_WITH_INITIAL_SQL_ON_A_PORT.replace(
+                b"server='db.example.com'",
+                f"server='{_UNPARSEABLE_SERVER}'".encode(),
+            )
+        ),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    assert result.upstreams
+    assert "hunter2" not in repr(list(source.report.warnings))
 
 
 def test_initial_sql_uses_the_hostname_mapping_without_the_registry(
