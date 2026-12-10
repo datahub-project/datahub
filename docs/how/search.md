@@ -198,6 +198,12 @@ If you want to:
   - These 2 filters will be supported starting from release `0.3.14.x` of DataHub Cloud.
   - These are DataHub Cloud _only_ filters.
 
+## Configuring Search for Your Organization
+
+<FeatureAvailability saasOnly stage="public-beta" />
+
+On DataHub Cloud, admins can choose the filters people see on the search page and what each search result shows, from **Settings > Search Configuration**. See [Search Configuration](../features/feature-guides/search-configuration.md).
+
 <!--
 ## Additional Resources
 
@@ -324,6 +330,10 @@ In order to complete scrolling through all of the results, continue to request d
 - [Using DataHub for Search & Discovery](https://medium.com/datahub-project/using-datahub-for-search-discovery-fa309089be22)
 
 ## Customizing Search
+
+:::tip
+On DataHub Cloud, admins can choose search filters and what each search result shows in the app, without a configuration file. See [Search Configuration](../features/feature-guides/search-configuration.md).
+:::
 
 It is possible to completely customize search ranking, filtering, and queries using a search configuration yaml file.
 This no-code solution provides the ability to extend, or replace, the Elasticsearch-based search functionality. The
