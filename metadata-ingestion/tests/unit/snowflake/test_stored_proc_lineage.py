@@ -1,50 +1,45 @@
 """Lineage for statements run inside Snowflake stored procedures.
 
 A procedure's statements are logged as their own query-log rows, with
-ROOT_QUERY_ID pointing at the CALL. These tests drive the queries extractor end
-to end over such rows and assert on the emitted lineage and Query entities.
+ROOT_QUERY_ID pointing at the outermost CALL. These tests drive the queries
+extractor end to end over such rows and assert on the emitted lineage and Query
+entities.
 """
 
 import json
-from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Sequence, Tuple
+from datetime import timedelta
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from datahub.configuration.time_window_config import BaseTimeWindowConfig
-from datahub.ingestion.api.source import SourceReport
+from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.source.snowflake.snowflake_config import (
-    SnowflakeFilterConfig,
-    SnowflakeIdentifierConfig,
-)
 from datahub.ingestion.source.snowflake.snowflake_queries import (
     SnowflakeQueriesExtractor,
-    SnowflakeQueriesExtractorConfig,
-)
-from datahub.ingestion.source.snowflake.snowflake_utils import (
-    SnowflakeFilter,
-    SnowflakeIdentifierBuilder,
 )
 from datahub.metadata.schema_classes import (
     QueryPropertiesClass,
     UpstreamLineageClass,
 )
 from datahub.metadata.urns import DatasetUrn
-from tests.unit.snowflake.conftest import aspects, fake_connection
+from tests.unit.snowflake.conftest import (
+    START,
+    aspects,
+    audit_row,
+    dispatch_for,
+    make_queries_extractor,
+)
 
-_START = datetime(2024, 1, 1, tzinfo=timezone.utc)
-_END = datetime(2024, 1, 2, tzinfo=timezone.utc)
 _CALL_TEXT = "call db.s.etl_proc()"
+_TABLES = ["raw_a", "stage_a", "final_b", "control_tbl", "audit_log"]
 
 
-def _tables(*names: str) -> str:
+def _objects(name: str, columns: Optional[List[dict]] = None) -> str:
     return json.dumps(
         [
             {
                 "objectName": f"DB.S.{name.upper()}",
                 "objectDomain": "Table",
-                "columns": [],
+                "columns": columns or [],
             }
-            for name in names
         ]
     )
 
@@ -55,102 +50,88 @@ class _QueryLog:
     def __init__(self) -> None:
         self.rows: List[dict] = []
 
-    def _add(
-        self,
-        query_type: str,
-        query_text: str,
-        *,
-        reads: Sequence[str] = (),
-        writes: Sequence[str] = (),
-        root_query_id: Optional[str] = None,
-        session_id: str = "session_1",
-    ) -> str:
+    def _add(self, query_type: str, query_text: str, **overrides: object) -> str:
         query_id = f"q{len(self.rows)}"
         self.rows.append(
-            {
-                "QUERY_ID": query_id,
-                "QUERY_TEXT": query_text,
-                "QUERY_START_TIME": _START + timedelta(seconds=len(self.rows)),
-                "QUERY_TYPE": query_type,
-                "ROWS_INSERTED": 0,
-                "ROWS_UPDATED": 0,
-                "ROWS_DELETED": 0,
-                "USER_NAME": "ETL_USER",
-                "ROLE_NAME": "ROLE",
-                "SESSION_ID": session_id,
-                "WAREHOUSE_NAME": "WH",
-                "DATABASE_NAME": "DB",
-                "SCHEMA_NAME": "S",
-                "DEFAULT_DB": "DB",
-                "DEFAULT_SCHEMA": "S",
-                "ROOT_QUERY_ID": root_query_id,
-                "QUERY_COUNT": 1,
-                "QUERY_SECONDARY_FINGERPRINT": None,
-                "QUERY_DURATION": 10,
-                "OBJECTS_MODIFIED": _tables(*writes),
-                "DIRECT_OBJECTS_ACCESSED": _tables(*reads),
-                "OBJECT_MODIFIED_BY_DDL": None,
-            }
+            audit_row(
+                query_id,
+                query_type,
+                query_text,
+                QUERY_START_TIME=START + timedelta(seconds=len(self.rows)),
+                **overrides,
+            )
         )
         return query_id
 
-    def call(self, query_text: str = _CALL_TEXT) -> str:
-        return self._add("CALL", query_text)
+    def call(
+        self, query_text: str = _CALL_TEXT, root_query_id: Optional[str] = None
+    ) -> str:
+        return self._add("CALL", query_text, ROOT_QUERY_ID=root_query_id)
 
     def insert(
         self,
         call_id: Optional[str],
         source: str,
         target: str,
-        query_type: str = "INSERT",
-    ) -> None:
-        verb = (
-            f"create temporary table db.s.{target} as"
-            if query_type == "CREATE_TABLE_AS_SELECT"
-            else f"insert into db.s.{target}"
-        )
+        column: Optional[str] = None,
+    ) -> str:
+        """An INSERT ... SELECT, with native column lineage for `column` if given."""
+        query_text = f"insert into db.s.{target} select * from db.s.{source}"
+        read_columns: List[dict] = []
+        written_columns: List[dict] = []
+        if column is not None:
+            read_columns = [{"columnName": column.upper()}]
+            written_columns = [
+                {
+                    "columnName": column.upper(),
+                    "directSources": [
+                        {
+                            "objectName": f"DB.S.{source.upper()}",
+                            "objectDomain": "Table",
+                            "columnName": column.upper(),
+                        }
+                    ],
+                }
+            ]
         self._add(
-            query_type,
-            f"{verb} select * from db.s.{source}",
-            reads=[source],
-            writes=[target],
-            root_query_id=call_id,
+            "INSERT",
+            query_text,
+            DIRECT_OBJECTS_ACCESSED=_objects(source, read_columns),
+            OBJECTS_MODIFIED=_objects(target, written_columns),
+            ROOT_QUERY_ID=call_id,
+        )
+        return query_text
+
+    def create_temp_table(
+        self, call_id: Optional[str], source: str, target: str
+    ) -> None:
+        self._add(
+            "CREATE_TABLE_AS_SELECT",
+            f"create temporary table db.s.{target} as select * from db.s.{source}",
+            DIRECT_OBJECTS_ACCESSED=_objects(source),
+            OBJECTS_MODIFIED=_objects(target),
+            ROOT_QUERY_ID=call_id,
         )
 
     def select(self, call_id: Optional[str], source: str) -> None:
         self._add(
             "SELECT",
             f"select max(loaded_at) from db.s.{source}",
-            reads=[source],
-            root_query_id=call_id,
+            DIRECT_OBJECTS_ACCESSED=_objects(source),
+            ROOT_QUERY_ID=call_id,
         )
 
 
 def _run(
-    query_log: _QueryLog, discovered_tables: Sequence[str]
+    query_log: _QueryLog, discovered_tables: Sequence[str] = _TABLES
 ) -> Tuple[SnowflakeQueriesExtractor, List[MetadataWorkUnit]]:
-    report = SourceReport()
-    rows: Dict[str, List[dict]] = {
-        "SNOWFLAKE.ACCOUNT_USAGE.USERS": [],
-        "COPY_HISTORY": [],
-        "QUERY_HISTORY": query_log.rows,
-    }
-
-    def dispatch(sql: str) -> List[dict]:
-        upper = sql.upper()
-        return next(result for marker, result in rows.items() if marker in upper)
-
-    extractor = SnowflakeQueriesExtractor(
-        connection=fake_connection(dispatch),
-        config=SnowflakeQueriesExtractorConfig(
-            window=BaseTimeWindowConfig(start_time=_START, end_time=_END)
-        ),
-        structured_report=report,
-        filters=SnowflakeFilter(
-            filter_config=SnowflakeFilterConfig(), structured_reporter=report
-        ),
-        identifiers=SnowflakeIdentifierBuilder(
-            identifier_config=SnowflakeIdentifierConfig(), structured_reporter=report
+    extractor = make_queries_extractor(
+        dispatch_for(
+            {
+                "SNOWFLAKE.ACCOUNT_USAGE.USERS": [],
+                "COPY_HISTORY": [],
+                "QUERY_HISTORY": query_log.rows,
+            }
         ),
         discovered_tables=[f"db.s.{name}" for name in discovered_tables],
     )
@@ -165,13 +146,17 @@ def _table(urn: str) -> str:
     return DatasetUrn.from_string(urn).name.removeprefix("db.s.")
 
 
-def _upstreams(
-    workunits: List[MetadataWorkUnit],
-) -> Dict[str, Dict[str, Optional[str]]]:
-    """Emitted lineage as {downstream table: {upstream table: attributed query urn}}."""
+def _lineage(workunits: List[MetadataWorkUnit]) -> Dict[str, UpstreamLineageClass]:
     return {
-        _table(urn): {_table(u.dataset): u.query for u in aspect.upstreams}
+        _table(urn): aspect
         for urn, aspect in aspects(workunits, UpstreamLineageClass).items()
+    }
+
+
+def _upstream_tables(workunits: List[MetadataWorkUnit]) -> Dict[str, Set[str]]:
+    return {
+        table: {_table(u.dataset) for u in aspect.upstreams}
+        for table, aspect in _lineage(workunits).items()
     }
 
 
@@ -180,9 +165,6 @@ def _query_texts(workunits: List[MetadataWorkUnit]) -> Dict[str, str]:
         urn: aspect.statement.value
         for urn, aspect in aspects(workunits, QueryPropertiesClass).items()
     }
-
-
-_TABLES = ["raw_a", "stage_a", "final_b", "control_tbl", "audit_log"]
 
 
 def test_procedure_outputs_get_only_upstreams_of_the_statements_that_wrote_them() -> (
@@ -194,74 +176,78 @@ def test_procedure_outputs_get_only_upstreams_of_the_statements_that_wrote_them(
     log.insert(call_id, "stage_a", "final_b")
     log.insert(call_id, "control_tbl", "audit_log")
 
-    _, workunits = _run(log, _TABLES)
+    _, workunits = _run(log)
 
-    lineage = _upstreams(workunits)
     # No table is its own upstream, and audit_log gets nothing it did not read.
-    assert {table: set(ups) for table, ups in lineage.items()} == {
+    assert _upstream_tables(workunits) == {
         "stage_a": {"raw_a"},
         "final_b": {"stage_a"},
         "audit_log": {"control_tbl"},
     }
 
 
-def test_procedure_call_is_counted_but_not_emitted_as_a_query() -> None:
+def test_procedure_calls_including_nested_ones_are_counted_but_not_emitted() -> None:
     log = _QueryLog()
-    call_id = log.call()
-    log.insert(call_id, "raw_a", "stage_a")
+    outer_call = log.call()
+    log.call("call db.s.inner_proc()", root_query_id=outer_call)
+    insert_text = log.insert(outer_call, "raw_a", "stage_a")
 
-    extractor, workunits = _run(log, _TABLES)
+    extractor, workunits = _run(log)
 
-    assert set(_query_texts(workunits).values()) == {
-        "insert into db.s.stage_a select * from db.s.raw_a"
-    }
-    assert extractor.report.num_stored_proc_calls == 1
-
-
-def test_statement_repeated_within_one_execution_is_one_query_with_one_upstream() -> (
-    None
-):
-    log = _QueryLog()
-    call_id = log.call()
-    for _ in range(50):
-        log.insert(call_id, "raw_a", "final_b")
-
-    _, workunits = _run(log, _TABLES)
-
-    queries = list(_query_texts(workunits))
-    assert len(queries) == 1
-    assert _upstreams(workunits) == {"final_b": {"raw_a": queries[0]}}
+    assert set(_query_texts(workunits).values()) == {insert_text}
+    assert extractor.report.num_stored_proc_calls == 2
 
 
 def test_repeated_executions_of_a_procedure_keep_each_executions_upstreams() -> None:
     log = _QueryLog()
+    insert_texts = []
     for day in ("day_1", "day_2"):
         call_id = log.call()
-        log.insert(call_id, day, "final_b")
+        # A statement repeated within one execution is still one query.
+        for _ in range(3):
+            text = log.insert(call_id, day, "final_b")
+        insert_texts.append(text)
 
     _, workunits = _run(log, [*_TABLES, "day_1", "day_2"])
 
     texts = _query_texts(workunits)
-    lineage = _upstreams(workunits)["final_b"]
+    assert set(texts.values()) == set(insert_texts)
     # Each upstream is attributed to the statement that read it.
-    assert {table: texts[query or ""] for table, query in lineage.items()} == {
-        "day_1": "insert into db.s.final_b select * from db.s.day_1",
-        "day_2": "insert into db.s.final_b select * from db.s.day_2",
-    }
+    attributed = {}
+    for upstream in _lineage(workunits)["final_b"].upstreams:
+        assert upstream.query is not None
+        attributed[_table(upstream.dataset)] = texts[upstream.query]
+    assert attributed == dict(zip(("day_1", "day_2"), insert_texts, strict=True))
+
+
+def test_column_lineage_of_a_statement_inside_a_procedure_is_kept() -> None:
+    log = _QueryLog()
+    call_id = log.call()
+    log.insert(call_id, "raw_a", "final_b", column="col_a")
+
+    extractor, workunits = _run(log)
+
+    fine_grained = _lineage(workunits)["final_b"].fineGrainedLineages or []
+    assert len(fine_grained) == 1
+    urn = extractor.identifiers.gen_dataset_urn
+    assert fine_grained[0].upstreams == [
+        make_schema_field_urn(urn("db.s.raw_a"), "col_a")
+    ]
+    assert fine_grained[0].downstreams == [
+        make_schema_field_urn(urn("db.s.final_b"), "col_a")
+    ]
 
 
 def test_temp_staging_table_inside_a_procedure_collapses_into_its_sources() -> None:
     log = _QueryLog()
     call_id = log.call()
-    log.insert(call_id, "raw_a", "stage_a", query_type="CREATE_TABLE_AS_SELECT")
+    log.create_temp_table(call_id, "raw_a", "stage_a")
     log.insert(call_id, "stage_a", "final_b")
 
     # stage_a is temporary, so schema extraction never discovers it.
     _, workunits = _run(log, ["raw_a", "final_b"])
 
-    assert {t: set(u) for t, u in _upstreams(workunits).items()} == {
-        "final_b": {"raw_a"}
-    }
+    assert _upstream_tables(workunits) == {"final_b": {"raw_a"}}
     assert not any("stage_a" in wu.get_urn() for wu in workunits)
 
 
@@ -271,8 +257,6 @@ def test_table_only_read_by_a_procedure_is_not_an_upstream_of_its_outputs() -> N
     log.select(call_id, "control_tbl")
     log.insert(call_id, "raw_a", "final_b")
 
-    _, workunits = _run(log, _TABLES)
+    _, workunits = _run(log)
 
-    assert {t: set(u) for t, u in _upstreams(workunits).items()} == {
-        "final_b": {"raw_a"}
-    }
+    assert _upstream_tables(workunits) == {"final_b": {"raw_a"}}

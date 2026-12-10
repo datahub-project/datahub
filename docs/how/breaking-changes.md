@@ -27,7 +27,7 @@ the one you are on and the one you are moving to, not just the target.
 
 - The invented edges are replaced the next time a run restates lineage for the table, that is, when a statement writes to it within the ingestion window. With `incremental_lineage: true`, lineage is only ever added, so the old edges stay until you remove them yourself.
 - `CALL` Query entities that were already ingested are not deleted: stale-entity removal does not cover Query entities. Delete them if you want them gone.
-- If you set `local_temp_path` to reuse a cached audit log, delete the cached `audit_log.sqlite` before the first run on this version. A cache written by an earlier version cannot be read.
+- If you reuse a saved local audit-log file between runs, delete it before the first run on this version. A file saved by an earlier version cannot be read.
 
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 

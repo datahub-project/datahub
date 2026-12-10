@@ -9,27 +9,14 @@ audit-log caching and cleanup are exercised together.
 import json
 import logging
 import pathlib
-from datetime import datetime, timezone
-from typing import Dict, Optional
+from typing import Dict
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from datahub.configuration.time_window_config import BaseTimeWindowConfig
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.api.source import SourceReport
-from datahub.ingestion.source.snowflake.snowflake_config import (
-    SnowflakeFilterConfig,
-    SnowflakeIdentifierConfig,
-)
 from datahub.ingestion.source.snowflake.snowflake_queries import (
-    SnowflakeQueriesExtractor,
-    SnowflakeQueriesExtractorConfig,
     SnowflakeQueriesSource,
-)
-from datahub.ingestion.source.snowflake.snowflake_utils import (
-    SnowflakeFilter,
-    SnowflakeIdentifierBuilder,
 )
 from datahub.metadata.schema_classes import UpstreamLineageClass
 from datahub.sql_parsing.sql_parsing_aggregator import (
@@ -37,86 +24,16 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
     ObservedQuery,
 )
 from tests.unit.snowflake.conftest import (
-    QueryHandler,
+    END,
+    START,
     QueryResult,
     as_mock,
     aspects,
-    fake_connection,
+    audit_row,
+    dispatch_for,
     log_keys,
+    make_queries_extractor,
 )
-
-START = datetime(2024, 1, 1, tzinfo=timezone.utc)
-END = datetime(2024, 1, 2, tzinfo=timezone.utc)
-
-
-def _audit_row(
-    query_id: str, query_type: str, query_text: str, **overrides: object
-) -> dict:
-    row = {
-        "QUERY_ID": query_id,
-        "QUERY_TEXT": query_text,
-        "QUERY_START_TIME": START,
-        "QUERY_TYPE": query_type,
-        "ROWS_INSERTED": 0,
-        "ROWS_UPDATED": 0,
-        "ROWS_DELETED": 0,
-        "USER_NAME": "ANALYST",
-        "ROLE_NAME": "ROLE",
-        "SESSION_ID": "1",
-        "WAREHOUSE_NAME": "WH",
-        "DATABASE_NAME": "DB",
-        "SCHEMA_NAME": "S",
-        "DEFAULT_DB": "DB",
-        "DEFAULT_SCHEMA": "S",
-        "ROOT_QUERY_ID": None,
-        "QUERY_COUNT": 1,
-        "QUERY_SECONDARY_FINGERPRINT": None,
-        "QUERY_DURATION": 10,
-        "OBJECTS_MODIFIED": json.dumps([]),
-        "DIRECT_OBJECTS_ACCESSED": json.dumps([]),
-        "OBJECT_MODIFIED_BY_DDL": None,
-    }
-    row.update(overrides)
-    return row
-
-
-def _make_extractor(
-    dispatch: QueryHandler,
-    local_temp_path: Optional[pathlib.Path] = None,
-    **config_overrides: object,
-) -> SnowflakeQueriesExtractor:
-    identifier_config = SnowflakeIdentifierConfig()
-    report = SourceReport()
-    config = SnowflakeQueriesExtractorConfig(
-        window=BaseTimeWindowConfig(start_time=START, end_time=END),
-        local_temp_path=local_temp_path,
-        **config_overrides,  # type: ignore[arg-type]
-    )
-    return SnowflakeQueriesExtractor(
-        connection=fake_connection(dispatch),
-        config=config,
-        structured_report=report,
-        filters=SnowflakeFilter(
-            filter_config=SnowflakeFilterConfig(), structured_reporter=report
-        ),
-        identifiers=SnowflakeIdentifierBuilder(
-            identifier_config=identifier_config, structured_reporter=report
-        ),
-        discovered_tables=["db.s.target", "db.s.src"],
-    )
-
-
-def _dispatch_for(rows: Dict[str, QueryResult]) -> QueryHandler:
-    """Answer a query from the first marker found in its upper-cased text."""
-
-    def dispatch(sql: str) -> QueryResult:
-        upper = sql.upper()
-        for marker, result in rows.items():
-            if marker in upper:
-                return result
-        raise AssertionError(f"Unexpected query: {sql[:80]}")
-
-    return dispatch
 
 
 def test_audit_log_feeds_users_copy_history_and_query_log_into_lineage(
@@ -124,7 +41,7 @@ def test_audit_log_feeds_users_copy_history_and_query_log_into_lineage(
 ) -> None:
     """The whole get_workunits_internal flow: user lookup, copy history, query
     log, stored-procedure CALL counting, and audit-log reuse across extractors."""
-    insert = _audit_row(
+    insert = audit_row(
         "q-insert",
         "INSERT",
         "insert into db.s.target select * from db.s.src",
@@ -136,7 +53,7 @@ def test_audit_log_feeds_users_copy_history_and_query_log_into_lineage(
         ),
         ROOT_QUERY_ID="q-call",  # issued inside the stored procedure below
     )
-    call = _audit_row("q-call", "CALL", "call db.s.my_proc()")
+    call = audit_row("q-call", "CALL", "call db.s.my_proc()")
     rows: Dict[str, QueryResult] = {
         "SNOWFLAKE.ACCOUNT_USAGE.USERS": [
             {"NAME": "ANALYST", "EMAIL": "analyst@example.com"},
@@ -145,7 +62,7 @@ def test_audit_log_feeds_users_copy_history_and_query_log_into_lineage(
         "COPY_HISTORY": [{"row": 1}, {"row": 2}],
         "QUERY_HISTORY": [call, insert],
     }
-    extractor = _make_extractor(_dispatch_for(rows), local_temp_path=tmp_path)
+    extractor = make_queries_extractor(dispatch_for(rows), local_temp_path=tmp_path)
     copy_mapping = KnownLineageMapping(
         upstream_urn="urn:li:dataset:(urn:li:dataPlatform:s3,bucket/path,PROD)",
         downstream_urn=extractor.identifiers.gen_dataset_urn("db.s.target"),
@@ -175,11 +92,13 @@ def test_audit_log_feeds_users_copy_history_and_query_log_into_lineage(
     assert (tmp_path / "audit_log.sqlite").exists()
 
     # ...and a second extractor over the same path replays it without refetching.
-    cached = _make_extractor(
-        _dispatch_for({"SNOWFLAKE.ACCOUNT_USAGE.USERS": []}),
+    cached = make_queries_extractor(
+        dispatch_for({"SNOWFLAKE.ACCOUNT_USAGE.USERS": []}),
         local_temp_path=tmp_path,
     )
     assert {wu.get_urn() for wu in cached.get_workunits_internal()} == urns
+    # The replay fetches no rows, so it counts no CALLs.
+    assert cached.report.num_stored_proc_calls == 0
     cached.close()
 
 
@@ -187,7 +106,7 @@ def test_unparseable_rows_are_reported_without_row_data(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Bad source rows are reported by id and exception type only, and later rows still load."""
-    bad_query = _audit_row(
+    bad_query = audit_row(
         "q-bad",
         "SELECT",
         "select 'secret_literal' from db.s.src",
@@ -206,9 +125,9 @@ def test_unparseable_rows_are_reported_without_row_data(
             },
             {"DOWNSTREAM_TABLE_NAME": "DB.S.OTHER", "UPSTREAM_LOCATIONS": "[]"},
         ],
-        "QUERY_HISTORY": [bad_query, _audit_row("q-good", "SELECT", "select 1")],
+        "QUERY_HISTORY": [bad_query, audit_row("q-good", "SELECT", "select 1")],
     }
-    extractor = _make_extractor(_dispatch_for(rows))
+    extractor = make_queries_extractor(dispatch_for(rows))
     # Like a location parser's error, the exception text quotes the row.
     copy_failure = ValueError("Unknown location: s3://secret-bucket/key")
 
@@ -260,12 +179,12 @@ def test_unparseable_rows_are_reported_without_row_data(
 
 
 def test_observed_query_carries_the_audit_row_query_id() -> None:
-    row = _audit_row(
+    row = audit_row(
         "q-view",
         "CREATE_VIEW",
         "create temporary view db.s.v as select * from db.s.src",
     )
-    extractor = _make_extractor(_dispatch_for({"QUERY_HISTORY": [row]}))
+    extractor = make_queries_extractor(dispatch_for({"QUERY_HISTORY": [row]}))
 
     observed = [
         entry
@@ -281,8 +200,8 @@ def test_query_log_fetch_is_skipped_when_no_query_feature_is_enabled() -> None:
     """With every query feature off, neither the query log nor copy history is
     fetched (checked on the issued SQL) and the default-location audit log is
     removed on close."""
-    extractor = _make_extractor(
-        _dispatch_for({"SNOWFLAKE.ACCOUNT_USAGE.USERS": []}),
+    extractor = make_queries_extractor(
+        dispatch_for({"SNOWFLAKE.ACCOUNT_USAGE.USERS": []}),
         include_lineage=False,
         include_queries=False,
         include_usage_statistics=False,
@@ -301,8 +220,8 @@ def test_query_log_fetch_is_skipped_when_no_query_feature_is_enabled() -> None:
 
 
 def test_temp_and_allowed_table_checks_use_patterns_and_discovered_tables() -> None:
-    extractor = _make_extractor(
-        _dispatch_for({}), temporary_tables_pattern=["^db\\.s\\.tmp_.*"]
+    extractor = make_queries_extractor(
+        dispatch_for({}), temporary_tables_pattern=["^db\\.s\\.tmp_.*"]
     )
 
     assert extractor.is_temp_table("db.s.tmp_1")
