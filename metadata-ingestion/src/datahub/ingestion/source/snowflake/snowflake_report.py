@@ -158,6 +158,17 @@ class SnowflakeV2Report(
     # sqlglot parse failures while resolving metric-to-metric derivedFrom refs;
     # best-effort, the metric is still emitted without those edges.
     num_semantic_view_metric_expr_parse_failures: int = 0
+    # Metric-expression column refs (deduplicated per metric, summed over metrics)
+    # whose logical table has no Semantic Model Dataset (no base table, or
+    # collided onto another table's dataset), so neither a dataset nor a column
+    # upstream could be emitted for them. Counted only with
+    # semantic_views.column_lineage, like the counter below.
+    num_semantic_view_metric_field_refs_without_logical_dataset: int = 0
+    # Metric-expression column refs (deduplicated per metric, summed over metrics)
+    # that are neither a fact, a dimension nor a metric of their logical table,
+    # i.e. read the base-table column directly: the dataset upstream is kept, no
+    # column edge is emitted.
+    num_semantic_view_metric_field_refs_to_base_table_columns: int = 0
 
     marketplace_listings_scanned: int = 0
     marketplace_listings_filtered: int = 0

@@ -100,6 +100,7 @@ _ADVERTISED_FIELDS = (
 _ALWAYS_PRESENT_FIELDS = frozenset(
     {
         "deprecation",
+        "aiContext",
         "relatedAssets",
         "parentDocument",
         "card",
@@ -149,6 +150,9 @@ _CORE_FIELDS = frozenset(
         "subjects",
         # An agent that cannot see a deprecation recommends the deprecated table.
         "deprecation",
+        # Instructions the data's owners wrote for agents; an agent that skips
+        # them answers against their stated rules.
+        "aiContext",
         "error",
         # Sibling URNs (the dbt model behind a warehouse table). Their metadata is
         # merged in, but a caller must still learn the other entity exists.
@@ -799,7 +803,13 @@ class SchemaFieldsTool:
         both. Each `documentation` entry carries an `origin` — `propagated` and
         `ui_authored` are copies of text a human wrote, `document_extracted` is an
         excerpt of a human-written document about this asset, `ai_generated` is model
-        output that may be wrong.
+        output that may be wrong, and `declared` was stated by the entity in its
+        `source` (for example a data contract).
+
+        A dataset's `aiContext`, always returned when set, holds guidance its owners
+        wrote for agents (instructions, constraints as `customInstructions`, worked
+        `examples`), e.g. from a data contract; `attribution.source` names who stated
+        it. Follow it when querying the dataset.
 
         A dataset's descriptions, tags and glossary terms include those of its siblings
         (e.g. the dbt model behind a warehouse table), merged as the DataHub UI shows them;

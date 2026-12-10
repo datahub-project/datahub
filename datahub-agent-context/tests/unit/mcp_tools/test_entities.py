@@ -7,6 +7,7 @@ import pytest
 from datahub.errors import ItemNotFoundError
 from datahub_agent_context.context import DataHubContext
 from datahub_agent_context.mcp_tools.entities import get_entities, list_schema_fields
+from datahub_agent_context.mcp_tools.helpers import DESCRIPTION_LENGTH_HARD_LIMIT
 
 
 @pytest.fixture
@@ -148,6 +149,123 @@ class TestGetEntitiesQueryEntity:
         call_args_list = mock_client._graph.execute_graphql.call_args_list
         assert call_args_list[0].kwargs.get("operation_name") == "GetQueryEntity"
         assert call_args_list[1].kwargs.get("operation_name") == "getRelatedDocuments"
+
+
+def _dataset_preview_selection(query: str) -> str:
+    """The Dataset part of the entityPreview fragment, as sent to the server."""
+    preview = query.split("fragment entityPreview on Entity {", 1)[1]
+    return preview.split("... on Dataset {", 1)[1].split("ownership {", 1)[0]
+
+
+def _dataset_details_selection(query: str) -> str:
+    """The Dataset part of the entityDetails fragment, as sent to the server."""
+    details = query.split("fragment entityDetails on Entity {", 1)[1]
+    return details.split("... on Dataset {", 1)[1].split("... on ", 1)[0]
+
+
+def _selects_documentation(selection: str) -> bool:
+    return any(
+        line.strip().startswith("documentation {") for line in selection.splitlines()
+    )
+
+
+class TestGetEntitiesDocumentationAttribution:
+    """Documentation entries reach the agent with who stated them and when."""
+
+    DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.accounts,PROD)"
+    CONTRACT_URN = "urn:li:dataContract:accounts-contract"
+
+    def _run(self, mock_client, frontend_base_url, text="One row per account."):
+        mock_client._graph.frontend_base_url = frontend_base_url
+        mock_client._graph.exists.return_value = True
+        mock_client._graph.execute_graphql.side_effect = [
+            {
+                "entity": {
+                    "urn": self.DATASET_URN,
+                    "type": "DATASET",
+                    "documentation": {
+                        "documentations": [
+                            {
+                                "documentation": text,
+                                "attribution": {
+                                    "time": 1733600000000,
+                                    "source": {
+                                        "urn": self.CONTRACT_URN,
+                                        "type": "DATA_CONTRACT",
+                                        "__typename": "DataContract",
+                                    },
+                                    "sourceDetail": [
+                                        {"key": "contractVersion", "value": "1.2.0"}
+                                    ],
+                                },
+                            }
+                        ]
+                    },
+                }
+            },
+            {"entity": {}},
+        ]
+        with DataHubContext(mock_client):
+            result = get_entities([self.DATASET_URN])
+        query = mock_client._graph.execute_graphql.call_args_list[0].kwargs["query"]
+        return result, query
+
+    def test_entry_keeps_source_and_time(self, mock_client):
+        result, _ = self._run(mock_client, "https://example.acryl.io")
+
+        entry = result[0]["documentation"]["documentations"][0]
+        assert entry["documentation"] == "One row per account."
+        assert entry["attribution"]["source"] == {
+            "urn": self.CONTRACT_URN,
+            "type": "DATA_CONTRACT",
+        }
+        assert entry["attribution"]["time"] == 1733600000000
+
+    def test_entry_text_is_capped_like_a_description(self, mock_client):
+        image = "![chart](data:image/png;base64," + "A" * 5000 + ")"
+        result, _ = self._run(
+            mock_client, "https://example.acryl.io", text=image + " " + "x" * 5000
+        )
+
+        text = result[0]["documentation"]["documentations"][0]["documentation"]
+        assert "base64" not in text
+        assert text.startswith("chart x")
+        assert len(text) == DESCRIPTION_LENGTH_HARD_LIMIT
+        assert text.endswith("...")
+
+    def test_query_asks_for_source_and_time(self, mock_client):
+        _, query = self._run(mock_client, "https://example.acryl.io")
+
+        attribution = query.split("fragment documentationFields on Documentation {", 1)[
+            1
+        ].split("sourceDetail", 1)[0]
+        live = [
+            line.strip()
+            for line in attribution.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        assert "time" in live
+        assert "source {" in live
+
+    def test_dataset_documentation_requested_on_cloud(self, mock_client):
+        _, query = self._run(mock_client, "https://example.acryl.io")
+
+        assert _selects_documentation(_dataset_details_selection(query))
+
+    def test_dataset_documentation_not_requested_without_cloud(self, mock_client):
+        # Core GMS has no Dataset.documentation field.
+        _, query = self._run(mock_client, None)
+
+        assert not _selects_documentation(_dataset_details_selection(query))
+
+    def test_lineage_results_leave_dataset_documentation_out(self, mock_client):
+        # GetEntityLineage spreads entityPreview on every result.
+        _, query = self._run(mock_client, "https://example.acryl.io")
+        lineage = query.split("query GetEntityLineage", 1)[1].split("\nquery ", 1)[0]
+
+        assert "...entityPreview" in lineage
+        assert "...entityDetails" not in lineage
+        assert not _selects_documentation(_dataset_preview_selection(query))
 
 
 class TestGetEntitiesRelatedDocuments:

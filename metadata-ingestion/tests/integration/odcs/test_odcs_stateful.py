@@ -17,6 +17,7 @@ import time_machine
 from datahub.ingestion.source.odcs.odcs_mapper import odcs_data_contract_urn
 from datahub.ingestion.source.odcs.odcs_source import ODCSSource
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
+from datahub.metadata.schema_classes import StatusClass
 from tests.test_helpers.state_helpers import (
     get_current_checkpoint_from_pipeline,
     mock_datahub_graph,  # noqa: F401  (pytest fixture)
@@ -254,6 +255,101 @@ def test_physical_binding_never_soft_deletes_the_physical_table(
     removed = _status_removed_urns(outputs[1])
     assert not any(_PHYSICAL_PLATFORM_FRAGMENT in urn for urn in removed)
     assert "urn:li:dataContract:stateful-contract/shipments" in removed
+
+
+def _contract_statuses(output_path: pathlib.Path, urn: str) -> List[Dict[str, Any]]:
+    return [
+        record["aspect"]["json"]
+        for record in json.loads(output_path.read_text())
+        if record.get("aspectName") == "status" and record["entityUrn"] == urn
+    ]
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_archived_contract_is_removed_with_its_file(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    """A retired contract is archived, not soft-deleted, and stays in the
+    checkpoint while its file says retired, so stale removal soft-deletes it
+    once the file is gone, as it does everything else the file wrote."""
+    archived = "urn:li:lifecycleStageType:ARCHIVED"
+    config = {"data_contract_urn": "id"}
+    active = _contract_body(_SCHEMA_ORDERS)
+    with (
+        patch.object(ODCSSource, "_usable_contract_stages", return_value={archived}),
+        patch.object(
+            ODCSSource,
+            "_stored_data_contracts",
+            side_effect=lambda urns: {urn: StatusClass(removed=False) for urn in urns},
+        ),
+    ):
+        _, retired_run, file_gone_run = _two_runs(
+            tmp_path,
+            mock_datahub_graph,
+            [
+                (active, config),
+                (active.replace("status: active", "status: retired"), config),
+                (active.replace("id: stateful-contract", "id: other-contract"), config),
+            ],
+        )
+
+    urn = "urn:li:dataContract:stateful-contract/orders"
+    assert _contract_statuses(retired_run, urn) == [
+        {"removed": False, "lifecycleStage": archived}
+    ]
+    assert urn not in _soft_deleted(retired_run)
+    assert urn in _soft_deleted(file_gone_run)
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_retired_contract_survives_a_failed_read(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    """A run that can't read a retired contract's data contract leaves it to a
+    later run, so stale removal doesn't soft-delete it meanwhile."""
+    archived = "urn:li:lifecycleStageType:ARCHIVED"
+    config = {"data_contract_urn": "id"}
+    active = _contract_body(_SCHEMA_ORDERS)
+    retired = active.replace("status: active", "status: retired")
+    original = ODCSSource._stored_data_contracts
+    reads: List[List[str]] = []
+
+    def stored(source: ODCSSource, urns: List[str]) -> Dict[str, StatusClass]:
+        if not urns:
+            return {}
+        reads.append(urns)
+        if len(reads) > 1:
+            return {urn: StatusClass(removed=False) for urn in urns}
+        failing = MagicMock()
+        failing.get_entities.side_effect = RuntimeError("gms hiccup")
+        saved = source.ctx.graph
+        source.ctx.graph = failing
+        try:
+            return original(source, urns)
+        finally:
+            source.ctx.graph = saved
+
+    with (
+        patch.object(ODCSSource, "_usable_contract_stages", return_value={archived}),
+        patch.object(
+            ODCSSource, "_stored_data_contracts", autospec=True, side_effect=stored
+        ),
+    ):
+        _, failed_read_run, next_run = _two_runs(
+            tmp_path,
+            mock_datahub_graph,
+            [(active, config), (retired, config), (retired, config)],
+        )
+
+    urn = "urn:li:dataContract:stateful-contract/orders"
+    assert len(reads) == 2
+    assert _contract_statuses(failed_read_run, urn) == []
+    assert urn not in _soft_deleted(failed_read_run)
+    assert _contract_statuses(next_run, urn) == [
+        {"removed": False, "lifecycleStage": archived}
+    ]
 
 
 def _term_patches(output_path: pathlib.Path) -> Dict[str, List[str]]:
@@ -591,3 +687,124 @@ def test_contract_that_drops_its_schema_has_its_logical_dataset_removed(
     ]
     assert logical_urn not in _term_patches(tmp_path / "run2.json")
     assert logical_urn in _soft_deleted(tmp_path / "run2.json")
+
+
+def _documentation_ops(output_path: pathlib.Path) -> Dict[str, List[Dict[str, Any]]]:
+    ops: Dict[str, List[Dict[str, Any]]] = {}
+    for record in json.loads(output_path.read_text()):
+        if record.get("aspectName") == "documentation":
+            ops.setdefault(record["entityUrn"], []).extend(
+                record["aspect"]["json"]["patch"]
+            )
+    return ops
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_unbinding_a_table_removes_the_contract_description(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    body = _contract_body(_SCHEMA_ORDERS).replace(
+        "    physicalName: orders\n",
+        "    physicalName: orders\n    description: One row per order.\n",
+    )
+    bound = {"data_contract_urn": "id", "bind_to_physical_dataset": True}
+    reports: List[Any] = []
+    out1, out2 = _two_runs(
+        tmp_path,
+        mock_datahub_graph,
+        [(body, bound), (body, {"data_contract_urn": "id"})],
+        reports,
+    )
+
+    physical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.orders,PROD)"
+    )
+    contract_key = "urn:li:dataContract:stateful-contract~1orders"
+    [added] = _documentation_ops(out1)[physical_urn]
+    assert added["op"] == "add" and contract_key in added["path"]
+    assert added["value"]["documentation"].startswith("One row per order.")
+    assert (
+        added["value"]["attribution"]["source"]
+        == "urn:li:dataContract:stateful-contract/orders"
+    )
+    [removed] = _documentation_ops(out2)[physical_urn]
+    assert removed["op"] == "remove" and contract_key in removed["path"]
+    assert _removed_descriptions(reports[1]) == [physical_urn]
+    assert reports[1].physical_descriptions_removed == 1
+    assert reports[1].governance_terms_removed == 0
+
+
+def _removed_descriptions(report: Any) -> List[str]:
+    return [
+        context.split(" ")[0].removeprefix("entity=")
+        for info in report.infos
+        if info.title == "ODCS description removed"
+        for context in info.context
+    ]
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_clearing_the_contract_description_is_reported(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    plain = _contract_body(_SCHEMA_ORDERS)
+    described = plain.replace(
+        "    physicalName: orders\n",
+        "    physicalName: orders\n    description: One row per order.\n",
+    )
+    bound = {"data_contract_urn": "id", "bind_to_physical_dataset": True}
+    reports: List[Any] = []
+    _, out2 = _two_runs(
+        tmp_path, mock_datahub_graph, [(described, bound), (plain, bound)], reports
+    )
+
+    physical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.orders,PROD)"
+    )
+    [removed] = _documentation_ops(out2)[physical_urn]
+    assert removed["op"] == "remove"
+    assert _removed_descriptions(reports[0]) == []
+    assert _removed_descriptions(reports[1]) == [physical_urn]
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_a_cleared_description_is_reported_once_when_a_run_skips_a_file(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    """A run that skips a file keeps every earlier target, except a
+    description it cleared itself, which isn't removed again next run."""
+    plain = _contract_body(_SCHEMA_ORDERS)
+    described = plain.replace(
+        "    physicalName: orders\n",
+        "    physicalName: orders\n    description: One row per order.\n",
+    )
+    bound = {"data_contract_urn": "id", "bind_to_physical_dataset": True}
+    contract_dir = tmp_path / "contracts"
+    contract_dir.mkdir()
+    unreadable = contract_dir / "bad.odcs.yaml"
+    removed: List[List[str]] = []
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        for index, (body, skip_a_file) in enumerate(
+            [(described, False), (plain, True), (plain, False)]
+        ):
+            (contract_dir / "c.odcs.yaml").write_text(body, encoding="utf-8")
+            if skip_a_file:
+                unreadable.write_text("key: [unclosed\n", encoding="utf-8")
+            elif unreadable.exists():
+                unreadable.unlink()
+            pipeline = run_and_get_pipeline(
+                _pipeline_config(contract_dir, tmp_path / f"run{index}.json", bound)
+            )
+            source = pipeline.source
+            assert isinstance(source, ODCSSource)
+            removed.append(_removed_descriptions(source.get_report()))
+
+    assert removed[1]
+    assert removed[2] == []

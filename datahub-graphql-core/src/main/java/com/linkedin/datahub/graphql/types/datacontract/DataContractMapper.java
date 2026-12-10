@@ -98,6 +98,9 @@ public class DataContractMapper {
               .map(DataContractMapper::mapDataQualityContract)
               .collect(Collectors.toList()));
     }
+    if (properties.hasExternalUrl()) {
+      result.setExternalUrl(properties.getExternalUrl().toString());
+    }
     return result;
   }
 
