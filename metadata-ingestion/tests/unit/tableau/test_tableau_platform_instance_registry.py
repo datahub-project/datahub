@@ -378,3 +378,47 @@ def test_mixed_case_hostname_mapping_wins_on_both_lineage_paths(
     # Both paths see the same connection, which the resolver reports once.
     assert source.platform_instance_resolver is not None
     assert len(source.platform_instance_resolver.report.drift) == 1
+
+
+def test_unreadable_initial_sql_server_keeps_the_configured_lineage(
+    site_source: Any,
+) -> None:
+    source = site_source(
+        ingest_initial_sql=True, initial_sql_as_lineage=True, platform_instance_map={}
+    )
+
+    result = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(
+            _TDS_WITH_INITIAL_SQL_ON_A_PORT.replace(
+                b"server='db.example.com'", b"server='[2001:db8::1'"
+            )
+        ),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    assert [u.dataset for u in result.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,catalog.public.orders,PROD)"
+    ]
+    assert any(
+        w.title == "Unreadable database server address" for w in source.report.warnings
+    )
+
+
+def _server_with_an_unreadable_address(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+    yield {"id": "pg-broken", "hostName": "[2001:db8::1", "port": 5432}
+    yield {"id": "pg-reporting", "hostName": "db.example.com", "port": 5440}
+
+
+def test_unreadable_server_address_does_not_stop_the_server_read(
+    site_source: Any,
+) -> None:
+    source = site_source()
+    with mock.patch.object(
+        source, "get_connection_objects", side_effect=_server_with_an_unreadable_address
+    ):
+        source._populate_database_server_hostname_map_for_registry()
+
+    assert source.database_server_address_map == {"pg-reporting": "db.example.com:5440"}
+    assert any(
+        w.title == "Unreadable database server address" for w in source.report.warnings
+    )
