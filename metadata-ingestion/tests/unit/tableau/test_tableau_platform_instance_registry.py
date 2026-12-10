@@ -453,8 +453,6 @@ def test_unreadable_server_address_without_the_registry_is_not_reported(
         (("db.example.com:5440", -1), "db.example.com:5440"),
         # An @ in a property or query value is not userinfo.
         (("db.example.com:5432;user=me@corp.com", None), "db.example.com:5432"),
-        # A / in an unencoded password does not end the userinfo.
-        (("postgres://admin:1234/x@DB.example.com:5432", None), "db.example.com:5432"),
         (("svc:hunter2@db.example.com/app?password=x", 5432), "db.example.com:5432"),
         (("jdbc:postgresql://db.example.com:5432/app", None), "db.example.com:5432"),
         # Oracle thin URLs have no :// and always put an @ before the host.
@@ -482,6 +480,9 @@ def test_server_address_takes_the_host_after_the_userinfo(
         # list several addresses.
         "ora.example.com:1521:ORCL",
         "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(HOST=ora.example.com)))",
+        # An @ after a / is a password's or the path's: the two readings disagree.
+        "postgres://admin:1234/x@db.example.com:5432",
+        "postgresql://db.example.com/tenant@archive",
     ],
 )
 def test_an_address_without_one_readable_host_is_unreadable(server: str) -> None:
@@ -661,13 +662,10 @@ def test_unreadable_address_with_credentials_stays_out_of_the_report(
         ("postgresql://admin:12" + "@frag34/x@db.example.com", "frag34"),
     ],
 )
-def test_user_info_is_not_taken_for_the_server_host(
+def test_user_info_stays_out_of_the_registry_and_the_log(
     site_source: Any, caplog: pytest.LogCaptureFixture, host_name: str, fragment: str
 ) -> None:
-    source = site_source(
-        platform_instance_map={},
-        database_hostname_to_platform_instance_map={fragment: "pg_recipe"},
-    )
+    source = site_source(platform_instance_map={})
     source.platform_instance_resolver = _postgres_resolver()
 
     def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
@@ -678,13 +676,36 @@ def test_user_info_is_not_taken_for_the_server_host(
         caplog.at_level(logging.DEBUG),
     ):
         source._populate_database_server_hostname_map_for_registry()
-        upstreams, _ = source.get_upstream_tables([_POSTGRES_TABLE], "ds", None, False)
+        source.get_upstream_tables([_POSTGRES_TABLE], "ds", None, False)
 
-    assert "pg_recipe" not in upstreams[0].dataset
-    assert fragment not in repr(source.database_server_hostname_map)
+    # The recipe map keeps urlparse's reading, as before the registry; only a map
+    # lookup uses it. The registry, the report and the log do not.
+    assert source.database_server_address_map == {}
     assert fragment not in caplog.text
+    assert fragment not in repr(list(source.report.warnings))
     assert source.platform_instance_resolver is not None
     assert fragment not in repr(list(source.platform_instance_resolver.report.drift))
+    assert not list(source.platform_instance_resolver.report.unresolved_namespaces)
+
+
+def test_an_at_in_the_path_keeps_the_hostname_mapping(site_source: Any) -> None:
+    source = _source_mapping_the_host(site_source)
+
+    def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+        yield {
+            "id": "pg-reporting",
+            "hostName": "postgresql://db.example.com/tenant@archive",
+        }
+
+    with mock.patch.object(source, "get_connection_objects", side_effect=servers):
+        source._populate_database_server_hostname_map_for_registry()
+    upstreams, _ = source.get_upstream_tables([_POSTGRES_TABLE], "ds", None, False)
+
+    assert [u.dataset for u in upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    ]
+    assert source.platform_instance_resolver is not None
     assert not list(source.platform_instance_resolver.report.unresolved_namespaces)
 
 
