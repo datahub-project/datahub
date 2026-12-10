@@ -1,8 +1,5 @@
 package com.linkedin.metadata.graph.cache.snapshot;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.urn.Urn;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
@@ -21,39 +18,8 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 public final class EntityGraphEndpoints {
-  private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
   private EntityGraphEndpoints() {}
-
-  /**
-   * Like {@link #parse(String)}, but also accepts a JSON array: array-typed searchable fields are
-   * returned in search extra fields as a JSON array even when they hold a single value. Elements
-   * that are not URN strings are skipped; an unreadable array yields no URNs.
-   */
-  @Nonnull
-  public static List<String> parseAll(@Nullable String raw) {
-    if (raw == null || !raw.trim().startsWith("[")) {
-      String parsed = parse(raw);
-      return parsed == null ? List.of() : List.of(parsed);
-    }
-    JsonNode array;
-    try {
-      array = OBJECT_MAPPER.readTree(raw);
-    } catch (JsonProcessingException e) {
-      log.debug("Skipping unparsable entity graph endpoint array {}", raw, e);
-      return List.of();
-    }
-    List<String> urns = new ArrayList<>();
-    for (JsonNode element : array) {
-      if (element.isTextual()) {
-        String parsed = parse(element.textValue());
-        if (parsed != null) {
-          urns.add(parsed);
-        }
-      }
-    }
-    return urns;
-  }
 
   /**
    * Returns a canonical URN string when {@code raw} parses as a URN; {@code null} when the value is
