@@ -32,6 +32,7 @@ class _FakeGraph:
         self.has_registry = True
         self.soft_deleted: Set[str] = set()
         self.registry_unreachable = False
+        self.unreadable: Set[str] = set()
 
     def get_platform_instance_snapshot(
         self, platforms: Optional[Sequence[str]] = None
@@ -58,6 +59,8 @@ class _FakeGraph:
     def get_aspect_with_version(
         self, entity_urn: str, aspect_type: Type[DataPlatformConnectionInfoClass]
     ) -> Tuple[Optional[DataPlatformConnectionInfoClass], str]:
+        if entity_urn in self.unreadable:
+            raise ConnectionError("read timed out")
         if entity_urn not in self.store:
             return None, "-1"
         aspect, version = self.store[entity_urn]
@@ -341,6 +344,26 @@ def test_claim_the_pipeline_no_longer_presents_is_retired() -> None:
     assert info.claimedBy == []
     assert info.instance is not None
     assert list(report.claims_retired) == ["snowflake://xy12345"]
+
+
+def test_a_claim_that_cannot_be_read_does_not_stop_retiring_the_rest() -> None:
+    graph = _FakeGraph()
+    unreadable = _claim("prod_a", host=_OLD_HOST)
+    stale = _claim("prod_b", host="other-acct.snowflakecomputing.com")
+    claim_connections(
+        graph, [unreadable, stale], ConnectionClaimReport(), pipeline_name="sf-prod"
+    )
+    graph.unreadable.add(unreadable.key.urn)
+
+    report = _run(graph, _claim("prod_a"))
+
+    assert graph.store[stale.key.urn][0].state == (
+        DataPlatformConnectionClaimStateClass.RETIRED
+    )
+    assert graph.store[unreadable.key.urn][0].state == (
+        DataPlatformConnectionClaimStateClass.ACTIVE
+    )
+    assert [f.split(":")[0] for f in report.claims_failed] == ["retiring urn"]
 
 
 def test_claim_another_pipeline_still_presents_stays_active() -> None:
