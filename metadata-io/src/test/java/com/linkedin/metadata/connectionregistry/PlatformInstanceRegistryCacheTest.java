@@ -23,6 +23,8 @@ import com.linkedin.data.template.StringArray;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
+import com.linkedin.entity.Aspect;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.ListResult;
@@ -78,15 +80,28 @@ public class PlatformInstanceRegistryCacheTest {
         .build();
   }
 
-  private static EntityService<?> storeWith(OperationContext opContext) {
+  /** The stored claim as the entity service returns it, with the time its row was written. */
+  private static List<EnvelopedAspect> stored(DataPlatformConnectionInfo info, long writtenAt) {
+    return List.of(
+        new EnvelopedAspect()
+            .setName(ASPECT)
+            .setValue(new Aspect(info.data()))
+            .setCreated(new AuditStamp().setTime(writtenAt)));
+  }
+
+  private static List<EnvelopedAspect> stored(DataPlatformConnectionInfo info) {
+    return stored(info, 0L);
+  }
+
+  private static EntityService<?> storeWith(OperationContext opContext) throws Exception {
     EntityService<?> entityService = mock(EntityService.class);
     when(entityService.listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt()))
         .thenReturn(page(List.of(info(), info()), List.of(LIVE, REMOVED), false, 0));
     when(entityService.exists(eq(opContext), eq(Set.of(LIVE, REMOVED)), eq(false)))
         .thenReturn(Set.of(LIVE));
-    when(entityService.getLatestAspects(
+    when(entityService.getLatestEnvelopedAspects(
             eq(opContext), eq(Set.of(LIVE)), eq(Set.of(ASPECT)), eq(false)))
-        .thenReturn(Map.of(LIVE, List.of(info())));
+        .thenReturn(Map.of(LIVE, stored(info())));
     return entityService;
   }
 
@@ -126,31 +141,42 @@ public class PlatformInstanceRegistryCacheTest {
   }
 
   @Test
-  public void testRetiredClaimExpiresAfterTheTtl() {
+  public void testRetiredClaimExpiresAfterTheTtl() throws Exception {
     OperationContext opContext = mock(OperationContext.class);
     long now = 1_000L * 86_400_000L;
     Urn activeOld = UrnUtils.getUrn("urn:li:dataPlatformConnection:" + "2".repeat(64));
+    Urn justRetired = UrnUtils.getUrn("urn:li:dataPlatformConnection:" + "3".repeat(64));
+    // The listing still shows justRetired's earlier ACTIVE row, written 200 days ago; it was
+    // retired after the page was read.
     ExtraInfoArray extraInfos = new ExtraInfoArray();
-    extraInfos.add(writtenDaysAgo(LIVE, now, 10));
-    extraInfos.add(writtenDaysAgo(OTHER, now, 100));
-    extraInfos.add(writtenDaysAgo(activeOld, now, 200));
+    for (Urn urn : List.of(LIVE, OTHER, activeOld, justRetired)) {
+      extraInfos.add(
+          new ExtraInfo()
+              .setUrn(urn)
+              .setVersion(0)
+              .setAudit(new AuditStamp().setTime(now - 200 * DAY)));
+    }
     EntityService<?> entityService = mock(EntityService.class);
     when(entityService.listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt()))
         .thenReturn(
             ListResult.<RecordTemplate>builder()
-                .values(List.of(info(), info(), info()))
+                .values(List.of(info(), info(), info(), info()))
                 .metadata(new ListResultMetadata().setExtraInfos(extraInfos))
                 .hasNext(false)
                 .nextStart(0)
                 .build());
-    Set<Urn> all = Set.of(LIVE, OTHER, activeOld);
+    Set<Urn> all = Set.of(LIVE, OTHER, activeOld, justRetired);
     when(entityService.exists(eq(opContext), eq(all), eq(false))).thenReturn(all);
-    when(entityService.getLatestAspects(eq(opContext), eq(all), eq(Set.of(ASPECT)), eq(false)))
+    when(entityService.getLatestEnvelopedAspects(
+            eq(opContext), eq(all), eq(Set.of(ASPECT)), eq(false)))
         .thenReturn(
             Map.of(
-                LIVE, List.of(info().setState(DataPlatformConnectionClaimState.RETIRED)),
-                OTHER, List.of(info().setState(DataPlatformConnectionClaimState.RETIRED)),
-                activeOld, List.of(info().setState(DataPlatformConnectionClaimState.ACTIVE))));
+                LIVE, stored(retired(), now - 10 * DAY),
+                OTHER, stored(retired(), now - 100 * DAY),
+                activeOld,
+                    stored(
+                        info().setState(DataPlatformConnectionClaimState.ACTIVE), now - 200 * DAY),
+                justRetired, stored(retired(), now)));
 
     try (PlatformInstanceRegistryCache cache =
         new PlatformInstanceRegistryCache(
@@ -159,22 +185,21 @@ public class PlatformInstanceRegistryCacheTest {
             0,
             90,
             Clock.fixed(Instant.ofEpochMilli(now), ZoneOffset.UTC))) {
-      // Retired 100 days ago: gone. Retired 10 days ago, or active however old: kept.
+      // Retired 100 days ago: gone. Retired 10 days ago or just now, or active however old: kept.
       assertEquals(
           cache.getClaims().stream().map(Claim::getUrn).collect(Collectors.toSet()),
-          Set.of(LIVE, activeOld));
+          Set.of(LIVE, activeOld, justRetired));
     }
   }
 
-  private static ExtraInfo writtenDaysAgo(Urn urn, long now, int days) {
-    return new ExtraInfo()
-        .setUrn(urn)
-        .setVersion(0)
-        .setAudit(new AuditStamp().setTime(now - days * 86_400_000L));
+  private static final long DAY = 86_400_000L;
+
+  private static DataPlatformConnectionInfo retired() {
+    return info().setState(DataPlatformConnectionClaimState.RETIRED);
   }
 
   @Test
-  public void testSoftDeletedConnectionIsLeftOut() {
+  public void testSoftDeletedConnectionIsLeftOut() throws Exception {
     OperationContext opContext = mock(OperationContext.class);
     try (PlatformInstanceRegistryCache cache =
         new PlatformInstanceRegistryCache(
@@ -184,7 +209,7 @@ public class PlatformInstanceRegistryCacheTest {
   }
 
   @Test
-  public void testClaimsKeepTheirUrnWhenAPageDropsARow() {
+  public void testClaimsKeepTheirUrnWhenAPageDropsARow() throws Exception {
     // A row a newer version wrote is dropped from a page's values but not from its metadata, so
     // pairing them by position would give every later claim the wrong connection.
     OperationContext opContext = mock(OperationContext.class);
@@ -196,8 +221,9 @@ public class PlatformInstanceRegistryCacheTest {
         .thenReturn(page(List.of(info("snowflake://b")), List.of(OTHER), false, 0));
     when(entityService.exists(eq(opContext), anyCollection(), eq(false)))
         .thenAnswer(invocation -> invocation.getArgument(1));
-    when(entityService.getLatestAspects(eq(opContext), any(), eq(Set.of(ASPECT)), eq(false)))
-        .thenReturn(Map.of(LIVE, List.of(), OTHER, List.of(info("snowflake://b"))));
+    when(entityService.getLatestEnvelopedAspects(
+            eq(opContext), any(), eq(Set.of(ASPECT)), eq(false)))
+        .thenReturn(Map.of(LIVE, List.of(), OTHER, stored(info("snowflake://b"))));
 
     try (PlatformInstanceRegistryCache cache =
         new PlatformInstanceRegistryCache(entityService, opContext, 0, 0, Clock.systemUTC())) {
@@ -208,7 +234,7 @@ public class PlatformInstanceRegistryCacheTest {
   }
 
   @Test
-  public void testClaimsAreLoadedOnceUntilRefreshed() {
+  public void testClaimsAreLoadedOnceUntilRefreshed() throws Exception {
     OperationContext opContext = mock(OperationContext.class);
     EntityService<?> entityService = storeWith(opContext);
     // A long interval, so only explicit refreshes reload in this test.
