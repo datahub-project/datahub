@@ -8,7 +8,9 @@ import com.datahub.authentication.AuthenticationContext;
 import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
 import com.google.common.annotations.VisibleForTesting;
+import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.authorization.ApiOperation;
+import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
@@ -25,6 +27,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -80,10 +83,14 @@ public class PlatformInstanceRegistryController {
       HttpServletRequest request,
       @RequestParam(value = "platforms", required = false) String platforms,
       @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String ifNoneMatch) {
-    authorizeRead(request, "getPlatformInstanceSnapshot");
-
-    // Claims are read as the system: the caller is authorized for the entity type above.
-    Snapshot snapshot = snapshotFor(registryCache.getClaims(), parsePlatforms(platforms));
+    List<Claim> claims = registryCache.getClaims();
+    List<Claim> readable = readableClaims(request, "getPlatformInstanceSnapshot", claims);
+    Set<String> platformFilter = parsePlatforms(platforms);
+    // Only a caller who can read every claim shares the memoized snapshot.
+    Snapshot snapshot =
+        readable == claims
+            ? snapshotFor(claims, platformFilter)
+            : buildSnapshot(toEntries(readable, platformFilter));
     String etag = "\"" + snapshot.getVersion() + "\"";
     if (etag.equals(ifNoneMatch)) {
       return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
@@ -100,9 +107,9 @@ public class PlatformInstanceRegistryController {
       HttpServletRequest request,
       @RequestParam(value = "claimedBy") String claimedBy,
       @RequestParam(value = "platforms", required = false) String platforms) {
-    authorizeRead(request, "getPlatformInstanceClaims");
-    return ResponseEntity.ok(
-        claimedBy(registryCache.getClaims(), claimedBy, parsePlatforms(platforms)));
+    List<Claim> readable =
+        readableClaims(request, "getPlatformInstanceClaims", registryCache.getClaims());
+    return ResponseEntity.ok(claimedBy(readable, claimedBy, parsePlatforms(platforms)));
   }
 
   /**
@@ -129,7 +136,14 @@ public class PlatformInstanceRegistryController {
     return snapshot;
   }
 
-  private void authorizeRead(HttpServletRequest request, String action) {
+  /**
+   * The claims the caller may read, each checked on its own connection URN, so a policy scoped to
+   * some connections, or excluding some, applies per claim. Returns {@code claims} itself when
+   * every claim is readable. The claims are read from the cache as the system, so this is the only
+   * check.
+   */
+  private List<Claim> readableClaims(
+      HttpServletRequest request, String action, List<Claim> claims) {
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(
@@ -143,13 +157,26 @@ public class PlatformInstanceRegistryController {
             authorizationChain,
             authentication,
             true);
-    if (!AuthUtil.isAPIAuthorizedEntityType(
-        opContext, ApiOperation.READ, DATA_PLATFORM_CONNECTION_ENTITY_NAME)) {
+    List<Claim> readable =
+        readable(
+            claims,
+            urn ->
+                EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                    opContext, ApiOperation.READ, List.of(urn)));
+    if (readable.isEmpty()
+        && !AuthUtil.isAPIAuthorizedEntityType(
+            opContext, ApiOperation.READ, DATA_PLATFORM_CONNECTION_ENTITY_NAME)) {
       throw new UnauthorizedException(
           authentication.getActor().toUrnStr()
               + " is unauthorized to read "
               + DATA_PLATFORM_CONNECTION_ENTITY_NAME);
     }
+    return readable;
+  }
+
+  private static List<Claim> readable(List<Claim> claims, Predicate<Urn> canRead) {
+    List<Claim> readable = claims.stream().filter(c -> canRead.test(c.getUrn())).toList();
+    return readable.size() == claims.size() ? claims : readable;
   }
 
   @Nullable

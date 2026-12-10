@@ -1,21 +1,97 @@
 package io.datahubproject.openapi.v3.controller;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotSame;
 import static org.testng.Assert.assertSame;
+import static org.testng.Assert.assertThrows;
 
+import com.datahub.authentication.Actor;
+import com.datahub.authentication.ActorType;
+import com.datahub.authentication.Authentication;
+import com.datahub.authentication.AuthenticationContext;
+import com.datahub.authorization.AuthUtil;
+import com.datahub.authorization.AuthorizationRequest;
+import com.datahub.authorization.AuthorizationResult;
+import com.datahub.authorization.AuthorizerChain;
+import com.datahub.authorization.EntitySpec;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
+import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.openapi.exception.UnauthorizedException;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ClaimedConnection;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.Entry;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.Snapshot;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
+import org.mockito.stubbing.Answer;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.testng.annotations.AfterMethod;
+import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 public class PlatformInstanceRegistryControllerTest {
+
+  private static final Claim CLAIM_A = claim("snowflake", 'a', List.of("pipeline"));
+  private static final Claim CLAIM_B = claim("postgres", 'b', List.of("pipeline"));
+
+  private boolean previousRestApiAuthorization;
+
+  @BeforeMethod
+  public void enableRestApiAuthorization() throws Exception {
+    // The flag is static and shared by every test class in this JVM, so restore it afterwards.
+    previousRestApiAuthorization = AuthUtil.isRestApiAuthorizationEnabled();
+    setRestApiAuthorizationEnabled(true);
+  }
+
+  @AfterMethod(alwaysRun = true)
+  public void restoreRestApiAuthorization() throws Exception {
+    setRestApiAuthorizationEnabled(previousRestApiAuthorization);
+  }
+
+  @Test
+  public void testPolicyExcludingAConnectionHidesItsClaim() {
+    PlatformInstanceRegistryController controller =
+        controller("excludes-b", resource -> !resource.equals(CLAIM_B.getUrn().toString()));
+
+    assertEquals(snapshotKeys(controller), List.of("a".repeat(64)));
+    assertEquals(
+        controller
+            .getClaimedConnections(new MockHttpServletRequest(), "pipeline", null)
+            .getBody()
+            .getConnections()
+            .stream()
+            .map(ClaimedConnection::getUrn)
+            .toList(),
+        List.of(CLAIM_A.getUrn().toString()));
+  }
+
+  @Test
+  public void testGrantScopedToOneConnectionReturnsThatClaim() {
+    PlatformInstanceRegistryController controller =
+        controller("only-a", resource -> resource.equals(CLAIM_A.getUrn().toString()));
+
+    assertEquals(snapshotKeys(controller), List.of("a".repeat(64)));
+  }
+
+  @Test
+  public void testNoAccessIsDenied() {
+    PlatformInstanceRegistryController controller = controller("no-access", resource -> false);
+
+    assertThrows(
+        UnauthorizedException.class,
+        () -> controller.getSnapshot(new MockHttpServletRequest(), null, null));
+  }
 
   private static Claim claim(String platform, char key, List<String> claimedBy) {
     return Claim.builder()
@@ -93,5 +169,59 @@ public class PlatformInstanceRegistryControllerTest {
         all.stream().map(ClaimedConnection::getPlatform).toList(), List.of("mysql", "postgres"));
     assertEquals(mysqlOnly.size(), 1);
     assertEquals(mysqlOnly.get(0).getUrn(), "urn:li:dataPlatformConnection:" + "a".repeat(64));
+  }
+
+  private static List<String> snapshotKeys(PlatformInstanceRegistryController controller) {
+    return controller
+        .getSnapshot(new MockHttpServletRequest(), null, null)
+        .getBody()
+        .getEntries()
+        .stream()
+        .map(Entry::getKey)
+        .toList();
+  }
+
+  /**
+   * A controller over claims A and B whose authorizer allows READ on the resources {@code allowed}
+   * accepts. An entity type check carries an empty resource. Decisions are cached per session
+   * actor, so each test runs as its own actor.
+   */
+  private static PlatformInstanceRegistryController controller(
+      String actor, Predicate<String> allowed) {
+    AuthenticationContext.setAuthentication(
+        new Authentication(new Actor(ActorType.USER, actor), ""));
+    AuthorizerChain authorizer = mock(AuthorizerChain.class);
+    Answer<AuthorizationResult> answer =
+        invocation -> {
+          AuthorizationRequest request = invocation.getArgument(0);
+          String resource = request.getResourceSpec().map(EntitySpec::getEntity).orElse("");
+          return new AuthorizationResult(
+              request,
+              allowed.test(resource)
+                  ? AuthorizationResult.Type.ALLOW
+                  : AuthorizationResult.Type.DENY,
+              "");
+        };
+    when(authorizer.authorize(any(AuthorizationRequest.class))).thenAnswer(answer);
+    when(authorizer.authorize(
+            any(AuthorizationRequest.class), any(Map.class), any(OperationContext.class)))
+        .thenAnswer(answer);
+    PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
+    when(cache.getClaims()).thenReturn(List.of(CLAIM_A, CLAIM_B));
+
+    PlatformInstanceRegistryController controller = new PlatformInstanceRegistryController();
+    ReflectionTestUtils.setField(controller, "registryCache", cache);
+    ReflectionTestUtils.setField(controller, "authorizationChain", authorizer);
+    ReflectionTestUtils.setField(
+        controller,
+        "systemOperationContext",
+        TestOperationContexts.systemContextNoSearchAuthorization());
+    return controller;
+  }
+
+  private static void setRestApiAuthorizationEnabled(boolean enabled) throws Exception {
+    Field field = AuthUtil.class.getDeclaredField("isRestApiAuthorizationEnabled");
+    field.setAccessible(true);
+    field.setBoolean(null, enabled);
   }
 }
