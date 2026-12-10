@@ -30,8 +30,11 @@ not set one itself. Lineage then points at the tables that source ingested inste
 placeholder datasets. Instances and envs the job sets itself still win. The OpenLineage endpoint
 uses a recorded instance only when the token that sent the event can read it.
 
-The new lineage goes to the new dataset URNs. Lineage that earlier runs wrote, and the placeholder
-datasets it points to, stay until you delete them.
+The next run of a job writes its lineage with the new dataset URNs. By default it replaces the job's
+inputs and outputs, so the edges to the old URNs go away. With patch mode on
+(`spark.datahub.patch.enabled` in Spark, `DATAHUB_OPENLINEAGE_USE_PATCH` on GMS), the new edges are
+added next to the old ones, which stay until you remove them. Either way, the old placeholder
+datasets are not deleted.
 
 **What to do:** nothing, to take the new behavior. To keep the old one, set
 `spark.datahub.metadata.dataset.resolvePlatformInstancesFromRegistry` to `false` in the Spark job,
