@@ -3,6 +3,7 @@ package com.linkedin.metadata.entity.versioning.snapshot;
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 
+import com.datahub.context.OperationFingerprint;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.linkedin.common.urn.Urn;
@@ -84,6 +85,23 @@ public final class VersionSnapshotMarkers {
   public static Set<Urn> snapshotsAmong(
       @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
     return lookup(ctx, urns).keySet();
+  }
+
+  /**
+   * As {@link #snapshotsAmong}, for an aspect plugin that is handed an {@link
+   * OperationFingerprint}. Production always passes an {@link OperationContext}; any other
+   * fingerprint has no retriever to read key rows with, so nothing is reported as a snapshot.
+   *
+   * @param fingerprint the plugin's operation context
+   * @param urns any URNs
+   */
+  @Nonnull
+  public static Set<Urn> snapshotsAmongForPlugin(
+      @Nonnull OperationFingerprint fingerprint, @Nonnull Collection<Urn> urns) {
+    if (fingerprint instanceof OperationContext opContext) {
+      return snapshotsAmong(opContext, urns);
+    }
+    return Set.of();
   }
 
   /** Snapshot URN to HEAD URN string ("" when the key row has no HEAD pointer), in one pass. */

@@ -32,7 +32,6 @@ import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import com.linkedin.mxe.SystemMetadata;
-import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -325,8 +324,8 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
 
         // This scan sees every version; version snapshots are immutable and must not be patched.
         final Set<Urn> snapshots =
-            VersionSnapshotMarkers.snapshotsAmong(
-                (OperationContext) operationContext,
+            VersionSnapshotMarkers.snapshotsAmongForPlugin(
+                operationContext,
                 scrollResult.getEntities().stream()
                     .map(SearchEntity::getEntity)
                     .filter(Objects::nonNull)

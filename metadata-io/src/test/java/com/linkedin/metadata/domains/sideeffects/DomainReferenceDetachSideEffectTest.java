@@ -13,7 +13,6 @@ import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
-import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -104,14 +103,15 @@ public class DomainReferenceDetachSideEffectTest {
         .build();
   }
 
-  private List<MCPItem> run(MCLItem item) {
-    return run(SnapshotMarkerTestContexts.withSnapshotDatasets(), item);
-  }
-
-  private List<MCPItem> run(OperationFingerprint fingerprint, MCLItem item) {
+  /** Runs the side effect with {@code snapshots} marked as version snapshots. */
+  private List<MCPItem> run(MCLItem item, Urn... snapshots) {
     DomainReferenceDetachSideEffect test = new DomainReferenceDetachSideEffect();
     test.setConfig(CONFIG);
-    return test.postMCPSideEffect(fingerprint, List.of(item), retrieverContext).toList();
+    return test.postMCPSideEffect(
+            SnapshotMarkerTestContexts.withSnapshotDatasets(snapshots),
+            List.of(item),
+            retrieverContext)
+        .toList();
   }
 
   private static Domains domainsAspect(Urn domainUrn) {
@@ -193,10 +193,7 @@ public class DomainReferenceDetachSideEffectTest {
               return result;
             });
 
-    List<MCPItem> output =
-        run(
-            SnapshotMarkerTestContexts.withSnapshotDatasets(snapshot),
-            domainKeyMcl(ChangeType.DELETE));
+    List<MCPItem> output = run(domainKeyMcl(ChangeType.DELETE), snapshot);
 
     assertEquals(output.size(), 1);
     assertRemoveDomainPatch(output.get(0), DATASET_URN);
