@@ -136,6 +136,27 @@ class PlatformInstanceRegistryLoaderTest {
   }
 
   @Test
+  void aRefusedRefreshDropsTheSnapshot() throws InterruptedException {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
+    assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
+
+    status = 403;
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+    registry.lookup(PG, "postgres");
+    awaitRequests(2);
+
+    assertTrue(registry.lookup(PG, "postgres").isEmpty());
+
+    // Once access is back, the snapshot is fetched whole, not revalidated with the old ETag.
+    status = 200;
+    now.addAndGet(PlatformInstanceRegistryLoader.RETRY_AFTER_MILLIS);
+    assertEquals("pg_core", awaitInstance(registry));
+    assertNull(ifNoneMatch.get());
+  }
+
+  @Test
   void anUnchangedSnapshotIsRevalidatedWithItsEtag() throws InterruptedException {
     AtomicLong now = new AtomicLong(1_000);
     PlatformInstanceRegistryLoader.clock = now::get;

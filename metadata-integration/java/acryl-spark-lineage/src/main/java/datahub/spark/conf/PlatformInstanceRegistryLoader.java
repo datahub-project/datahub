@@ -119,8 +119,8 @@ public final class PlatformInstanceRegistryLoader {
 
     /**
      * Fetches the snapshot and stores it. Returns false when the fetch failed and should be retried
-     * soon; a failed refresh keeps the last good snapshot, because a claim does not stop being true
-     * when GMS is briefly unreachable.
+     * soon. A timeout or server error keeps the last good snapshot, because a claim does not stop
+     * being true when GMS is briefly unreachable; a 401 or 403 drops it.
      */
     private boolean fetch() {
       RestEmitter.ConditionalGetResponse response;
@@ -162,6 +162,16 @@ public final class PlatformInstanceRegistryLoader {
           registry = EMPTY;
           etag = null;
           return true;
+        case 401:
+        case 403:
+          // A definite refusal: the token lost access, so claims it may no longer read stop
+          // resolving. Retried soon, in case access is restored.
+          log.warn(
+              "DataHub refused the platform instance registry (HTTP {}); continuing without it",
+              response.status());
+          registry = EMPTY;
+          etag = null;
+          return false;
         default:
           log.warn(
               "Could not load the platform instance registry (HTTP {}); continuing without it",
