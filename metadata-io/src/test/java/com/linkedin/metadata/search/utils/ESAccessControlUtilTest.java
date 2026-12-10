@@ -591,8 +591,8 @@ public class ESAccessControlUtilTest {
       assertEquals(
           urnsOf(denied),
           List.of(PREFIX_MATCH_URN),
-          "A snapshot is dropped when HEAD is not viewable; other hits are left to the index"
-              + " filter");
+          "A snapshot is dropped when HEAD is not viewable; non-snapshot hits are not"
+              + " post-filtered here");
     } finally {
       VersionSnapshotMarkers.clearCache();
     }

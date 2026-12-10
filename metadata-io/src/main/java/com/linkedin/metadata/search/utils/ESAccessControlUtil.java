@@ -6,6 +6,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotVisibility;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
@@ -39,8 +40,17 @@ public class ESAccessControlUtil {
     }
   }
 
+  /**
+   * Applies view authorization to search hits. In restricted-search mode, hits the caller cannot
+   * view are masked in place. Otherwise snapshots whose HEAD the caller cannot view are dropped, so
+   * the result can be a different, shorter collection. Callers must use the returned collection,
+   * not the one passed in.
+   *
+   * @return the hits to return to the caller
+   */
+  @Nonnull
   public static Collection<SearchEntity> restrictSearchResult(
-      @Nonnull OperationContext opContext, Collection<SearchEntity> searchEntities) {
+      @Nonnull OperationContext opContext, @Nonnull Collection<SearchEntity> searchEntities) {
     if (opContext.getOperationContextConfig().getViewAuthorizationConfiguration().isEnabled()
         && !opContext.isSystemAuth()) {
       final EntityRegistry entityRegistry = Objects.requireNonNull(opContext.getEntityRegistry());
@@ -77,10 +87,12 @@ public class ESAccessControlUtil {
   }
 
   /**
-   * A snapshot is authorized as its HEAD, so each snapshot hit is checked individually here.
-   * Non-snapshot hits are untouched. Dropping hits after the search has run means a page can come
-   * back shorter than requested and totals or facet counts can include snapshots the caller cannot
-   * see. In restricted-search mode snapshots are masked like any other hit, not dropped.
+   * A snapshot is authorized as its HEAD, so each snapshot hit is checked individually here, with
+   * the same rule as resolve and list ({@link VersionSnapshotVisibility#canView}: only
+   * view-restricted entity types are checked). Non-snapshot hits are untouched. Dropping hits after
+   * the search has run means a page can come back shorter than requested and totals or facet counts
+   * can include snapshots the caller cannot see. In restricted-search mode snapshots are masked
+   * like any other hit, not dropped.
    */
   private static Collection<SearchEntity> dropUnviewableSnapshots(
       @Nonnull OperationContext opContext, @Nonnull Collection<SearchEntity> searchEntities) {
@@ -92,11 +104,14 @@ public class ESAccessControlUtil {
       return searchEntities;
     }
     return searchEntities.stream()
-        .filter(
-            e ->
-                !snapshots.contains(e.getEntity())
-                    || EntityAuthorizationUtils.canViewEntity(opContext, e.getEntity()))
+        .filter(hit -> isVisibleHit(opContext, snapshots, hit.getEntity()))
         .collect(Collectors.toList());
+  }
+
+  private static boolean isVisibleHit(
+      @Nonnull OperationContext opContext, @Nonnull Set<Urn> snapshots, @Nonnull Urn hit) {
+    final boolean isSnapshot = snapshots.contains(hit);
+    return !isSnapshot || VersionSnapshotVisibility.canView(opContext, hit);
   }
 
   public static boolean restrictUrn(@Nonnull OperationContext opContext, @Nonnull Urn urn) {
