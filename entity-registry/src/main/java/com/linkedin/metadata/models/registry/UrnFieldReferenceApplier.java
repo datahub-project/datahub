@@ -20,6 +20,7 @@ import com.linkedin.metadata.models.UrnValidationFieldSpec;
 import com.linkedin.metadata.models.annotation.RelationshipAnnotation;
 import com.linkedin.metadata.models.annotation.UrnValidationAnnotation;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -70,7 +71,7 @@ final class UrnFieldReferenceApplier {
   static Result apply(
       @Nonnull final String registryName,
       @Nonnull final List<DeclaredUrnFieldReference> newReferences,
-      @Nonnull final List<DeclaredUrnFieldReference> priorReferences,
+      @Nonnull final Collection<DeclaredUrnFieldReference> priorReferences,
       @Nonnull final Map<String, EntitySpec> baseEntities,
       @Nonnull final Map<String, EntitySpec> pendingEntities,
       @Nonnull final Map<String, AspectSpec> registeredAspects,

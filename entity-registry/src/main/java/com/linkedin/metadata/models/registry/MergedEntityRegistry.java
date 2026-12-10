@@ -19,6 +19,7 @@ import com.linkedin.metadata.models.annotation.SearchableAnnotationValidator;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -57,7 +58,7 @@ public class MergedEntityRegistry implements EntityRegistry {
    * {@code referenceableFrom} declarations applied so far. Each later merge applies them again, so
    * an entity or aspect spec a later registry brings in keeps the added types.
    */
-  private final List<DeclaredUrnFieldReference> appliedUrnFieldReferences = new ArrayList<>();
+  private final Set<DeclaredUrnFieldReference> appliedUrnFieldReferences = new LinkedHashSet<>();
 
   public MergedEntityRegistry(EntityRegistry baseEntityRegistry) {
     // baseEntityRegistry.get*Specs() can return immutable Collections.emptyMap() which fails
