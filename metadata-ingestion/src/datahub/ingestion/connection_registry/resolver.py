@@ -56,6 +56,9 @@ class PlatformInstanceRegistryReport(Report):
     snapshot_loaded: bool = False
     snapshot_entries: int = 0
     snapshot_error: Optional[str] = None
+    # False when the server left out claims this token may not read: their
+    # connections do not resolve.
+    snapshot_complete: bool = True
     # Set when the server builds connection keys differently from this client. Keys
     # the two disagree on do not resolve, and nothing else says why.
     normalizer_version_mismatch: Optional[str] = None
@@ -143,6 +146,7 @@ class PlatformInstanceResolver:
                 )
         report.snapshot_loaded = True
         report.snapshot_entries = len(entries)
+        report.snapshot_complete = bool(snapshot.get("complete", True))
         return cls(entries, report, registry_overrides_config)
 
     @property

@@ -12,7 +12,7 @@ from datahub.ingestion.connection_registry.claims import (
     claim_connections,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
-from datahub.ingestion.graph.client import DataHubGraph
+from datahub.ingestion.graph.client import ClaimedConnectionUrns, DataHubGraph
 from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
@@ -33,6 +33,8 @@ class _FakeGraph:
         self.soft_deleted: Set[str] = set()
         self.registry_unreachable = False
         self.unreadable: Set[str] = set()
+        # Claims the server leaves out of /claims for this token.
+        self.hidden: Set[str] = set()
 
     def get_platform_instance_snapshot(
         self, platforms: Optional[Sequence[str]] = None
@@ -43,10 +45,10 @@ class _FakeGraph:
 
     def get_connections_claimed_by(
         self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
-    ) -> Optional[List[str]]:
+    ) -> Optional[ClaimedConnectionUrns]:
         if not self.has_registry:
             return None
-        return [
+        urns = [
             urn
             for urn, (aspect, _) in self.store.items()
             if pipeline_name in aspect.claimedBy
@@ -55,6 +57,8 @@ class _FakeGraph:
                 or aspect.platform.removeprefix("urn:li:dataPlatform:") in platforms
             )
         ]
+        visible = [urn for urn in urns if urn not in self.hidden]
+        return ClaimedConnectionUrns(urns=visible, complete=visible == urns)
 
     def get_aspect_with_version(
         self, entity_urn: str, aspect_type: Type[DataPlatformConnectionInfoClass]
@@ -364,6 +368,26 @@ def test_a_claim_that_cannot_be_read_does_not_stop_retiring_the_rest() -> None:
         DataPlatformConnectionClaimStateClass.ACTIVE
     )
     assert [f.split(":")[0] for f in report.claims_failed] == ["retiring urn"]
+
+
+def test_a_claim_hidden_from_the_token_is_kept_and_reported() -> None:
+    graph = _FakeGraph()
+    hidden = _claim("prod_a", host=_OLD_HOST)
+    stale = _claim("prod_b", host="other-acct.snowflakecomputing.com")
+    claim_connections(
+        graph, [hidden, stale], ConnectionClaimReport(), pipeline_name="sf-prod"
+    )
+    graph.hidden.add(hidden.key.urn)
+
+    report = _run(graph, _claim("prod_a"))
+
+    assert graph.store[stale.key.urn][0].state == (
+        DataPlatformConnectionClaimStateClass.RETIRED
+    )
+    assert graph.store[hidden.key.urn][0].state == (
+        DataPlatformConnectionClaimStateClass.ACTIVE
+    )
+    assert report.claims_not_readable is not None
 
 
 def test_claim_another_pipeline_still_presents_stays_active() -> None:

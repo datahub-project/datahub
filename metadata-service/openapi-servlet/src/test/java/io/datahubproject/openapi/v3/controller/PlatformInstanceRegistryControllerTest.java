@@ -4,10 +4,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotSame;
 import static org.testng.Assert.assertSame;
-import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.assertTrue;
 
 import com.datahub.authentication.Actor;
 import com.datahub.authentication.ActorType;
@@ -22,8 +23,8 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
 import io.datahubproject.metadata.context.OperationContext;
-import io.datahubproject.openapi.exception.UnauthorizedException;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ClaimedConnection;
+import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ClaimedConnections;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.Entry;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.Snapshot;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -57,6 +58,7 @@ public class PlatformInstanceRegistryControllerTest {
   @AfterMethod(alwaysRun = true)
   public void restoreRestApiAuthorization() throws Exception {
     setRestApiAuthorizationEnabled(previousRestApiAuthorization);
+    AuthenticationContext.remove();
   }
 
   @Test
@@ -98,12 +100,28 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
-  public void testNoAccessIsDenied() {
-    PlatformInstanceRegistryController controller = controller("no-access", resource -> false);
+  public void testHiddenClaimsAreLeftOutAndReported() {
+    // The caller may read A only, and asks for B's platform and pipeline: an empty answer that
+    // says it is incomplete, not a 403.
+    PlatformInstanceRegistryController controller =
+        controller("only-a-asks-for-b", resource -> resource.equals(CLAIM_A.getUrn().toString()));
 
-    assertThrows(
-        UnauthorizedException.class,
-        () -> controller.getSnapshot(new MockHttpServletRequest(), null, null));
+    Snapshot snapshot =
+        controller.getSnapshot(new MockHttpServletRequest(), "postgres", null).getBody();
+    ClaimedConnections claims =
+        controller
+            .getClaimedConnections(new MockHttpServletRequest(), "pipeline", "postgres")
+            .getBody();
+
+    assertEquals(snapshot.getEntries(), List.of());
+    assertFalse(snapshot.isComplete());
+    assertEquals(claims.getConnections(), List.of());
+    assertFalse(claims.isComplete());
+    assertTrue(
+        controller
+            .getSnapshot(new MockHttpServletRequest(), "snowflake", null)
+            .getBody()
+            .isComplete());
   }
 
   private static Claim claim(String platform, char key, List<String> claimedBy) {
@@ -121,15 +139,18 @@ public class PlatformInstanceRegistryControllerTest {
     Entry a = Entry.builder().platform("snowflake").key("a").instance("prod_a").env("PROD").build();
     Entry b = Entry.builder().platform("postgres").key("b").instance(null).env("DEV").build();
 
-    Snapshot first = PlatformInstanceRegistryController.buildSnapshot(List.of(a, b));
-    Snapshot reordered = PlatformInstanceRegistryController.buildSnapshot(List.of(b, a));
+    Snapshot first = PlatformInstanceRegistryController.buildSnapshot(List.of(a, b), true);
+    Snapshot reordered = PlatformInstanceRegistryController.buildSnapshot(List.of(b, a), true);
     Snapshot changed =
         PlatformInstanceRegistryController.buildSnapshot(
-            List.of(a, Entry.builder().platform("postgres").key("b").instance("pg").build()));
+            List.of(a, Entry.builder().platform("postgres").key("b").instance("pg").build()), true);
 
     assertEquals(first.getVersion(), reordered.getVersion());
     assertEquals(first.getEntries(), reordered.getEntries());
     assertNotEquals(first.getVersion(), changed.getVersion());
+    assertNotEquals(
+        first.getVersion(),
+        PlatformInstanceRegistryController.buildSnapshot(List.of(a, b), false).getVersion());
   }
 
   @Test
@@ -173,9 +194,10 @@ public class PlatformInstanceRegistryControllerTest {
             claim("postgres", 'c', List.of("mysql-core")));
 
     List<ClaimedConnection> all =
-        PlatformInstanceRegistryController.claimedBy(claims, "mysql-core", null).getConnections();
+        PlatformInstanceRegistryController.claimedBy(claims, "mysql-core", null, true)
+            .getConnections();
     List<ClaimedConnection> mysqlOnly =
-        PlatformInstanceRegistryController.claimedBy(claims, "mysql-core", Set.of("mysql"))
+        PlatformInstanceRegistryController.claimedBy(claims, "mysql-core", Set.of("mysql"), true)
             .getConnections();
 
     assertEquals(

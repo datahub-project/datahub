@@ -7,6 +7,7 @@ import operator
 import random
 import textwrap
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from json.decoder import JSONDecodeError
 from typing import (
@@ -226,6 +227,13 @@ class _NumericResultField(NamedTuple):
     name: str
     gql_type: str
     value: Optional[Union[float, int]]
+
+
+@dataclass(frozen=True)
+class ClaimedConnectionUrns:
+    urns: List[str]
+    # False when the server left out claims this token may not read.
+    complete: bool
 
 
 class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
@@ -2154,7 +2162,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
 
     def get_connections_claimed_by(
         self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
-    ) -> Optional[List[str]]:
+    ) -> Optional["ClaimedConnectionUrns"]:
         """URNs of the platform instance claims that list this pipeline in claimedBy.
         Returns None when the server predates the lookup.
         """
@@ -2166,7 +2174,12 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         if response.status_code == 404:
             return None
         response.raise_for_status()
-        return [c["urn"] for c in response.json()["connections"]]
+        body = response.json()
+        return ClaimedConnectionUrns(
+            urns=[c["urn"] for c in body["connections"]],
+            # A server that predates the flag served every claim.
+            complete=body.get("complete", True),
+        )
 
     def _assertion_result_shared(self) -> str:
         fragment: str = """
