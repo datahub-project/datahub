@@ -1459,8 +1459,10 @@ class TableauSiteSource:
             # own database id is missing and misroute it to this server.
             if database_server_id and host_name:
                 self.database_server_hostname_map[str(database_server_id)] = host_name
-                address = parse_database_server_address(
-                    server_connection, database_server.get(c.PORT)
+                address = self._registry_address(
+                    server_connection,
+                    database_server.get(c.PORT),
+                    context=f"database_server_id={database_server_id}",
                 )
                 if address:
                     self.database_server_address_map[str(database_server_id)] = address
@@ -1474,6 +1476,26 @@ class TableauSiteSource:
                 host_name,
                 connection_type,
             )
+
+    def _registry_address(
+        self,
+        server: Optional[str],
+        port: Optional[Union[int, str]],
+        context: str,
+    ) -> Optional[str]:
+        """The server's address for the registry, or None when it cannot be read: the
+        upstream then keeps the instance the recipe gives it."""
+        try:
+            return database_server_address(server, port)
+        except ValueError as e:
+            self.report.warning(
+                title="Unreadable database server address",
+                message="A server address could not be read, so its upstream tables "
+                "are not looked up in the platform instance registry.",
+                context=f"{context}, server={server!r}",
+                exc=e,
+            )
+            return None
 
     def _populate_database_server_hostname_map_for_registry(self) -> None:
         """The servers are read here only to resolve upstream instances from the
@@ -3310,7 +3332,9 @@ class TableauSiteSource:
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
                 platform_instance_resolver=self.platform_instance_resolver,
-                connection_address=conn.address,
+                connection_address=self._registry_address(
+                    conn.server, conn.port, context=f"datasource={datasource_urn}"
+                ),
             )
             upstream_db, platform_instance, platform = (
                 info.upstream_db,

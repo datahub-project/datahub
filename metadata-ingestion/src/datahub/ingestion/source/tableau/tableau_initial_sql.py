@@ -36,7 +36,8 @@ class InitialSqlConnection:
 
     @property
     def address(self) -> Optional[str]:
-        """The server and port, for a registry lookup."""
+        """The server and port, for a registry lookup. Raises ``ValueError`` when the
+        server cannot be read."""
         return database_server_address(self.server, self.port)
 
 
