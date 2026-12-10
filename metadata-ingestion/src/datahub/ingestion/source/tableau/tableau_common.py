@@ -1,5 +1,6 @@
 import copy
 import html
+import ipaddress
 import json
 import logging
 import re
@@ -15,6 +16,8 @@ import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigModel
 from datahub.ingestion.connection_registry.namespace import (
     AUTHORITY_END,
+    ORACLE_THIN_PREFIX,
+    oracle_thin_authority,
     unexplained_at,
     userinfo_end,
 )
@@ -885,8 +888,8 @@ class TableauUpstreamReference:
 
 def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
     """The host and port of a database server as Tableau reports it: a URL, a host,
-    ``host:port``, ``[ipv6]:port`` or a bare IPv6 literal, with or without
-    ``user:password@`` and trailing path, query or ``;`` properties.
+    ``host:port``, ``[ipv6]:port``, a bare IPv6 literal or an Oracle thin URL, with or
+    without ``user:password@`` and trailing path, query or ``;`` properties.
 
     A URL's host is lowercased, as on the Metadata API path; any other host keeps its
     case, so both paths match the recipe's ``database_hostname_to_platform_instance_map``
@@ -896,6 +899,15 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     """
     if not server:
         return None, None
+    body = server[len("jdbc:") :] if server.lower().startswith("jdbc:") else server
+    if body.lower().startswith(ORACLE_THIN_PREFIX):
+        # An Oracle thin URL has no :// before its address, and an @ always
+        # precedes the host, so it is read as the registry reads it.
+        authority = oracle_thin_authority(body[len(ORACLE_THIN_PREFIX) :])
+        if not authority:
+            raise ValueError("no single host in an Oracle thin server address")
+        thin_host, _, thin_port = authority.partition(":")
+        return thin_host.lower(), _positive_port(thin_port)
     is_url = "://" in server
     rest = server.split("://", 1)[1] if is_url else server
     # The userinfo ends at the last @ before any query or properties, as for a
@@ -917,7 +929,10 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
         host, after = authority[1:end], authority[end + 1 :]
         port_text = after[1:] if after.startswith(":") else None
     elif authority.count(":") > 1:
-        # A bare IPv6 literal: its colons are not a port separator.
+        # A bare IPv6 literal: its colons are not a port separator. Anything else
+        # with several colons (host:port:SID) has no host this can name.
+        if not _is_ipv6(authority):
+            raise ValueError("several colons in a server address that is not IPv6")
         host = authority
     elif ":" in authority:
         host, port_text = authority.rsplit(":", 1)
@@ -926,6 +941,14 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     if is_url:
         host = host.lower()
     return host or None, _positive_port(port_text)
+
+
+def _is_ipv6(text: str) -> bool:
+    try:
+        ipaddress.IPv6Address(text.split("%", 1)[0])
+    except ValueError:
+        return False
+    return True
 
 
 def _positive_port(port: Optional[Union[int, str]]) -> Optional[int]:
