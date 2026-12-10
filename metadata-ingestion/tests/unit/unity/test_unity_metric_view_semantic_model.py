@@ -519,6 +519,10 @@ def test_measures_read_the_logical_fields_their_columns_are_exposed_as(
     expr: COUNT(DISTINCT order_date) + MAX(source.order_date) + MAX(ORDER_DATE)
   - name: regions
     expr: COUNT(DISTINCT customer.region) + MEASURE(revenue)
+  - name: customers
+    expr: COUNT(DISTINCT customer_id)
+  - name: nations
+    expr: COUNT(DISTINCT nation.nation_key) + COUNT(DISTINCT customer.nation_key)
 """,
     )
     upstreams = _aspects(workunits, MetricUpstreamsClass)
@@ -545,12 +549,47 @@ def test_measures_read_the_logical_fields_their_columns_are_exposed_as(
         [_dataset("customer")],
         [field("customer", "id")],
     )
+    # Both sides of `on` and of `using` are join key fields.
+    assert edges("customers") == (
+        [_dataset("source")],
+        [field("source", "customer_id")],
+    )
+    assert edges("nations") == (
+        [_dataset("customer"), _dataset("nation")],
+        [field("customer", "nation_key"), field("nation", "nation_key")],
+    )
     # `amount` is neither a dimension nor a join key: the dataset edge stays,
     # the column is counted.
     assert edges("revenue") == ([_dataset("source")], [])
     assert edges("rows") == ([_dataset("source")], [])
     assert source.report.num_metric_view_measure_columns_without_field == 1
     assert not _report_titles(source)
+
+
+def test_a_measure_reads_every_dimension_exposing_its_column(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+dimensions:
+  - name: order_date
+    expr: order_date
+  - name: order_day
+    expr: source.order_date
+measures:
+  - name: last_order
+    expr: MAX(order_date)
+""",
+    )
+    aspect = _aspects(workunits, MetricUpstreamsClass)[_metric("last_order")]
+    assert isinstance(aspect, MetricUpstreamsClass)
+    assert [edge.destinationUrn for edge in aspect.fieldUpstreams or []] == [
+        f"urn:li:schemaField:({_dataset('source')},order_date)",
+        f"urn:li:schemaField:({_dataset('source')},order_day)",
+    ]
 
 
 def test_a_qualified_star_reads_its_table_not_a_column(

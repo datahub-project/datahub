@@ -639,6 +639,7 @@ def test_metric_reads_the_fields_of_its_facts_and_attributes() -> None:
                         {"objectId": "FACT1", "subType": "fact"},
                         {"objectId": "ATTR1", "subType": "attribute"},
                         {"objectId": "FACT_GONE", "subType": "fact"},
+                        {"objectId": "FACT_GONE", "subType": "fact"},
                     ],
                 }
             }
@@ -680,7 +681,8 @@ def test_metric_reads_the_fields_of_its_facts_and_attributes() -> None:
     assert sorted(d.destinationUrn for d in upstreams.datasetUpstreams or []) == sorted(
         [dataset("DIM"), dataset("RETURNS"), dataset("SALES")]
     )
-    # A fact no table exposes has no field to point at.
+    # A fact no table exposes has no field to point at, counted once however
+    # often its token repeats.
     assert mapper.report.semantic_model_metric_upstream_fields_unresolved == 1
 
 
