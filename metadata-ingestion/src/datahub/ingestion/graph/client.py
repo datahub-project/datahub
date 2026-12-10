@@ -232,8 +232,7 @@ class _NumericResultField(NamedTuple):
 @dataclass(frozen=True)
 class ClaimedConnectionUrns:
     urns: List[str]
-    # False when this token's READ names particular connections, so claims it may
-    # not read can be missing.
+    # False when this token may not read every claim, so claims can be missing.
     complete: bool
 
 

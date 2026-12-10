@@ -63,10 +63,16 @@ public class PlatformInstanceRegistryController {
 
   private static final int MAX_MEMOIZED_FILTERS = 64;
 
+  private static final int MAX_MEMOIZED_ACTORS = 1024;
+
   private record SnapshotMemo(List<Claim> claims, Map<Optional<Set<String>>, Snapshot> byFilter) {}
+
+  /** Per registry refresh: whether an actor may read every claim. */
+  private record ReadsAllMemo(List<Claim> claims, Map<String, Boolean> byActor) {}
 
   @Autowired private PlatformInstanceRegistryCache registryCache;
   @Nullable private volatile SnapshotMemo snapshotMemo;
+  @Nullable private volatile ReadsAllMemo readsAllMemo;
   @Autowired private AuthorizerChain authorizationChain;
 
   @Qualifier("systemOperationContext")
@@ -85,7 +91,7 @@ public class PlatformInstanceRegistryController {
     List<Claim> claims = registryCache.getClaims();
     Set<String> platformFilter = parsePlatforms(platforms);
     List<Claim> candidates = candidates(claims, null, platformFilter);
-    Visible visible = readableClaims(request, "getPlatformInstanceSnapshot", candidates);
+    Visible visible = readableClaims(request, "getPlatformInstanceSnapshot", claims, candidates);
     // Only a caller who can read every claim of the type shares the memoized snapshot.
     Snapshot snapshot =
         visible.complete() && visible.claims() == candidates
@@ -108,8 +114,9 @@ public class PlatformInstanceRegistryController {
       @RequestParam(value = "claimedBy") String claimedBy,
       @RequestParam(value = "platforms", required = false) String platforms) {
     Set<String> platformFilter = parsePlatforms(platforms);
-    List<Claim> candidates = candidates(registryCache.getClaims(), claimedBy, platformFilter);
-    Visible visible = readableClaims(request, "getPlatformInstanceClaims", candidates);
+    List<Claim> claims = registryCache.getClaims();
+    List<Claim> candidates = candidates(claims, claimedBy, platformFilter);
+    Visible visible = readableClaims(request, "getPlatformInstanceClaims", claims, candidates);
     return ResponseEntity.ok(
         claimedBy(visible.claims(), claimedBy, platformFilter, visible.complete()));
   }
@@ -163,11 +170,14 @@ public class PlatformInstanceRegistryController {
    * check cannot tell a caller with no access from one whose policy names other connections, so it
    * would answer 403 to the second.
    *
-   * <p>{@code complete} says whether the caller may read connections as a type. It never depends on
-   * which claims exist, so a caller cannot use it to learn about a claim it may not read. A caller
-   * whose READ names particular connections always gets {@code false}: claims may be missing.
+   * <p>{@code complete} is true only for a caller who may read connections as a type and every
+   * claim in the registry. It never depends on the request's filter, so a caller cannot use it to
+   * learn whether a particular pipeline or platform has a claim it may not read. A caller whose
+   * READ names particular connections always gets {@code false}; so does one whose policy excludes
+   * some.
    */
-  private Visible readableClaims(HttpServletRequest request, String action, List<Claim> claims) {
+  private Visible readableClaims(
+      HttpServletRequest request, String action, List<Claim> all, List<Claim> claims) {
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(
@@ -181,14 +191,42 @@ public class PlatformInstanceRegistryController {
             authorizationChain,
             authentication,
             true);
-    return new Visible(
-        readable(
-            claims,
-            urn ->
-                EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
-                    opContext, ApiOperation.READ, List.of(urn))),
-        AuthUtil.isAPIAuthorizedEntityType(
-            opContext, ApiOperation.READ, DATA_PLATFORM_CONNECTION_ENTITY_NAME));
+    Predicate<Urn> canRead =
+        urn ->
+            EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                opContext, ApiOperation.READ, List.of(urn));
+    List<Claim> readable = readable(claims, canRead);
+    // A requested claim left out already means not every claim is readable, so the registry-wide
+    // check, which gives the same answer, is skipped.
+    boolean complete =
+        readable == claims
+            && AuthUtil.isAPIAuthorizedEntityType(
+                opContext, ApiOperation.READ, DATA_PLATFORM_CONNECTION_ENTITY_NAME)
+            && readsAll(authentication.getActor().toUrnStr(), all, canRead);
+    return new Visible(readable, complete);
+  }
+
+  /**
+   * Whether the actor may read every claim, checked once per actor and registry refresh: the type
+   * check passes for a policy that excludes particular connections, and only the claims tell. A
+   * policy change shows on the next refresh.
+   */
+  private boolean readsAll(String actor, List<Claim> all, Predicate<Urn> canRead) {
+    ReadsAllMemo memo = readsAllMemo;
+    if (memo == null || memo.claims() != all) {
+      memo = new ReadsAllMemo(all, new ConcurrentHashMap<>());
+      readsAllMemo = memo;
+    }
+    Boolean known = memo.byActor().get(actor);
+    if (known != null) {
+      return known;
+    }
+    boolean result = all.stream().allMatch(c -> canRead.test(c.getUrn()));
+    // Actors come from requests, so the memo is bounded.
+    if (memo.byActor().size() < MAX_MEMOIZED_ACTORS) {
+      memo.byActor().put(actor, result);
+    }
+    return result;
   }
 
   private record Visible(List<Claim> claims, boolean complete) {}
@@ -280,7 +318,7 @@ public class PlatformInstanceRegistryController {
     int normalizerVersion;
     List<Entry> entries;
 
-    /** False when the caller's READ names particular connections, so claims may be missing. */
+    /** False unless the caller may read every claim, so claims may be missing. */
     boolean complete;
   }
 
@@ -288,7 +326,7 @@ public class PlatformInstanceRegistryController {
   public static class ClaimedConnections {
     List<ClaimedConnection> connections;
 
-    /** False when the caller's READ names particular connections, so claims may be missing. */
+    /** False unless the caller may read every claim, so claims may be missing. */
     boolean complete;
   }
 

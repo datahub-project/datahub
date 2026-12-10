@@ -141,8 +141,9 @@ privacy control: host names are easy to guess, and the claim itself stores the n
 text, readable by anyone who can read the entity.
 
 Each claim is served only to a caller with READ on its `dataPlatformConnection` entity. A token whose
-READ names particular connections gets the claims it may read, and the response says claims may be
-missing, whether or not any are. Their connections do not resolve, and a producer does not release or
+READ names particular connections, or excludes some, gets the claims it may read, and the response
+says claims may be missing; for a token limited to particular connections it says so whether or not
+any are. Their connections do not resolve, and a producer does not release or
 retire them; its run report says `Platform instance claims may not be readable`.
 
 ### Producers: who claims

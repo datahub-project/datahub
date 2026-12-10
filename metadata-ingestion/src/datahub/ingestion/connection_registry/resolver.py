@@ -56,8 +56,8 @@ class PlatformInstanceRegistryReport(Report):
     snapshot_loaded: bool = False
     snapshot_entries: int = 0
     snapshot_error: Optional[str] = None
-    # False when this token's READ names particular connections: claims it may not
-    # read are left out of the snapshot, and their connections do not resolve.
+    # False when this token may not read every claim: claims it cannot read are left
+    # out of the snapshot, and their connections do not resolve.
     snapshot_complete: bool = True
     # Set when the server builds connection keys differently from this client. Keys
     # the two disagree on do not resolve, and nothing else says why.
