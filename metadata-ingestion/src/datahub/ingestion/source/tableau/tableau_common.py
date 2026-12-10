@@ -996,16 +996,55 @@ def _sql_server_authority(body: str) -> str:
         # Such as user:1234;password: the part taken for host and port can be
         # credentials.
         raise ValueError("malformed properties in a SQL Server address")
-    if authority:
-        return authority
     properties = {
-        key.strip().lower(): value for key, value in _PROPERTY_PAIR.findall(tail)
+        key.strip().lower(): _unbrace(value)
+        for key, value in _PROPERTY_PAIR.findall(tail)
     }
-    server_name = properties.get("servername") or properties.get("server")
-    if not server_name:
-        raise ValueError("no server in a SQL Server address")
-    port = properties.get("portnumber") or properties.get("port")
-    return f"{server_name}:{port}" if port else server_name
+    if not authority:
+        authority = properties.get("servername") or properties.get("server") or ""
+        if not authority:
+            raise ValueError("no server in a SQL Server address")
+    # The driver connects to the instance and port the properties name when the server
+    # leaves them out, so they are folded into the form the registry keys a named
+    # instance by: host\instance:port.
+    if _is_ipv6(authority):
+        if properties.get("instancename") or properties.get("instance"):
+            raise ValueError("named instance on an IPv6 server")
+        authority = f"[{authority}]"
+    match = _SQL_SERVER_NAME.fullmatch(authority)
+    if not match:
+        raise ValueError("malformed server in a SQL Server address")
+    # Microsoft's driver names the instance instanceName, jTDS names it instance.
+    instance = (
+        match["instance"]
+        or properties.get("instancename")
+        or properties.get("instance")
+    )
+    port = match["port"] or properties.get("portnumber") or properties.get("port")
+    if instance and match["host"].startswith("["):
+        # An IPv6 server with a named instance has no key; dropping the instance would
+        # name another server.
+        raise ValueError("named instance on an IPv6 server")
+    authority = (
+        match["host"]
+        + (f"\\{instance}" if instance else "")
+        + (f":{port}" if port else "")
+    )
+    if re.search(r"[@?#/\s;{}]", authority):
+        raise ValueError("malformed server in a SQL Server address")
+    return authority
+
+
+_SQL_SERVER_NAME = re.compile(
+    r"(?P<host>\[[^\]]*\]|[^:\\\[\]]+)(?:\\(?P<instance>[^:\\]+))?(?::(?P<port>\d+))?"
+)
+
+
+def _unbrace(value: str) -> str:
+    """A property value as the driver reads it: braces taken off, }} read as }."""
+    if value.startswith("{") and value.endswith("}"):
+        return value[1:-1].replace("}}", "}")
+    return value
 
 
 _JTDS_TAIL = re.compile(rf"(?:/[^;/?#@]*)?(?:{_PROPERTY})*;?")
