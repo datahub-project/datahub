@@ -1,6 +1,9 @@
 import { ApolloClient, ApolloLink, InMemoryCache, Observable } from '@apollo/client';
 import { DocumentNode, FragmentDefinitionNode, OperationDefinitionNode, print } from 'graphql';
-import { describe, expect, it, vi } from 'vitest';
+import parseGqlTag from 'graphql-tag';
+import { Mock, describe, expect, it, vi } from 'vitest';
+
+import { gql } from '@graphql/lazyGql';
 
 vi.mock('graphql-tag', async () => {
     const actual = await vi.importActual<typeof import('graphql-tag')>('graphql-tag');
@@ -30,14 +33,10 @@ async function loadGeneratedDocuments(): Promise<Map<string, DocumentNode>> {
     return documents;
 }
 
-async function parseGqlMock() {
-    return (await import('graphql-tag')).default as unknown as ReturnType<typeof vi.fn>;
-}
+const parseGql = parseGqlTag as unknown as Mock;
 
 describe('lazyGql', () => {
     it('does not parse until the DocumentNode is read', async () => {
-        const parseGql = await parseGqlMock();
-        const { gql } = await import('@graphql/lazyGql');
         parseGql.mockClear();
 
         const doc = gql`
@@ -56,7 +55,6 @@ describe('lazyGql', () => {
     });
 
     it('interpolates lazy fragment documents the way codegen emits them', async () => {
-        const { gql } = await import('@graphql/lazyGql');
         const fragment = gql`
             fragment LazyGqlFragment on Query {
                 __typename
@@ -76,8 +74,6 @@ describe('lazyGql', () => {
     });
 
     it('parses each fragment once and reuses its definition in every document that includes it', async () => {
-        const parseGql = await parseGqlMock();
-        const { gql } = await import('@graphql/lazyGql');
         const leaf = gql`
             fragment ReuseLeaf on Query {
                 __typename
@@ -121,7 +117,6 @@ describe('lazyGql', () => {
     });
 
     it('rejects two different fragments with the same name outside production', async () => {
-        const { gql } = await import('@graphql/lazyGql');
         const first = gql`
             fragment SameNameFragment on Query {
                 __typename
@@ -150,12 +145,12 @@ describe('lazyGql', () => {
         vi.resetModules();
         vi.stubEnv('NODE_ENV', 'production');
         try {
-            const { gql } = await import('@graphql/lazyGql');
+            const { gql: productionGql } = await import('@graphql/lazyGql');
             const fragmentText = (selection: string) => `fragment ProdNameFragment on Query { ${selection} }`;
             const queryText = 'query ProdNameQuery { ...ProdNameFragment }';
             const names = (d: DocumentNode) => d.definitions.map((def) => (def as FragmentDefinitionNode).name.value);
             const build = (a: string, b: string) => [
-                gql([`${queryText} `, ' ', ''], gql(a), gql(b)),
+                productionGql([`${queryText} `, ' ', ''], productionGql(a), productionGql(b)),
                 graphqlTag([`${queryText} `, ' ', ''], a, b) as DocumentNode,
             ];
 
@@ -174,7 +169,6 @@ describe('lazyGql', () => {
     });
 
     it('freezes the shared AST so a consumer cannot mutate another document', async () => {
-        const { gql } = await import('@graphql/lazyGql');
         const fragment = gql`
             fragment FrozenFragment on Query {
                 __typename
@@ -198,7 +192,6 @@ describe('lazyGql', () => {
     });
 
     it('sends nested fragments through Apollo, which adds __typename on a copy', async () => {
-        const { gql } = await import('@graphql/lazyGql');
         const fragment = gql`
             fragment ApolloFragment on Query {
                 me {
@@ -234,8 +227,6 @@ describe('lazyGql', () => {
     });
 
     it('gives a graphql-tag gql that interpolates a lazy document every nested fragment', async () => {
-        const parseGql = await parseGqlMock();
-        const { gql } = await import('@graphql/lazyGql');
         const leaf = gql`
             fragment PlainLeaf on Query {
                 __typename
@@ -265,7 +256,6 @@ describe('lazyGql', () => {
     });
 
     it('falls back to graphql-tag for documents codegen does not emit', async () => {
-        const { gql } = await import('@graphql/lazyGql');
         const field = '__typename';
         const doc = gql`
             query FallbackQuery {
@@ -331,7 +321,6 @@ describe('lazyGql', () => {
     }, 120_000);
 
     it('behaves like a plain DocumentNode when frozen, cloned or serialized', async () => {
-        const { gql } = await import('@graphql/lazyGql');
         const doc = gql`
             query LazyGqlPlain {
                 __typename
