@@ -98,6 +98,39 @@ def test_documentation_entry_from_a_source_is_declared_by_it() -> None:
     ]
 
 
+def test_unflagged_propagation_is_declared_by_its_origin_not_the_action() -> None:
+    # Propagation with omit_attribution_is_propagated, as logical models use it,
+    # names its action as source and sets propagated to "false".
+    logical = "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:logical,accounts,PROD),id)"
+    action = {"urn": "urn:li:dataHubAction:logical-models", "type": "DATAHUB_ACTION"}
+    documentation = {
+        "documentations": [
+            {
+                "documentation": "Account id.",
+                "attribution": {
+                    "source": action,
+                    "sourceDetail": [
+                        {"key": "propagated", "value": "false"},
+                        {"key": "origin", "value": logical},
+                    ],
+                },
+            },
+            {
+                "documentation": "No origin recorded.",
+                "attribution": {
+                    "source": action,
+                    "sourceDetail": [{"key": "propagated", "value": "false"}],
+                },
+            },
+        ]
+    }
+
+    assert documentation_entries(documentation, max_length=100) == [
+        {"text": "Account id.", "origin": "declared", "source": logical},
+        {"text": "No origin recorded.", "origin": "unknown"},
+    ]
+
+
 def _schema_entity(fields: list[dict], edits: list[dict] | None = None) -> dict:
     return {
         "urn": DATASET,

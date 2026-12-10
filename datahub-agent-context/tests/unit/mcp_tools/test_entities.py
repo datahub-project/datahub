@@ -157,6 +157,18 @@ def _dataset_preview_selection(query: str) -> str:
     return preview.split("... on Dataset {", 1)[1].split("ownership {", 1)[0]
 
 
+def _dataset_details_selection(query: str) -> str:
+    """The Dataset part of the entityDetails fragment, as sent to the server."""
+    details = query.split("fragment entityDetails on Entity {", 1)[1]
+    return details.split("... on Dataset {", 1)[1].split("... on ", 1)[0]
+
+
+def _selects_documentation(selection: str) -> bool:
+    return any(
+        line.strip().startswith("documentation {") for line in selection.splitlines()
+    )
+
+
 class TestGetEntitiesDocumentationAttribution:
     """Documentation entries reach the agent with who stated them and when."""
 
@@ -238,21 +250,22 @@ class TestGetEntitiesDocumentationAttribution:
     def test_dataset_documentation_requested_on_cloud(self, mock_client):
         _, query = self._run(mock_client, "https://example.acryl.io")
 
-        selection = _dataset_preview_selection(query)
-        assert any(
-            line.strip().startswith("documentation {")
-            for line in selection.splitlines()
-        )
+        assert _selects_documentation(_dataset_details_selection(query))
 
     def test_dataset_documentation_not_requested_without_cloud(self, mock_client):
         # Core GMS has no Dataset.documentation field.
         _, query = self._run(mock_client, None)
 
-        selection = _dataset_preview_selection(query)
-        assert not any(
-            line.strip().startswith("documentation {")
-            for line in selection.splitlines()
-        )
+        assert not _selects_documentation(_dataset_details_selection(query))
+
+    def test_lineage_results_leave_dataset_documentation_out(self, mock_client):
+        # GetEntityLineage spreads entityPreview on every result.
+        _, query = self._run(mock_client, "https://example.acryl.io")
+        lineage = query.split("query GetEntityLineage", 1)[1].split("\nquery ", 1)[0]
+
+        assert "...entityPreview" in lineage
+        assert "...entityDetails" not in lineage
+        assert not _selects_documentation(_dataset_preview_selection(query))
 
 
 class TestGetEntitiesRelatedDocuments:
