@@ -290,6 +290,12 @@ public class ESBrowseDAO {
     applyDefaultSearchFilters(
         opContext, List.of(entityName), null, queryBuilder, searchConfiguration.getEntityIndex());
 
+    // Only HEADs are browsable: hide version snapshots unless the caller asked for them.
+    if (!Boolean.FALSE.equals(
+        opContext.getSearchContext().getSearchFlags().isUseHeadInsteadOfLatestSnapshot())) {
+      queryBuilder.mustNot(ESUtils.snapshotTermQuery());
+    }
+
     if (!path.isEmpty()) {
       queryBuilder.filter(QueryBuilders.termQuery(BROWSE_PATH, path));
     }

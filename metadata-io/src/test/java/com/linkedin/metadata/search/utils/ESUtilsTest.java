@@ -16,6 +16,7 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.fail;
 
+import com.datahub.authorization.config.ViewAuthorizationConfiguration;
 import com.datahub.context.OperationFingerprint;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.urn.Urn;
@@ -40,10 +41,12 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldRes
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriterContext;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.EntityFilter;
+import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.OperationContextConfig;
 import io.datahubproject.metadata.context.SearchContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.io.IOException;
@@ -243,6 +246,245 @@ public class ESUtilsTest {
 
     assertTrue(withFlag.contains("isLatest"), withFlag);
     assertFalse(withoutFlag.contains("isLatest"), withoutFlag);
+  }
+
+  private static Filter urnFilter(String... urns) {
+    return new Filter()
+        .setOr(
+            new ConjunctiveCriterionArray(
+                new ConjunctiveCriterion()
+                    .setAnd(new CriterionArray(buildCriterion("urn", Condition.EQUAL, urns)))));
+  }
+
+  private static String filterQueryWithLatestFlags(Filter filter, Boolean useHead) {
+    OperationContext opContext =
+        TestOperationContexts.systemContextNoSearchAuthorization()
+            .withSearchFlags(
+                flags -> {
+                  flags.setFilterNonLatestVersions(true);
+                  return useHead == null ? flags : flags.setUseHeadInsteadOfLatestSnapshot(useHead);
+                });
+    return ESUtils.buildFilterQuery(
+            filter,
+            false,
+            Map.of("isSnapshot", Set.of(SearchableAnnotation.FieldType.BOOLEAN)),
+            opContext,
+            QueryFilterRewriteChain.EMPTY)
+        .toString();
+  }
+
+  @Test
+  public void testExcludingSnapshotsKeepsDocumentsWithoutTheField() {
+    // Side effects scan every version; a document without isSnapshot (a HEAD, an entity without
+    // versionProperties, a document indexed before the field) must still match.
+    Filter filter =
+        FilterUtils.excludeVersionSnapshots(
+            FilterUtils.createValuesFilter("domains", List.of("urn:li:domain:d")));
+    OperationContext opContext =
+        TestOperationContexts.systemContextNoSearchAuthorization()
+            .withSearchFlags(flags -> flags.setFilterNonLatestVersions(false));
+    String query =
+        compact(
+            ESUtils.buildFilterQuery(
+                    filter,
+                    false,
+                    Map.of("isSnapshot", Set.of(SearchableAnnotation.FieldType.BOOLEAN)),
+                    opContext,
+                    QueryFilterRewriteChain.EMPTY)
+                .toString());
+
+    assertTrue(query.contains("\"must_not\":[{\"term\":{\"isSnapshot\""), query);
+    assertFalse(query.contains("\"exists\""), query);
+  }
+
+  private static String compact(String json) {
+    return json.replaceAll("\\s+", "");
+  }
+
+  @Test
+  public void testLatestVersionClauseHidesSnapshotsByDefaultAndWhenFlagTrue() {
+    for (Boolean useHead : new Boolean[] {null, true}) {
+      String query = compact(filterQueryWithLatestFlags(null, useHead));
+      assertTrue(
+          query.matches(".*\"must_not\":\\[.*\"term\":\\{\"isSnapshot\":\\{\"value\":true.*"),
+          query);
+    }
+  }
+
+  @Test
+  public void testSnapshotClauseAlsoAppliesNextToANonEmptyFilter() {
+    Filter filter =
+        new Filter()
+            .setOr(
+                new ConjunctiveCriterionArray(
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                buildCriterion(
+                                    "platform", Condition.EQUAL, "urn:li:dataPlatform:hive")))));
+    String query = compact(filterQueryWithLatestFlags(filter, null));
+    assertTrue(query.contains("\"isSnapshot\":{\"value\":true"), query);
+    assertTrue(query.contains("dataPlatform:hive"), query);
+  }
+
+  @Test
+  public void testLatestVersionClauseKeepsSnapshotsWhenFlagFalse() {
+    String query = filterQueryWithLatestFlags(null, false);
+    assertFalse(query.contains("isSnapshot"), query);
+    assertTrue(query.contains("isLatest"), query);
+  }
+
+  private static OperationContext snapshotting(boolean on) {
+    return TestOperationContexts.systemContext(
+        () ->
+            OperationContextConfig.builder()
+                .entitySnapshotting(on)
+                .viewAuthorizationConfiguration(
+                    ViewAuthorizationConfiguration.builder().enabled(false).build())
+                .build(),
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null);
+  }
+
+  private static QueryBuilder latestVersionClause(Filter filter, boolean snapshottingOn) {
+    return ESUtils.buildLatestVersionClause(
+        snapshotting(snapshottingOn)
+            .withSearchFlags(flags -> flags.setFilterNonLatestVersions(true)),
+        QueryFilterRewriteChain.EMPTY,
+        new HashMap<>(),
+        filter);
+  }
+
+  private static Criterion urnCriterion(String field, String... urns) {
+    return buildCriterion(field, Condition.EQUAL, urns);
+  }
+
+  private static Filter orOf(Criterion... branches) {
+    ConjunctiveCriterionArray or = new ConjunctiveCriterionArray();
+    for (Criterion criterion : branches) {
+      or.add(new ConjunctiveCriterion().setAnd(new CriterionArray(criterion)));
+    }
+    return new Filter().setOr(or);
+  }
+
+  @Test
+  public void testNamedSnapshotBypassesLatestAndSnapshotClauses() {
+    String urn = "urn:li:dataset:(urn:li:dataPlatform:hive,my_table~1,PROD)";
+    BoolQueryBuilder clause = (BoolQueryBuilder) latestVersionClause(urnFilter(urn), true);
+
+    // visible OR isSnapshot: the filter already limits hits to the named URNs.
+    assertEquals(clause.should().size(), 2, clause.toString());
+    assertEquals(clause.should().get(1), ESUtils.snapshotTermQuery());
+    assertFalse(clause.toString().contains(urn), clause.toString());
+  }
+
+  @Test
+  public void testLineageStyleFilterAdmitsSnapshotsWithoutRepeatingTheUrns() {
+    // Lineage search puts a URN criterion on every OR branch. The admit lets snapshots through;
+    // a superseded regular version or other named non-snapshot must still meet the latest clause.
+    Filter lineageStyle =
+        new Filter()
+            .setOr(
+                new ConjunctiveCriterionArray(
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                urnCriterion("urn", "urn:li:mlModel:v1", "urn:li:mlModel:v2"),
+                                buildCriterion(
+                                    "platform", Condition.EQUAL, "urn:li:dataPlatform:mlflow"))),
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                urnCriterion(
+                                    "schemaFieldAliases.keyword",
+                                    "urn:li:schemaField:(urn:li:dataset:x,col)")))));
+    BoolQueryBuilder clause = (BoolQueryBuilder) latestVersionClause(lineageStyle, true);
+
+    assertEquals(clause.should().size(), 2, clause.toString());
+    assertEquals(clause.should().get(1), ESUtils.snapshotTermQuery());
+    String compiled = clause.toString();
+    assertFalse(compiled.contains("urn:li:mlModel"), compiled);
+    assertFalse(compiled.contains("schemaField:("), compiled);
+  }
+
+  @Test
+  public void testNamedSnapshotIsNotAdmittedWhileSnapshottingIsOff() {
+    QueryBuilder named =
+        latestVersionClause(urnFilter("urn:li:dataset:(urn:li:dataPlatform:hive,t~1,PROD)"), false);
+    assertEquals(named, latestVersionClause(null, false));
+  }
+
+  @Test
+  public void testOnlyFiltersNamingUrnsInEveryBranchAdmit() {
+    Criterion negated = urnCriterion("urn", "urn:li:dataset:x");
+    negated.setNegated(true);
+    assertFalse(ESUtils.namesUrnsInEveryBranch(orOf(negated)));
+
+    Filter mixed =
+        orOf(
+            urnCriterion("urn", "urn:li:dataset:x"),
+            buildCriterion("platform", Condition.EQUAL, "urn:li:dataPlatform:hive"));
+    assertFalse(ESUtils.namesUrnsInEveryBranch(mixed));
+    assertEquals(latestVersionClause(mixed, true), latestVersionClause(null, true));
+
+    // A criterion without a value list is left out of its branch, so it names nothing.
+    Criterion noValues = new Criterion().setField("urn").setCondition(Condition.EQUAL);
+    assertFalse(ESUtils.namesUrnsInEveryBranch(orOf(noValues)));
+  }
+
+  @Test
+  public void testEmptyUrnListStillNamesUrns() {
+    // QueryUtils.buildFilterWithUrns without input filters: one branch per field, possibly empty.
+    // An empty list matches nothing, so the filter still names only the listed URNs.
+    Filter dataProductAssets =
+        orOf(
+            urnCriterion("urn", "urn:li:dataset:(urn:li:dataPlatform:hive,t~1,PROD)"),
+            urnCriterion("schemaFieldAliases.keyword"));
+    assertTrue(ESUtils.namesUrnsInEveryBranch(dataProductAssets));
+
+    String emptyBranch =
+        compact(
+            ESUtils.buildFilterQuery(
+                    orOf(urnCriterion("urn")),
+                    false,
+                    new HashMap<>(),
+                    TestOperationContexts.systemContextNoSearchAuthorization(),
+                    QueryFilterRewriteChain.EMPTY)
+                .toString());
+    assertTrue(emptyBranch.contains("\"terms\":{\"urn\":[]"), emptyBranch);
+  }
+
+  @Test
+  public void testHiddenStageSparesOnlySnapshotsAndOnlyWhenNamed() {
+    String hiddenStage = "urn:li:lifecycleStageType:draft";
+    Filter named = urnFilter("urn:li:dataset:x");
+    Filter aliasesOnly = orOf(urnCriterion("schemaFieldAliases.keyword", "urn:li:schemaField:x"));
+
+    String namedOn = defaultFilters(snapshotting(true), named, hiddenStage);
+    String aliasesOn = defaultFilters(snapshotting(true), aliasesOnly, hiddenStage);
+    String namedOff = defaultFilters(snapshotting(false), named, hiddenStage);
+    String unnamedOn = defaultFilters(snapshotting(true), null, hiddenStage);
+
+    // A named entity in a hidden stage is still excluded unless it is a version snapshot.
+    assertTrue(namedOn.contains(hiddenStage), namedOn);
+    assertTrue(namedOn.contains("isSnapshot"), namedOn);
+    assertFalse(namedOn.contains("urn:li:dataset:x"), namedOn);
+    assertTrue(namedOn.contains("removed"), namedOn);
+    assertTrue(aliasesOn.contains("isSnapshot"), aliasesOn);
+    assertTrue(namedOff.contains(hiddenStage), namedOff);
+    assertFalse(namedOff.contains("isSnapshot"), namedOff);
+    assertFalse(unnamedOn.contains("isSnapshot"), unnamedOn);
+  }
+
+  private static String defaultFilters(OperationContext opContext, Filter filter, String stage) {
+    return ESUtils.applyDefaultSearchFilters(
+            opContext, List.of("dataset"), filter, QueryBuilders.boolQuery(), Set.of(stage))
+        .toString();
   }
 
   @Test

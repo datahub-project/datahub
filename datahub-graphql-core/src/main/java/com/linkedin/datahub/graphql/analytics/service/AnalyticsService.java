@@ -570,10 +570,20 @@ public class AnalyticsService {
     return getFilteredAggregation(ImmutableMap.of(), ImmutableMap.of(), Optional.empty());
   }
 
-  /** As {@link #defaultFilteredAggregation} but excluding soft-deleted entities. */
+  /**
+   * As {@link #defaultFilteredAggregation} but excluding soft-deleted entities and version
+   * snapshots.
+   */
   private AggregationBuilder nonRemovedFilteredAggregation() {
     return getFilteredAggregation(
-        ImmutableMap.of(), ImmutableMap.of(REMOVED, ImmutableList.of(TRUE)), Optional.empty());
+        ImmutableMap.of(),
+        ImmutableMap.of(
+            REMOVED,
+            ImmutableList.of(TRUE),
+            // Version snapshots are not counted: highlights describe live entities only.
+            Constants.IS_SNAPSHOT_FIELD_NAME,
+            ImmutableList.of(TRUE)),
+        Optional.empty());
   }
 
   private SearchRequest constructSearchRequest(

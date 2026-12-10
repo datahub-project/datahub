@@ -2,8 +2,10 @@ package com.linkedin.metadata.roles.sideeffects;
 
 import static com.linkedin.metadata.Constants.ACCESS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
 import static com.linkedin.metadata.Constants.ROLE_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.ROLE_KEY;
+import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static com.linkedin.metadata.utils.metrics.CascadeOperationContext.SYSTEM_METADATA_CASCADE_ID_KEY;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -33,6 +35,7 @@ import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.key.RoleKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
@@ -226,6 +229,9 @@ public class RoleReferenceDetachSideEffectTest {
     assertEquals(
         filter.getValue().getOr().get(0).getAnd().get(0).getField(),
         RoleReferenceDetachSideEffect.ROLES_SEARCH_FIELD);
+    assertEquals(
+        filter.getValue().getOr().get(0).getAnd().get(1),
+        buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, true, "true"));
   }
 
   @Test

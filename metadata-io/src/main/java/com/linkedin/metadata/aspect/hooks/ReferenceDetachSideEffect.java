@@ -140,8 +140,10 @@ public abstract class ReferenceDetachSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
+    // The scan sees every version, so it must leave out version snapshots itself.
     Filter filter =
-        FilterUtils.createValuesFilter(searchFieldName(), List.of(deletedUrn.toString()));
+        FilterUtils.excludeVersionSnapshots(
+            FilterUtils.createValuesFilter(searchFieldName(), List.of(deletedUrn.toString())));
     List<MCPItem> patches = new ArrayList<>();
     try (CascadeOperationContext cascade =
         CascadeOperationContext.begin(

@@ -169,4 +169,13 @@ record SearchFlags {
    * and engine lookup. The resolved template is not written back onto this field.
    */
   searchTemplate: optional Urn
+
+  /**
+   * When true (default) a version set is represented by its live entity (HEAD) only and version
+   * snapshots are hidden. When false, search applies the latest clause as before: HEAD and the
+   * latest snapshot are visible. Search applies it only while filterNonLatestVersions is on;
+   * browse (v1) applies it on its own. A version snapshot named by URN in the filter is returned
+   * either way.
+   */
+  useHeadInsteadOfLatestSnapshot: optional boolean = true
 }

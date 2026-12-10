@@ -285,6 +285,23 @@ public class AnalyticsServiceTest {
     assertTrue(compact.contains("\"hasOwners\":[true]"));
     assertFalse(compact.contains("\"hasOwners\":[\"true\"]"));
     assertTrue(source.contains("removed"), "soft-deleted entities must be excluded");
+    assertTrue(
+        isUnderMustNot(compact, "\"isSnapshot\":[true]"), "version snapshots must be excluded");
+  }
+
+  /** True when {@code term} appears and the nearest bool clause opened before it is must_not. */
+  private static boolean isUnderMustNot(String compact, String term) {
+    int at = compact.indexOf(term);
+    if (at < 0) {
+      return false;
+    }
+    String before = compact.substring(0, at);
+    int mustNot = before.lastIndexOf("\"must_not\"");
+    int otherClause =
+        Math.max(
+            Math.max(before.lastIndexOf("\"must\""), before.lastIndexOf("\"filter\"")),
+            before.lastIndexOf("\"should\""));
+    return mustNot > otherClause;
   }
 
   @Test
