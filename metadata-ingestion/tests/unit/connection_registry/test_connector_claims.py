@@ -32,7 +32,10 @@ from datahub.ingestion.source.sql.sql_connection_claims import (
 )
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
 from datahub.ingestion.source.unity.source import UnityCatalogSource
-from datahub.metadata.schema_classes import DataPlatformConnectionInfoClass
+from datahub.metadata.schema_classes import (
+    DataPlatformConnectionClaimStateClass,
+    DataPlatformConnectionInfoClass,
+)
 from tests.unit.connection_registry.test_claims import _FakeGraph
 
 
@@ -174,13 +177,32 @@ def test_glue_claims_its_catalog_with_the_arn_as_fingerprint() -> None:
     assert claim.instance == "lake"
 
 
-def test_glue_without_a_known_account_claims_nothing() -> None:
-    source = _glue_source(catalog_id=None)
-    with patch.object(
-        GlueSourceConfig, "get_sts_client", side_effect=Exception("no credentials")
-    ):
-        assert source._build_catalog_claims() == []
-    assert source.report.platform_instance_claims.claims_skipped is not None
+def test_glue_keeps_its_claim_when_the_account_cannot_be_read() -> None:
+    graph = _FakeGraph()
+
+    def run(sts: MagicMock) -> GlueSource:
+        source = _glue_source(catalog_id=None)
+        source.ctx = PipelineContext(run_id="t", pipeline_name="glue-lake")
+        source.ctx.graph = graph  # type: ignore[assignment]
+        with patch.object(GlueSourceConfig, "get_sts_client", return_value=sts):
+            claim_platform_instance_connections(
+                source.ctx,
+                source.report,
+                source._build_catalog_claims,
+                "Glue catalog",
+                enabled=True,
+            )
+        return source
+
+    run(MagicMock(**{"get_caller_identity.return_value": {"Account": "123456789012"}}))
+    failed = run(
+        MagicMock(**{"get_caller_identity.side_effect": Exception("throttled")})
+    )
+
+    claim = _stored(graph)["glue://eu-west-1:123456789012"]
+    assert claim.state != DataPlatformConnectionClaimStateClass.RETIRED
+    assert claim.claimedBy == ["glue-lake"]
+    assert failed.report.platform_instance_claims.claims_incomplete is not None
 
 
 @pytest.mark.parametrize("failure", ["build", "graph"])
