@@ -41,6 +41,7 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldRes
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriterContext;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.EntityFilter;
+import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.structured.StructuredPropertyDefinition;
@@ -270,6 +271,30 @@ public class ESUtilsTest {
             opContext,
             QueryFilterRewriteChain.EMPTY)
         .toString();
+  }
+
+  @Test
+  public void testExcludingSnapshotsKeepsDocumentsWithoutTheField() {
+    // Side effects scan every version; a document without isSnapshot (a HEAD, an entity without
+    // versionProperties, a document indexed before the field) must still match.
+    Filter filter =
+        FilterUtils.excludeVersionSnapshots(
+            FilterUtils.createValuesFilter("domains", List.of("urn:li:domain:d")));
+    OperationContext opContext =
+        TestOperationContexts.systemContextNoSearchAuthorization()
+            .withSearchFlags(flags -> flags.setFilterNonLatestVersions(false));
+    String query =
+        compact(
+            ESUtils.buildFilterQuery(
+                    filter,
+                    false,
+                    Map.of("isSnapshot", Set.of(SearchableAnnotation.FieldType.BOOLEAN)),
+                    opContext,
+                    QueryFilterRewriteChain.EMPTY)
+                .toString());
+
+    assertTrue(query.contains("\"must_not\":[{\"term\":{\"isSnapshot\""), query);
+    assertFalse(query.contains("\"exists\""), query);
   }
 
   private static String compact(String json) {

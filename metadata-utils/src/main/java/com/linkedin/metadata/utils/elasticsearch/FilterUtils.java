@@ -1,5 +1,7 @@
 package com.linkedin.metadata.utils.elasticsearch;
 
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
+
 import com.google.common.collect.ImmutableList;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.metadata.query.filter.Condition;
@@ -141,5 +143,25 @@ public class FilterUtils {
             ImmutableList.of(new ConjunctiveCriterion().setAnd(criterionArray))));
 
     return filter;
+  }
+
+  /**
+   * The filter with "not a version snapshot" added to every OR branch. For scans that see every
+   * version ({@code filterNonLatestVersions=false}), where the latest-version clause does not hide
+   * snapshots, and that must not change them: snapshots are immutable.
+   *
+   * @param filter a filter with OR branches
+   */
+  @Nonnull
+  public static Filter excludeVersionSnapshots(@Nonnull final Filter filter) {
+    final Criterion notSnapshot =
+        CriterionUtils.buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, true, "true");
+    final ConjunctiveCriterionArray branches = new ConjunctiveCriterionArray();
+    for (ConjunctiveCriterion branch : filter.getOr()) {
+      final CriterionArray and = new CriterionArray(branch.getAnd());
+      and.add(notSnapshot);
+      branches.add(new ConjunctiveCriterion().setAnd(and));
+    }
+    return new Filter().setOr(branches);
   }
 }

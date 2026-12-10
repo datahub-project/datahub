@@ -21,7 +21,6 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
@@ -108,8 +107,11 @@ public class DomainReferenceDetachSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
+    // The scan sees every version, so it must leave out version snapshots itself.
     Filter filter =
-        FilterUtils.createValuesFilter(DOMAINS_SEARCH_FIELD, List.of(missingDomain.toString()));
+        FilterUtils.excludeVersionSnapshots(
+            FilterUtils.createValuesFilter(
+                DOMAINS_SEARCH_FIELD, List.of(missingDomain.toString())));
     List<MCPItem> patches = new ArrayList<>();
     String scrollId = null;
     do {
@@ -154,9 +156,6 @@ public class DomainReferenceDetachSideEffect extends MCPSideEffect {
               .map(SearchEntity::getEntity)
               .filter(Objects::nonNull)
               .collect(Collectors.toList());
-      // This scan sees every version; version snapshots are immutable and must not be patched.
-      candidates.removeAll(
-          VersionSnapshotMarkers.snapshotsAmongForPlugin(operationContext, candidates));
       Map<Urn, Map<String, Aspect>> persisted =
           latestDomains(operationContext, candidates, retrieverContext);
 

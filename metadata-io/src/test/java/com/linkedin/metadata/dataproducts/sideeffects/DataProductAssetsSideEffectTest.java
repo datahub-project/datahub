@@ -6,7 +6,9 @@ import static com.linkedin.metadata.Constants.DATA_PRODUCTS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
+import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -36,8 +38,8 @@ import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
-import com.linkedin.metadata.entity.versioning.snapshot.SnapshotMarkerTestContexts;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
@@ -85,7 +87,6 @@ public class DataProductAssetsSideEffectTest {
 
   private CachingAspectRetriever mockAspectRetriever;
   private RetrieverContext retrieverContext;
-  private OperationFingerprint fingerprint = SnapshotMarkerTestContexts.withSnapshotDatasets();
 
   @BeforeMethod
   public void tolerateUnknownDataByDefault() {
@@ -99,7 +100,6 @@ public class DataProductAssetsSideEffectTest {
 
   @BeforeMethod
   public void setup() {
-    fingerprint = SnapshotMarkerTestContexts.withSnapshotDatasets();
     mockAspectRetriever = mock(CachingAspectRetriever.class);
     when(mockAspectRetriever.getEntityRegistry()).thenReturn(TEST_REGISTRY);
     when(mockAspectRetriever.getLatestAspectObjects(any(), any(), any())).thenReturn(Map.of());
@@ -158,7 +158,7 @@ public class DataProductAssetsSideEffectTest {
     DataProductAssetsSideEffect test = new DataProductAssetsSideEffect();
     test.setConfig(CONFIG);
     return test.postMCPSideEffect(
-            fingerprint,
+            OperationFingerprint.EMPTY,
             List.of(
                 MCLItemImpl.builder()
                     .build(change, previous, null, retrieverContext.getAspectRetriever())),
@@ -265,43 +265,6 @@ public class DataProductAssetsSideEffectTest {
   }
 
   @Test
-  public void testSystemUpdateDoesNotPatchSnapshotsFoundByTheAllVersionsScan() {
-    final Urn snapshot =
-        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_deleted~1,PROD)");
-    fingerprint = SnapshotMarkerTestContexts.withSnapshotDatasets(snapshot);
-    SearchRetriever mockSearchRetriever = mock(SearchRetriever.class);
-    ScrollResult scrollResult = new ScrollResult();
-    SearchEntityArray searchEntities = new SearchEntityArray();
-    for (Urn urn : List.of(DATASET_2, snapshot)) {
-      SearchEntity hit = new SearchEntity();
-      hit.setEntity(urn);
-      searchEntities.add(hit);
-    }
-    scrollResult.setEntities(searchEntities);
-    scrollResult.setNumEntities(2);
-    scrollResult.setPageSize(2);
-    when(mockSearchRetriever.scroll(any(), any(), any(), any(), any(), any()))
-        .thenReturn(scrollResult);
-    retrieverContext =
-        RetrieverContext.builder()
-            .searchRetriever(mockSearchRetriever)
-            .cachingAspectRetriever(mockAspectRetriever)
-            .graphRetriever(mock(GraphRetriever.class))
-            .build();
-
-    SystemMetadata systemMetadata = new SystemMetadata();
-    StringMap properties = new StringMap();
-    properties.put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
-    systemMetadata.setProperties(properties);
-    ChangeItemImpl change = changeItem(propsWith(DATASET_1), ChangeType.UPSERT, systemMetadata);
-
-    List<MCPItem> output = run(change, propsWith(DATASET_1));
-
-    assertTrue(output.stream().anyMatch(item -> DATASET_2.equals(item.getUrn())), "" + output);
-    assertTrue(output.stream().noneMatch(item -> snapshot.equals(item.getUrn())), "" + output);
-  }
-
-  @Test
   public void testSystemUpdateRemovesStaleMirrors() {
     SearchRetriever mockSearchRetriever = mock(SearchRetriever.class);
     ScrollResult scrollResult = new ScrollResult();
@@ -338,10 +301,12 @@ public class DataProductAssetsSideEffectTest {
     assertEquals(filter.getOr().size(), 1);
     List<Criterion> andCriteria = filter.getOr().get(0).getAnd();
     assertNotNull(andCriteria);
-    assertEquals(andCriteria.size(), 1);
+    assertEquals(andCriteria.size(), 2);
     assertEquals(andCriteria.get(0).getField(), "dataProduct");
     assertEquals(andCriteria.get(0).getValues().size(), 1);
     assertEquals(andCriteria.get(0).getValues().get(0), PRODUCT_URN.toString());
+    assertEquals(
+        andCriteria.get(1), buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, true, "true"));
 
     assertEquals(
         output.size(),

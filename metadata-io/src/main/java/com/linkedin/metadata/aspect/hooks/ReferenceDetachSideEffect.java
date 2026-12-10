@@ -14,7 +14,6 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
@@ -141,8 +140,10 @@ public abstract class ReferenceDetachSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
+    // The scan sees every version, so it must leave out version snapshots itself.
     Filter filter =
-        FilterUtils.createValuesFilter(searchFieldName(), List.of(deletedUrn.toString()));
+        FilterUtils.excludeVersionSnapshots(
+            FilterUtils.createValuesFilter(searchFieldName(), List.of(deletedUrn.toString())));
     List<MCPItem> patches = new ArrayList<>();
     try (CascadeOperationContext cascade =
         CascadeOperationContext.begin(
@@ -184,9 +185,6 @@ public abstract class ReferenceDetachSideEffect extends MCPSideEffect {
                 .map(SearchEntity::getEntity)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toList());
-        // This scan sees every version; version snapshots are immutable and must not be patched.
-        candidates.removeAll(
-            VersionSnapshotMarkers.snapshotsAmongForPlugin(operationContext, candidates));
         Optional<Map<Urn, Map<String, Aspect>>> persisted =
             latestReferencingAspects(operationContext, candidates, retrieverContext);
         if (persisted.isEmpty()) {

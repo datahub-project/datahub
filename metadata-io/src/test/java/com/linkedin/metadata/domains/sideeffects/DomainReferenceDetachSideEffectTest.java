@@ -5,6 +5,8 @@ import static com.linkedin.metadata.Constants.DATA_PRODUCT_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DOMAINS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DOMAIN_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DOMAIN_KEY_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
+import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -13,6 +15,7 @@ import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
+import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -26,9 +29,10 @@ import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
-import com.linkedin.metadata.entity.versioning.snapshot.SnapshotMarkerTestContexts;
 import com.linkedin.metadata.key.DomainKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.query.filter.Condition;
+import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
@@ -43,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.mockito.ArgumentCaptor;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -103,14 +108,10 @@ public class DomainReferenceDetachSideEffectTest {
         .build();
   }
 
-  /** Runs the side effect with {@code snapshots} marked as version snapshots. */
-  private List<MCPItem> run(MCLItem item, Urn... snapshots) {
+  private List<MCPItem> run(MCLItem item) {
     DomainReferenceDetachSideEffect test = new DomainReferenceDetachSideEffect();
     test.setConfig(CONFIG);
-    return test.postMCPSideEffect(
-            SnapshotMarkerTestContexts.withSnapshotDatasets(snapshots),
-            List.of(item),
-            retrieverContext)
+    return test.postMCPSideEffect(OperationFingerprint.EMPTY, List.of(item), retrieverContext)
         .toList();
   }
 
@@ -136,6 +137,11 @@ public class DomainReferenceDetachSideEffectTest {
 
     assertEquals(output.size(), 1);
     assertRemoveDomainPatch(output.get(0), PRODUCT_URN);
+    ArgumentCaptor<Filter> filter = ArgumentCaptor.forClass(Filter.class);
+    verify(mockSearchRetriever).scroll(any(), filter.capture(), any(), any(), any(), any());
+    assertEquals(
+        filter.getValue().getOr().get(0).getAnd().get(1),
+        buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, true, "true"));
   }
 
   @Test
@@ -167,36 +173,6 @@ public class DomainReferenceDetachSideEffectTest {
         output.stream().map(MCPItem::getUrn).collect(Collectors.toSet()),
         Set.of(PRODUCT_URN, DATASET_URN));
     output.forEach(item -> assertRemoveDomainPatch(item, item.getUrn()));
-  }
-
-  @Test
-  public void testSnapshotsFoundByTheAllVersionsScanAreNotPatched() {
-    final Urn snapshot =
-        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,my_table~1,PROD)");
-    ScrollResult scroll = new ScrollResult();
-    SearchEntity head = new SearchEntity();
-    head.setEntity(DATASET_URN);
-    SearchEntity snapshotHit = new SearchEntity();
-    snapshotHit.setEntity(snapshot);
-    scroll.setEntities(new SearchEntityArray(List.of(head, snapshotHit)));
-    when(mockSearchRetriever.scroll(any(), any(), any(), any(), any(), any())).thenReturn(scroll);
-    when(mockAspectRetriever.getLatestAspectObjects(any(), any(), any()))
-        .thenAnswer(
-            invocation -> {
-              @SuppressWarnings("unchecked")
-              Set<Urn> urns = invocation.getArgument(1);
-              Map<Urn, Map<String, Aspect>> result = new HashMap<>();
-              for (Urn urn : urns) {
-                result.put(
-                    urn, Map.of(DOMAINS_ASPECT_NAME, new Aspect(domainsAspect(DOMAIN_URN).data())));
-              }
-              return result;
-            });
-
-    List<MCPItem> output = run(domainKeyMcl(ChangeType.DELETE), snapshot);
-
-    assertEquals(output.size(), 1);
-    assertRemoveDomainPatch(output.get(0), DATASET_URN);
   }
 
   @Test

@@ -2,8 +2,10 @@ package com.linkedin.metadata.roles.sideeffects;
 
 import static com.linkedin.metadata.Constants.ACCESS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
 import static com.linkedin.metadata.Constants.ROLE_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.ROLE_KEY;
+import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static com.linkedin.metadata.utils.metrics.CascadeOperationContext.SYSTEM_METADATA_CASCADE_ID_KEY;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -31,9 +33,9 @@ import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
-import com.linkedin.metadata.entity.versioning.snapshot.SnapshotMarkerTestContexts;
 import com.linkedin.metadata.key.RoleKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
@@ -187,25 +189,6 @@ public class RoleReferenceDetachSideEffectTest {
   }
 
   @Test
-  public void testSnapshotsFoundByTheAllVersionsScanAreNotPatched() {
-    Urn snapshot = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table~1,PROD)");
-    searchReturns(DATASET_URN, snapshot);
-    persistedAccess(Map.of(DATASET_URN, accessAspect(ROLE_URN), snapshot, accessAspect(ROLE_URN)));
-    RoleReferenceDetachSideEffect sideEffect = new RoleReferenceDetachSideEffect();
-    sideEffect.setConfig(sideEffect.keyDeleteConfig());
-
-    List<MCPItem> output =
-        sideEffect
-            .postApply(
-                SnapshotMarkerTestContexts.withSnapshotDatasets(snapshot),
-                List.of(roleKeyMcl(ChangeType.DELETE)),
-                retrieverContext)
-            .toList();
-
-    assertEquals(patchedUrns(output), Set.of(DATASET_URN));
-  }
-
-  @Test
   public void testPatchesCarryCascadeIdWithoutTaggingTheDeleteEvent() {
     searchReturns(DATASET_URN, OTHER_DATASET_URN);
     persistedAccess(
@@ -246,6 +229,9 @@ public class RoleReferenceDetachSideEffectTest {
     assertEquals(
         filter.getValue().getOr().get(0).getAnd().get(0).getField(),
         RoleReferenceDetachSideEffect.ROLES_SEARCH_FIELD);
+    assertEquals(
+        filter.getValue().getOr().get(0).getAnd().get(1),
+        buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, true, "true"));
   }
 
   @Test
