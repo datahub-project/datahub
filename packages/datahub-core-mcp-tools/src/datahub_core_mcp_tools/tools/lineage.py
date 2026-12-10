@@ -4,10 +4,12 @@ import copy
 import inspect
 import string
 from dataclasses import dataclass
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, cast
 
+from datahub.metadata.urns import DatasetUrn
 from datahub.sdk.search_client import compile_filters
 from datahub.sdk.search_filters import Filter, FilterDsl
+from datahub.utilities.urns.error import InvalidUrnError
 from fastmcp.exceptions import ToolError
 from loguru import logger
 from pydantic import BeforeValidator, Field
@@ -29,6 +31,7 @@ from ..result_policy import (
 from ..search_filter_parser import FILTER_DOCS
 from ..search_flags import request_search_flags
 from ..version_requirements import read_only
+from ..view_preference import resolve_view_urn
 from .entities import EntityField, project_entity
 
 DEFAULT_LINEAGE_SEARCH_FLAGS: JsonObject = {
@@ -61,6 +64,9 @@ class LineageQuery:
     # server-side: slicing a fetched page by offset only discards rows already
     # fetched, so any offset >= max_results would return nothing.
     offset: int = 0
+    # The caller's View, so the nodes returned are those search would show. None
+    # when an explicitly named entity is being looked for (paths between two URNs).
+    view_urn: Optional[str] = None
 
 
 def degree_filter(max_hops: int) -> Filter:
@@ -91,6 +97,7 @@ def lineage_variables(request: LineageQuery, *, upstream: bool) -> JsonObject:
         "orFilters": compiled_filters,  # type: ignore[dict-item]
         "searchFlags": request_search_flags(DEFAULT_LINEAGE_SEARCH_FLAGS),
         "direction": "UPSTREAM" if upstream else "DOWNSTREAM",
+        "viewUrn": request.view_urn,
     }
 
 
@@ -131,6 +138,34 @@ def _extract_lineage_columns_from_paths(search_results: List[dict]) -> List[dict
     return processed
 
 
+def _extract_lineage_via_from_paths(search_results: List[dict]) -> List[dict]:
+    """Replace each dataset-level result's `paths` with `via`.
+
+    Each GMS path runs from the queried entity to the result node, so the entry just
+    before the node is its neighbour one hop closer to the queried entity. Without
+    it the agent gets a flat node list and can only guess, from names, which node
+    feeds which. Full paths would cost up to `degree` URNs per path per node; one
+    neighbour per path is enough to rebuild every chain.
+    """
+    processed: List[dict] = []
+    for result in search_results:
+        paths = result.pop("paths", None) or []
+        via: List[str] = []
+        for path_obj in paths:
+            # Query entities on a path are transformations, not lineage nodes.
+            hops = [
+                node
+                for node in (path_obj or {}).get("path") or []
+                if node and node.get("type") != "QUERY" and node.get("urn")
+            ]
+            if len(hops) >= 2 and hops[-2]["urn"] not in via:
+                via.append(hops[-2]["urn"])
+        if via:
+            result["via"] = via
+        processed.append(result)
+    return processed
+
+
 def _filter_restricts_to_non_datasets(parsed_filter: Optional[Filter]) -> bool:
     """True if the filter pins entity_type to a set that excludes datasets.
 
@@ -153,8 +188,13 @@ def _page_direction(
     offset: int,
     max_results: int,
     fields: Optional[List[str]],
+    is_column_lineage: bool,
 ) -> None:
-    """Clean, budget and label one direction's page in place, with paging metadata."""
+    """Clean, budget and label one direction's page in place, with paging metadata.
+
+    GMS returns paths for dataset lineage too, so whether they hold column chains
+    or dataset edges is decided by the request, not by whether paths are present.
+    """
     search_results = direction_results.get("searchResults") or []
 
     # `total` counts the whole result set, not the page: hasMore is measured against
@@ -180,21 +220,25 @@ def _page_direction(
         )
         return
 
-    search_results = _extract_lineage_columns_from_paths(search_results)
+    if is_column_lineage:
+        search_results = _extract_lineage_columns_from_paths(search_results)
+    else:
+        search_results = _extract_lineage_via_from_paths(search_results)
 
     # Projected before the budget measures each node, so leaving out unrequested
-    # fields lets more nodes fit.
-    def cleaned_entity(item: dict) -> dict:
+    # fields lets more nodes fit. The whole node is measured, so `via` and
+    # `lineageColumns` count too.
+    def cleaned_node(item: dict) -> dict:
         item["entity"] = project_entity(
             entity_cleaning.clean_get_entities_response(item.get("entity") or {}),
             fields,
         )
-        return item["entity"]
+        return item
 
     selected = list(
         graphql_helpers.select_results_within_budget(
             results=iter(search_results),
-            fetch_entity=cleaned_entity,
+            fetch_entity=cleaned_node,
             max_results=max_results,
         )
     )
@@ -246,9 +290,11 @@ def get_lineage(
         int, Field(validation_alias=arg_validation.MAX_HOPS_ALIASES)
     ] = 1,
     max_results: Annotated[
-        int, Field(validation_alias=arg_validation.SIZE_ALIASES)
+        int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=1)
     ] = 30,
-    offset: Annotated[int, Field(validation_alias=arg_validation.OFFSET_ALIASES)] = 0,
+    offset: Annotated[
+        int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)
+    ] = 0,
     fields: Annotated[
         Optional[List[EntityField]],
         BeforeValidator(arg_validation.coerce_str_list),
@@ -257,10 +303,23 @@ def get_lineage(
 ) -> dict:
     """Get upstream or downstream lineage for any entity, including datasets, schemaFields, dashboards, charts, etc.
 
+    Use this first for questions like "what is upstream or downstream of X". It is the
+    fast path. Use get_lineage_paths_between only when you need the exact transformation
+    chain between two specific assets or columns you already know, or how they are
+    connected. If the user asks whether or how two specific assets are connected,
+    follow up with get_lineage_paths_between to show the path.
+
     Set upstream to True for upstream lineage, False for downstream lineage.
     Set `column: null` to get lineage for entire dataset or for entity type other than dataset.
     When column is set, results are always datasets (only datasets have schema fields).
     Setting max_hops to 3 is equivalent to unlimited hops.
+
+    EDGES (`via`):
+    For dataset lineage (no `column`, `urn` not a schemaField), each node lists
+    `via`: the node(s) one hop closer to `urn`.
+    Upstream, that is what the node feeds; downstream, what it reads from. Follow
+    `via` back to `urn` to get the full chain behind any node, e.g. which source
+    feeds which pipeline. Use the edges, not names, to say how nodes connect.
 
     $FILTER_DOCS
 
@@ -320,6 +379,7 @@ def get_lineage(
         extra_filters=parsed_filter,
         query=query,
         offset=offset,
+        view_urn=resolve_view_urn(graphql_helpers.get_datahub_client()._graph),
     )
     direction = "upstreams" if upstream else "downstreams"
     direction_results = graphql_helpers.clean_gql_response(
@@ -328,7 +388,11 @@ def get_lineage(
     lineage: dict = {direction: direction_results}
     entity_cleaning.truncate_descriptions(lineage)
     _page_direction(
-        direction_results, offset=offset, max_results=max_results, fields=fields
+        direction_results,
+        offset=offset,
+        max_results=max_results,
+        fields=fields,
+        is_column_lineage=is_column_lineage,
     )
     logger.info(
         f"get_lineage {direction}: returned {direction_results['returned']}/"
@@ -605,6 +669,80 @@ def _find_lineage_path(
     return result
 
 
+# One page of a quoted name search. It also returns names that only start with the
+# given one, so a page that doesn't hold every hit can't show a name is unique.
+_NAME_RESOLUTION_COUNT = 50
+
+
+def _resolve_dataset_ref(
+    backend: ReadBackend, value: str, *, param: str
+) -> tuple[str, Optional[str]]:
+    """The URN `value` refers to, and the name it was resolved from (None for a URN).
+
+    The tool text asks for URNs. Agents still sometimes pass a table's name, and a
+    name that is exactly one dataset's full name is unambiguous, so it is resolved
+    instead of failing the call. The name is looked up within the caller's View, as
+    search is. Anything else fails with how to get a URN: a partial name, a name
+    several datasets share (a dbt model and its warehouse table, one table on two
+    platforms), in which case the error lists their URNs, or a name whose search has
+    more hits than one page, where another dataset could share it.
+    """
+    tool = "get_lineage_paths_between"
+    name = value.strip().strip("`\"'")
+    if not name or name.startswith("urn:"):
+        return arg_validation.require_urn(name or value, tool=tool, param=param), None
+
+    search = backend.search_entities(
+        {
+            "query": f'"{name}"',
+            "types": ["DATASET"],
+            "orFilters": None,
+            "count": _NAME_RESOLUTION_COUNT,
+            "start": 0,
+            "viewUrn": resolve_view_urn(graphql_helpers.get_datahub_client()._graph),
+            "searchFlags": request_search_flags(
+                {"skipHighlighting": True, "skipAggregates": True}
+            ),
+        }
+    )
+    hits = cast(List[dict], search.get("searchResults") or [])
+    total = search.get("total")
+    every_hit = not isinstance(total, int) or total <= len(hits)
+    matches: List[str] = []
+    for item in hits:
+        urn = (item.get("entity") or {}).get("urn") or ""
+        try:
+            dataset_name = DatasetUrn.from_string(urn).name
+        except InvalidUrnError:
+            continue
+        if dataset_name.lower() == name.lower() and urn not in matches:
+            matches.append(urn)
+
+    if len(matches) == 1 and every_hit:
+        return matches[0], name
+    if len(matches) == 1:
+        raise ToolError(
+            f"{tool}: `{param}` {name!r} matches more datasets by name than one "
+            "search page holds, so another may share the name. Pass the URN of the "
+            f"one you mean; {matches[0]} is one."
+        )
+    if matches:
+        how_many = str(len(matches)) if every_hit else f"at least {len(matches)}"
+        raise ToolError(
+            f"{tool}: `{param}` {name!r} is the name of {how_many} datasets. "
+            f"Pass the URN of the one you mean: {', '.join(matches)}."
+        )
+    problem = arg_validation.urn_error_message(value, tool=tool, param=param)
+    raise ToolError(problem or f"{tool}: `{param}` must be a DataHub URN.")
+
+
+def _with_resolved_names(result: dict, resolved: Dict[str, Dict[str, str]]) -> dict:
+    """Record in the result which arguments were names, and the URN each became."""
+    if resolved:
+        result.setdefault("metadata", {})["resolvedNames"] = resolved
+    return result
+
+
 @read_only
 def get_lineage_paths_between(
     source_urn: str,
@@ -614,6 +752,11 @@ def get_lineage_paths_between(
     direction: Optional[Literal["upstream", "downstream"]] = None,
 ) -> dict:
     """Get detailed lineage path(s) between two specific entities or columns.
+
+    Only use this when you need the exact transformation chain between two specific
+    assets or columns you already know, or to show how two such assets are connected.
+    It is much slower than get_lineage, so do not use it to discover what is upstream
+    or downstream of an asset.
 
     Returns the paths array from searchAcrossLineage, showing the exact transformation
     chain(s) including intermediate entities, columns, and transformation query URNs.
@@ -678,9 +821,18 @@ def get_lineage_paths_between(
         )
 
     tool = "get_lineage_paths_between"
-    source_urn = arg_validation.require_urn(source_urn, tool=tool, param="source_urn")
-    target_urn = arg_validation.require_urn(target_urn, tool=tool, param="target_urn")
     backend = get_read_backend()
+    resolved: Dict[str, Dict[str, str]] = {}
+    source_urn, source_name = _resolve_dataset_ref(
+        backend, source_urn, param="source_urn"
+    )
+    if source_name is not None:
+        resolved["source_urn"] = {"name": source_name, "urn": source_urn}
+    target_urn, target_name = _resolve_dataset_ref(
+        backend, target_urn, param="target_urn"
+    )
+    if target_name is not None:
+        resolved["target_urn"] = {"name": target_name, "urn": target_urn}
     # A URN that does not exist has no lineage, which would read as "no path".
     require_existing(backend, source_urn)
     require_existing(backend, target_urn)
@@ -698,7 +850,9 @@ def get_lineage_paths_between(
         "target_column": target_column,
     }
     if direction is not None:
-        return _find_lineage_path(backend, direction=direction, **args)
+        return _with_resolved_names(
+            _find_lineage_path(backend, direction=direction, **args), resolved
+        )
 
     # Downstream first: the more common question.
     no_path: Dict[str, Dict[str, Any]] = {}
@@ -713,7 +867,7 @@ def get_lineage_paths_between(
             "Direction was automatically discovered. Specify direction='downstream' "
             "or 'upstream' explicitly for better performance."
         )
-        return result
+        return _with_resolved_names(result, resolved)
 
     result["metadata"]["direction"] = "searched-both"
     result["metadata"]["noPath"] = {
@@ -724,4 +878,4 @@ def get_lineage_paths_between(
         ),
         "searchComplete": all(n["searchComplete"] for n in no_path.values()),
     }
-    return result
+    return _with_resolved_names(result, resolved)

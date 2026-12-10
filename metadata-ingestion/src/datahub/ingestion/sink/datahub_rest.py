@@ -18,6 +18,8 @@ from datahub.configuration.common import (
     ConfigEnum,
     ConfigurationError,
     OperationalError,
+    TraceTimeoutError,
+    TraceValidationError,
 )
 from datahub.configuration.env_vars import (
     get_emit_mode,
@@ -337,29 +339,36 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 self.report.report_record_written(record_envelope)
                 write_callback.on_success(record_envelope, {})
             elif isinstance(e, OperationalError):
+                # async_batch gives every record of a failed batch the same exception, so annotate a copy.
+                info = dict(e.info)
                 # only OperationalErrors should be ignored
                 # trim exception stacktraces in all cases when reporting
-                if "stackTrace" in e.info:
+                if "stackTrace" in info:
                     with contextlib.suppress(Exception):
-                        e.info["stackTrace"] = "\n".join(
-                            e.info["stackTrace"].split("\n")[:3]
+                        info["stackTrace"] = "\n".join(
+                            info["stackTrace"].split("\n")[:3]
                         )
-                        e.info["message"] = e.info.get("message", "").split("\n")[0][
-                            :200
-                        ]
+                        info["message"] = info.get("message", "").split("\n")[0][:200]
 
                 # Include information about the entity that failed.
                 record_urn = _get_urn(record_envelope)
                 if record_urn:
-                    e.info["urn"] = record_urn
+                    info["urn"] = record_urn
                 if workunit_id := record_envelope.metadata.get("workunit_id"):
-                    e.info["workunit_id"] = workunit_id
+                    info["workunit_id"] = workunit_id
+                # A trace error fails every record of the batch, though only some of
+                # their writes failed or timed out, so this record's may have succeeded.
+                if (
+                    isinstance(e, (TraceTimeoutError, TraceValidationError))
+                    and self.config.mode == RestSinkMode.ASYNC_BATCH
+                ):
+                    info["batch_error"] = True
 
                 if not self.treat_errors_as_warnings:
-                    self.report.report_failure({"error": e.message, "info": e.info})
+                    self.report.report_failure({"error": e.message, "info": info})
                 else:
-                    self.report.report_warning({"warning": e.message, "info": e.info})
-                write_callback.on_failure(record_envelope, e, e.info)
+                    self.report.report_warning({"warning": e.message, "info": info})
+                write_callback.on_failure(record_envelope, e, info)
             else:
                 logger.exception(f"Failure: {e}", exc_info=e)
                 self.report.report_failure({"e": e})

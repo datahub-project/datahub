@@ -82,7 +82,9 @@ async def _run(tool: Tool, **args: Any) -> dict:
     "keywords,expected,matching",
     [
         (["email"], ["z_email", "a_contact", "b_user", "c_other"], 3),
-        (["USER", "email"], ["z_email", "b_user", "a_contact", "c_other"], 3),
+        # "user" names one column and "email" three, so the rarer keyword outweighs
+        # the column that repeats "email" across its metadata.
+        (["USER", "email"], ["b_user", "z_email", "a_contact", "c_other"], 3),
         (["user"], ["b_user", "a_contact", "c_other", "z_email"], 1),
     ],
 )
@@ -164,18 +166,41 @@ async def test_an_offset_past_the_end_is_an_empty_page(schema_tool: Tool) -> Non
     assert data["remainingCount"] == 0
 
 
-async def test_no_match_keeps_unfiltered_columns_and_says_ui_edits_are_unsearched(
-    schema_tool: Tool, editable_fields: list[dict]
-) -> None:
-    editable_fields.append(
-        {"fieldPath": "c_other", "description": "Gross revenue in USD"}
-    )
-
+async def test_no_match_keeps_unfiltered_columns(schema_tool: Tool) -> None:
     data = await _run(schema_tool, keywords=["revenue"])
 
     assert data["matchingCount"] == 0
     assert data["returned"] == 4
-    assert "UI-edited metadata is not searched" in data["note"]
+    assert data["note"].startswith("no column matched")
+
+
+async def test_keywords_match_ui_edited_descriptions_tags_and_terms(
+    schema_tool: Tool, editable_fields: list[dict]
+) -> None:
+    # Governance labels such as PII are often added in DataHub, not at the source.
+    editable_fields.extend(
+        [
+            {
+                "fieldPath": "c_other",
+                "glossaryTerms": {"terms": [{"term": {"properties": {"name": "PII"}}}]},
+            },
+            {
+                "fieldPath": "b_user",
+                "tags": {"tags": [{"tag": {"properties": {"name": "pii"}}}]},
+            },
+            {"fieldPath": "a_contact", "description": "Holds PII"},
+        ]
+    )
+
+    data = await _run(schema_tool, keywords=["PII"])
+
+    assert data["matchingCount"] == 3
+    assert "note" not in data
+    assert [f["fieldPath"] for f in data["fields"][:3]] == [
+        "a_contact",
+        "b_user",
+        "c_other",
+    ]
 
 
 async def test_an_empty_schema_has_its_own_note(
@@ -199,6 +224,14 @@ async def test_keyword_coercion_at_the_tool_boundary(
     data = await _run(schema_tool, keywords=keywords)
 
     assert data["matchingCount"] == 3
+
+
+@pytest.mark.parametrize("invalid", [{"offset": -1}, {"limit": 0}])
+async def test_out_of_range_paging_is_rejected(
+    schema_tool: Tool, invalid: dict
+) -> None:
+    with pytest.raises(ValidationError):
+        await schema_tool.run({"urn": URN, **invalid})
 
 
 async def test_a_non_string_keyword_is_rejected(schema_tool: Tool) -> None:

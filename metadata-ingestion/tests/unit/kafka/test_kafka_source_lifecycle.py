@@ -187,6 +187,43 @@ def test_external_url_base_links_each_topic(
     assert props.externalUrl == "https://console.example.com/topics/orders"
 
 
+def test_external_url_base_skips_schema_subjects(
+    kafka_clients: KafkaClientMocks, make_kafka_source: SourceFactory
+) -> None:
+    """A Schema Registry subject has no page under the topic path, so it gets no
+    external URL."""
+    kafka_clients.set_topics(["orders"])
+    kafka_clients.registry.return_value.get_subjects.return_value = ["orders-value"]
+    kafka_clients.registry.return_value.get_latest_version.return_value = (
+        RegisteredSchema(
+            schema_id=1,
+            guid=None,
+            schema=Schema(
+                schema_str='{"type":"record","name":"Order","fields":[]}',
+                schema_type="AVRO",
+            ),
+            subject="orders-value",
+            version=1,
+        )
+    )
+
+    source = make_kafka_source(
+        {
+            "external_url_base": "https://console.example.com/topics/",
+            "ingest_schemas_as_entities": True,
+        }
+    )
+    urls = {
+        props.name: props.externalUrl
+        for props in emitted_aspects(source, DatasetPropertiesClass)
+    }
+
+    assert urls == {
+        "orders": "https://console.example.com/topics/orders",
+        "orders-value": None,
+    }
+
+
 def test_one_failing_topic_does_not_abort_the_run(
     kafka_clients: KafkaClientMocks, make_kafka_source: SourceFactory
 ) -> None:

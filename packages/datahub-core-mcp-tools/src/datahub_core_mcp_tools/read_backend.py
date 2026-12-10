@@ -44,9 +44,15 @@ class ReadBackend(Protocol):
         ...
 
     def document_contents(self, urns: list[str]) -> list[JsonObject | None]:
-        """Each document's urn, subType, title and body (``document_content.gql``);
+        """Each document's urn, subType, OKF metadata, title and body (``document_content.gql``);
         None for one that is deleted or not viewable. URNs GMS does not know may be
         left out."""
+        ...
+
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        """Each property's ``definition`` (qualifiedName, displayName, description;
+        ``structured_property_definitions.gql``), keyed by URN. URNs the server does
+        not return are left out."""
         ...
 
     def related_documents(self, urn: str, start: int, count: int) -> JsonObject:
@@ -92,6 +98,13 @@ class ReadBackend(Protocol):
         """The dataset's ``usageStats`` over ``time_range`` (a GraphQL TimeRange)
         as ``dataset_usage.gql`` selects them, under ``usageStats``; None when GMS
         returns no dataset."""
+        ...
+
+    def lifecycle_stages(self, entity_type: str) -> list[JsonObject] | None:
+        """The lifecycle stages defined in DataHub, each with whether it can be
+        assigned to ``entity_type`` (a GraphQL EntityType), as
+        ``listLifecycleStages`` in ``lifecycle.gql`` selects them; None when this
+        GMS has no such query."""
         ...
 
     def aspect_versions(self, pairs: list[VersionedAspectPair]) -> RawVersionedBatch:
@@ -159,6 +172,38 @@ class ReadBackend(Protocol):
         value type;
         ``getStructuredPropertyDefinition`` in ``structured_properties.gql``);
         None when GMS returns no entity."""
+        ...
+
+    def ingestion_source(self, urn: str) -> JsonObject | None:
+        """The ingestion source with its recipe, executor, CLI version, extra
+        args and schedule (``getIngestionSource`` in ``ingestion.gql``); None when
+        GMS has none at ``urn``."""
+        ...
+
+    def ingestion_sources(self, variables: JsonObject) -> JsonObject:
+        """``listIngestionSources`` for the ``input`` of ``ingestion.gql``: the
+        ``total`` and each source's urn, name, type, schedule and latest run
+        (``ingestionSources``)."""
+        ...
+
+    def ingestion_executions(
+        self, urn: str, start: int, count: int
+    ) -> JsonObject | None:
+        """The source's name and a page of its runs, newest first
+        (``listIngestionExecutions`` in ``ingestion.gql``); None when GMS has no
+        source at ``urn``."""
+        ...
+
+    def execution_request(self, urn: str, *, report: bool = True) -> JsonObject | None:
+        """The execution request (``getExecution``), or with ``report=False``
+        only its status (``getExecutionStatus``); None when GMS has none."""
+        ...
+
+    def ingestion_run_rows(
+        self, run_id: str, start: int, count: int
+    ) -> list[JsonObject]:
+        """The aspects run ``run_id`` wrote, one row per aspect (Rest.li
+        ``/runs?action=describe``, without the aspect values)."""
         ...
 
 
@@ -247,6 +292,21 @@ class GraphQLReadBackend:
             None if entity and "info" in entity and entity["info"] is None else entity
             for entity in entities
         ]
+
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        entities = graphql_helpers.execute_graphql(
+            self.graph,
+            query=graphql_helpers.load_gql_document(
+                "structured_property_definitions.gql"
+            ),
+            variables={"urns": urns},
+            operation_name="structuredPropertyDefinitions",
+        ).get("entities")
+        return {
+            str(entity["urn"]): cast(JsonObject, entity["definition"])
+            for entity in entities or []
+            if isinstance(entity, dict) and isinstance(entity.get("definition"), dict)
+        }
 
     def related_documents(self, urn: str, start: int, count: int) -> JsonObject:
         return cast(
@@ -344,6 +404,17 @@ class GraphQLReadBackend:
                 variables={"urn": urn, "timeRange": time_range},
                 operation_name="getDatasetUsageHistory",
             )["dataset"],
+        )
+
+    def lifecycle_stages(self, entity_type: str) -> list[JsonObject] | None:
+        return cast(
+            list[JsonObject] | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("lifecycle.gql"),
+                variables={"entityType": entity_type},
+                operation_name="listLifecycleStages",
+            ).get("listLifecycleStages"),
         )
 
     def aspect_versions(self, pairs: list[VersionedAspectPair]) -> RawVersionedBatch:
@@ -461,6 +532,70 @@ class GraphQLReadBackend:
                 operation_name="getStructuredPropertyDefinition",
             ).get("entity"),
         )
+
+    def ingestion_source(self, urn: str) -> JsonObject | None:
+        return cast(
+            JsonObject | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("ingestion.gql"),
+                variables={"urn": urn},
+                operation_name="getIngestionSource",
+            ).get("ingestionSource"),
+        )
+
+    def ingestion_sources(self, variables: JsonObject) -> JsonObject:
+        result = graphql_helpers.execute_graphql(
+            self.graph,
+            query=graphql_helpers.load_gql_document("ingestion.gql"),
+            variables={"input": variables},
+            operation_name="listIngestionSources",
+        )
+        return cast(JsonObject, result.get("listIngestionSources") or {})
+
+    def ingestion_executions(
+        self, urn: str, start: int, count: int
+    ) -> JsonObject | None:
+        return cast(
+            JsonObject | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("ingestion.gql"),
+                variables={"urn": urn, "start": start, "count": count},
+                operation_name="listIngestionExecutions",
+            ).get("ingestionSource"),
+        )
+
+    def execution_request(self, urn: str, *, report: bool = True) -> JsonObject | None:
+        return cast(
+            JsonObject | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("ingestion.gql"),
+                variables={"urn": urn},
+                operation_name="getExecution" if report else "getExecutionStatus",
+            ).get("executionRequest"),
+        )
+
+    def ingestion_run_rows(
+        self, run_id: str, start: int, count: int
+    ) -> list[JsonObject]:
+        # GraphQL has no per-run listing; Rest.li's runs resource does.
+        try:
+            response = self.graph._post_generic(
+                f"{self.graph._gms_server}/runs?action=describe",
+                {
+                    "runId": run_id,
+                    "start": start,
+                    "count": count,
+                    "includeSoft": False,
+                    "includeAspect": False,
+                },
+            )
+        except Exception as e:
+            raise ToolError(graphql_helpers.describe_datahub_error(e)) from e
+        rows = response.get("value") if isinstance(response, dict) else None
+        return [cast(JsonObject, r) for r in rows or [] if isinstance(r, dict)]
 
 
 def _live_siblings(entity: JsonObject, urn: str) -> set[str]:

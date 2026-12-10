@@ -1,5 +1,6 @@
 package com.linkedin.datahub.graphql.types.common.mappers;
 
+import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.AiContext;
 import java.util.ArrayList;
 import javax.annotation.Nonnull;
@@ -14,7 +15,8 @@ public class AiContextMapper {
   private AiContextMapper() {}
 
   @Nullable
-  public static AiContext map(@Nullable com.linkedin.common.AiContext pdl) {
+  public static AiContext map(
+      @Nullable QueryContext context, @Nullable com.linkedin.common.AiContext pdl) {
     if (pdl == null) {
       return null;
     }
@@ -33,13 +35,17 @@ public class AiContextMapper {
     if (pdl.hasCustomInstructions() && pdl.getCustomInstructions() != null) {
       result.setCustomInstructions(pdl.getCustomInstructions());
     }
+    if (pdl.hasAttribution() && pdl.getAttribution() != null) {
+      result.setAttribution(MetadataAttributionMapper.map(context, pdl.getAttribution()));
+    }
 
     return result;
   }
 
   @Nonnull
-  public static AiContext mapNonNull(@Nonnull com.linkedin.common.AiContext pdl) {
-    AiContext result = map(pdl);
+  public static AiContext mapNonNull(
+      @Nullable QueryContext context, @Nonnull com.linkedin.common.AiContext pdl) {
+    AiContext result = map(context, pdl);
     return result != null ? result : new AiContext();
   }
 }

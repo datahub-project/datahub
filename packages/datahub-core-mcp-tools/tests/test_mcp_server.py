@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastmcp import Client, FastMCP
+from fastmcp.exceptions import ToolError
 
 import datahub_core_mcp_tools
 from datahub_core_mcp_tools.graphql_helpers import (
@@ -18,6 +19,19 @@ from datahub_core_mcp_tools.mcp_server import (
     disable_list_changed_capabilities,
     register_tools,
 )
+
+INGESTION_TOOLS = {
+    "list_connector_types",
+    "get_recipe_schema",
+    "validate_recipe",
+    "list_ingestion_sources",
+    "create_ingestion_source",
+    "update_ingestion_source",
+    "run_ingestion",
+    "list_ingestion_runs",
+    "list_ingestion_run_entities",
+    "rollback_ingestion_run",
+}
 
 
 async def _tools(mcp: FastMCP) -> dict[str, Any]:
@@ -43,12 +57,16 @@ async def test_registration_is_per_instance() -> None:
         "search_documents",
         "grep_documents",
         "grep_entities",
+        "list_lifecycle_stages",
+        "get_glossary_term_versions",
+        "compare_glossary_term_versions",
         "create_tag",
         "add_tags",
         "remove_tags",
         "add_terms",
         "remove_terms",
         "create_glossary_term",
+        "create_glossary_term_version",
         "add_related_terms",
         "create_domain",
         "set_domains",
@@ -58,8 +76,10 @@ async def test_registration_is_per_instance() -> None:
         "update_description",
         "add_structured_properties",
         "remove_structured_properties",
+        "set_lifecycle_stage",
         "save_document",
         "update_document",
+        *INGESTION_TOOLS,
     }
     assert await _tools(untouched) == {}
 
@@ -69,8 +89,11 @@ async def test_registering_twice_on_separate_instances_is_independent() -> None:
     register_tools(first, is_oss=True)
     register_tools(second, is_oss=False)
 
+    assert INGESTION_TOOLS <= set(await _tools(first))
+
+    # Only Core's default server serves the ingestion group.
     assert (
-        set(await _tools(first))
+        set(await _tools(first)) - INGESTION_TOOLS
         == set(await _tools(second))
         == {
             "get_me",
@@ -85,12 +108,16 @@ async def test_registering_twice_on_separate_instances_is_independent() -> None:
             "search_documents",
             "grep_documents",
             "grep_entities",
+            "list_lifecycle_stages",
+            "get_glossary_term_versions",
+            "compare_glossary_term_versions",
             "create_tag",
             "add_tags",
             "remove_tags",
             "add_terms",
             "remove_terms",
             "create_glossary_term",
+            "create_glossary_term_version",
             "add_related_terms",
             "create_domain",
             "set_domains",
@@ -100,6 +127,7 @@ async def test_registering_twice_on_separate_instances_is_independent() -> None:
             "update_description",
             "add_structured_properties",
             "remove_structured_properties",
+            "set_lifecycle_stage",
             "save_document",
             "update_document",
         }
@@ -147,6 +175,7 @@ async def test_write_tools_are_registered_by_default(
         "add_terms",
         "remove_terms",
         "create_glossary_term",
+        "create_glossary_term_version",
         "add_related_terms",
         "create_domain",
         "set_domains",
@@ -156,6 +185,7 @@ async def test_write_tools_are_registered_by_default(
         "update_description",
         "add_structured_properties",
         "remove_structured_properties",
+        "set_lifecycle_stage",
         "save_document",
         "update_document",
     } <= writes
@@ -176,7 +206,11 @@ async def test_writes_switch_off_registers_no_write_tool(
     assert set(registered) == set(tools)
     assert not [n for n, t in tools.items() if "mutation" in t.meta["fastmcp"]["tags"]]
     assert all(t.annotations.read_only_hint for t in tools.values())
-    assert {"search", "get_entities", "get_glossary_term_versions"} <= set(tools)
+    assert {
+        "search",
+        "get_entities",
+        "get_glossary_term_versions",
+    } <= set(tools)
 
 
 def _multi_type_unions(node: Any, path: str) -> Iterator[str]:
@@ -209,7 +243,6 @@ async def test_no_tool_parameter_is_a_multi_type_union(
     # Several OpenAI-compatible endpoints and Gemini reject the whole tool list
     # when one parameter is e.g. anyOf [array, string], and Gemini also rejects
     # {"type": ["string", "number"]}. A nullable anyOf [T, null] is accepted.
-    monkeypatch.setenv("ENTITY_VERSIONING_ENABLED", "true")
     mcp = FastMCP("t")
     register_tools(mcp, is_oss=True)
 
@@ -220,6 +253,40 @@ async def test_no_tool_parameter_is_a_multi_type_union(
     ]
 
     assert offenders == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("search", {"num_results": -1}),
+        ("search", {"offset": -5}),
+        ("search_documents", {"query": "*", "num_results": -1}),
+        ("search_documents", {"query": "*", "offset": -5}),
+        (
+            "grep_documents",
+            {"urns": ["urn:li:document:a"], "pattern": "x", "context_chars": -1},
+        ),
+        (
+            "grep_documents",
+            {"urns": ["urn:li:document:a"], "pattern": "x", "max_matches_per_doc": 0},
+        ),
+        (
+            "grep_documents",
+            {"urns": ["urn:li:document:a"], "pattern": "x", "start_offset": -1},
+        ),
+    ],
+)
+async def test_negative_paging_arguments_are_rejected(
+    tool: str, arguments: dict[str, Any]
+) -> None:
+    # Rejected before the tool runs: a negative count silently became one result,
+    # and a negative offset reached GMS.
+    mcp = FastMCP("t")
+    register_tools(mcp, is_oss=True)
+
+    async with Client(mcp) as client:
+        with pytest.raises(ToolError, match="greater than or equal to"):
+            await client.call_tool(tool, arguments)
 
 
 async def test_no_proposal_tools_or_modules() -> None:

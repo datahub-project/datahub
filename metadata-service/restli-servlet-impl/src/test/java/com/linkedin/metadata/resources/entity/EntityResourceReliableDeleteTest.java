@@ -363,7 +363,8 @@ public class EntityResourceReliableDeleteTest {
             new ReliableHardDelete(entityService, reliableHardDelete),
             hardDispatcher,
             5000,
-            GraphReferenceOverLimit.SKIP));
+            GraphReferenceOverLimit.SKIP,
+            List::of));
   }
 
   private List<String> timeseriesAspects() {

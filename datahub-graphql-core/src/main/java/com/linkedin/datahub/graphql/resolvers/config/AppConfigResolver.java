@@ -294,6 +294,8 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                   .setShowAutoCompleteResults(_featureFlags.isShowAutoCompleteResults())
                   .setEntityVersioningEnabled(_featureFlags.isEntityVersioning())
                   .setShowHasSiblingsFilter(_featureFlags.isShowHasSiblingsFilter())
+                  .setShowIngestionSourceLastRunControls(
+                      _featureFlags.isShowIngestionSourceLastRunControls())
                   .setShowSearchBarAutocompleteRedesign(
                       _featureFlags.isShowSearchBarAutocompleteRedesign())
                   .setShowManageTags(_featureFlags.isShowManageTags())
@@ -328,6 +330,8 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                   .setBrowserTracingEnabled(_featureFlags.isBrowserTracingEnabled())
                   .setBrowserWebVitalsEnabled(_featureFlags.isBrowserWebVitalsEnabled())
                   .setShowGithubStarPrompt(_featureFlags.isShowGithubStarPrompt())
+                  .setCustomFabricTypesEnabled(_featureFlags.isCustomFabricTypesEnabled())
+                  .setCreateMcpServersEnabled(_featureFlags.isCreateMcpServersEnabled())
                   .build();
 
           appConfig.setFeatureFlags(featureFlagsConfig);

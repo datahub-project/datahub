@@ -2,20 +2,26 @@
 get_glossary_term_versions and compare_glossary_term_versions.
 
 A versioned glossary term is one GlossaryTerm entity per version, linked into a
-VersionSet. These tools create a version and read that history; they are
-registered only when ENTITY_VERSIONING_ENABLED is true. The glossary writes that
-need no versioning are in glossary.py.
+VersionSet. These tools create a version and read that history. They are shown
+only while GMS has entity versioning on; ENTITY_VERSIONING_ENABLED on the service
+overrides what GMS reports. The glossary writes that need no versioning are in
+glossary.py.
 """
 
 from typing import Annotated, Dict, Optional
 
-from datahub.cli.env_utils import get_boolean_env_variable
+from datahub.metadata.urns import VersionSetUrn
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from .. import arg_validation, graphql_helpers
 from ..read_backend import get_read_backend, require_existing
-from ..version_requirements import min_version, read_only
+from ..version_requirements import (
+    GmsFeature,
+    min_version,
+    read_only,
+    requires_feature,
+)
 from .glossary import new_term_id, require_parent_node, require_term_urn
 
 # GlossaryTerm.versionProperties reached OSS master after the 1.9.0 release branch
@@ -23,16 +29,12 @@ from .glossary import new_term_id, require_parent_node, require_term_urn
 VERSIONING_MIN_OSS = "1.10.0"
 VERSIONING_MIN_CLOUD = "0.3.16"
 
-# One page of versions; a concept with more is not expected.
-_MAX_VERSIONS = 50
+_VERSIONS_PAGE_SIZE = 50
+# Bounds one call's reply; a concept with more versions is not expected.
+_MAX_VERSIONS = 1000
 
 _TERM_PREFIX = "urn:li:glossaryTerm:"
 _VERSION_SET_PREFIX = "urn:li:versionSet:"
-
-
-def is_entity_versioning_enabled() -> bool:
-    """Whether the entity versioning tools are registered (default off)."""
-    return get_boolean_env_variable("ENTITY_VERSIONING_ENABLED", default=False)
 
 
 def _version_fields(entity: dict) -> dict:
@@ -99,6 +101,7 @@ _COMPARABLE_FIELDS = (
 
 @read_only
 @min_version(cloud=VERSIONING_MIN_CLOUD, oss=VERSIONING_MIN_OSS)
+@requires_feature(GmsFeature.ENTITY_VERSIONING)
 def get_glossary_term_versions(
     urn: Annotated[str, Field(validation_alias=arg_validation.URN_ALIASES)],
 ) -> dict:
@@ -117,6 +120,7 @@ def get_glossary_term_versions(
         - total: Total number of versions
         - versions: List of dicts, each with urn, name, definition, version_tag,
                     is_latest, comment, created_timestamp_ms
+        - note: Only when the set has more versions than one call lists
 
     Examples:
         # By term URN — looks up its version set automatically
@@ -132,6 +136,16 @@ def get_glossary_term_versions(
             f"{tool}: unsupported URN type {urn!r}. Provide a GlossaryTerm or "
             "VersionSet URN."
         )
+    if urn.startswith(_VERSION_SET_PREFIX):
+        try:
+            entity_type: Optional[str] = VersionSetUrn.from_string(urn).entity_type
+        except Exception:
+            entity_type = None
+        if entity_type != "glossaryTerm":
+            raise ToolError(
+                f"{tool}: {urn!r} is not a version set of glossary terms. Provide a "
+                "GlossaryTerm URN or a urn:li:versionSet:(<id>,glossaryTerm) URN."
+            )
 
     backend = get_read_backend()
     # A URN GMS has never seen would otherwise read as "not versioned" or as a
@@ -150,22 +164,40 @@ def get_glossary_term_versions(
             )
         version_set_urn = version_set["urn"]
 
-    history: dict = backend.version_set_history(version_set_urn, 0, _MAX_VERSIONS) or {}
-    versions_search = history.get("versionsSearch") or {}
-    versions = [
-        _format_version_entry(item["entity"])
-        for item in versions_search.get("searchResults") or []
-        if item.get("entity")
-    ]
-    return {
+    versions: list[dict] = []
+    total = 0
+    start = 0
+    while start < _MAX_VERSIONS:
+        history: dict = (
+            backend.version_set_history(version_set_urn, start, _VERSIONS_PAGE_SIZE)
+            or {}
+        )
+        page = history.get("versionsSearch") or {}
+        results = page.get("searchResults") or []
+        total = page.get("total") or 0
+        versions.extend(
+            _format_version_entry(item["entity"])
+            for item in results
+            if item.get("entity")
+        )
+        start += len(results)
+        if not results or start >= total:
+            break
+    response: dict = {
         "version_set_urn": version_set_urn,
-        "total": versions_search.get("total", len(versions)),
+        "total": max(total, len(versions)),
         "versions": versions,
     }
+    if start < total:
+        response["note"] = (
+            f"Only the newest {len(versions)} of {total} versions are listed."
+        )
+    return response
 
 
 @read_only
 @min_version(cloud=VERSIONING_MIN_CLOUD, oss=VERSIONING_MIN_OSS)
+@requires_feature(GmsFeature.ENTITY_VERSIONING)
 def compare_glossary_term_versions(term_urn_a: str, term_urn_b: str) -> dict:
     """Compare two versions of a GlossaryTerm and show what changed between them.
 
@@ -216,6 +248,7 @@ def compare_glossary_term_versions(term_urn_a: str, term_urn_b: str) -> dict:
 
 
 @min_version(cloud=VERSIONING_MIN_CLOUD, oss=VERSIONING_MIN_OSS)
+@requires_feature(GmsFeature.ENTITY_VERSIONING)
 def create_glossary_term_version(
     name: str,
     description: str,

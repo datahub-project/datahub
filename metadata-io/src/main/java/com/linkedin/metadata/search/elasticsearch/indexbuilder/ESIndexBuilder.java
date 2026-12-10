@@ -16,6 +16,7 @@ import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.elasticsearch.index.MappingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.SettingsBuilder;
+import com.linkedin.metadata.search.elasticsearch.index.entity.SemanticEmbeddingMappings;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.EntitySearchIndexResolver;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3IndexKeys;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields;
@@ -120,6 +121,7 @@ public class ESIndexBuilder {
   static final String METRIC_PREFIX = "datahub.es.reindex";
   static final String OPERATION_TYPE = "esReindex";
   static final String PHASE_POLL = "poll";
+  static final String REINDEX_BATCH_SIZE_KEY = "batchSize";
 
   //  this setting is not allowed to change as of now in AOS:
   // https://docs.aws.amazon.com/opensearch-service/latest/developerguide/supported-operations.html
@@ -1281,7 +1283,7 @@ public class ESIndexBuilder {
             opContext,
             new String[] {indexState.name()},
             nextIndexName,
-            getReindexBatchSize(),
+            reindexBatchSizeFor(opContext, nextIndexName, targetShards),
             null,
             null,
             targetShards);
@@ -1410,6 +1412,11 @@ public class ESIndexBuilder {
 
       Map<String, Object> latestReindexInfo = new HashMap<>(reindexInfo);
       int reindexCount = 1;
+      // The batch size of the running task. Absent when the caller did not submit it (a resumed
+      // run), in which case it is sized on the first retry only, so a reindex that never retries
+      // does not look up mappings.
+      Integer attemptBatchSize =
+          reindexInfo.get(REINDEX_BATCH_SIZE_KEY) instanceof Integer recorded ? recorded : null;
       int count = 0;
       // The active ES task id changes each time we re-submit on stall; track it so status lookups
       // and diagnostics always reference the reindex that is currently running.
@@ -1568,12 +1575,26 @@ public class ESIndexBuilder {
                     : String.format("no progress for %d minutes", noProgressRetryMinutes),
                 activeTaskId,
                 taskLookup);
+            if (attemptBatchSize == null) {
+              attemptBatchSize = reindexBatchSizeFor(opContext, destIndex, targetShards);
+            }
+            // A task that finished with documents missing most often lost whole bulks to the
+            // node's indexing-pressure limit. Resubmitting at the same size fails the same way.
+            attemptBatchSize =
+                ReindexBatchSizer.retryBatchSize(
+                    attemptBatchSize,
+                    completedButShort,
+                    getReindexBatchMinSize(),
+                    getReindexBatchSize());
+            if (completedButShort) {
+              log.warn("Reindex retry for {} uses batch size {}", sourceIndex, attemptBatchSize);
+            }
             latestReindexInfo =
                 submitReindex(
                     opContext,
                     new String[] {sourceIndex},
                     destIndex,
-                    getReindexBatchSize(),
+                    attemptBatchSize,
                     null,
                     null,
                     targetShards);
@@ -1774,7 +1795,7 @@ public class ESIndexBuilder {
             opContext,
             new String[] {sourceIndex},
             destIndex,
-            getReindexBatchSize(),
+            reindexBatchSizeFor(opContext, destIndex, targetShards),
             null,
             filterQuery,
             targetShards);
@@ -1878,7 +1899,7 @@ public class ESIndexBuilder {
                   opContext,
                   new String[] {indexState.name()},
                   tempIndexName,
-                  getReindexBatchSize(),
+                  reindexBatchSizeFor(opContext, tempIndexName, targetShards),
                   null,
                   null,
                   targetShards);
@@ -2134,6 +2155,100 @@ public class ESIndexBuilder {
     return Objects.requireNonNull(
         config.getBuildIndices().getReindexBatchSize(),
         "elasticsearch.buildIndices.reindexBatchSize must be set (e.g. in application.yaml)");
+  }
+
+  private int getReindexBatchMinSize() {
+    Integer minSize = config.getBuildIndices().getReindexBatchMinSize();
+    return minSize == null ? 1 : minSize;
+  }
+
+  private int getReindexBatchAssumedChunks() {
+    Integer assumedChunks = config.getBuildIndices().getReindexBatchAssumedChunks();
+    return assumedChunks == null ? 0 : assumedChunks;
+  }
+
+  /**
+   * The scroll batch for a reindex into {@code destIndex}. A destination that can hold embedding
+   * vectors gets a batch small enough for one bulk to fit the configured byte target, since a node
+   * rejects a bulk by bytes and these documents are large. Anything else gets the configured batch.
+   */
+  private int reindexBatchSizeFor(
+      @Nonnull OperationContext opContext, @Nonnull String destIndex, int targetShards) {
+    final int configured = getReindexBatchSize();
+    final Long targetBytes = config.getBuildIndices().getReindexBatchTargetBytes();
+    if (targetBytes == null || targetBytes <= 0 || !semanticSearchEnabled()) {
+      return configured;
+    }
+    if (holdsNoSemanticEnabledEntity(opContext, destIndex)) {
+      return configured;
+    }
+    try {
+      final Map<String, Object> destinationMappings =
+          searchClient
+              .getIndexMapping(
+                  opContext, new GetMappingsRequest().indices(destIndex), requestOptionsLong)
+              .mappings()
+              .values()
+              .stream()
+              .findFirst()
+              .map(metadata -> metadata.getSourceAsMap())
+              .orElse(Map.of());
+      final long documentBytes =
+          ReindexBatchSizer.estimatedDocumentBytes(
+              config.getEntityIndex().getSemanticSearch(),
+              destinationMappings,
+              getReindexBatchAssumedChunks());
+      final int batchSize =
+          ReindexBatchSizer.batchSize(
+              configured,
+              targetBytes,
+              getReindexBatchMinSize(),
+              calculateOptimalSlices(targetShards),
+              documentBytes);
+      if (batchSize < configured) {
+        log.info(
+            "Reindex into {} uses batch size {} instead of {}: estimated {} bytes per document"
+                + " with embeddings, {} bytes per reindex",
+            destIndex,
+            batchSize,
+            configured,
+            documentBytes,
+            targetBytes);
+      }
+      return batchSize;
+    } catch (IOException | RuntimeException e) {
+      log.warn(
+          "Reindex into {} keeps batch size {}: could not size it for embeddings: {}",
+          destIndex,
+          configured,
+          e.getMessage());
+      return configured;
+    }
+  }
+
+  /**
+   * True when {@code destIndex} is a V3 index whose entity types are all outside semantic search.
+   * Every V3 mapping carries the {@code embeddings} field once any entity is enabled, so the
+   * mapping cannot tell an index that stores vectors from one that does not. The entities come from
+   * the registry, not the index name, because a search group can put several entity types in one
+   * index. False when the entities cannot be resolved, so the caller sizes from the mapping.
+   */
+  private boolean holdsNoSemanticEnabledEntity(
+      @Nonnull OperationContext opContext, @Nonnull String destIndex) {
+    final EntityRegistry entityRegistry = opContext.getEntityRegistry();
+    if (entityRegistry == null) {
+      return false;
+    }
+    final Optional<String> indexKey =
+        opContext.getSearchContext().getIndexConvention().getEntityIndexKeyV3(opContext, destIndex);
+    if (indexKey.isEmpty()) {
+      return false;
+    }
+    final Collection<EntitySpec> entitySpecs =
+        V3IndexKeys.entitySpecsForKey(entityRegistry, indexKey.get());
+    return !entitySpecs.isEmpty()
+        && !SemanticEmbeddingMappings.holdsSemanticEnabledEntity(
+            config.getEntityIndex().getSemanticSearch(), entitySpecs);
   }
 
   private int getReindexNoProgressRetryMinutes() {
@@ -2805,7 +2920,7 @@ public class ESIndexBuilder {
         opContext,
         sourceIndices,
         destinationIndex,
-        getReindexBatchSize(),
+        reindexBatchSizeFor(opContext, destinationIndex, targetShards),
         targetShards,
         requestsPerSecond);
   }
@@ -3076,9 +3191,14 @@ public class ESIndexBuilder {
   }
 
   /**
-   * Drops the embedding profiles of removed models from a V3 reindex. The destination is built from
-   * the target mappings, so a profile the source maps and the destination does not is retired. A
-   * reindex that does not run leaves those vectors in the live index until one does. Semantic
+   * Drops stored embedding data that the destination must not keep. A V2 base entity index never
+   * holds the semantic-only fields: the semantic sidecar does, and a base index that maps them
+   * dynamically rejects multi-chunk vectors on Elasticsearch 8. So a reindex from a V2 base index
+   * removes them from every copied document.
+   *
+   * <p>For a V3 reindex it drops the embedding profiles of removed models. The destination is built
+   * from the target mappings, so a profile the source maps and the destination does not is retired.
+   * A reindex that does not run leaves those vectors in the live index until one does. Semantic
    * search off leaves {@code embeddings} out of the target, which is not a removed model: those
    * stored profiles stay in the copy.
    */
@@ -3088,6 +3208,9 @@ public class ESIndexBuilder {
       @Nonnull String[] sourceIndices,
       @Nonnull String destinationIndex)
       throws IOException {
+    if (applyV2BaseSemanticFieldRemoval(opContext, reindexRequest, sourceIndices)) {
+      return;
+    }
     IndexConvention indexConvention = opContext.getSearchContext().getIndexConvention();
     List<String> v3Sources = new ArrayList<>();
     for (String sourceIndex : sourceIndices) {
@@ -3132,6 +3255,42 @@ public class ESIndexBuilder {
           retired);
       reindexRequest.setScript(removal);
     }
+  }
+
+  /**
+   * Returns true when the sources are V2 base entity indices, which the V3 profile logic must not
+   * touch. The script is attached only when a source declares one of the semantic-only fields, so a
+   * reindex of an index without them copies documents unchanged. Semantic sidecar names never match
+   * {@link EntityIndexVersion#V2}.
+   */
+  private boolean applyV2BaseSemanticFieldRemoval(
+      @Nonnull OperationContext opContext,
+      @Nonnull ReindexRequest reindexRequest,
+      @Nonnull String[] sourceIndices)
+      throws IOException {
+    List<String> v2Sources = new ArrayList<>();
+    for (String sourceIndex : sourceIndices) {
+      if (EntityIndexVersion.V2.matches(sourceIndex)) {
+        v2Sources.add(sourceIndex);
+      }
+    }
+    if (v2Sources.isEmpty()) {
+      return false;
+    }
+    Set<String> declared = new TreeSet<>();
+    for (String sourceIndex : v2Sources) {
+      declared.addAll(
+          RetiredEmbeddingProfiles.declaredV2BaseExcludedFields(
+              indexMappings(opContext, sourceIndex)));
+    }
+    if (!declared.isEmpty()) {
+      log.info(
+          "Reindex {} drops semantic-only fields {} that the V2 base index must not hold",
+          v2Sources,
+          declared);
+      reindexRequest.setScript(RetiredEmbeddingProfiles.v2BaseFieldRemovalScript());
+    }
+    return true;
   }
 
   private boolean semanticSearchEnabled() {
@@ -3194,6 +3353,9 @@ public class ESIndexBuilder {
             .build();
     String reindexTask = searchClient.submitReindexTask(opContext, reindexRequest, requestOptions);
     reindexInfo.put("taskId", reindexTask);
+    // A retry halves the size this attempt ran with; sizing it again would lose that when the
+    // destination mapping cannot be read.
+    reindexInfo.put(REINDEX_BATCH_SIZE_KEY, lBatchSize);
     return reindexInfo;
   }
 

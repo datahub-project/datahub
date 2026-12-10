@@ -11,6 +11,13 @@ You need to install [docker](https://docs.docker.com/install/) and
 [docker-compose](https://docs.docker.com/compose/install/) (if using Linux; on Windows and Mac compose is included with
 Docker Desktop).
 
+The compose files under `docker/profiles/` need Docker Compose 2.24.0 or later: their `env_file` lists use optional
+entries (`required: false`), which Compose added in 2.24.0
+([Compose docs](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/)). The
+flattened `docker/quickstart/docker-compose.quickstart-profile.yml` used by `datahub docker quickstart` has no
+`env_file` entries and does not need it. The env layers those lists read are described in
+[`env/README.md`](../env/README.md#docker-stack).
+
 Make sure to allocate enough hardware resources for Docker engine. Tested & confirmed config: 2 CPUs, 8GB RAM, 2GB Swap
 area.
 
