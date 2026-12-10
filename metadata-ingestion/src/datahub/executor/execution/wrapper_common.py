@@ -17,33 +17,41 @@ from typing import Any, Optional
 
 import yaml
 
-from datahub.configuration.env_var_registry import (
+from datahub.configuration.env_var import (
+    Doc,
     EnvVarGroup,
-    declare_env_var,
+    declare,
 )
 from datahub.masking.bootstrap import initialize_secret_masking
 from datahub.masking.masking_filter import SecretMaskingFilter
 from datahub.masking.secret_registry import SecretRegistry, is_masking_enabled
 
-declare_env_var(
-    name="DATAHUB_ENABLE_SECRET_MASKING",
-    risky=True,
-    group=EnvVarGroup.EXECUTOR,
-    default=True,
-    choices=["true", "false"],
-    description=(
-        "Whether secrets are masked in subprocess output, read by the wrapper the executor "
-        "launches. Setting it yourself has no effect on ingestion runs: the executor "
-        "overwrites it with true for every task it starts, so a recipe cannot turn masking "
-        "off. It is the positive counterpart of DATAHUB_DISABLE_SECRET_MASKING, which the SDK "
-        "reads and which is not forced."
+ENABLE_SECRET_MASKING = declare(
+    "DATAHUB_ENABLE_SECRET_MASKING",
+    default="true",
+    accepts=("true", "false"),
+    doc=Doc(
+        summary=(
+            "Whether secrets are masked in subprocess output, read by the wrapper the "
+            "executor launches. Setting it yourself has no effect on ingestion runs: the "
+            "executor overwrites it with true for every task it starts, so a recipe "
+            "cannot turn masking off. It is the positive counterpart of "
+            "DATAHUB_DISABLE_SECRET_MASKING, which the SDK reads and which is not forced."
+        ),
+        group=EnvVarGroup.EXECUTOR,
+        risky=True,
     ),
 )
-declare_env_var(
-    name="EXECUTOR_TASK_MEMORY_LIMIT",
-    group=EnvVarGroup.EXECUTOR,
-    format="integer (bytes)",
-    description="Address-space cap applied to each ingestion subprocess via RLIMIT_AS. Unset means no limit.",
+EXECUTOR_TASK_MEMORY_LIMIT = declare(
+    "EXECUTOR_TASK_MEMORY_LIMIT",
+    doc=Doc(
+        summary=(
+            "Address-space cap applied to each ingestion subprocess via RLIMIT_AS. Unset "
+            "means no limit."
+        ),
+        group=EnvVarGroup.EXECUTOR,
+        format="integer (bytes)",
+    ),
 )
 
 

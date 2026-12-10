@@ -18,18 +18,22 @@ import re
 import subprocess
 from typing import Dict, List, Optional
 
-from datahub.configuration.env_var_registry import (
+from datahub.configuration.env_var import (
+    Doc,
     EnvVarGroup,
-    declare_env_var,
+    declare,
 )
 
-declare_env_var(
-    name="DATAHUB_CALLER",
-    group=EnvVarGroup.MISC,
-    description=(
-        "Overrides the caller label sent in the User-Agent header to GMS. The CLI auto-detects "
-        "common callers such as coding agents and CI systems; set this for custom tools, or to "
-        "tell environments apart (for example airflow-prod-etl)."
+CALLER = declare(
+    "DATAHUB_CALLER",
+    doc=Doc(
+        summary=(
+            "Overrides the caller label sent in the User-Agent header to GMS. The CLI "
+            "auto-detects common callers such as coding agents and CI systems; set this "
+            "for custom tools, or to tell environments apart (for example "
+            "airflow-prod-etl)."
+        ),
+        group=EnvVarGroup.MISC,
     ),
 )
 

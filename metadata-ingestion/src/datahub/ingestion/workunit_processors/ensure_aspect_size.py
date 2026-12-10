@@ -1,13 +1,13 @@
 import json
 import logging
-import os
 import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional
 
-from datahub.configuration.env_var_registry import (
+from datahub.configuration.env_var import (
+    Doc,
     EnvVarGroup,
-    declare_env_var,
+    declare,
 )
 from datahub.emitter.rest_emitter import INGEST_MAX_PAYLOAD_BYTES
 from datahub.emitter.serialization_helper import pre_json_transform
@@ -38,14 +38,17 @@ from datahub.metadata.schema_classes import (
     ViewPropertiesClass,
 )
 
-declare_env_var(
-    name="QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES",
-    format="integer",
-    group=EnvVarGroup.SQL,
-    default=5 * 1024 * 1024,
-    description=(
-        "Longest SQL statement kept on a query properties aspect, in bytes. Statements above this "
-        "are truncated so the aspect stays under the GMS payload limit. Read once at import."
+_STATEMENT_MAX_PAYLOAD_BYTES = declare(
+    "QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES",
+    default="5242880",
+    doc=Doc(
+        summary=(
+            "Longest SQL statement kept on a query properties aspect, in bytes. "
+            "Statements above this are truncated so the aspect stays under the GMS "
+            "payload limit. Read once at import."
+        ),
+        group=EnvVarGroup.SQL,
+        format="integer",
     ),
 )
 
@@ -56,12 +59,7 @@ logger = logging.getLogger(__name__)
 # `max.request.size` defaults to 5MB. GMS's 16MB AspectSizePayloadValidator
 # is not the binding limit here.
 DEFAULT_QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES = 5 * 1024 * 1024  # 5MB
-QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES = int(
-    os.environ.get(
-        "QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES",
-        DEFAULT_QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES,
-    )
-)
+QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES = _STATEMENT_MAX_PAYLOAD_BYTES.get_as_int()
 QUERY_STATEMENT_TRUNCATION_BUFFER = 100
 
 

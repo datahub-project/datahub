@@ -49,9 +49,10 @@ from datahub.configuration.common import (
     TraceTimeoutError,
     TraceValidationError,
 )
-from datahub.configuration.env_var_registry import (
+from datahub.configuration.env_var import (
+    Doc,
     EnvVarGroup,
-    declare_env_var,
+    declare,
 )
 from datahub.configuration.env_vars import (
     get_emit_mode,
@@ -104,23 +105,28 @@ from datahub.utilities.caller_context import identify_caller
 from datahub.utilities.server_config_util import RestServiceConfig, ServiceFeature
 
 # Read inline in DataHubRestEmitter._build_session.
-declare_env_var(
-    name="DATAHUB_CLIENT_CERT_PATH",
-    group=EnvVarGroup.CONNECTION,
-    description=(
-        "Path to a PEM file holding the client certificate to present when GMS sits behind a "
-        "proxy that requires mutual TLS. May be a combined cert+key PEM when "
-        "DATAHUB_CLIENT_KEY_PATH is unset. It is applied to the HTTP session the REST emitter "
-        "and DataHubGraph clients use, so it covers calls to GMS -- not connections a "
-        "connector makes to its own source, nor Kafka."
+CLIENT_CERT_PATH = declare(
+    "DATAHUB_CLIENT_CERT_PATH",
+    doc=Doc(
+        summary=(
+            "Path to a PEM file holding the client certificate to present when GMS sits "
+            "behind a proxy that requires mutual TLS. May be a combined cert+key PEM when "
+            "DATAHUB_CLIENT_KEY_PATH is unset. It is applied to the HTTP session the REST "
+            "emitter and DataHubGraph clients use, so it covers calls to GMS -- not "
+            "connections a connector makes to its own source, nor Kafka."
+        ),
+        group=EnvVarGroup.CONNECTION,
     ),
 )
-declare_env_var(
-    name="DATAHUB_CLIENT_KEY_PATH",
-    group=EnvVarGroup.CONNECTION,
-    description=(
-        "Path to the PEM private key matching DATAHUB_CLIENT_CERT_PATH. Needed only when the "
-        "certificate and key live in separate files, as in the Kubernetes tls secret layout."
+CLIENT_KEY_PATH = declare(
+    "DATAHUB_CLIENT_KEY_PATH",
+    doc=Doc(
+        summary=(
+            "Path to the PEM private key matching DATAHUB_CLIENT_CERT_PATH. Needed only "
+            "when the certificate and key live in separate files, as in the Kubernetes "
+            "tls secret layout."
+        ),
+        group=EnvVarGroup.CONNECTION,
     ),
 )
 

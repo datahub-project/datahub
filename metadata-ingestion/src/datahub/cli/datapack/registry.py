@@ -12,15 +12,21 @@ import requests
 
 from datahub.cli.config_utils import DATAHUB_ROOT_FOLDER
 from datahub.cli.datapack.models import DataPackInfo, RegistryManifest
-from datahub.configuration.env_var_registry import (
+from datahub.configuration.env_var import (
+    Doc,
     EnvVarGroup,
-    declare_env_var,
+    declare,
 )
 
-declare_env_var(
-    name="DATAHUB_DATAPACK_REGISTRY_URL",
-    group=EnvVarGroup.MISC,
-    description="Base URL the datapack registry is fetched from. Defaults to the public GitHub-hosted registry.",
+DATAPACK_REGISTRY_URL = declare(
+    "DATAHUB_DATAPACK_REGISTRY_URL",
+    doc=Doc(
+        summary=(
+            "Base URL the datapack registry is fetched from. Defaults to the public "
+            "GitHub-hosted registry."
+        ),
+        group=EnvVarGroup.MISC,
+    ),
 )
 
 logger = logging.getLogger(__name__)

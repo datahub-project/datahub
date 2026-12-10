@@ -2228,6 +2228,11 @@ ban-relative-imports = "all"
 # freezegun does not support pydantic v2: https://github.com/spulec/freezegun/issues/480
 "freezegun" = { msg = "Use time-machine instead: @time_machine.travel(TIME, tick=False). See https://github.com/spulec/freezegun/issues/480" }
 "freezegun.api" = { msg = "Use time-machine instead: @time_machine.travel(TIME, tick=False). See https://github.com/spulec/freezegun/issues/480" }
+# Reading the environment directly is how a variable escapes the reference page. Declare it in
+# datahub/configuration/env_var.py and read through .get(). A read that genuinely belongs to
+# another tool keeps `# noqa: TID251` with its reason; RUF100 removes that when it goes stale.
+"os.getenv" = { msg = "Declare an EnvVar in datahub.configuration.env_var and read it with .get()" }
+"os.environ" = { msg = "Declare an EnvVar in datahub.configuration.env_var and read it with .get()" }
 
 [tool.ruff.lint.isort]
 section-order = ["future", "patch", "standard-library", "third-party", "first-party", "local-folder"]
@@ -2238,3 +2243,54 @@ combine-as-imports = true
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]
 "src/datahub/configuration/pydantic_migration_helpers.py" = ["TID251"]  # Intentional V1 imports for backward compatibility
+"src/datahub/configuration/env_var.py" = ["TID251"]  # The one sanctioned environment read
+# The ban governs the shipped SDK. Examples, tests and build scripts read the environment as
+# any script does, and documenting those reads would say nothing about how DataHub behaves.
+"examples/**" = ["TID251"]
+"tests/**" = ["TID251"]
+"scripts/**" = ["TID251"]
+"src/datahub/testing/**" = ["TID251"]
+# Environment reads not yet behind an EnvVar. The ban is the governance; this list is
+# the ledger of what is left, and it should only ever shrink. Files reading another
+# tool's variables will keep their entry and gain a reason inline instead.
+"src/datahub/_force_pure_python_sqlglot.py" = ["TID251"]  # 1: not yet migrated
+"src/datahub/cli/cli_utils.py" = ["TID251"]  # 1: not yet migrated
+"src/datahub/cli/config_utils.py" = ["TID251"]  # 1: not yet migrated
+"src/datahub/cli/datapack/loader.py" = ["TID251"]  # 4: not yet migrated
+"src/datahub/cli/datapack/registry.py" = ["TID251"]  # 1: not yet migrated
+"src/datahub/cli/docker_cli.py" = ["TID251"]  # 15: not yet migrated
+"src/datahub/cli/env_utils.py" = ["TID251"]  # 1: not yet migrated
+"src/datahub/configuration/config_loader.py" = ["TID251"]  # 3: not yet migrated
+"src/datahub/configuration/env_vars.py" = ["TID251"]  # 3: not yet migrated
+"src/datahub/emitter/rest_emitter.py" = ["TID251"]  # 2: not yet migrated
+"src/datahub/entrypoints.py" = ["TID251"]  # 9: not yet migrated
+"src/datahub/executor/common/env_config.py" = ["TID251"]  # 6: not yet migrated
+"src/datahub/executor/execution/runner.py" = ["TID251"]  # 3: not yet migrated
+"src/datahub/executor/execution/sub_process_task_common.py" = ["TID251"]  # 3: not yet migrated
+"src/datahub/executor/execution/wrapper_common.py" = ["TID251"]  # 6: not yet migrated
+"src/datahub/ingestion/agent/secrets.py" = ["TID251"]  # 1: not yet migrated
+"src/datahub/ingestion/recording/config.py" = ["TID251"]  # 2: not yet migrated
+"src/datahub/ingestion/recording/recorder.py" = ["TID251"]  # 2: not yet migrated
+"src/datahub/ingestion/source/mlflow.py" = ["TID251"]  # 2: third-party or standard variables
+"src/datahub/ingestion/source/notion/notion_source.py" = ["TID251"]  # 2: third-party or standard variables
+"src/datahub/ingestion/source/sql/oracle.py" = ["TID251"]  # 2: third-party or standard variables
+"src/datahub/ingestion/source/sql/presto_dialect.py" = ["TID251"]  # 2: third-party or standard variables
+"src/datahub/ingestion/source/sql/protocol_probe_settings.py" = ["TID251"]  # 1: third-party or standard variables
+"src/datahub/ingestion/source/sqlmesh/compat.py" = ["TID251"]  # 8: third-party or standard variables
+"src/datahub/ingestion/source/unity/proxy.py" = ["TID251"]  # 1: third-party or standard variables
+"src/datahub/ingestion/source/unity/proxy_patch.py" = ["TID251"]  # 2: third-party or standard variables
+"src/datahub/ingestion/source/unstructured/__init__.py" = ["TID251"]  # 2: third-party or standard variables
+"src/datahub/ingestion/source/unstructured/chunking_config.py" = ["TID251"]  # 3: third-party or standard variables
+"src/datahub/ingestion/source/unstructured/chunking_source.py" = ["TID251"]  # 8: third-party or standard variables
+"src/datahub/ingestion/source/unstructured/embedding_providers/cohere.py" = ["TID251"]  # 1: third-party or standard variables
+"src/datahub/ingestion/source/unstructured/embedding_providers/factory.py" = ["TID251"]  # 4: third-party or standard variables
+"src/datahub/ingestion/source/unstructured/embedding_providers/onnx.py" = ["TID251"]  # 1: third-party or standard variables
+"src/datahub/ingestion/workunit_processors/ensure_aspect_size.py" = ["TID251"]  # 1: not yet migrated
+"src/datahub/masking/secret_registry.py" = ["TID251"]  # 1: not yet migrated
+"src/datahub/pgqueue/priority_bands.py" = ["TID251"]  # 1: not yet migrated
+"src/datahub/secret/environment_secret_store.py" = ["TID251"]  # 2: not yet migrated
+"src/datahub/telemetry/telemetry.py" = ["TID251"]  # 1: not yet migrated
+"src/datahub/testing/pytest_hooks.py" = ["TID251"]  # 5: third-party or standard variables
+"src/datahub/utilities/caller_context.py" = ["TID251"]  # 7: not yet migrated
+"src/datahub/utilities/java_runtime.py" = ["TID251"]  # 2: third-party or standard variables
+"src/datahub/utilities/logging_manager.py" = ["TID251"]  # 1: not yet migrated

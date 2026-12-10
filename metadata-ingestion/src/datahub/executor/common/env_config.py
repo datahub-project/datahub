@@ -15,7 +15,11 @@
 import os
 from typing import Optional
 
-from datahub.configuration.env_var_registry import EnvVarGroup, env_var
+from datahub.configuration.env_var import (
+    Doc,
+    EnvVarGroup,
+    declare,
+)
 
 # ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH keeps its original name on purpose:
 # renaming it would silently change behaviour for deployments that already set it.
@@ -26,55 +30,79 @@ def string_to_bool(string: str) -> bool:
     return string.lower() == "true"
 
 
-@env_var(
-    name="ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH",
-    format="integer",
-    group=EnvVarGroup.EXECUTOR,
-    default=DEFAULT_GMS_PAYLOAD_MAX_LENGTH,
-    description=(
-        "Largest payload, in bytes, the executor will send to GMS in one request. Keeps its "
-        "legacy ACRYL_ prefix so deployments that already set it keep working."
+ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH = declare(
+    "ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH",
+    default="15368520",
+    doc=Doc(
+        summary=(
+            "Largest payload, in bytes, the executor will send to GMS in one request. "
+            "Keeps its legacy ACRYL_ prefix so deployments that already set it keep "
+            "working."
+        ),
+        group=EnvVarGroup.EXECUTOR,
+        format="integer",
     ),
 )
+
+
 def get_payload_max_length() -> int:
     val = os.environ.get("ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH")
     return int(val) if val and val.isdigit() else DEFAULT_GMS_PAYLOAD_MAX_LENGTH
 
 
-@env_var(
-    name="DATAHUB_BUNDLED_VENV_PATH",
-    group=EnvVarGroup.EXECUTOR,
+BUNDLED_VENV_PATH = declare(
+    "DATAHUB_BUNDLED_VENV_PATH",
     default="/opt/datahub/venvs",
-    description="Directory holding the pre-built ingestion virtualenvs bundled into the executor image.",
+    doc=Doc(
+        summary=(
+            "Directory holding the pre-built ingestion virtualenvs bundled into the "
+            "executor image."
+        ),
+        group=EnvVarGroup.EXECUTOR,
+    ),
 )
+
+
 def get_bundled_venv_path() -> str:
     return os.environ.get("DATAHUB_BUNDLED_VENV_PATH", "/opt/datahub/venvs")
 
 
-@env_var(
-    name="INGESTION_DEPENDENCY_RESOLUTION_ENABLED",
-    choices=["true"],
+DEPENDENCY_RESOLUTION_ENABLED = declare(
+    "INGESTION_DEPENDENCY_RESOLUTION_ENABLED",
+    default="true",
+    accepts=("true",),
     case_insensitive=True,
-    other_values_disable=True,
-    group=EnvVarGroup.EXECUTOR,
-    default=True,
-    description="Whether the executor resolves a recipe's plugin dependencies before running it.",
+    doc=Doc(
+        summary=(
+            "Whether the executor resolves a recipe's plugin dependencies before running "
+            "it."
+        ),
+        group=EnvVarGroup.EXECUTOR,
+    ),
 )
+
+
 def get_dependency_resolution_enabled() -> bool:
     return string_to_bool(
         os.environ.get("INGESTION_DEPENDENCY_RESOLUTION_ENABLED", "true")
     )
 
 
-@env_var(
-    name="DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS",
-    choices=["true"],
+EXECUTOR_PRINT_SUBPROCESS_LOGS = declare(
+    "DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS",
+    default="true",
+    accepts=("true",),
     case_insensitive=True,
-    other_values_disable=True,
-    group=EnvVarGroup.EXECUTOR,
-    default=True,
-    description="Whether the ingestion subprocess's own output is echoed into the executor's logs.",
+    doc=Doc(
+        summary=(
+            "Whether the ingestion subprocess's own output is echoed into the executor's "
+            "logs."
+        ),
+        group=EnvVarGroup.EXECUTOR,
+    ),
 )
+
+
 def get_print_subprocess_logs() -> bool:
     return string_to_bool(
         os.environ.get("DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS", "true")
@@ -84,31 +112,37 @@ def get_print_subprocess_logs() -> bool:
 EXTRA_PIP_REQUIREMENTS_ENABLED_ENV = "INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED"
 EXTRA_PIP_REQUIREMENTS_ALLOWLIST_ENV = "INGESTION_EXTRA_PIP_REQUIREMENTS_ALLOWLIST"
 
-
-@env_var(
-    name="INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED",
-    choices=["true"],
+EXTRA_PIP_REQUIREMENTS_ENABLED = declare(
+    "INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED",
+    default="true",
+    accepts=("true",),
     case_insensitive=True,
-    other_values_disable=True,
-    group=EnvVarGroup.EXECUTOR,
-    default=True,
-    description=(
-        "Whether recipes may request extra pip requirements. Set to false to stop a recipe "
-        "installing arbitrary packages into the run's virtualenv."
+    doc=Doc(
+        summary=(
+            "Whether recipes may request extra pip requirements. Set to false to stop a "
+            "recipe installing arbitrary packages into the run's virtualenv."
+        ),
+        group=EnvVarGroup.EXECUTOR,
     ),
 )
+
+
 def get_extra_pip_requirements_enabled() -> bool:
     return string_to_bool(os.environ.get(EXTRA_PIP_REQUIREMENTS_ENABLED_ENV, "true"))
 
 
-@env_var(
-    name="INGESTION_EXTRA_PIP_REQUIREMENTS_ALLOWLIST",
-    group=EnvVarGroup.EXECUTOR,
-    description=(
-        "Comma-separated package names a recipe's extra pip requirements are restricted to. "
-        "Unset means no restriction."
+EXTRA_PIP_REQUIREMENTS_ALLOWLIST = declare(
+    "INGESTION_EXTRA_PIP_REQUIREMENTS_ALLOWLIST",
+    doc=Doc(
+        summary=(
+            "Comma-separated package names a recipe's extra pip requirements are "
+            "restricted to. Unset means no restriction."
+        ),
+        group=EnvVarGroup.EXECUTOR,
     ),
 )
+
+
 def get_extra_pip_requirements_allowlist() -> Optional[str]:
     """The raw allowlist, or None when the operator has not set one (no restriction)."""
     value = os.environ.get(EXTRA_PIP_REQUIREMENTS_ALLOWLIST_ENV)

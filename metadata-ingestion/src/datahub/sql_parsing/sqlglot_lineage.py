@@ -41,10 +41,10 @@ from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.scope import find_all_in_scope
 from sqlglot.schema import MappingSchema, Schema
 
-from datahub.cli.env_utils import get_boolean_env_variable
-from datahub.configuration.env_var_registry import (
+from datahub.configuration.env_var import (
+    Doc,
     EnvVarGroup,
-    declare_env_var,
+    declare,
 )
 from datahub.configuration.env_vars import (
     get_sql_agg_skip_joins,
@@ -110,25 +110,30 @@ from datahub.utilities.cooperative_timeout import (
 )
 from datahub.utilities.ordered_set import OrderedSet
 
-declare_env_var(
-    name="SQL_LINEAGE_TIMEOUT_ENABLED",
-    group=EnvVarGroup.SQL,
-    default=True,
-    choices=["true", "1", "false", "0"],
-    description=(
-        "Whether the SQL_LINEAGE_TIMEOUT_SECONDS budget is enforced at all. Disable to let "
-        "column-level lineage generation run to completion however long it takes."
+_TIMEOUT_ENABLED = declare(
+    "SQL_LINEAGE_TIMEOUT_ENABLED",
+    default="true",
+    accepts=("true", "1", "false", "0"),
+    doc=Doc(
+        summary=(
+            "Whether the SQL_LINEAGE_TIMEOUT_SECONDS budget is enforced at all. Disable "
+            "to let column-level lineage generation run to completion however long it "
+            "takes."
+        ),
+        group=EnvVarGroup.SQL,
     ),
 )
-declare_env_var(
-    name="DATAHUB_SQL_PARSER_TRACE",
-    group=EnvVarGroup.SQL,
-    default=False,
-    choices=["true", "1", "false", "0"],
-    description=(
-        "Add debug logging to SQL parsing: each statement before case normalization, and how "
-        "each table name resolved to a schema. Requires debug logging to be on to be visible. "
-        "Very verbose; for diagnosing why lineage is missing."
+_PARSER_TRACE = declare(
+    "DATAHUB_SQL_PARSER_TRACE",
+    default="",
+    accepts=("true", "1", "false", "0"),
+    doc=Doc(
+        summary=(
+            "Add debug logging to SQL parsing: each statement before case normalization, "
+            "and how each table name resolved to a schema. Requires debug logging to be "
+            "on to be visible. Very verbose; for diagnosing why lineage is missing."
+        ),
+        group=EnvVarGroup.SQL,
     ),
 )
 
@@ -312,11 +317,9 @@ def _table_name_from_sqlglot_table(
 Urn = str
 
 SQL_PARSE_RESULT_CACHE_SIZE = get_sql_parse_cache_size()
-SQL_LINEAGE_TIMEOUT_ENABLED = get_boolean_env_variable(
-    "SQL_LINEAGE_TIMEOUT_ENABLED", True
-)
+SQL_LINEAGE_TIMEOUT_ENABLED = _TIMEOUT_ENABLED.get_as_bool()
 SQL_LINEAGE_TIMEOUT_SECONDS = get_sql_lineage_timeout_seconds()
-SQL_PARSER_TRACE = get_boolean_env_variable("DATAHUB_SQL_PARSER_TRACE", False)
+SQL_PARSER_TRACE = _PARSER_TRACE.get_as_bool()
 
 
 def _qualify(

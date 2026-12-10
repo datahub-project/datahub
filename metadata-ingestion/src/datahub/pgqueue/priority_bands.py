@@ -7,20 +7,23 @@ import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from datahub.configuration.env_var_registry import (
+from datahub.configuration.env_var import (
+    Doc,
     EnvVarGroup,
     EnvVarTier,
-    declare_env_var,
+    declare,
 )
 
-declare_env_var(
-    name="DATAHUB_PGQUEUE_PRIORITY_BANDS",
-    group=EnvVarGroup.MISC,
-    format="JSON",
-    tier=EnvVarTier.EXPERIMENTAL,
-    description=(
-        "Priority band definitions as JSON, overriding the built-in defaults. GMS-supplied config "
-        "takes precedence over this variable when available."
+PGQUEUE_PRIORITY_BANDS = declare(
+    "DATAHUB_PGQUEUE_PRIORITY_BANDS",
+    doc=Doc(
+        summary=(
+            "Priority band definitions as JSON, overriding the built-in defaults. "
+            "GMS-supplied config takes precedence over this variable when available."
+        ),
+        group=EnvVarGroup.MISC,
+        tier=EnvVarTier.EXPERIMENTAL,
+        format="JSON",
     ),
 )
 

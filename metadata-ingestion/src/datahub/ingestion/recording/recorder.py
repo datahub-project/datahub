@@ -22,10 +22,11 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from datahub.configuration.env_var_registry import (
+from datahub.configuration.env_var import (
+    Doc,
     EnvVarGroup,
     EnvVarTier,
-    declare_env_var,
+    declare,
 )
 from datahub.ingestion.recording.archive import (
     DB_DIR,
@@ -41,18 +42,25 @@ from datahub.ingestion.recording.db_proxy import QueryRecorder
 from datahub.ingestion.recording.http_recorder import HTTPRecorder
 from datahub.ingestion.recording.patcher import ModulePatcher
 
-declare_env_var(
-    name="INGESTION_ARTIFACT_DIR",
-    group=EnvVarGroup.RECORDING,
-    description="Directory recordings are written to when S3 upload is off. Defaults to a temporary directory.",
+ARTIFACT_DIR = declare(
+    "INGESTION_ARTIFACT_DIR",
+    doc=Doc(
+        summary=(
+            "Directory recordings are written to when S3 upload is off. Defaults to a "
+            "temporary directory."
+        ),
+        group=EnvVarGroup.RECORDING,
+    ),
 )
-declare_env_var(
-    name="DATAHUB_S3_RECORDINGS_BUCKET",
-    group=EnvVarGroup.RECORDING,
-    tier=EnvVarTier.EXPERIMENTAL,
-    description=(
-        "S3 bucket recordings are uploaded to. An override for testing; this is expected to come "
-        "from server config in future."
+S3_RECORDINGS_BUCKET = declare(
+    "DATAHUB_S3_RECORDINGS_BUCKET",
+    doc=Doc(
+        summary=(
+            "S3 bucket recordings are uploaded to. An override for testing; this is "
+            "expected to come from server config in future."
+        ),
+        group=EnvVarGroup.RECORDING,
+        tier=EnvVarTier.EXPERIMENTAL,
     ),
 )
 

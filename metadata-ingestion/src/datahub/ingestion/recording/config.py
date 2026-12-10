@@ -6,26 +6,35 @@ from typing import Optional
 from pydantic import Field, SecretStr, model_validator
 
 from datahub.configuration.common import ConfigModel
-from datahub.configuration.env_var_registry import (
+from datahub.configuration.env_var import (
+    Doc,
     EnvVarGroup,
-    declare_env_var,
+    declare,
 )
 
-declare_env_var(
-    name="DATAHUB_RECORDING_PASSWORD",
-    group=EnvVarGroup.RECORDING,
-    secret=True,
-    description="Password used to encrypt and decrypt recording archives produced by `--record` and read by `--replay`.",
+RECORDING_PASSWORD = declare(
+    "DATAHUB_RECORDING_PASSWORD",
+    doc=Doc(
+        summary=(
+            "Password used to encrypt and decrypt recording archives produced by "
+            "`--record` and read by `--replay`."
+        ),
+        group=EnvVarGroup.RECORDING,
+        secret=True,
+    ),
 )
-declare_env_var(
-    name="ADMIN_PASSWORD",
-    group=EnvVarGroup.RECORDING,
-    secret=True,
-    deprecated=True,
-    replaced_by="DATAHUB_RECORDING_PASSWORD",
-    description=(
-        "Legacy fallback for DATAHUB_RECORDING_PASSWORD. Set the specific variable instead: this "
-        "name is generic enough to collide with an unrelated one already in the environment."
+ADMIN_PASSWORD = declare(
+    "ADMIN_PASSWORD",
+    doc=Doc(
+        summary=(
+            "Legacy fallback for DATAHUB_RECORDING_PASSWORD. Set the specific variable "
+            "instead: this name is generic enough to collide with an unrelated one "
+            "already in the environment."
+        ),
+        group=EnvVarGroup.RECORDING,
+        secret=True,
+        deprecated=True,
+        replaced_by="DATAHUB_RECORDING_PASSWORD",
     ),
 )
 

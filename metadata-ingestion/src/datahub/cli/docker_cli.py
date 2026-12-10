@@ -42,10 +42,10 @@ from datahub.cli.docker_check import (
 from datahub.cli.quickstart_versioning import (
     QuickstartVersionMappingConfig,
 )
-from datahub.configuration.env_var_registry import (
-    DeclaredOnly,
+from datahub.configuration.env_var import (
+    Doc,
     EnvVarGroup,
-    declare_env_var,
+    declare,
 )
 from datahub.configuration.env_vars import get_docker_compose_base
 from datahub.ingestion.run.pipeline import Pipeline
@@ -56,54 +56,64 @@ from datahub.utilities.perf_timer import PerfTimer
 # Consumed by the quickstart compose stack rather than by Python, so the registry's read
 # scanner cannot find them. Declared here, next to the command that launches that stack,
 # because they are variables a user sets when running quickstart.
-declare_env_var(
-    name="DATAHUB_REPO",
-    declared_only=DeclaredOnly.NO_PYTHON_READ,
-    group=EnvVarGroup.DOCKER,
+REPO = declare(
+    "DATAHUB_REPO",
     default="acryldata",
-    description=(
-        "Docker registry namespace the compose profiles pull images from. Read by the "
-        "docker/profiles stack used for development, not by `datahub docker quickstart`."
+    doc=Doc(
+        summary=(
+            "Docker registry namespace the compose profiles pull images from. Read by the "
+            "docker/profiles stack used for development, not by `datahub docker "
+            "quickstart`."
+        ),
+        group=EnvVarGroup.DOCKER,
     ),
 )
-declare_env_var(
-    name="DATAHUB_ACTIONS_IMAGE",
-    declared_only=DeclaredOnly.NO_PYTHON_READ,
-    group=EnvVarGroup.DOCKER,
+ACTIONS_IMAGE = declare(
+    "DATAHUB_ACTIONS_IMAGE",
     default="acryldata/datahub-actions",
-    description=(
-        "Image for the actions container in the docker/profiles development stack, overriding "
-        "the DATAHUB_REPO default. Not read by `datahub docker quickstart`."
+    doc=Doc(
+        summary=(
+            "Image for the actions container in the docker/profiles development stack, "
+            "overriding the DATAHUB_REPO default. Not read by `datahub docker "
+            "quickstart`."
+        ),
+        group=EnvVarGroup.DOCKER,
     ),
 )
-declare_env_var(
-    name="DATAHUB_ACTIONS_VERSION",
-    declared_only=DeclaredOnly.NO_PYTHON_READ,
-    group=EnvVarGroup.DOCKER,
-    description=(
-        "Tag for the actions image in the docker/profiles development stack. Defaults to "
-        "DATAHUB_VERSION with a -slim suffix, which omits the pyspark and deequ features. Not "
-        "read by `datahub docker quickstart`."
+ACTIONS_VERSION = declare(
+    "DATAHUB_ACTIONS_VERSION",
+    doc=Doc(
+        summary=(
+            "Tag for the actions image in the docker/profiles development stack. Defaults "
+            "to DATAHUB_VERSION with a -slim suffix, which omits the pyspark and deequ "
+            "features. Not read by `datahub docker quickstart`."
+        ),
+        group=EnvVarGroup.DOCKER,
     ),
 )
 
 # Quickstart generates these on first run and persists them so tokens survive a restart.
-declare_env_var(
-    name="DATAHUB_TOKEN_SERVICE_SIGNING_KEY",
-    group=EnvVarGroup.DOCKER,
-    secret=True,
-    description=(
-        "Signing key the quickstart GMS uses for access tokens. Generated and persisted on first "
-        "run; set it only to pin a known value across quickstart instances."
+TOKEN_SERVICE_SIGNING_KEY = declare(
+    "DATAHUB_TOKEN_SERVICE_SIGNING_KEY",
+    doc=Doc(
+        summary=(
+            "Signing key the quickstart GMS uses for access tokens. Generated and "
+            "persisted on first run; set it only to pin a known value across quickstart "
+            "instances."
+        ),
+        group=EnvVarGroup.DOCKER,
+        secret=True,
     ),
 )
-declare_env_var(
-    name="DATAHUB_TOKEN_SERVICE_SALT",
-    group=EnvVarGroup.DOCKER,
-    secret=True,
-    description=(
-        "Salt paired with DATAHUB_TOKEN_SERVICE_SIGNING_KEY. Generated and persisted on first "
-        "quickstart run."
+TOKEN_SERVICE_SALT = declare(
+    "DATAHUB_TOKEN_SERVICE_SALT",
+    doc=Doc(
+        summary=(
+            "Salt paired with DATAHUB_TOKEN_SERVICE_SIGNING_KEY. Generated and persisted "
+            "on first quickstart run."
+        ),
+        group=EnvVarGroup.DOCKER,
+        secret=True,
     ),
 )
 
@@ -319,25 +329,28 @@ def _set_environment_variables(
     os.environ["UI_INGESTION_DEFAULT_CLI_VERSION"] = cliVersion
 
 
-declare_env_var(
-    name="DATAHUB_SEARCH_TAG",
-    declared_only=DeclaredOnly.WRITTEN_FOR_ANOTHER_COMPONENT,
-    group=EnvVarGroup.DOCKER,
-    risky=True,
-    description=(
-        "Image tag for the quickstart search container. Pinned to an OpenSearch 2.x tag "
-        "automatically when the install already holds 2.x indices, which 3.x cannot read."
+SEARCH_TAG = declare(
+    "DATAHUB_SEARCH_TAG",
+    doc=Doc(
+        summary=(
+            "Image tag for the quickstart search container. Pinned to an OpenSearch 2.x "
+            "tag automatically when the install already holds 2.x indices, which 3.x "
+            "cannot read."
+        ),
+        group=EnvVarGroup.DOCKER,
+        risky=True,
     ),
 )
-declare_env_var(
-    name="DATAHUB_SEARCH_VOLUME",
-    declared_only=DeclaredOnly.WRITTEN_FOR_ANOTHER_COMPONENT,
-    group=EnvVarGroup.DOCKER,
-    risky=True,
-    description=(
-        "Docker volume holding the quickstart search data, pinned alongside DATAHUB_SEARCH_TAG. "
-        "Pointing it at a volume written by a different OpenSearch major leaves the indices "
-        "unreadable."
+SEARCH_VOLUME = declare(
+    "DATAHUB_SEARCH_VOLUME",
+    doc=Doc(
+        summary=(
+            "Docker volume holding the quickstart search data, pinned alongside "
+            "DATAHUB_SEARCH_TAG. Pointing it at a volume written by a different "
+            "OpenSearch major leaves the indices unreadable."
+        ),
+        group=EnvVarGroup.DOCKER,
+        risky=True,
     ),
 )
 
