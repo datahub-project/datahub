@@ -398,6 +398,9 @@ class PowerBiAPI:
         # run" from "failed this run" when reporting a dangling reference.
         self.dataflow_registry: Dict[str, Dataflow] = {}
         self.dataflows_listed: Set[str] = set()
+        # Lower-cased ids of workspaces whose Fabric item listing failed, so
+        # a dangling dataflow reference into one points at that failure.
+        self.dataflow_listing_failed_workspaces: Set[str] = set()
 
     def _new_fabric_resolver(
         self,
@@ -2371,6 +2374,7 @@ class PowerBiAPI:
                 if self.__config.extract_dataflows:
                     # The listing is the only way to discover dataflows, so
                     # losing it loses their entities, not just enrichment.
+                    self.dataflow_listing_failed_workspaces.add(workspace.id.lower())
                     self.reporter.failure(
                         title="Fabric Items Not Listed",
                         message="The Fabric item listing failed; this workspace's dataflows and DirectLake lineage are missing from this run.",
@@ -2408,11 +2412,12 @@ class PowerBiAPI:
     def _dataflow_from_item(
         self, workspace: Workspace, item: FabricItem
     ) -> Optional[Dataflow]:
-        """A dataflow whose definition cannot be fetched, or whose mashup
-        yields no query at all, is a failure (its entities are missing); an
-        unreadable query-metadata part or a single unrecognised member only
-        degrades the result (``shared`` keyword fallback, one query missing)
-        and is a warning."""
+        """A dataflow whose definition cannot be fetched, whose mashup yields
+        no query at all, or that has a member which cannot be parsed is a
+        failure: the member may be a load-enabled entity, and a missing
+        entity must keep stale-entity removal disarmed. The parsed members
+        are still emitted. An unreadable query-metadata part only degrades
+        the result (``shared`` keyword fallback) and is a warning."""
         context = (
             f"workspace={workspace.name}, dataflow={item.display_name} id={item.id}"
         )
@@ -2444,9 +2449,9 @@ class PowerBiAPI:
             )
         for failed_member in parsed.failed_members:
             self.reporter.dataflow_queries_unparseable += 1
-            self.reporter.warning(
+            self.reporter.failure(
                 title="Dataflow Query Not Parsed",
-                message="A statement of the dataflow mashup is not a recognisable query; it is skipped and lineage through it is missing.",
+                message="A statement of the dataflow mashup is not a recognisable query; it is skipped, so the entity it may define and lineage through it are missing from this run.",
                 context=f"{context}, statement={failed_member!r}",
             )
 
@@ -2471,6 +2476,12 @@ class PowerBiAPI:
 
     def was_dataflow_listed(self, dataflow_id: str) -> bool:
         return dataflow_id.lower() in self.dataflows_listed
+
+    def was_dataflow_listing_failed(self, workspace_id: Optional[str]) -> bool:
+        return (
+            workspace_id is not None
+            and workspace_id.lower() in self.dataflow_listing_failed_workspaces
+        )
 
     def report_if_no_definitions_fetched(self) -> None:
         """Call once after every batch has been processed: with every

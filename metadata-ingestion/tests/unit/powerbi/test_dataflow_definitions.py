@@ -386,7 +386,9 @@ def test_unparseable_query_is_a_warning_and_does_not_block_the_others() -> None:
     assert ACTIVE_AGENTS_ENTITY_URN in {mcp.entityUrn for mcp in mcps}
 
 
-def test_unrecognised_member_is_a_warning_unless_nothing_parses() -> None:
+def test_unrecognised_member_is_a_failure_but_keeps_the_others() -> None:
+    """The unrecognised member may be a load-enabled entity, so its loss must
+    keep stale-entity removal disarmed; the parsed members are still kept."""
     api = _api()
     workspace = _workspace()
     with requests_mock.Mocker() as m:
@@ -401,8 +403,7 @@ def test_unrecognised_member_is_a_warning_unless_nothing_parses() -> None:
         "Active Agents",
     ]
     assert api.reporter.dataflow_queries_unparseable == 1
-    assert [w.title for w in api.reporter.warnings] == ["Dataflow Query Not Parsed"]
-    assert not api.reporter.failures
+    assert [f.title for f in api.reporter.failures] == ["Dataflow Query Not Parsed"]
 
     api = _api()
     workspace = _workspace()
@@ -491,6 +492,23 @@ def test_item_listing_failure_is_a_failure_when_dataflows_are_on() -> None:
     assert "Fabric Items Not Listed" in [w.title for w in api.reporter.warnings]
 
 
+def test_reference_into_a_workspace_whose_listing_failed_points_at_that_failure() -> (
+    None
+):
+    api = _api()
+    workspace = _workspace()
+    with requests_mock.Mocker() as m:
+        m.get(ITEMS_URL, status_code=500, json={})
+        api.fill_metadata_from_definitions([workspace])
+    table = _model_table(dataflow_table_expression(WORKSPACE_ID.upper(), DATAFLOW_ID))
+
+    _mapper(api).extract_lineage(table, MODEL_TABLE_URN, workspace)
+
+    entry = next(w for w in api.reporter.warnings if w.title == "Dataflow Not Ingested")
+    assert "Fabric Items Not Listed" in entry.context[0]
+    assert "workspace_id_pattern" not in entry.context[0]
+
+
 # --- Mapper: semantic-model table -> dataflow entity -----------------------
 
 
@@ -549,6 +567,28 @@ in
     assert [w.title for w in api.reporter.warnings] == [
         "Dataflow Reference Not Resolved"
     ]
+
+
+def test_navigation_without_dataflow_id_is_silent_without_extract_dataflows() -> None:
+    config = _config(extract_dataflows=False)
+    api = _api(config)
+    workspace = _workspace()
+    table = _model_table(
+        """let
+    Source = PowerPlatform.Dataflows(null),
+    Workspaces = Source{[Id="Workspaces"]}[Data],
+    Entity = Workspaces{[entity=SomeParameter]}[Data]
+in
+    Entity"""
+    )
+
+    mcps = _mapper(api, config).extract_lineage(table, MODEL_TABLE_URN, workspace)
+
+    assert mcps == []
+    assert api.reporter.dataflow_references_unresolved == 0
+    assert "Dataflow Reference Not Resolved" not in {
+        w.title for w in api.reporter.warnings
+    }
 
 
 @pytest.mark.parametrize(
@@ -740,6 +780,11 @@ def test_dataflows_are_emitted_even_when_their_workspace_fails_phase_2() -> None
                 ("\u0e01\u0e33\u0e44\u0e23", False, "2"),
             ],
             id="combining_mark_identifiers",
+        ),
+        pytest.param(
+            "section/*a*/S;\nshared/*note*/Policies = let/*b*/x = 1 in x;",
+            [("Policies", True, "let x = 1 in x")],
+            id="block_comment_as_only_separator",
         ),
         pytest.param(
             "sectionData = 1;\nsharedX = 2;",
