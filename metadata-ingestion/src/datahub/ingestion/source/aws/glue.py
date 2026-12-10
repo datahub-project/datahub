@@ -88,6 +88,7 @@ from datahub.ingestion.source.aws.aws_common import (
 )
 from datahub.ingestion.source.aws.glue_connection_claims import (
     build_glue_catalog_claims,
+    read_catalog_account,
 )
 from datahub.ingestion.source.aws.glue_selection import (
     CATALOG_ID_FACT,
@@ -2602,15 +2603,19 @@ class GlueSource(StatefulIngestionSourceBase):
             )
 
     def _build_catalog_claims(self) -> List[ConnectionClaim]:
-        # Claim the catalog under the instance and env its tables are emitted with, so a
-        # cross-account catalog mapped in catalog_to_platform_instance resolves to them.
-        target = self._resolve_platform_instance(self.source_config.catalog_id)
-        return build_glue_catalog_claims(
-            region=self.glue_client.meta.region_name,
-            catalog_id=self.source_config.catalog_id,
-            read_account_id=lambda: (
+        # Tables carry their CatalogId, which is the caller's own account when the recipe
+        # sets no catalog_id. Resolve that account first, so the claim takes the instance
+        # and env catalog_to_platform_instance gives the tables it emits.
+        account = read_catalog_account(
+            self.source_config.catalog_id,
+            lambda: (
                 self.source_config.get_sts_client().get_caller_identity().get("Account")
             ),
+        )
+        target = self._resolve_platform_instance(account)
+        return build_glue_catalog_claims(
+            region=self.glue_client.meta.region_name,
+            account=account,
             arn_partition=_aws_partition_for_region,
             platform_instance=target.platform_instance,
             env=target.env,
