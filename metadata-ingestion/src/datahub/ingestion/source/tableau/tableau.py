@@ -3386,6 +3386,7 @@ class TableauSiteSource:
                 connection_address=self._registry_address(
                     conn.server, conn.port, context=f"datasource={datasource_urn}"
                 ),
+                connection_hostname=parse_database_server_hostname(conn.server),
             )
             upstream_db, platform_instance, platform = (
                 info.upstream_db,
