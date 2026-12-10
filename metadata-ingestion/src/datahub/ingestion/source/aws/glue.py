@@ -2670,9 +2670,10 @@ class GlueSource(StatefulIngestionSourceBase):
                     viewLogic=view_definition.sql if view_definition else "",
                 ),
             ).as_workunit()
-            # Skip resource links that got a COPY edge to the owner: a parsed UpstreamLineage
-            # would overwrite it, under this catalog's instance. The owner's ingestion parses
-            # the SQL.
+            # Skip resource links that got a COPY edge to the owner. upstreamLineage is
+            # written as a whole aspect, so the aggregator's parsed lineage (resolved under
+            # this catalog's instance) would replace that edge rather than add to it. The
+            # owner's own ingestion parses the SQL.
             if view_definition and self.aggregator and link_owner_urn is None:
                 # Glue is a two-level namespace (database.table); the view's Glue
                 # database is the default schema for resolving unqualified tables.
