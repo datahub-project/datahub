@@ -7,13 +7,20 @@ import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
 import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
+import com.datahub.authorization.EntityFieldType;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.metadata.authorization.ApiGroup;
 import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
+import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
+import com.linkedin.policy.DataHubPolicyInfo;
+import com.linkedin.policy.DataHubResourceFilter;
+import com.linkedin.policy.PolicyMatchCondition;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.swagger.v3.oas.annotations.Operation;
@@ -63,16 +70,10 @@ public class PlatformInstanceRegistryController {
 
   private static final int MAX_MEMOIZED_FILTERS = 64;
 
-  private static final int MAX_MEMOIZED_ACTORS = 1024;
-
   private record SnapshotMemo(List<Claim> claims, Map<Optional<Set<String>>, Snapshot> byFilter) {}
-
-  /** Per registry refresh: whether an actor may read every claim. */
-  private record ReadsAllMemo(List<Claim> claims, Map<String, Boolean> byActor) {}
 
   @Autowired private PlatformInstanceRegistryCache registryCache;
   @Nullable private volatile SnapshotMemo snapshotMemo;
-  @Nullable private volatile ReadsAllMemo readsAllMemo;
   @Autowired private AuthorizerChain authorizationChain;
 
   @Qualifier("systemOperationContext")
@@ -91,7 +92,7 @@ public class PlatformInstanceRegistryController {
     List<Claim> claims = registryCache.getClaims();
     Set<String> platformFilter = parsePlatforms(platforms);
     List<Claim> candidates = candidates(claims, null, platformFilter);
-    Visible visible = readableClaims(request, "getPlatformInstanceSnapshot", claims, candidates);
+    Visible visible = readableClaims(request, "getPlatformInstanceSnapshot", candidates);
     // Only a caller who can read every claim of the type shares the memoized snapshot.
     Snapshot snapshot =
         visible.complete() && visible.claims() == candidates
@@ -116,7 +117,7 @@ public class PlatformInstanceRegistryController {
     Set<String> platformFilter = parsePlatforms(platforms);
     List<Claim> claims = registryCache.getClaims();
     List<Claim> candidates = candidates(claims, claimedBy, platformFilter);
-    Visible visible = readableClaims(request, "getPlatformInstanceClaims", claims, candidates);
+    Visible visible = readableClaims(request, "getPlatformInstanceClaims", candidates);
     return ResponseEntity.ok(
         claimedBy(visible.claims(), claimedBy, platformFilter, visible.complete()));
   }
@@ -170,14 +171,13 @@ public class PlatformInstanceRegistryController {
    * check cannot tell a caller with no access from one whose policy names other connections, so it
    * would answer 403 to the second.
    *
-   * <p>{@code complete} is true only for a caller who may read connections as a type and every
-   * claim in the registry. It never depends on the request's filter, so a caller cannot use it to
-   * learn whether a particular pipeline or platform has a claim it may not read. A caller whose
-   * READ names particular connections always gets {@code false}; so does one whose policy excludes
-   * some.
+   * <p>{@code complete} comes from the caller's policies alone, never from which claims exist, so
+   * neither it nor the ETag tells a caller anything about claims it may not read. It is true only
+   * when a policy grants READ on every connection (see {@link #mayReadEveryConnection}); a caller
+   * whose READ names, excludes or filters connections always gets {@code false}. Such a caller also
+   * needs no per-claim check.
    */
-  private Visible readableClaims(
-      HttpServletRequest request, String action, List<Claim> all, List<Claim> claims) {
+  private Visible readableClaims(HttpServletRequest request, String action, List<Claim> claims) {
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(
@@ -191,42 +191,60 @@ public class PlatformInstanceRegistryController {
             authorizationChain,
             authentication,
             true);
+    if (mayReadEveryConnection(authentication.getActor().toUrnStr())) {
+      return new Visible(claims, true);
+    }
     Predicate<Urn> canRead =
         urn ->
             EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
                 opContext, ApiOperation.READ, List.of(urn));
-    List<Claim> readable = readable(claims, canRead);
-    // A requested claim left out already means not every claim is readable, so the registry-wide
-    // check, which gives the same answer, is skipped.
-    boolean complete =
-        readable == claims
-            && AuthUtil.isAPIAuthorizedEntityType(
-                opContext, ApiOperation.READ, DATA_PLATFORM_CONNECTION_ENTITY_NAME)
-            && readsAll(authentication.getActor().toUrnStr(), all, canRead);
-    return new Visible(readable, complete);
+    return new Visible(readable(claims, canRead), false);
   }
 
   /**
-   * Whether the actor may read every claim, checked once per actor and registry refresh: the type
-   * check passes for a policy that excludes particular connections, and only the claims tell. A
-   * policy change shows on the next refresh.
+   * Whether the actor's policies grant READ on every connection: one group of the READ privileges
+   * is granted entirely by policies whose resources are all connections. That is read from the
+   * policies, not by checking claims, so it neither depends on nor reveals which claims exist.
+   * Policies that grant to resource owners, or that filter resources by anything but the entity
+   * type, do not count.
    */
-  private boolean readsAll(String actor, List<Claim> all, Predicate<Urn> canRead) {
-    ReadsAllMemo memo = readsAllMemo;
-    if (memo == null || memo.claims() != all) {
-      memo = new ReadsAllMemo(all, new ConcurrentHashMap<>());
-      readsAllMemo = memo;
+  private boolean mayReadEveryConnection(String actor) {
+    if (!AuthUtil.isRestApiAuthorizationEnabled()) {
+      return true;
     }
-    Boolean known = memo.byActor().get(actor);
-    if (known != null) {
-      return known;
+    Set<String> granted =
+        authorizationChain.getActorPolicies(UrnUtils.getUrn(actor)).stream()
+            .filter(PlatformInstanceRegistryController::coversEveryConnection)
+            .flatMap(policy -> policy.getPrivileges().stream())
+            .collect(Collectors.toSet());
+    return AuthUtil.lookupAPIPrivilege(
+            ApiGroup.ENTITY, ApiOperation.READ, DATA_PLATFORM_CONNECTION_ENTITY_NAME)
+        .stream()
+        .anyMatch(group -> group.stream().allMatch(p -> granted.contains(p.getType())));
+  }
+
+  /** Mirrors how the policy engine matches resources: a filter, when present, replaces the rest. */
+  @VisibleForTesting
+  static boolean coversEveryConnection(DataHubPolicyInfo policy) {
+    if (!PoliciesConfig.ACTIVE_POLICY_STATE.equals(policy.getState())
+        || (policy.getActors() != null && policy.getActors().isResourceOwners())) {
+      return false;
     }
-    boolean result = all.stream().allMatch(c -> canRead.test(c.getUrn()));
-    // Actors come from requests, so the memo is bounded.
-    if (memo.byActor().size() < MAX_MEMOIZED_ACTORS) {
-      memo.byActor().put(actor, result);
+    if (PoliciesConfig.PLATFORM_POLICY_TYPE.equals(policy.getType()) || !policy.hasResources()) {
+      return true;
     }
-    return result;
+    DataHubResourceFilter resources = policy.getResources();
+    if (resources.hasFilter()) {
+      return resources.getFilter().getCriteria().stream()
+          .allMatch(
+              criterion ->
+                  EntityFieldType.TYPE.name().equals(criterion.getField())
+                      && criterion.getCondition() == PolicyMatchCondition.EQUALS
+                      && criterion.getValues().contains(DATA_PLATFORM_CONNECTION_ENTITY_NAME));
+    }
+    return (!resources.hasType()
+            || DATA_PLATFORM_CONNECTION_ENTITY_NAME.equals(resources.getType()))
+        && (!resources.hasResources() || resources.isAllResources());
   }
 
   private record Visible(List<Claim> claims, boolean complete) {}
