@@ -52,7 +52,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         SparkStreamingEventToDatahub.generateUrnFromStreamingDescription(
@@ -75,7 +75,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         SparkStreamingEventToDatahub.generateUrnFromStreamingDescription(
@@ -99,7 +99,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         SparkStreamingEventToDatahub.generateUrnFromStreamingDescription(
@@ -123,7 +123,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         SparkStreamingEventToDatahub.generateUrnFromStreamingDescription(
@@ -147,7 +147,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         SparkStreamingEventToDatahub.generateUrnFromStreamingDescription(
@@ -173,7 +173,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         SparkStreamingEventToDatahub.generateUrnFromStreamingDescription(
@@ -197,7 +197,8 @@ public class OpenLineageEventToDatahubTest {
                 + "}");
 
     DatahubOpenlineageConfig conf =
-        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(datahubConfig, new SparkAppContext());
+        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
+            datahubConfig, new SparkAppContext(), null);
 
     ConnectionInstanceDetail glue =
         conf.getConnectionInstanceMap().get("arn:aws:glue:us-east-1:111122223333");
@@ -224,7 +225,8 @@ public class OpenLineageEventToDatahubTest {
                 + "}");
 
     DatahubOpenlineageConfig conf =
-        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(datahubConfig, new SparkAppContext());
+        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
+            datahubConfig, new SparkAppContext(), null);
 
     // Custom envs are kept, upper-cased like built-in ones; DataHub checks registration on write.
     assertEquals("MY_ENV", conf.getEnv());
@@ -267,7 +269,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         SparkStreamingEventToDatahub.generateUrnFromStreamingDescription(
@@ -292,7 +294,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(
@@ -316,7 +318,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(
@@ -339,7 +341,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(
@@ -368,7 +370,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(
@@ -407,7 +409,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     Optional<DatasetUrn> urn =
         OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(
@@ -484,7 +486,7 @@ public class OpenLineageEventToDatahubTest {
               SparkLineageConf.builder();
           sparkLineageConfBuilder.openLineageConf(
               SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-                  datahubConfig, new SparkAppContext()));
+                  datahubConfig, new SparkAppContext(), null));
 
           Optional<DatasetUrn> urn =
               OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(
@@ -506,7 +508,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
     String olEvent =
         IOUtils.toString(
             this.getClass().getResourceAsStream("/ol_events/sample_spark.json"),
@@ -526,7 +528,7 @@ public class OpenLineageEventToDatahubTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
     String olEvent =
         IOUtils.toString(
             this.getClass().getResourceAsStream("/ol_events/sample_failed_spark.json"),
@@ -854,7 +856,8 @@ public class OpenLineageEventToDatahubTest {
                 + "}");
 
     DatahubOpenlineageConfig conf =
-        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(datahubConfig, new SparkAppContext());
+        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
+            datahubConfig, new SparkAppContext(), null);
 
     assertEquals(
         Optional.of(FabricType.PROD),
@@ -876,7 +879,8 @@ public class OpenLineageEventToDatahubTest {
                 + "}");
 
     DatahubOpenlineageConfig conf =
-        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(datahubConfig, new SparkAppContext());
+        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
+            datahubConfig, new SparkAppContext(), null);
 
     assertTrue(conf.getConnectionInstanceMap().containsKey("postgres://good:5432"));
     assertTrue(!conf.getConnectionInstanceMap().containsKey("postgres://typo:5432"));

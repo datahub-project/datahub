@@ -168,11 +168,6 @@ public class SparkConfigParser {
   }
 
   public static DatahubOpenlineageConfig sparkConfigToDatahubOpenlineageConf(
-      Config sparkConfig, SparkAppContext sparkAppContext) {
-    return sparkConfigToDatahubOpenlineageConf(sparkConfig, sparkAppContext, null);
-  }
-
-  public static DatahubOpenlineageConfig sparkConfigToDatahubOpenlineageConf(
       Config sparkConfig,
       SparkAppContext sparkAppContext,
       PlatformInstanceRegistry platformInstanceRegistry) {
