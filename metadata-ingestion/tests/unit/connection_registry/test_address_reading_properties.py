@@ -159,7 +159,13 @@ def test_an_at_after_a_password_claims_nothing(address: Address) -> None:
 @given(
     addresses(
         schemes=_SQLALCHEMY_SCHEMES,
-        tails=("/db?host=other.example.com", "/db?port=6000", "/db?unix_socket=/tmp/s"),
+        tails=(
+            "/db?host=other.example.com",
+            "/db?port=6000",
+            "/db?unix_socket=/tmp/s",
+            "/db?read_default_file=/etc/my.cnf",
+            "/db?alt_hosts=other.example.com:9000",
+        ),
     )
 )
 def test_a_query_that_redirects_the_connection_claims_nothing(address: Address) -> None:
