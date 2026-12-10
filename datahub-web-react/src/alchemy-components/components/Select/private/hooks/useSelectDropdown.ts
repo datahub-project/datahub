@@ -37,7 +37,11 @@ export default function useSelectDropdown(
         close();
     }, [close]);
 
-    const onDropdownPointerDownCapture = useClickOutside(handleOutsideClick, { wrappers: [selectRef, dropdownRef] });
+    useClickOutside(handleOutsideClick, {
+        wrappers: [selectRef, dropdownRef],
+        // A DatePicker in the dropdown, such as in its options footer, portals its calendar outside it
+        ignoreSelector: '.ant-picker-dropdown',
+    });
 
     useEffect(() => {
         if (isVisible) {
@@ -56,5 +60,5 @@ export default function useSelectDropdown(
         }
     }, [isVisible, close]);
 
-    return { isOpen, isVisible, open, close, toggle, onDropdownPointerDownCapture };
+    return { isOpen, isVisible, open, close, toggle };
 }

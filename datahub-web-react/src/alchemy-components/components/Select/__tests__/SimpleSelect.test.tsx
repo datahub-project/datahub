@@ -105,14 +105,7 @@ describe('SimpleSelect empty state', () => {
 });
 
 describe('SimpleSelect outside clicks', () => {
-    function press(element: Element) {
-        act(() => {
-            fireEvent.pointerDown(element);
-            fireEvent.mouseDown(element);
-        });
-    }
-
-    it('stays open for clicks in content its footer portals elsewhere, like a date picker calendar', () => {
+    it("stays open for clicks in a date picker's calendar, which portals outside the dropdown", () => {
         const onOpenChange = vi.fn();
         render(
             <ThemeProvider theme={themeV2}>
@@ -120,17 +113,19 @@ describe('SimpleSelect outside clicks', () => {
                     options={OPTIONS}
                     placeholder="Select an asset"
                     onOpenChange={onOpenChange}
-                    renderOptionsFooter={() => createPortal(<div data-testid="portaled" />, document.body)}
+                    renderOptionsFooter={() =>
+                        createPortal(<div className="ant-picker-dropdown" data-testid="calendar" />, document.body)
+                    }
                 />
             </ThemeProvider>,
         );
         toggle();
         expect(onOpenChange).toHaveBeenLastCalledWith(true);
 
-        press(screen.getByTestId('portaled'));
+        fireEvent.mouseDown(screen.getByTestId('calendar'));
         expect(onOpenChange).toHaveBeenLastCalledWith(true);
 
-        press(document.body);
+        fireEvent.mouseDown(document.body);
         expect(onOpenChange).toHaveBeenLastCalledWith(false);
     });
 });
