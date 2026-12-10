@@ -36,7 +36,7 @@ eviction:
     full:
       enabled: true
       # One near-cache slot per FULL graph key in entityGraphSnapshots.full; increase when adding graphs with scope.mode: FULL
-      maxSize: 3
+      maxSize: 2
     partial:
       enabled: false
       # PARTIAL snapshots are often large and numerous; keep off to avoid replicating component blobs on every GMS pod
