@@ -1,4 +1,5 @@
 import pytest
+from sqlalchemy.engine.url import make_url
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
@@ -6,7 +7,6 @@ from datahub.ingestion.source.redshift.config import RedshiftConfig
 from datahub.ingestion.source.sql.mysql import MySQLConfig, MySQLSource
 from datahub.ingestion.source.sql.postgres.source import PostgresConfig
 from datahub.ingestion.source.sql.sql_connection_claims import (
-    UNREADABLE_URI_ADDRESS,
     build_sql_connection_claims,
 )
 from datahub.ingestion.source_report.ingestion_stage import PLATFORM_INSTANCE_CLAIMS
@@ -49,15 +49,21 @@ def test_a_single_label_host_is_claimed() -> None:
     assert not report.addresses_not_claimed
 
 
-def test_sqlalchemy_uri_host_wins_over_host_port() -> None:
-    config = PostgresConfig(
-        host_port="unused:5432",
-        sqlalchemy_uri="postgresql+psycopg2://etl_user:pw@pg.internal:6432/app",
+def _claim_connected(uri: str, report: ConnectionClaimReport) -> list:
+    config = PostgresConfig(host_port="unused.example.com:5432", sqlalchemy_uri=uri)
+    claims = build_sql_connection_claims(
+        config, "postgres", report, connected_url=make_url(uri)
+    )
+    return [c.key.namespace for c in claims]
+
+
+def test_the_connected_host_wins_over_host_port() -> None:
+    namespaces = _claim_connected(
+        "postgresql+psycopg2://etl_user:pw@pg.internal:6432/app",
+        ConnectionClaimReport(),
     )
 
-    [claim] = build_sql_connection_claims(config, "postgres", ConnectionClaimReport())
-
-    assert claim.key.namespace == "postgres://pg.internal:6432"
+    assert namespaces == ["postgres://pg.internal:6432"]
 
 
 @pytest.mark.parametrize(
@@ -67,12 +73,31 @@ def test_sqlalchemy_uri_host_wins_over_host_port() -> None:
         ("postgresql://[2001:db8::1]/app", "postgres://[2001:db8::1]:5432"),
     ],
 )
-def test_sqlalchemy_uri_with_an_ipv6_host_is_claimed(uri: str, namespace: str) -> None:
-    config = PostgresConfig(host_port="unused:5432", sqlalchemy_uri=uri)
+def test_a_connected_ipv6_host_is_claimed(uri: str, namespace: str) -> None:
+    assert _claim_connected(uri, ConnectionClaimReport()) == [namespace]
 
-    [claim] = build_sql_connection_claims(config, "postgres", ConnectionClaimReport())
 
-    assert claim.key.namespace == namespace
+def test_an_at_in_the_database_name_claims_the_connected_server() -> None:
+    assert _claim_connected(
+        "postgresql://db.example.com/tenant@archive", ConnectionClaimReport()
+    ) == ["postgres://db.example.com:5432"]
+
+
+def test_a_sqlalchemy_uri_without_a_connection_is_not_claimed() -> None:
+    report = ConnectionClaimReport()
+
+    claims = build_sql_connection_claims(
+        PostgresConfig(
+            host_port="fallback.example.com:5432",
+            sqlalchemy_uri="postgresql://db.example.com/app",
+        ),
+        "postgres",
+        report,
+    )
+
+    assert claims == []
+    assert "example.com" not in repr(list(report.addresses_not_claimed))
+    assert report.claims_incomplete
 
 
 def test_an_address_that_cannot_be_keyed_is_reported() -> None:
@@ -84,37 +109,17 @@ def test_an_address_that_cannot_be_keyed_is_reported() -> None:
 
     assert claims == []
     assert list(report.addresses_not_claimed) == ["2001:db8::1:5432"]
+    # Nothing is retired on a run that cannot tell which server it presents.
+    assert report.claims_incomplete
 
 
 def test_an_unkeyed_address_is_reported_without_its_user_info() -> None:
     report = ConnectionClaimReport()
     # An unencoded @ in the password: SQLAlchemy's host keeps the rest of it. Built in
     # parts so the secret scanner does not take the fixture for a credential.
-    uri = "postgresql://svc:fragment" + "@rest@db_ex+ample.com/db"
-
-    build_sql_connection_claims(
-        PostgresConfig(sqlalchemy_uri=uri, host_port="fallback.example.com:5432"),
-        "postgres",
-        report,
-    )
+    _claim_connected("postgresql://svc:fragment" + "@rest@db_ex+ample.com/db", report)
 
     assert list(report.addresses_not_claimed) == ["db_ex+ample.com"]
-
-
-def test_a_uri_read_two_ways_is_neither_claimed_nor_shown() -> None:
-    report = ConnectionClaimReport()
-    # SQLAlchemy ends the password at the first @ and connects to "et"; the claim rule
-    # ends it at the last @. Built in parts for the secret scanner.
-    uri = "postgresql://svc:secr" + "@et/rest@db.example.com/db"
-
-    claims = build_sql_connection_claims(
-        PostgresConfig(sqlalchemy_uri=uri, host_port="fallback.example.com:5432"),
-        "postgres",
-        report,
-    )
-
-    assert claims == []
-    assert list(report.addresses_not_claimed) == [UNREADABLE_URI_ADDRESS]
 
 
 def test_single_database_recipe_claims_the_whole_server() -> None:
