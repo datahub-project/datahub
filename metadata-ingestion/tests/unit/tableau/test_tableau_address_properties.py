@@ -218,6 +218,58 @@ def test_a_sql_server_name_property_reads_as_its_host(
     assert str(database_server_address(server + extra)).lower() == expected
 
 
+@_SETTINGS
+@given(
+    st.sampled_from(HOSTS),
+    st.sampled_from((None, "inst", "SQL2019")),
+    st.sampled_from((None, 1433, 1500)),
+    st.sampled_from(("server", "instance", "port", "all")),
+    st.booleans(),
+    st.sampled_from(("jdbc:sqlserver://", "jdbc:jtds:sqlserver://")),
+)
+def test_a_sql_server_instance_and_port_read_alike_wherever_written(
+    host: str,
+    instance: Optional[str],
+    port: Optional[int],
+    in_properties: str,
+    braced: bool,
+    scheme: str,
+) -> None:
+    # The driver connects to the same server whether the instance and port follow
+    # the server name or come as properties, so both read as host\instance:port.
+    def value(text: str) -> str:
+        return "{" + text.replace("}", "}}") + "}" if braced else text
+
+    instance_key = "instance" if "jtds" in scheme else "instanceName"
+    server, properties = host, ""
+    if instance:
+        if in_properties in ("instance", "all"):
+            properties += f";{instance_key}={value(instance)}"
+        else:
+            server += f"\\{instance}"
+    if port:
+        if in_properties in ("port", "all"):
+            properties += f";portNumber={value(str(port))}"
+        else:
+            server += f":{port}"
+    if in_properties == "all" and "jtds" not in scheme:
+        properties = f";serverName={value(server)}" + properties
+        server = ""
+    text = f"{scheme}{server}{properties};databaseName=app"
+
+    if host.startswith("[") and instance:
+        # An IPv6 server with a named instance has no key.
+        with pytest.raises(ValueError):
+            database_server_address(text)
+        return
+    expected = (
+        host.lower()
+        + (f"\\{instance.lower()}" if instance else "")
+        + (f":{port}" if port else "")
+    )
+    assert str(database_server_address(text)).lower() == expected, text
+
+
 def _shown(source: Any, caplog: pytest.LogCaptureFixture) -> tuple:
     resolver_report = source.platform_instance_resolver.report
     return (
@@ -364,6 +416,31 @@ def test_an_address_not_shown_still_resolves_and_reports_a_placeholder(
         ("jdbc:sqlserver://svc" + "@db.example.com", None, False),
         ("jdbc:jtds:sqlserver://svc_user:12" + "34?db.example.com", None, False),
         ("postgresql://db.example.com ", "db.example.com", True),
+        # SQL Server's instance and port properties, and braced values.
+        (
+            "jdbc:sqlserver://db.example.com;instanceName=inst",
+            "db.example.com\\inst",
+            True,
+        ),
+        (
+            "jdbc:sqlserver://db.example.com;portNumber=1500",
+            "db.example.com:1500",
+            True,
+        ),
+        (
+            "jdbc:sqlserver://;serverName={db.example.com};portNumber=1500",
+            "db.example.com:1500",
+            True,
+        ),
+        (
+            "jdbc:jtds:sqlserver://db.example.com/app;instance=inst",
+            "db.example.com\\inst",
+            True,
+        ),
+        ("jdbc:sqlserver://[2001:db8::1]\\inst", None, False),
+        ("jdbc:sqlserver://[2001:db8::1];instanceName=inst", None, False),
+        ("jdbc:sqlserver://;serverName={db;x}", None, False),
+        ("jdbc:sqlserver://;serverName={svc" + "@db.example.com}", None, False),
     ],
 )
 def test_tableau_addresses_from_reviews(
