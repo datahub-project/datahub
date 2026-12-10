@@ -940,24 +940,41 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
         host, port_text = authority.rsplit(":", 1)
     else:
         host = authority
+    if is_url and body.lower().startswith(_SEMICOLON_PROPERTY_SCHEMES):
+        # Their grammar allows only ;key=value properties after the server (and one
+        # /database for jTDS). Anything else, such as user:1234;password, is not an
+        # address: the part taken for host and port can be credentials.
+        tail_grammar = (
+            _JTDS_TAIL if body.lower().startswith("jtds:") else _SQL_SERVER_TAIL
+        )
+        if not tail_grammar.fullmatch(tail):
+            raise ValueError("malformed properties in a SQL Server address")
+    elif "@" in body:
+        # urlparse and the user-info rule must name the same host. An @ after a / is
+        # part of an unencoded password (admin:pa/ss@host) or of the path
+        # (host/tenant@archive); one after a ; is part of a password or of a
+        # property. Nothing tells them apart, so neither reading is used. An address
+        # without a scheme is read as a URL's authority; its ; properties
+        # (host:port;user=me@corp.com) are left out, as nothing else reads them.
+        second = (
+            _urlsplit_hostname(body)
+            if is_url
+            else _urlsplit_hostname("//" + server.split(";", 1)[0])
+        )
+        if second not in (None, host.lower()):
+            raise ValueError("user info and host cannot be told apart")
     if is_url:
         host = host.lower()
-        if (
-            "@" in body
-            and not body.lower().startswith(_SEMICOLON_PROPERTY_SCHEMES)
-            and _urlsplit_hostname(body) not in (None, host)
-        ):
-            # urlparse and the user-info rule name different hosts. An @ after a / is
-            # part of an unencoded password (admin:pa/ss@host) or of the path
-            # (host/tenant@archive); one after a ; is part of a password or of a
-            # property. Nothing tells them apart, so neither reading is used.
-            raise ValueError("user info and host cannot be told apart")
     return host or None, _positive_port(port_text)
 
 
 # JDBC URLs whose properties follow the host after a ;, where user=me@corp.com is
 # ordinary and urlparse misreads the host.
 _SEMICOLON_PROPERTY_SCHEMES = ("sqlserver:", "jtds:")
+# A property value may be braced to hold a ;, as in password={a;b}.
+_PROPERTY = r";[^;={}]+=(?:\{[^}]*\}|[^;{}]*)"
+_SQL_SERVER_TAIL = re.compile(rf"(?:{_PROPERTY})*;?")
+_JTDS_TAIL = re.compile(rf"(?:/[^;/?#@]*)?(?:{_PROPERTY})*;?")
 
 
 def _is_ipv6(text: str) -> bool:
