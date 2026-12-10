@@ -1457,6 +1457,22 @@ class TableauSiteSource:
                 connection_type,
             )
 
+    def _populate_database_server_hostname_map_for_registry(self) -> None:
+        """The servers are read here only to resolve upstream instances from the
+        registry, which a run can do without: a failed read must not stop it."""
+        try:
+            self._populate_database_server_hostname_map()
+        except Exception as e:
+            # A partial map would resolve some servers and not others.
+            self.database_server_hostname_map.clear()
+            self.report.warning(
+                title="Platform instances not resolved from the registry",
+                message="Reading the Tableau database servers failed, so upstream "
+                "tables keep the platform instance the recipe gives them.",
+                context=f"site={self.site_content_url}",
+                exc=e,
+            )
+
     def _get_all_project(self) -> Dict[str, TableauProject]:
         all_project_map: Dict[str, TableauProject] = {}
 
@@ -4807,13 +4823,16 @@ class TableauSiteSource:
 
             # `is not None` rather than truthiness: an empty map is a valid way to opt
             # into the per-server INFO log while working out which ids to route.
-            if (
+            recipe_maps_servers = (
                 self.config.database_hostname_to_platform_instance_map is not None
                 or self.config.database_id_to_platform_instance_map is not None
-                or self.platform_instance_resolver is not None
-            ):
+            )
+            if recipe_maps_servers or self.platform_instance_resolver is not None:
                 with PerfTimer() as timer:
-                    self._populate_database_server_hostname_map()
+                    if recipe_maps_servers:
+                        self._populate_database_server_hostname_map()
+                    else:
+                        self._populate_database_server_hostname_map_for_registry()
                     self.report.populate_database_server_hostname_map_timer[
                         self.site_content_url
                     ] = timer.elapsed_seconds(digits=2)

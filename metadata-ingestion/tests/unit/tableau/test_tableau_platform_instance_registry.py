@@ -1,10 +1,12 @@
 """Tableau resolves an upstream table's platform instance from the registry when the
 recipe maps none for that database server."""
 
-from typing import Dict, Optional
+from typing import Any, Dict, Iterator, Optional
+from unittest import mock
 
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
+from datahub.ingestion.source.tableau.tableau import TableauSiteSource
 from datahub.ingestion.source.tableau.tableau_common import (
     get_overridden_info,
 )
@@ -92,4 +94,54 @@ def test_claim_env_is_not_used_when_recipe_mapping_decided_the_instance() -> Non
     assert (
         _env("PROD", env_is_default=True, platform_instance_map={"snowflake": "legacy"})
         == "PROD"
+    )
+
+
+_TABLE = {
+    "id": "t1",
+    "name": "orders",
+    "schema": "public",
+    "fullName": "[public].[orders]",
+    "connectionType": "snowflake",
+    "database": {"name": "ANALYTICS", "id": _DB_ID},
+    "columnsConnection": {"totalCount": 1},
+}
+
+
+def _upstream_urn(source: TableauSiteSource) -> str:
+    source.platform_instance_resolver = _resolver("prod_a")
+    source.database_server_hostname_map = dict(_HOSTNAMES)
+    upstreams, _ = source.get_upstream_tables([_TABLE], "ds", None, False)
+    assert len(upstreams) == 1
+    return upstreams[0].dataset
+
+
+def test_upstream_table_takes_the_claims_env(site_source: Any) -> None:
+    assert _upstream_urn(site_source()) == (
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+        "prod_a.analytics.public.orders,DEV)"
+    )
+
+
+def test_upstream_table_keeps_the_env_the_recipe_sets(site_source: Any) -> None:
+    assert _upstream_urn(site_source(env="PROD")).endswith(",PROD)")
+
+
+def _servers_then_failure(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+    yield {"id": _DB_ID, "hostName": "acme-prod.snowflakecomputing.com"}
+    raise RuntimeError("Query databaseServersConnection error: retries exhausted")
+
+
+def test_failed_server_read_for_the_registry_only_warns(site_source: Any) -> None:
+    source = site_source()
+    with mock.patch.object(
+        source, "get_connection_objects", side_effect=_servers_then_failure
+    ):
+        source._populate_database_server_hostname_map_for_registry()
+
+    # Half a map would resolve some servers and not others.
+    assert source.database_server_hostname_map == {}
+    assert any(
+        w.title == "Platform instances not resolved from the registry"
+        for w in source.report.warnings
     )
