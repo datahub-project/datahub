@@ -283,4 +283,22 @@ public class PlatformInstanceRegistryCacheTest {
       assertEquals(cache.getClaims().stream().map(Claim::getUrn).toList(), List.of(LIVE));
     }
   }
+
+  @Test
+  public void testAnErrorFromTheFirstLoadAlsoBacksOff() throws Exception {
+    OperationContext opContext = mock(OperationContext.class);
+    EntityService<?> entityService = storeWith(opContext);
+    when(entityService.listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt()))
+        .thenThrow(new OutOfMemoryError("scan too large"));
+    Clock clock = mock(Clock.class);
+    when(clock.millis()).thenReturn(0L);
+
+    try (PlatformInstanceRegistryCache cache =
+        new PlatformInstanceRegistryCache(entityService, opContext, 3600, 0, clock)) {
+      assertThrows(OutOfMemoryError.class, cache::getClaims);
+      assertThrows(IllegalStateException.class, cache::getClaims);
+      verify(entityService, times(1))
+          .listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt());
+    }
+  }
 }

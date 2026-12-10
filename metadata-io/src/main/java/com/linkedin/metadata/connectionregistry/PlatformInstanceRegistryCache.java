@@ -63,7 +63,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   @Nullable private volatile List<Claim> claims;
 
   // Guarded by this. Set while the first load keeps failing, so lookups in between fail fast.
-  @Nullable private RuntimeException lastLoadFailure;
+  @Nullable private Throwable lastLoadFailure;
   private long lastLoadFailureMillis;
 
   /**
@@ -136,7 +136,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
       claims = loaded;
       lastLoadFailure = null;
       return loaded;
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | Error e) {
       lastLoadFailure = e;
       // Timed from the failure, not the attempt: a load that takes longer than the back-off to
       // fail would otherwise let the next lookup start another full scan at once.
