@@ -293,6 +293,13 @@ def _url_hostname(rest: str) -> Optional[str]:
     return host.lower() or None
 
 
+def could_name_a_server(text: str) -> bool:
+    """Whether ``text`` could name a server under any address grammar a key accepts: a
+    host with an optional port, a SQL Server ``host\\instance``, a host list, or an
+    IPv6 literal with or without its brackets."""
+    return _is_ipv6(text) or _PLAIN_AUTHORITY.fullmatch(text) is not None
+
+
 def _host_of_authority(authority: str) -> str:
     if authority.startswith("["):
         return authority[1 : authority.find("]")].lower()
