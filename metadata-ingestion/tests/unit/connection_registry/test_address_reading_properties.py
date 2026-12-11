@@ -8,12 +8,12 @@ import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 from sqlalchemy.engine.url import make_url
 
-from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
-from datahub.ingestion.connection_registry.namespace import (
+from datahub.ingestion.connection_registry.address_grammar import (
     UnreadableAddress,
-    normalize_namespace,
     read_authority,
 )
+from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
+from datahub.ingestion.connection_registry.namespace import normalize_namespace
 from datahub.ingestion.source.sql.mysql import MySQLConfig
 from datahub.ingestion.source.sql.postgres.source import PostgresConfig
 from datahub.ingestion.source.sql.sql_config import BasicSQLAlchemyConfig
