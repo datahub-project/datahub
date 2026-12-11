@@ -69,4 +69,16 @@ record DataPlatformConnectionInfo {
    * built by another version instead of missing them silently. Absent on claims written by hand.
    */
   normalizerVersion: optional int
+
+  /**
+   * Set when this connection is another address of an already claimed server, e.g. a load
+   * balancer a consumer connects through. It names that server's connection, and the connection
+   * resolves to that claim's current instance and env, so it follows a renamed instance. An
+   * alias stores no instance of its own. Written by operators.
+   */
+  @Relationship = {
+    "name": "AliasOf",
+    "entityTypes": [ "dataPlatformConnection" ]
+  }
+  aliasOf: optional Urn
 }

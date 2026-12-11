@@ -204,6 +204,64 @@ public class PlatformInstanceRegistryCacheTest {
   }
 
   @Test
+  public void testAliasesFollowTheirTargetsCurrentInstance() {
+    Urn target = connection('1');
+    Claim server = claim(target, "snowflake", "prod_b", null);
+    Claim loadBalancer = claim(connection('2'), "snowflake", null, target);
+    Claim readReplica = claim(connection('3'), "snowflake", null, target);
+    Claim otherPlatform = claim(connection('4'), "postgres", null, target);
+    Claim dangling = claim(connection('5'), "snowflake", null, connection('9'));
+    Claim chained = claim(connection('6'), "snowflake", null, connection('2'));
+
+    List<Claim> resolved =
+        PlatformInstanceRegistryCache.resolveAliases(
+            List.of(server, loadBalancer, readReplica, otherPlatform, dangling, chained));
+
+    assertEquals(
+        resolved.stream().map(Claim::getUrn).toList(),
+        List.of(target, connection('2'), connection('3')));
+    for (Claim claim : resolved) {
+      assertEquals(claim.getInstance(), "prod_b");
+      assertEquals(claim.getEnv(), "PROD");
+    }
+  }
+
+  @Test
+  public void testAnAliasResolvesInItsTargetsState() {
+    Urn active = connection('1');
+    Urn withdrawn = connection('2');
+    List<Claim> resolved =
+        PlatformInstanceRegistryCache.resolveAliases(
+            List.of(
+                claim(active, "snowflake", null, null).toBuilder().state("ACTIVE").build(),
+                claim(withdrawn, "snowflake", null, null).toBuilder().state("RETIRED").build(),
+                claim(connection('3'), "snowflake", null, active).toBuilder()
+                    .state("RETIRED")
+                    .build(),
+                claim(connection('4'), "snowflake", null, withdrawn).toBuilder()
+                    .state("ACTIVE")
+                    .build()));
+
+    assertEquals(resolved.get(2).getState(), "ACTIVE");
+    assertEquals(resolved.get(3).getState(), "RETIRED");
+  }
+
+  private static Urn connection(char id) {
+    return UrnUtils.getUrn("urn:li:dataPlatformConnection:" + String.valueOf(id).repeat(64));
+  }
+
+  private static Claim claim(Urn urn, String platform, String instance, Urn aliasOf) {
+    return Claim.builder()
+        .urn(urn)
+        .platform(platform)
+        .instance(instance)
+        .env(aliasOf == null ? "PROD" : null)
+        .claimedBy(List.of())
+        .aliasOf(aliasOf)
+        .build();
+  }
+
+  @Test
   public void testSoftDeletedConnectionIsLeftOut() throws Exception {
     OperationContext opContext = mock(OperationContext.class);
     try (PlatformInstanceRegistryCache cache =

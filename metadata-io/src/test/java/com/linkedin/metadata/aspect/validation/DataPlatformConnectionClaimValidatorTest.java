@@ -2,6 +2,8 @@ package com.linkedin.metadata.aspect.validation;
 
 import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -18,7 +20,9 @@ import com.linkedin.data.template.StringArray;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
+import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
@@ -247,6 +251,89 @@ public class DataPlatformConnectionClaimValidatorTest {
         validate(claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR), retired).isEmpty());
   }
 
+  private static final Urn TARGET = connectionUrn(NAMESPACE);
+  private static final String ALIAS_NAMESPACE = "snowflake://acme-lb";
+
+  @Test
+  public void testAliasOfAClaimedConnectionAllowed() {
+    RetrieverContext stored = storedClaims(TARGET, claim(PROD_A, CONNECTOR));
+    assertTrue(validate(connectionUrn(ALIAS_NAMESPACE), alias(TARGET), null, stored).isEmpty());
+    // Any number of addresses may be aliases of the same connection.
+    assertTrue(
+        validate(
+                connectionUrn("snowflake://acme-ro"),
+                alias(TARGET).setConnectionNamespace("snowflake://acme-ro"),
+                null,
+                stored)
+            .isEmpty());
+  }
+
+  @Test
+  public void testAliasMustNameAStoredNonAliasClaimOfItsPlatform() {
+    Urn aliasUrn = connectionUrn(ALIAS_NAMESPACE);
+    assertEquals(validate(aliasUrn, alias(TARGET), null, storedClaims(null, null)).size(), 1);
+
+    DataPlatformConnectionInfo otherPlatform =
+        claim(PROD_A, CONNECTOR).setPlatform(UrnUtils.getUrn("urn:li:dataPlatform:postgres"));
+    assertEquals(
+        validate(aliasUrn, alias(TARGET), null, storedClaims(TARGET, otherPlatform)).size(), 1);
+
+    DataPlatformConnectionInfo chained =
+        claim(null, MANUAL).setAliasOf(connectionUrn("snowflake://acme-elsewhere"));
+    assertEquals(validate(aliasUrn, alias(TARGET), null, storedClaims(TARGET, chained)).size(), 1);
+  }
+
+  @Test
+  public void testAliasIsAnOperatorPointerWithoutAnInstance() {
+    RetrieverContext stored = storedClaims(TARGET, claim(PROD_A, CONNECTOR));
+    Urn aliasUrn = connectionUrn(ALIAS_NAMESPACE);
+    assertEquals(validate(aliasUrn, alias(TARGET).setOrigin(CONNECTOR), null, stored).size(), 1);
+    assertEquals(validate(aliasUrn, alias(TARGET).setInstance(PROD_A), null, stored).size(), 1);
+    assertEquals(validate(TARGET, claim(null, MANUAL).setAliasOf(TARGET), null, stored).size(), 1);
+  }
+
+  @Test
+  public void testConnectorCannotOverwriteAnAlias() {
+    RetrieverContext stored = storedClaims(TARGET, claim(PROD_A, CONNECTOR));
+    DataPlatformConnectionInfo connectorClaim =
+        claim(PROD_A, CONNECTOR).setConnectionNamespace(ALIAS_NAMESPACE);
+    assertEquals(
+        validate(connectionUrn(ALIAS_NAMESPACE), connectorClaim, alias(TARGET), stored).size(), 1);
+    // With no instance the claim would otherwise look unchanged and drop the pointer.
+    DataPlatformConnectionInfo noInstance =
+        claim(null, CONNECTOR).setConnectionNamespace(ALIAS_NAMESPACE);
+    assertEquals(
+        validate(connectionUrn(ALIAS_NAMESPACE), noInstance, alias(TARGET), stored).size(), 1);
+  }
+
+  private static final DataPlatformConnectionClaimOrigin CONNECTOR =
+      DataPlatformConnectionClaimOrigin.CONNECTOR;
+  private static final DataPlatformConnectionClaimOrigin MANUAL =
+      DataPlatformConnectionClaimOrigin.MANUAL;
+
+  private static Urn connectionUrn(String namespace) {
+    return UrnUtils.getUrn(
+        "urn:li:dataPlatformConnection:" + ConnectionKeys.connectionId("snowflake", namespace));
+  }
+
+  private static DataPlatformConnectionInfo alias(Urn target) {
+    return claim(null, MANUAL).setConnectionNamespace(ALIAS_NAMESPACE).setAliasOf(target);
+  }
+
+  /** A retriever that holds {@code info} as the stored claim of {@code urn}, or no claim. */
+  private static RetrieverContext storedClaims(
+      @Nullable Urn urn, @Nullable DataPlatformConnectionInfo info) {
+    AspectRetriever retriever = mock(AspectRetriever.class);
+    if (urn != null && info != null) {
+      when(retriever.getLatestAspectObject(
+              any(), eq(urn), eq(DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME)))
+          .thenReturn(new Aspect(info.data()));
+    }
+    RetrieverContext context = mock(RetrieverContext.class);
+    when(context.getAspectRetriever()).thenReturn(retriever);
+    return context;
+  }
+
   @Test
   public void testLowerPrecedenceCannotTakeOverRetiredClaim() {
     DataPlatformConnectionInfo retired = claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL);
@@ -298,6 +385,14 @@ public class DataPlatformConnectionClaimValidatorTest {
 
   private static List<AspectValidationException> validate(
       Urn urn, DataPlatformConnectionInfo proposed, @Nullable DataPlatformConnectionInfo previous) {
+    return validate(urn, proposed, previous, mock(RetrieverContext.class));
+  }
+
+  private static List<AspectValidationException> validate(
+      Urn urn,
+      DataPlatformConnectionInfo proposed,
+      @Nullable DataPlatformConnectionInfo previous,
+      RetrieverContext retrieverContext) {
     ChangeItemImpl.ChangeItemImplBuilder builder =
         ChangeItemImpl.builder()
             .changeType(ChangeType.UPSERT)
@@ -314,8 +409,7 @@ public class DataPlatformConnectionClaimValidatorTest {
     DataPlatformConnectionClaimValidator validator = new DataPlatformConnectionClaimValidator();
     validator.setConfig(CONFIG);
     return validator
-        .validatePreCommitAspects(
-            OperationFingerprint.EMPTY, List.of(item), mock(RetrieverContext.class))
+        .validatePreCommitAspects(OperationFingerprint.EMPTY, List.of(item), retrieverContext)
         .toList();
   }
 }
