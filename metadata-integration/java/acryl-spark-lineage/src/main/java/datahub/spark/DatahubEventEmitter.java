@@ -19,6 +19,7 @@ import com.linkedin.data.template.StringMap;
 import com.linkedin.dataprocess.DataProcessInstanceRelationships;
 import com.linkedin.dataprocess.RunResultType;
 import com.linkedin.dataset.DatasetProfile;
+import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.domain.Domains;
 import com.linkedin.mxe.MetadataChangeProposal;
 import datahub.client.Emitter;
@@ -375,7 +376,10 @@ public class DatahubEventEmitter extends EventEmitter {
           oldDataset.get().setOwnership(dataset.getOwnership());
         }
         if (dataset.getProperties() != null) {
-          oldDataset.get().setProperties(dataset.getProperties());
+          oldDataset
+              .get()
+              .setProperties(
+                  mergeProperties(oldDataset.get().getProperties(), dataset.getProperties()));
         }
       } else {
         // A copy, because the merges above mutate the entry: adding the stored dataset itself
@@ -384,6 +388,32 @@ public class DatahubEventEmitter extends EventEmitter {
         datahubJob.add(copyOf(dataset));
       }
     }
+  }
+
+  /**
+   * Each event reports only the facets it happened to carry, so a later event without a description
+   * or a custom property must not drop the one an earlier event reported. Later values win where
+   * both have one. Builds a new aspect so the stored events are left untouched.
+   */
+  static DatasetProperties mergeProperties(DatasetProperties earlier, DatasetProperties later) {
+    if (earlier == null) {
+      return later;
+    }
+    DatasetProperties merged = new DatasetProperties();
+    String description =
+        later.getDescription() != null ? later.getDescription() : earlier.getDescription();
+    if (description != null) {
+      merged.setDescription(description);
+    }
+    StringMap customProperties = new StringMap();
+    if (earlier.getCustomProperties() != null) {
+      customProperties.putAll(earlier.getCustomProperties());
+    }
+    if (later.getCustomProperties() != null) {
+      customProperties.putAll(later.getCustomProperties());
+    }
+    merged.setCustomProperties(customProperties);
+    return merged;
   }
 
   private static DatahubDataset copyOf(DatahubDataset dataset) {
