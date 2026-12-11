@@ -15,6 +15,15 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### AWS Glue: dropped Iceberg columns are excluded from the schema
+
+AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run
+after upgrading, previously ingested dropped columns appear as removals in the dataset's
+schema history.
+
+**Action:** No change is needed to ingest the current schema. To keep the old behavior, set
+`include_non_current_iceberg_columns: true` in your Glue ingestion recipe.
+
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 
 The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`, `DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS` and `INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED` (all on by default) now read `true` or `1` as on and `false` or `0` as off, ignoring case and surrounding spaces. An empty value counts as not set and leaves the setting on. Any other value, such as `no` or `off`, logs a warning and leaves the setting on. Before, only a case-insensitive exact `true` turned the setting on; other values, including an empty value and values with surrounding spaces, turned it off.
