@@ -353,7 +353,15 @@ class ItemsMixin(OnPremBinaryMixin):
         script_table_urns = {
             self._gen_qlik_dataset_urn(table.identifier) for table in script_tables
         }
-        self._link_graph_tables_to_script_tables(app, script_table_urns)
+        self._link_graph_tables_to_script_tables(
+            app,
+            {
+                self._gen_qlik_dataset_urn(table.identifier)
+                for table in script_tables
+                # Mapping tables never reach the data model.
+                if not table.mapping
+            },
+        )
         self._register_app_tables(app)
         for table in app.lineage_tables:
             matched = matched_script_tables.get(table.qri)
