@@ -17,8 +17,9 @@ async function verify() {
     );
     setRemote('fixture', { format: 'esm', from: 'vite', url });
     const remote = await getRemote('fixture', './mount');
-    if (!React.version.startsWith('17.') || !remote.reactVersion.startsWith('19.')) {
-        throw Error('Expected a React 17 host and an independent React 19 remote');
+    // The remote pins a React version the host does not use, so a match means it shared the host's copy.
+    if (remote.reactVersion === React.version) {
+        throw Error('Expected the remote to bundle its own React');
     }
     let listener;
     const element = document.getElementById('root');
