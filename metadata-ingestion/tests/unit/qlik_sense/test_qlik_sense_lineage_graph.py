@@ -771,10 +771,10 @@ def test_dataset_store_lineage_of_an_app_with_unmatched_graph_tables(
         assert stored in context
 
 
-@pytest.mark.parametrize("from_script", [True, False])
+@pytest.mark.parametrize("script_table", ["data", "mapping", None])
 @patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI")
 def test_dataset_store_lineage_of_a_table_kept_after_its_store(
-    mock_api_cls: MagicMock, from_script: bool
+    mock_api_cls: MagicMock, script_table: Optional[str]
 ) -> None:
     stored = _urn("space-1.stored.qvd")
     source = _source(
@@ -791,9 +791,10 @@ def test_dataset_store_lineage_of_a_table_kept_after_its_store(
                 label="Orders",
                 identifier="dm-app.orders",
                 upstream_urns=[make_dataset_urn("postgres", "db.sales.orders")],
+                mapping=script_table == "mapping",
             )
         ]
-        if from_script
+        if script_table
         else []
     )
 
@@ -807,7 +808,7 @@ def test_dataset_store_lineage_of_a_table_kept_after_its_store(
     unmatched = _warning_contexts(
         source, "Qlik app tables not matched to their lineage graph"
     )
-    if from_script:
+    if script_table == "data":
         assert _lineage(workunits)[1][stored] == [_urn("dm-app.orders")]
         assert not unmatched
     else:
