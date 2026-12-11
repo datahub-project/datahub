@@ -1,5 +1,6 @@
 package com.linkedin.gms.factory.entity.update.indices;
 
+import com.linkedin.gms.factory.common.StructuredPropertyGraphEdges;
 import com.linkedin.gms.factory.search.ElasticSearchServiceFactory;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.graph.GraphService;
@@ -42,7 +43,10 @@ public class UpdateIndicesServiceFactory {
   private boolean graphStatusEnabled;
 
   @Value("${featureFlags.structuredPropertyGraphEdgesEnabled}")
-  private boolean structuredPropertyGraphEdgesEnabled;
+  private boolean structuredPropertyGraphEdgesFlag;
+
+  @Value("${graphService.type:elasticsearch}")
+  private String graphServiceType;
 
   /** Creates a collection of UpdateIndicesStrategy instances based on Spring beans. */
   private Collection<UpdateIndicesStrategy> createStrategies(
@@ -99,7 +103,8 @@ public class UpdateIndicesServiceFactory {
             graphService,
             graphDiffMode,
             graphStatusEnabled,
-            structuredPropertyGraphEdgesEnabled,
+            StructuredPropertyGraphEdges.enabled(
+                structuredPropertyGraphEdgesFlag, graphServiceType),
             fineGrainedLineageNotAllowedForPlatforms),
         entitySearchService,
         systemMetadataService,
@@ -133,7 +138,8 @@ public class UpdateIndicesServiceFactory {
                 graphService,
                 graphDiffMode,
                 graphStatusEnabled,
-                structuredPropertyGraphEdgesEnabled,
+                StructuredPropertyGraphEdges.enabled(
+                    structuredPropertyGraphEdgesFlag, graphServiceType),
                 fineGrainedLineageNotAllowedForPlatforms),
             entitySearchService,
             systemMetadataService,

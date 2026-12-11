@@ -49,11 +49,11 @@ import lombok.extern.slf4j.Slf4j;
  * restores the invariant.
  *
  * <p>Also gates <em>defining</em> new relationships on {@code
- * featureFlags.structuredPropertyGraphEdgesEnabled}. The flag gates edge materialization in the MCL
- * consumer, so without this a relationship could be declared through any API and then quietly
- * materialize nothing. Only transitions into relationship-ness are rejected — properties already
- * flagged stay editable, so unrelated display-setting edits don't start failing when the flag is
- * off.
+ * featureFlags.structuredPropertyGraphEdgesEnabled}, which is treated as off on Neo4j. The flag
+ * gates edge materialization in the MCL consumer, so without this a relationship could be declared
+ * through any API and then quietly materialize nothing. Only transitions into relationship-ness are
+ * rejected — properties already flagged stay editable, so unrelated display-setting edits don't
+ * start failing when the flag is off.
  */
 @Setter
 @Getter
@@ -75,15 +75,15 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
   @VisibleForTesting
   public static final String RELATIONSHIP_DISABLED_MESSAGE =
       "structuredPropertySettings cannot set isRelationship=true while relationship structured"
-          + " properties are disabled. Graph edges are only materialized when"
-          + " STRUCTURED_PROPERTY_GRAPH_EDGES_ENABLED is true, so the property would declare a"
+          + " properties are disabled: STRUCTURED_PROPERTY_GRAPH_EDGES_ENABLED is false, or the"
+          + " graph service is Neo4j, which doesn't support them. The property would declare a"
           + " relationship that never appears in the graph.";
 
   @VisibleForTesting
   public static final String RELATIONSHIP_TYPE_DISABLED_MESSAGE =
       "relationshipType entities cannot be created while relationship structured properties are"
-          + " disabled. Set STRUCTURED_PROPERTY_GRAPH_EDGES_ENABLED to true to define new"
-          + " relationship types.";
+          + " disabled: STRUCTURED_PROPERTY_GRAPH_EDGES_ENABLED is false, or the graph service is"
+          + " Neo4j, which doesn't support them.";
 
   @VisibleForTesting
   public static final String IMMUTABLE_IS_RELATIONSHIP_MESSAGE =

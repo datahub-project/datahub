@@ -763,12 +763,6 @@ public class Neo4jGraphService implements GraphService {
     }
   }
 
-  @Override
-  public void removeEdgesByLifecycleOwner(
-      @Nonnull final OperationContext opContext, @Nonnull final Urn lifecycleOwner) {
-    // Neo4j doesn't record lifecycleOwner on edges, so there is nothing to match (see removeNode).
-  }
-
   public void removeNodesMatchingLabel(@Nonnull String labelPattern) {
     if (!canWrite) {
       log.warn(READ_ONLY_LOG);

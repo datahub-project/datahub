@@ -5,6 +5,7 @@ import static com.linkedin.metadata.Constants.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.gms.factory.common.StructuredPropertyGraphEdges;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aliases.sideeffects.AliasesSideEffect;
@@ -157,7 +158,10 @@ public class SpringStandardPluginConfiguration {
   private boolean aspectMigrationMutatorEnabled;
 
   @Value("${featureFlags.structuredPropertyGraphEdgesEnabled:true}")
-  private boolean structuredPropertyGraphEdgesEnabled;
+  private boolean structuredPropertyGraphEdgesFlag;
+
+  @Value("${graphService.type:elasticsearch}")
+  private String graphServiceType;
 
   /**
    * Registers the migration chain as the highest-priority mutation hook. Collects all {@link
@@ -491,7 +495,9 @@ public class SpringStandardPluginConfiguration {
   @Bean
   public AspectPayloadValidator relationshipSettingsValidator() {
     return new RelationshipSettingsValidator()
-        .setGraphEdgesEnabled(structuredPropertyGraphEdgesEnabled)
+        .setGraphEdgesEnabled(
+            StructuredPropertyGraphEdges.enabled(
+                structuredPropertyGraphEdgesFlag, graphServiceType))
         .setConfig(
             AspectPluginConfig.builder()
                 .className(RelationshipSettingsValidator.class.getName())
