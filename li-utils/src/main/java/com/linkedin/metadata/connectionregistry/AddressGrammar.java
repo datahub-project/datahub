@@ -2,6 +2,7 @@ package com.linkedin.metadata.connectionregistry;
 
 import com.google.common.net.InetAddresses;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -399,7 +400,16 @@ final class AddressGrammar {
     for (int start : userInfoEnds(body, endChars)) {
       int end = firstOf(body, scanEnd, start);
       if (end < body.length() && body.charAt(end) == '@') {
-        // User info runs on to a later @: that is another reading.
+        // User info runs on to a later @: that is another reading. A host list before it
+        // still names servers here: libpq ends user info at the first @ and connects to h1
+        // in user:pw@h1,x@h2.
+        String[] listed = body.substring(start, end).split(",", -1);
+        for (int i = 0; i < listed.length - 1; i++) {
+          String listedHost = readingHost(listed[i]);
+          if (listedHost != null && !listedHost.equals(host)) {
+            throw new UnreadableAddress("user info and host cannot be told apart");
+          }
+        }
         continue;
       }
       String other = readingHost(body.substring(start, end));
@@ -489,8 +499,9 @@ final class AddressGrammar {
 
   /**
    * The server of a {@code sql-server} address, with the instance and port its properties name
-   * folded in: {@code host\instance:port}. Neither grammar has user info, so an {@code @} before
-   * the properties is malformed; one in a property value is ordinary.
+   * folded in: {@code host\instance:port}. Properties that name another server, instance or port
+   * than the URL does make the address unreadable. Neither grammar has user info, so an {@code @}
+   * before the properties is malformed; one in a property value is ordinary.
    */
   static String sqlServerAuthority(boolean jtds, String body) throws UnreadableAddress {
     int serverEnd = firstOf(body, jtds ? ";/" : ";", 0);
@@ -507,30 +518,65 @@ final class AddressGrammar {
     if (properties == null) {
       throw new UnreadableAddress("malformed properties in a SQL Server address");
     }
-    if (server.isEmpty()) {
-      server = firstNonEmpty(properties.get("servername"), properties.get("server"));
-      if (server == null) {
-        throw new UnreadableAddress("no server in a SQL Server address");
+    // The driver connects to the server, instance and port its properties name, and
+    // which of two spellings wins depends on the driver, so they must agree.
+    List<String[]> servers = new ArrayList<>();
+    for (String text :
+        Arrays.asList(server, properties.get("servername"), properties.get("server"))) {
+      if (text != null && !text.isEmpty()) {
+        servers.add(serverName(isIpv6(text) ? "[" + text + "]" : text));
       }
     }
-    if (isIpv6(server)) {
-      server = "[" + server + "]";
+    if (servers.isEmpty()) {
+      throw new UnreadableAddress("no server in a SQL Server address");
     }
-    String[] parts = serverName(server);
-    String host = parts[0];
-    String instance =
-        firstNonEmpty(parts[1], properties.get("instancename"), properties.get("instance"));
+    List<String> hosts = new ArrayList<>();
+    List<String> instances = new ArrayList<>();
+    List<String> ports = new ArrayList<>();
+    for (String[] parts : servers) {
+      hosts.add(parts[0]);
+      instances.add(parts[1]);
+      ports.add(parts[2]);
+    }
+    instances.add(properties.get("instancename"));
+    instances.add(properties.get("instance"));
+    ports.add(properties.get("portnumber"));
+    ports.add(properties.get("port"));
+    String host = oneValue(hosts);
+    String instance = oneValue(instances);
     if (instance != null && host.startsWith("[")) {
       // Dropping the instance would name another server.
       throw new UnreadableAddress("named instance on an IPv6 server");
     }
-    String port = firstNonEmpty(parts[2], properties.get("portnumber"), properties.get("port"));
+    String port = oneValue(ports);
     String authority =
         host + (instance != null ? "\\" + instance : "") + (port != null ? ":" + port : "");
     if (hasAnyOrNotHost(authority, "@?#/;{}")) {
       throw new UnreadableAddress("malformed server in a SQL Server address");
     }
     return authority;
+  }
+
+  /**
+   * The one value the given spellings of a setting name, or null for none.
+   *
+   * @throws UnreadableAddress when two name different ones
+   */
+  private static String oneValue(List<String> values) throws UnreadableAddress {
+    String first = null;
+    String folded = null;
+    for (String value : values) {
+      if (value == null || value.isEmpty()) {
+        continue;
+      }
+      if (first == null) {
+        first = value;
+        folded = value.toLowerCase(Locale.ROOT);
+      } else if (!value.toLowerCase(Locale.ROOT).equals(folded)) {
+        throw new UnreadableAddress("conflicting servers in a SQL Server address");
+      }
+    }
+    return first;
   }
 
   /** {@code server-name} read as host, instance and port; instance and port may be null. */
@@ -691,16 +737,6 @@ final class AddressGrammar {
       }
     }
     return false;
-  }
-
-  @Nullable
-  private static String firstNonEmpty(String... values) {
-    for (String value : values) {
-      if (value != null && !value.isEmpty()) {
-        return value;
-      }
-    }
-    return null;
   }
 
   private static boolean isDigit(char c) {
