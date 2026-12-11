@@ -44,8 +44,11 @@ public class RunEventMapper {
       return OpenLineageToDataHub.convertJobEventToJob(jobEvent, mappingConfig.getDatahubConfig())
           .toMcps(mappingConfig.getDatahubConfig())
           .stream();
-    } catch (IOException | URISyntaxException e) {
-      throw new RuntimeException(e);
+    } catch (URISyntaxException e) {
+      throw new IllegalArgumentException(
+          "Invalid identifier in OpenLineage event: " + e.getMessage(), e);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
     }
   }
 
@@ -56,7 +59,7 @@ public class RunEventMapper {
           datasetEvent, mappingConfig.getDatahubConfig())
           .stream();
     } catch (IOException e) {
-      throw new RuntimeException(e);
+      throw new UncheckedIOException(e);
     }
   }
 
