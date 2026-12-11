@@ -154,6 +154,15 @@ class ConnectionWrapper:
         self.close()
 
 
+class DeserializationError(Exception):
+    """A stored row couldn't be turned back into a value.
+
+    Raised only from the deserializer, e.g. when a pickled row refers to a class
+    that has since moved or been removed, or the row isn't valid for this format.
+    Errors from SQLite or a closed collection are never wrapped in this.
+    """
+
+
 # DESIGN: Why is pickle the default serializer/deserializer?
 #
 # Benefits:
@@ -172,15 +181,6 @@ class ConnectionWrapper:
 # (2) For simple types like ints, it has slightly worse performance.
 #
 # Overall, pickle seems like the right default choice.
-class DeserializationError(Exception):
-    """A stored row couldn't be turned back into a value.
-
-    Raised only from the deserializer, e.g. when a pickled row refers to a class
-    that has since moved or been removed, or the row isn't valid for this format.
-    Errors from SQLite or a closed collection are never wrapped in this.
-    """
-
-
 def _default_serializer(value: Any) -> SqliteValue:
     return pickle.dumps(value)
 
