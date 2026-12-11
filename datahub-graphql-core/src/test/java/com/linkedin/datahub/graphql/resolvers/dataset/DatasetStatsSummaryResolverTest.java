@@ -81,7 +81,7 @@ public class DatasetStatsSummaryResolverTest {
     DatasetStatsSummary result = resolver.get(mockEnv).get();
 
     // Validate Result
-    Assert.assertEquals((int) result.getQueryCountLast30Days(), 10);
+    Assert.assertEquals(result.getQueryCountLast30Days().intValue(), 10);
     Assert.assertEquals((int) result.getTopUsersLast30Days().size(), 2);
     Assert.assertEquals((String) result.getTopUsersLast30Days().get(0).getUrn(), TEST_USER_URN_2);
     Assert.assertEquals((String) result.getTopUsersLast30Days().get(1).getUrn(), TEST_USER_URN_1);
@@ -107,7 +107,7 @@ public class DatasetStatsSummaryResolverTest {
     final UsageStatsJavaClient mockClient = Mockito.mock(UsageStatsJavaClient.class);
 
     final DatasetStatsSummary expected = new DatasetStatsSummary();
-    expected.setQueryCountLast30Days(42);
+    expected.setQueryCountLast30Days(42L);
 
     @SuppressWarnings("unchecked")
     final DataLoader<Urn, DatasetStatsSummary> mockLoader = Mockito.mock(DataLoader.class);
@@ -130,7 +130,7 @@ public class DatasetStatsSummaryResolverTest {
 
     final DatasetStatsSummary result = resolver.get(mockEnv).get();
 
-    Assert.assertEquals((int) result.getQueryCountLast30Days(), 42);
+    Assert.assertEquals(result.getQueryCountLast30Days().intValue(), 42);
     Mockito.verify(mockLoader).load(UrnUtils.getUrn(TEST_DATASET_URN));
     Mockito.verifyNoInteractions(mockClient); // did not fall back to the per-URN path
   }
@@ -166,7 +166,7 @@ public class DatasetStatsSummaryResolverTest {
 
     final DatasetStatsSummary result = resolver.get(mockEnv).get();
 
-    Assert.assertEquals((int) result.getQueryCountLast30Days(), 7);
+    Assert.assertEquals(result.getQueryCountLast30Days().intValue(), 7);
     Assert.assertEquals((int) result.getUniqueUserCountLast30Days(), 3);
     Mockito.verify(mockClient)
         .getUsageStats(

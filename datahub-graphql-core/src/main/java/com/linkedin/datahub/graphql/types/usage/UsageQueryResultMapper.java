@@ -13,7 +13,8 @@ public class UsageQueryResultMapper
     implements ModelMapper<com.linkedin.usage.UsageQueryResult, UsageQueryResult> {
 
   public static final UsageQueryResult EMPTY =
-      new UsageQueryResult(List.of(), new UsageQueryResultAggregations(0, List.of(), List.of(), 0));
+      new UsageQueryResult(
+          List.of(), new UsageQueryResultAggregations(0, List.of(), List.of(), 0L));
 
   public static final UsageQueryResultMapper INSTANCE = new UsageQueryResultMapper();
 

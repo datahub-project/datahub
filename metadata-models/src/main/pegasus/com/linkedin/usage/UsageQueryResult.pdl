@@ -14,7 +14,7 @@ record UsageQueryResult {
   aggregations: record UsageQueryResultAggregations {
     uniqueUserCount: optional int
 
-    totalSqlQueries: optional int
+    totalSqlQueries: optional long
 
     users: optional array[UserUsageCounts]
 
