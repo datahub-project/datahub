@@ -543,7 +543,7 @@ public class DatahubJob {
   /**
    * Emits the dataset aspects derived from OpenLineage dataset facets. {@code operation} and {@code
    * profile} are timeseries aspects, so repeated events append points rather than overwriting and
-   * need no patch handling; the rest are written whole, matching how schema is handled.
+   * need no patch handling; tags, ownership and properties are always patched.
    */
   private void addDatasetFacetAspects(
       DatahubDataset dataset, DatahubOpenlineageConfig config, List<MetadataChangeProposal> mcps) {
@@ -558,14 +558,48 @@ public class DatahubJob {
       addAspectToMcps(dataset.getUrn(), DATASET_ENTITY_TYPE, profile, mcps);
     }
 
-    // Tags and ownership are shared with every other source that writes to this dataset, so they
-    // go through the same patch-aware helpers the job-level facets use. A full write here would
-    // erase tags and owners an unrelated connector had set.
-    generateGlobalTagsAspect(
-        dataset.getUrn(), DATASET_ENTITY_TYPE, dataset.getTags(), config, mcps);
-    generateOwnershipAspect(
-        dataset.getUrn(), DATASET_ENTITY_TYPE, dataset.getOwnership(), config, mcps);
+    generateDatasetGlobalTagsPatch(dataset.getUrn(), dataset.getTags(), mcps);
+    generateDatasetOwnershipPatch(dataset.getUrn(), dataset.getOwnership(), mcps);
     generateDatasetPropertiesAspect(dataset.getUrn(), dataset.getProperties(), mcps);
+  }
+
+  /**
+   * Dataset tags are shared with the UI and every other connector, and OpenLineage only ever
+   * contributes some of them, so they are always patched for the same reason as {@link
+   * #generateDatasetPropertiesAspect}. Unlike the job and flow tags, which OpenLineage owns
+   * outright, usePatch does not apply here.
+   */
+  private void generateDatasetGlobalTagsPatch(
+      Urn datasetUrn, GlobalTags tags, List<MetadataChangeProposal> mcps) {
+    if (tags == null || tags.getTags() == null || tags.getTags().isEmpty()) {
+      return;
+    }
+    GlobalTagsPatchBuilder builder = new GlobalTagsPatchBuilder().urn(datasetUrn);
+    for (TagAssociation tag : tags.getTags()) {
+      builder.addTag(tag.getTag(), null);
+    }
+    mcps.add(builder.build());
+  }
+
+  /** Always a patch, for the same reason as {@link #generateDatasetGlobalTagsPatch}. */
+  private void generateDatasetOwnershipPatch(
+      Urn datasetUrn, Ownership ownership, List<MetadataChangeProposal> mcps) {
+    if (ownership == null || ownership.getOwners() == null || ownership.getOwners().isEmpty()) {
+      return;
+    }
+    OwnershipPatchBuilder builder = new OwnershipPatchBuilder().urn(datasetUrn);
+    for (Owner owner : ownership.getOwners()) {
+      addOwnerToPatch(builder, owner);
+    }
+    mcps.add(builder.build());
+  }
+
+  /**
+   * The single place dataset owners enter a patch. The two-argument {@code addOwner} does not carry
+   * the owner's {@code source}, so the SERVICE source the converter sets is not written.
+   */
+  private static void addOwnerToPatch(OwnershipPatchBuilder builder, Owner owner) {
+    builder.addOwner(owner.getOwner(), owner.getType());
   }
 
   /**
