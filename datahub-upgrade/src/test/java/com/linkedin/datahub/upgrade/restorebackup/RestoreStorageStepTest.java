@@ -16,9 +16,11 @@ import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
+import com.datahub.util.RecordUtils;
 import com.linkedin.common.Ownership;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeReport;
 import com.linkedin.datahub.upgrade.restorebackup.backupreader.ReaderWrapper;
@@ -39,6 +41,7 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -122,7 +125,7 @@ public class RestoreStorageStepTest {
   public void testReportsARowRestoredWithoutTheNewerVersionsReferences() {
     // The table is cleared before the restore, so the references the read leaves out are lost:
     // the report names the row.
-    step.readerExecutable(readerOf(row(DATASET, OWNERSHIP_FROM_NEWER_VERSION)), context);
+    step.readerExecutable(readerOf(row(DATASET, OWNERSHIP_FROM_NEWER_VERSION, null)), context);
 
     // One summary line per backup file: rows per aspect, and examples.
     verify(report)
@@ -140,7 +143,8 @@ public class RestoreStorageStepTest {
     // This version's write validation would reject an enum symbol only a newer version defines.
     step.readerExecutable(
         readerOf(
-            row(OTHER_DATASET, OWNERSHIP_WITH_NEWER_OWNER_TYPE), row(DATASET, KNOWN_OWNERSHIP)),
+            row(OTHER_DATASET, OWNERSHIP_WITH_NEWER_OWNER_TYPE, null),
+            row(DATASET, KNOWN_OWNERSHIP, null)),
         context);
 
     verify(report)
@@ -173,7 +177,7 @@ public class RestoreStorageStepTest {
             RuntimeException.class,
             () ->
                 step.readerExecutable(
-                    readerOf(row(DATASET, OWNERSHIP_WITH_NEWER_OWNER_TYPE_AND_REFERENCE)),
+                    readerOf(row(DATASET, OWNERSHIP_WITH_NEWER_OWNER_TYPE_AND_REFERENCE, null)),
                     context));
 
     assertTrue(failure.getCause().getCause() instanceof ValidationException);
@@ -186,7 +190,9 @@ public class RestoreStorageStepTest {
     runWithWritesHeld(
             () ->
                 step.readerExecutable(
-                    readerOf(row(DATASET, KNOWN_OWNERSHIP), row(OTHER_DATASET, KNOWN_OWNERSHIP)),
+                    readerOf(
+                        row(DATASET, KNOWN_OWNERSHIP, null),
+                        row(OTHER_DATASET, KNOWN_OWNERSHIP, null)),
                     context))
         .get(10, TimeUnit.SECONDS);
 
@@ -208,7 +214,9 @@ public class RestoreStorageStepTest {
         runWithWritesHeld(
             () ->
                 step.readerExecutable(
-                    readerOf(row(OTHER_DATASET, KNOWN_OWNERSHIP), row(DATASET, KNOWN_OWNERSHIP)),
+                    readerOf(
+                        row(OTHER_DATASET, KNOWN_OWNERSHIP, null),
+                        row(DATASET, KNOWN_OWNERSHIP, null)),
                     context));
 
     expectThrows(ExecutionException.class, () -> reader.get(10, TimeUnit.SECONDS));
@@ -232,7 +240,7 @@ public class RestoreStorageStepTest {
         RuntimeException.class,
         () ->
             step.readerExecutable(
-                readerOf(row(DATASET, INVALID_OWNERSHIP_FROM_NEWER_VERSION)), context));
+                readerOf(row(DATASET, INVALID_OWNERSHIP_FROM_NEWER_VERSION, null)), context));
 
     verify(report, never()).addLine(argThat((String line) -> line.contains(NOT_RESTORED)));
   }
@@ -241,13 +249,13 @@ public class RestoreStorageStepTest {
   public void testWaitsAfterEveryThousandWritesEvenWhenTheRowThereIsSkipped() {
     // A failed write in the first batch, and at row 1,000 a row that isn't written.
     final List<EbeanAspectV2> rows = new ArrayList<>();
-    rows.add(row(OTHER_DATASET, KNOWN_OWNERSHIP));
+    rows.add(row(OTHER_DATASET, KNOWN_OWNERSHIP, null));
     for (int i = 2; i < 1000; i++) {
-      rows.add(row(filler(i), KNOWN_OWNERSHIP));
+      rows.add(row(filler(i), KNOWN_OWNERSHIP, null));
     }
-    rows.add(row(filler(1000), OWNERSHIP_WITH_NEWER_OWNER_TYPE));
+    rows.add(row(filler(1000), OWNERSHIP_WITH_NEWER_OWNER_TYPE, null));
     for (int i = 1001; i <= 1500; i++) {
-      rows.add(row(filler(i), KNOWN_OWNERSHIP));
+      rows.add(row(filler(i), KNOWN_OWNERSHIP, null));
     }
     when(entityService.ingestAspects(
             any(OperationContext.class),
@@ -278,7 +286,7 @@ public class RestoreStorageStepTest {
             any(OperationContext.class), argThat(writes(DATASET)), anyBoolean(), anyBoolean()))
         .thenReturn(List.of());
 
-    step.readerExecutable(readerOf(row(DATASET, OWNERSHIP_FROM_NEWER_VERSION)), context);
+    step.readerExecutable(readerOf(row(DATASET, OWNERSHIP_FROM_NEWER_VERSION, null)), context);
 
     verify(report)
         .addLine(
@@ -292,14 +300,19 @@ public class RestoreStorageStepTest {
   public void testARestoredSnapshotRowKeepsItsMarkerButNotAStaleNoOpFlag() {
     // System-update rewrites leave isNoOp=true on unchanged rows. Carried into the restore, it
     // would suppress the row's change event, so the row would miss search and the graph.
-    final String storedSystemMetadata =
-        "{\"runId\":\"old-run\",\"properties\":{\""
-            + VersionSnapshotMarker.SYSTEM_METADATA_KEY
-            + "\":\""
-            + DATASET
-            + "\",\"isNoOp\":\"true\"}}";
+    final SystemMetadata stored =
+        new SystemMetadata()
+            .setRunId("old-run")
+            .setProperties(
+                new StringMap(
+                    Map.of(
+                        VersionSnapshotMarker.SYSTEM_METADATA_KEY,
+                        DATASET.toString(),
+                        "isNoOp",
+                        "true")));
 
-    step.readerExecutable(readerOf(row(DATASET, KNOWN_OWNERSHIP, storedSystemMetadata)), context);
+    step.readerExecutable(
+        readerOf(row(DATASET, KNOWN_OWNERSHIP, RecordUtils.toJsonString(stored))), context);
 
     final SystemMetadata written = writtenItem(DATASET).getSystemMetadata();
     assertTrue(VersionSnapshotMarker.isSnapshotWrite(DATASET, written));
@@ -310,7 +323,7 @@ public class RestoreStorageStepTest {
 
   @Test
   public void testReportsNothingForARowThisVersionKnows() {
-    step.readerExecutable(readerOf(row(DATASET, KNOWN_OWNERSHIP)), context);
+    step.readerExecutable(readerOf(row(DATASET, KNOWN_OWNERSHIP, null)), context);
 
     verify(report, never()).addLine(argThat((String line) -> line.contains("newer version")));
   }
@@ -326,7 +339,7 @@ public class RestoreStorageStepTest {
             RuntimeException.class,
             () ->
                 step.readerExecutable(
-                    readerOf(row(DATASET, OWNERSHIP_FROM_NEWER_VERSION)), context));
+                    readerOf(row(DATASET, OWNERSHIP_FROM_NEWER_VERSION, null)), context));
 
     assertTrue(failure.getCause().getCause() instanceof ValidationException);
     verify(report, never()).addLine(argThat((String line) -> line.contains("newer version")));
@@ -334,7 +347,7 @@ public class RestoreStorageStepTest {
 
   @Test
   public void testWritesFailOnRejection() {
-    step.readerExecutable(readerOf(row(DATASET, KNOWN_OWNERSHIP)), context);
+    step.readerExecutable(readerOf(row(DATASET, KNOWN_OWNERSHIP, null)), context);
 
     // As for an API request: a write that validation or the size limit rejects fails, and isn't
     // counted as restored.
@@ -354,7 +367,9 @@ public class RestoreStorageStepTest {
             () -> {
               try {
                 step.readerExecutable(
-                    readerOf(row(DATASET, KNOWN_OWNERSHIP), row(OTHER_DATASET, KNOWN_OWNERSHIP)),
+                    readerOf(
+                        row(DATASET, KNOWN_OWNERSHIP, null),
+                        row(OTHER_DATASET, KNOWN_OWNERSHIP, null)),
                     context);
               } catch (Throwable t) {
                 failure.set(t);
@@ -389,8 +404,8 @@ public class RestoreStorageStepTest {
         () ->
             step.readerExecutable(
                 readerOf(
-                    row(DATASET, OWNERSHIP_FROM_NEWER_VERSION),
-                    row(OTHER_DATASET, KNOWN_OWNERSHIP)),
+                    row(DATASET, OWNERSHIP_FROM_NEWER_VERSION, null),
+                    row(OTHER_DATASET, KNOWN_OWNERSHIP, null)),
                 context));
 
     verify(report)
@@ -405,9 +420,9 @@ public class RestoreStorageStepTest {
   public void testCountsTheRowsWrittenNotTheRowsRead() {
     // 2,001 rows read, one of them not written: two batches.
     final List<EbeanAspectV2> rows = new ArrayList<>();
-    rows.add(row(OTHER_DATASET, OWNERSHIP_WITH_NEWER_OWNER_TYPE));
+    rows.add(row(OTHER_DATASET, OWNERSHIP_WITH_NEWER_OWNER_TYPE, null));
     for (int i = 1; i <= 2000; i++) {
-      rows.add(row(filler(i), KNOWN_OWNERSHIP));
+      rows.add(row(filler(i), KNOWN_OWNERSHIP, null));
     }
 
     step.readerExecutable(
@@ -456,10 +471,6 @@ public class RestoreStorageStepTest {
 
   private static Urn filler(final int i) {
     return UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,filler" + i + ",PROD)");
-  }
-
-  private static EbeanAspectV2 row(final Urn urn, final String ownership) {
-    return row(urn, ownership, null);
   }
 
   private static EbeanAspectV2 row(

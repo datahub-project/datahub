@@ -11,7 +11,6 @@ import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.SystemMetadata;
-import java.util.List;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -22,13 +21,6 @@ import javax.annotation.Nullable;
  * of a version snapshot row, or of server-managed versioning fields).
  */
 public final class SystemUpdateMetadata {
-
-  /** The stored properties a restored snapshot row keeps: its marker and naming details. */
-  private static final List<String> SNAPSHOT_MARKER_KEYS =
-      List.of(
-          VersionSnapshotMarker.SYSTEM_METADATA_KEY,
-          VersionSnapshotMarker.HEAD_KEY,
-          VersionSnapshotMarker.NAMING_HINT_KEY);
 
   private static final Set<String> SERVER_MANAGED_VERSIONING_ASPECTS =
       Set.of(
@@ -94,7 +86,7 @@ public final class SystemUpdateMetadata {
   @Nonnull
   private static SystemMetadata snapshotMarkerOnly(@Nonnull SystemMetadata stored) {
     final StringMap markerProperties = new StringMap();
-    for (String key : SNAPSHOT_MARKER_KEYS) {
+    for (String key : VersionSnapshotMarker.MARKER_KEYS) {
       final String value = stored.getProperties().get(key);
       if (value != null) {
         markerProperties.put(key, value);

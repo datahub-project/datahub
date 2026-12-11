@@ -7,6 +7,7 @@ import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import java.net.URISyntaxException;
+import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -52,6 +53,12 @@ public final class VersionSnapshotMarker {
    * effects run again on the same item when a transaction retries.
    */
   public static final String NAMING_HINT_KEY = "versionSnapshotNaming";
+
+  /**
+   * Every system metadata property a snapshot row carries: marker, HEAD pointer and naming hint.
+   */
+  public static final List<String> MARKER_KEYS =
+      List.of(SYSTEM_METADATA_KEY, HEAD_KEY, NAMING_HINT_KEY);
 
   private VersionSnapshotMarker() {}
 
