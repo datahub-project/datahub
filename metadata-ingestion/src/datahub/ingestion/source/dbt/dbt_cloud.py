@@ -373,8 +373,6 @@ _DBT_FIELDS_BY_TYPE = {
     fail
     warn
     skip
-    executeStartedAt
-    runGeneratedAt
     rawSql
     rawCode
     compiledSql
@@ -1432,8 +1430,8 @@ class DBTCloudSource(DBTSourceBase, TestableSource):
                 for job in page
             )
             offset += len(page)
-            total_count = (
-                (data.get("extra") or {}).get("pagination", {}).get("total_count")
+            total_count = ((data.get("extra") or {}).get("pagination") or {}).get(
+                "total_count"
             )
             if total_count is not None and offset >= total_count:
                 break

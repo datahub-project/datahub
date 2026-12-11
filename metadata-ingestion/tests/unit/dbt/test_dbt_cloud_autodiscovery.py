@@ -345,6 +345,22 @@ class TestGetJobsForProject:
             )
 
     @mock.patch("datahub.ingestion.source.dbt.dbt_cloud.requests.get")
+    def test_get_jobs_tolerates_null_pagination(self, mock_get: mock.Mock) -> None:
+        response = mock.Mock()
+        response.status_code = 200
+        response.json.return_value = {
+            "data": [{"id": 100, "generate_docs": True}],
+            "extra": {"pagination": None},
+        }
+        mock_get.return_value = response
+
+        jobs = DBTCloudSource._get_jobs_for_project(
+            "https://test.getdbt.com", "token", 123, 456, 789
+        )
+
+        assert [job.id for job in jobs] == [100]
+
+    @mock.patch("datahub.ingestion.source.dbt.dbt_cloud.requests.get")
     def test_get_jobs_reads_job_type(self, mock_get: mock.Mock) -> None:
         mock_response = mock.Mock()
         mock_response.status_code = 200
