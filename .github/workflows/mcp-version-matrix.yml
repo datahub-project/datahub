@@ -72,9 +72,9 @@ jobs:
           # master (quickstart) keeps run-quickstart.sh's default. A release gets the
           # default from its own copy of that script.
           if [[ "$GMS" != "quickstart" ]]; then
-            SEARCH_TAG=$(gh api -H "Accept: application/vnd.github.raw" \
-              "repos/datahub-project/datahub/contents/smoke-test/run-quickstart.sh?ref=${GMS}" \
-              | grep -m1 '^DATAHUB_SEARCH_TAG=' | grep -oE ':=[^}]+' | cut -c3-)
+            SEARCH_TAG=$(grep -m1 '^DATAHUB_SEARCH_TAG=' < <(gh api -H "Accept: application/vnd.github.raw" \
+              "repos/datahub-project/datahub/contents/smoke-test/run-quickstart.sh?ref=${GMS}") \
+              | grep -oE ':=[^}]+' | cut -c3-)
             if [[ -z "$SEARCH_TAG" ]]; then
               echo "::error::Could not read the OpenSearch tag from ${GMS}'s smoke-test/run-quickstart.sh"
               exit 1
