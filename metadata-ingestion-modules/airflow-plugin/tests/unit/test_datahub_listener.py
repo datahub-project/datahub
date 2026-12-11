@@ -376,3 +376,35 @@ class TestOnStarting:
         ):
             # Must not raise — on_starting runs synchronously on Airflow startup.
             DataHubListener.on_starting(stub, TaskRunnerMarker())
+
+
+def test_emitter_config_error_is_logged_at_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A malformed DATAHUB_AUTH_TYPE raises ConfigurationError when the emitter is
+    # built for the env-configured GMS. The listener must say so at WARNING, not
+    # stop lineage emission with only a DEBUG line.
+    monkeypatch.setenv("DATAHUB_AUTH_TYPE", "not-a-provider")
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms:8080")
+    conn = SimpleNamespace(
+        conn_type="datahub-rest",
+        host="http://gms:8080",
+        port=None,
+        password=None,
+        extra_dejson={},
+    )
+    stub = SimpleNamespace(config=SimpleNamespace(emit_mode=None))
+    with (
+        patch.object(listener_mod.Connection, "get", return_value=conn),
+        patch.object(listener_mod.conf, "get", return_value=None),
+        caplog.at_level("WARNING", logger=listener_mod.logger.name),
+    ):
+        emitter = DataHubListener._create_single_emitter_from_connection(
+            stub,  # type: ignore[arg-type]
+            "datahub_rest_default",
+        )
+    assert emitter is None
+    assert any(
+        r.levelname == "WARNING" and "DATAHUB_AUTH_TYPE" in r.getMessage()
+        for r in caplog.records
+    )

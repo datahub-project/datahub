@@ -43,6 +43,7 @@ from datahub.cli.cli_utils import (
     fixup_gms_url,
     get_or_else,
     is_same_gms_origin,
+    resolve_env_auth_config,
 )
 from datahub.configuration.common import (
     ConfigEnum,
@@ -89,7 +90,6 @@ from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.emitter.token_provider import TokenProviderAuth
 from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.closeable import Closeable
-from datahub.ingestion.auth.env import build_auth_config_from_env
 from datahub.ingestion.auth.registry import build_token_provider
 from datahub.ingestion.graph.config import (
     DATAHUB_COMPONENT_ENV,
@@ -612,30 +612,29 @@ class DataHubRestEmitter(Closeable, Emitter):
         server_config_refresh_interval: Optional[int] = None,
         tcp_keepalive: Optional[bool] = None,
         default_emit_mode: Optional[EmitMode] = None,
+        resolve_env_auth: bool = True,
     ):
         if not gms_server:
             raise ConfigurationError("gms server is required")
+        # Truthiness, not `is not None`: an empty-string token (a blank password
+        # from a URI/env-defined Airflow connection) is not a credential and must
+        # not suppress env-OAuth resolution. Matches the `elif token:` check below.
+        caller_supplied_creds = bool(token) or auth is not None
         if gms_server == "__from_env__":
-            # HACK: similar to what we do with system auth, we transparently
-            # inject the config in here. TODO(oauth): relocate this into the
-            # planned shared credential-resolution helper so the emitter stops
-            # reading env vars itself (tracked follow-up; see PR #18144).
-            #
-            # The server always resolves from env — a caller passing explicit
-            # credentials (e.g. a sink that already resolved env OAuth) must not
-            # leave the literal sentinel to hit fixup_gms_url. Env credentials
-            # apply only when the caller supplied none.
+            # The sentinel resolves the server (and, when the caller gave no
+            # credentials, the token) from the environment. The server always
+            # resolves here so an explicit-credential caller does not leave the
+            # sentinel string to reach fixup_gms_url.
             gms_server, env_token = config_utils.require_config_from_env()
-            if token is None and auth is None:
-                token = env_token
-                # Env-based OAuth (DATAHUB_AUTH_TYPE) must work on this path too —
-                # it is the same "resolve everything from env vars" contract as
-                # load_client_config, and takes the same precedence over a static
-                # DATAHUB_GMS_TOKEN.
-                env_auth_config = build_auth_config_from_env()
-                if env_auth_config is not None:
-                    auth = TokenProviderAuth(build_token_provider(env_auth_config))
-                    token = None
+            if not caller_supplied_creds:
+                token = env_token  # may be overridden by env OAuth below
+        # Env OAuth for a credential-free client of the env-configured GMS.
+        # It wins over DATAHUB_SYSTEM_CLIENT_* below, as in load_client_config.
+        if not caller_supplied_creds and resolve_env_auth:
+            env_auth_config = resolve_env_auth_config(gms_server)
+            if env_auth_config is not None:
+                auth = TokenProviderAuth(build_token_provider(env_auth_config))
+                token = None
 
         self._gms_server = fixup_gms_url(gms_server)
         self._token = token

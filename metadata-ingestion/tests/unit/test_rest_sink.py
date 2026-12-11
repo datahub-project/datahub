@@ -18,6 +18,7 @@ from datahub.configuration.common import (
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import DatahubRestEmitter, EmitMode
+from datahub.emitter.token_provider import TokenProviderAuth
 from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.common import RecordEnvelope
 from datahub.ingestion.graph.config import DatahubClientConfig
@@ -585,6 +586,46 @@ def test_rest_sink_config_accepts_client_config_dump():
     client = DatahubClientConfig(server="http://localhost:8080")
     cfg = DatahubRestSinkConfig(**client.model_dump())
     assert cfg.server == "http://localhost:8080"
+
+
+def test_sink_declines_env_oauth_on_origin_mismatch(monkeypatch):
+    # Regression: DATAHUB_AUTH_TYPE set but the sink server != DATAHUB_GMS_URL ->
+    # the sink declines env OAuth (origin guard). The emitter must NOT re-resolve
+    # and attach the bearer token to the mismatched host.
+    monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
+    monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "http://idp/token")
+    monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")
+    monkeypatch.setenv("DATAHUB_AUTH_CLIENT_SECRET", "csecret")
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://env-gms:8080")
+    config = DatahubRestSinkConfig(server="http://other-gms:8080")
+    emitter = DatahubRestSink._make_emitter(
+        config, DatahubRestSink._resolve_auth(config)
+    )
+    assert emitter._session.auth is None
+    # The guard must survive the emitter -> graph rebuild (pipeline bootstrap
+    # does `self.graph = self.sink.to_graph()`): from_emitter must carry the
+    # source auth verbatim, or the derived graph re-resolves and sends tokens to
+    # the host the sink refused.
+    assert emitter.to_graph()._session.auth is None
+
+
+@pytest.mark.parametrize("server", ["http://gms:8080", "__from_env__"])
+def test_sink_applies_env_oauth_on_origin_match(monkeypatch, server):
+    monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
+    monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "http://idp/token")
+    monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")
+    monkeypatch.setenv("DATAHUB_AUTH_CLIENT_SECRET", "csecret")
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms:8080")
+    config = DatahubRestSinkConfig(server=server)
+    emitter = DatahubRestSink._make_emitter(
+        config, DatahubRestSink._resolve_auth(config)
+    )
+    assert isinstance(emitter._session.auth, TokenProviderAuth)
+    # Same rebuild, opposite direction: a graph derived from an authenticated
+    # emitter must keep those credentials (and share the one token provider
+    # rather than minting a second one against the IdP).
+    graph = emitter.to_graph()
+    assert graph._session.auth is emitter._session.auth
 
 
 def test_emit_wrapper_sends_mce_as_one_mcp_batch():
