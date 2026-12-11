@@ -387,6 +387,35 @@ def test_mixed_case_hostname_mapping_wins_on_both_lineage_paths(
     assert len(source.platform_instance_resolver.report.drift) == 1
 
 
+def test_a_named_instance_matches_a_host_name_key_on_both_lineage_paths(
+    site_source: Any,
+) -> None:
+    # Recipes written before the registry key a named instance by its host name.
+    server = "jdbc:sqlserver://db.example.com;instanceName=inst"
+    source = _source_mapping_the_host(site_source)
+    source.database_server_hostname_map = {"pg-reporting": server}
+    source.database_server_address_map = {"pg-reporting": "db.example.com\\inst"}
+
+    table_upstreams, _ = source.get_upstream_tables(
+        [_POSTGRES_TABLE], "ds", None, False
+    )
+    initial_sql = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(
+            _TDS_WITH_INITIAL_SQL_ON_A_PORT.replace(
+                b"server='db.example.com'", f"server='{server}'".encode()
+            )
+        ),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    expected = (
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    )
+    assert [u.dataset for u in table_upstreams] == [expected]
+    assert [u.dataset for u in initial_sql.upstreams] == [expected]
+
+
 def test_unreadable_initial_sql_server_keeps_the_configured_lineage(
     site_source: Any,
 ) -> None:
