@@ -480,11 +480,12 @@ class RequestsSessionConfig(ConfigModel):
 
 
 class RejectedProposalsError(OperationalError):
-    """GMS wrote a Rest.li batch without some of its proposals.
+    """GMS left proposals out of a Rest.li request it wrote.
 
     emit_mcps raises it when failing on rejected proposals is switched on, after
     every chunk of the call has been sent. The datahub-rest sink also uses it to
-    report a record's rejected proposals, with no trace data.
+    report a record's rejected proposals, or the proposals of a request GMS
+    refused as a whole, with no trace data.
     """
 
     def __init__(
@@ -553,8 +554,8 @@ class RestliBatchResult:
     # Proposals of requests GMS refused as a whole; such a request has always
     # failed the call.
     refused: List[RejectedProposal] = field(default_factory=list)
-    # The error of the first refused request.
-    refused_error: Optional[OperationalError] = None
+    # The error of each refused request, in order.
+    refused_errors: List[OperationalError] = field(default_factory=list)
 
 
 def _restli_response_value(response: requests.Response) -> object:
@@ -1198,6 +1199,15 @@ class DataHubRestEmitter(Closeable, Emitter):
             logger.debug(f"Attempting to emit MCP batch of size {len(mcps)}")
 
         result = self._emit_mcps_with_rejections(mcps, emit_mode, wait_timeout)
+        if result.refused_errors:
+            # A request GMS refused as a whole has always failed the call, whatever
+            # the setting. Raise its error either way, so callers handle one type,
+            # with the other requests' rejections attached.
+            error = result.refused_errors[0]
+            if result.rejected:
+                _log_rejected_before_failure(result.rejected)
+                error.info["rejected"] = [str(r) for r in result.rejected]
+            raise error
         if result.rejected:
             message = (
                 f"GMS rejected {len(result.rejected)} proposal(s) and wrote the rest "
@@ -1205,7 +1215,7 @@ class DataHubRestEmitter(Closeable, Emitter):
             )
             if self._fail_on_rejected_proposals:
                 raise RejectedProposalsError(
-                    message, result.rejected + result.refused, result.trace_data
+                    message, result.rejected, result.trace_data
                 )
             logger.warning(
                 "%s. Pass fail_on_rejected_proposals=True or set "
@@ -1213,9 +1223,6 @@ class DataHubRestEmitter(Closeable, Emitter):
                 "error instead.",
                 message,
             )
-        # A request GMS refused as a whole has always failed the call.
-        if result.refused_error is not None:
-            raise result.refused_error
         return result.trace_data
 
     def _emit_mcps_with_rejections(
@@ -1224,7 +1231,8 @@ class DataHubRestEmitter(Closeable, Emitter):
         emit_mode: Optional[EmitMode] = None,
         wait_timeout: Optional[timedelta] = timedelta(seconds=3600),
     ) -> RestliBatchResult:
-        """emit_mcps without its rejected-proposal policy: return what GMS rejected.
+        """emit_mcps without its rejected-proposal policy: return what GMS did with
+        each proposal, and the proposals it rejected or refused.
 
         For callers that report rejections per proposal (the datahub-rest sink).
         OpenAPI rejects a batch with an invalid proposal as a whole, so it raises.
@@ -1422,8 +1430,7 @@ class DataHubRestEmitter(Closeable, Emitter):
                     len(mcp_chunk),
                     e.info.get("message"),
                 )
-                if result.refused_error is None:
-                    result.refused_error = e
+                result.refused_errors.append(e)
                 result.outcomes.extend([ProposalOutcome.REFUSED] * len(mcp_chunk))
                 result.refused.extend(
                     RejectedProposal(

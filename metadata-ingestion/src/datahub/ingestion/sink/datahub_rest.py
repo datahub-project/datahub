@@ -403,7 +403,8 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
             )
         elif future.done():
             e = future.exception()
-            # _emit_wrapper and _emit_batch_wrapper return what GMS rejected.
+            # _emit_wrapper and _emit_batch_wrapper return _SentRecords, or None
+            # for a lone proposal that GMS wrote.
             self._handle_result(
                 record_envelope, write_callback, e, None if e else future.result()
             )
@@ -532,7 +533,8 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
         """Emit records in one call and return what GMS did with each.
 
         A rejection naming no proposal leaves every record of its request
-        unconfirmed; it is reported here, once.
+        unconfirmed, and a refused request fails each of its records; each is
+        reported here once, with what GMS said.
         """
         events: List[Union[MetadataChangeProposal, MetadataChangeProposalWrapper]] = []
         counts: List[int] = []
@@ -564,6 +566,20 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 message,
                 {"message": message, "rejected": [str(r) for r in unnamed]},
                 self._as_warning(rejection=True),
+            )
+        for error in result.refused_errors:
+            # The records' own failures give only a short reason, so the server's
+            # message, naming the errors, is reported once per request.
+            message = "GMS refused a request, because it rejected every proposal of it"
+            server_message = error.info.get("message")
+            self._report(
+                message,
+                {
+                    "message": message,
+                    # Up to ten errors on one line; capped so it can't flood the report.
+                    "server_message": str(server_message)[:2000],
+                },
+                self._as_warning(rejection=False),
             )
         return _SentRecords(result, outcomes)
 

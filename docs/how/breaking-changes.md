@@ -572,12 +572,15 @@ They are now reported:
 
 - The `datahub-rest` sink adds each rejected write to the ingestion report, against its workunit,
   and no longer counts it as written. A rejection it cannot match to a record gets one report entry
-  for its batch, and no record of that batch is counted as written.
+  for its request, and no record of that request is counted as written.
 - In the sink's `SYNC` mode, a record that fails to be written is now reported as a failure, as in
   the other modes, so a run with such failures no longer succeeds.
 - A request DataHub refuses because it can accept none of its writes still fails the run, as before.
   In `ASYNC_BATCH` mode only the records of that request are failed, and the rest of the batch is
-  still sent.
+  still sent. The report has one entry per refused request with the server's message.
+- `DataHubRestEmitter.emit_mcps` now sends the remaining requests of a call after one DataHub
+  refuses, and then raises that request's error. Previously it stopped at the refused request, so
+  more writes of the call are now saved.
 - `DataHubRestEmitter.emit_mcps` logs a warning that lists the rejected writes.
 
 For this release, writes left out of a saved request are reported as warnings, so a run that succeeded before still succeeds. To

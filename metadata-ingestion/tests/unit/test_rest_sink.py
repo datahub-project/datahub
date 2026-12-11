@@ -727,6 +727,12 @@ class TestRestSinkRejectedProposals:
         assert len(entries) == 1
         return entries[0]
 
+    @staticmethod
+    def _split_entries(entries: list) -> Tuple[list, list]:
+        """Report entries of records (they carry a workunit), and the others."""
+        own = [e for e in entries if "workunit_id" in e["info"]]
+        return own, [e for e in entries if "workunit_id" not in e["info"]]
+
     def _run_batch(
         self,
         requests_mock: requests_mock_module.Mocker,
@@ -898,7 +904,8 @@ class TestRestSinkRejectedProposals:
         callback.on_success.assert_not_called()
         callback.on_failure.assert_called_once()
         assert len(report.warnings) == 0
-        assert self._only_entry(report.failures)["info"]["urn"] == self.BAD_URN
+        records, _ = self._split_entries(report.failures)
+        assert self._only_entry(records)["info"]["urn"] == self.BAD_URN
 
     def test_refused_request_gives_each_record_a_short_reason(
         self, requests_mock, monkeypatch
@@ -915,14 +922,15 @@ class TestRestSinkRejectedProposals:
         )
 
         assert report.total_records_written == 0
-        assert [f["info"]["urn"] for f in report.failures] == [
-            self.GOOD_URN,
-            self.BAD_URN,
-        ]
-        for failure in report.failures:
+        records, requests = self._split_entries(report.failures)
+        assert [f["info"]["urn"] for f in records] == [self.GOOD_URN, self.BAD_URN]
+        for failure in records:
             assert failure["info"]["rejected"] == [
                 f"{failure['info']['urn']} status: {REFUSED_REQUEST_REASON}"
             ]
+        # The server's message, naming the errors, is reported once for the request.
+        server_message = self._only_entry(requests)["info"]["server_message"]
+        assert server_message.startswith("Every proposal was rejected: urn:li:tag:t0")
 
     @staticmethod
     def _key_only(urn: str) -> models.MetadataChangeProposalClass:
@@ -949,7 +957,9 @@ class TestRestSinkRejectedProposals:
 
         assert report.total_records_written == 0
         callback.on_failure.assert_called_once()
-        assert len(report.failures) == 1
+        records, requests = self._split_entries(report.failures)
+        assert len(records) == 1
+        assert len(requests) == 1
         assert len(report.warnings) == 0
 
     @pytest.mark.parametrize("without_urn", [False, True])
@@ -1030,7 +1040,8 @@ class TestRestSinkRejectedProposals:
             )
 
         assert len(report.failures) == 0
-        assert len(report.warnings) == 1
+        # Refused: the record's entry and the request's; unmatched: the request's.
+        assert len(report.warnings) == (2 if all_rejected else 1)
         callback.on_failure.assert_called_once()
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 

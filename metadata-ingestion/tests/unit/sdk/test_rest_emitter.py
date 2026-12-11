@@ -3592,21 +3592,16 @@ class TestRestliRejectedProposals:
             emitter.emit_mcps(self._mcps() * 3, emit_mode=EmitMode.SYNC_PRIMARY)
 
         assert self._posts(requests_mock) == 3
-        assert isinstance(exc_info.value, RejectedProposalsError) == fail
+        # The refused request's own error either way, so callers handle one type,
+        # with the other requests' rejections attached.
+        assert not isinstance(exc_info.value, RejectedProposalsError)
+        assert "Every proposal was rejected" in str(exc_info.value)
+        assert exc_info.value.info["rejected"] == [
+            str(RejectedProposal(self.BAD_URN, "status", self.REASON))
+        ]
         # The refused request's message is logged once, not given to each proposal.
         assert caplog.text.count("refused a request of 2 proposal(s)") == 1
-        if fail:
-            assert isinstance(exc_info.value, RejectedProposalsError)
-            # The first chunk's named rejection plus both proposals of the second.
-            assert [r.reason for r in exc_info.value.rejected] == [
-                self.REASON,
-                rest_emitter.REFUSED_REQUEST_REASON,
-                rest_emitter.REFUSED_REQUEST_REASON,
-            ]
-        else:
-            # The refused request fails the call, as it always has.
-            assert "Every proposal was rejected" in str(exc_info.value)
-            assert "rejected 1 proposal(s)" in caplog.text
+        assert "rejected 1 proposal(s)" in caplog.text
 
     def test_failed_chunk_keeps_earlier_rejections_in_the_log(
         self, requests_mock, caplog
