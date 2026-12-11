@@ -96,7 +96,7 @@ jobs:
             --summary-out "$GITHUB_STEP_SUMMARY"
 
       - name: Configure AWS credentials for S3 report upload
-        uses: aws-actions/configure-aws-credentials@8df5847569e6427dd6c4fb1cf565c83acfa8afa7 # v6.0.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         if: ${{ always() && !cancelled() && env.IS_FORK == 'false' }}
         with:
           role-to-assume: ${{ vars.PLAYWRIGHT_TEST_REPORT_PUBLISH_ROLE_ARN }}
