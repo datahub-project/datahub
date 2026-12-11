@@ -61,6 +61,7 @@ Important announcements from your organization appear above all modules, with th
 
 When you upgrade to this version, your default home page will automatically include:
 
+- Your organization's existing pinned links at the top
 - Row 1: Your Assets and Your Subscriptions modules
 - Row 2: Domains module
 

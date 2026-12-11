@@ -309,7 +309,7 @@ query {
 }
 ```
 
-`childDataProducts` returns up to `count` children per call. When `nextScrollId` is not null, pass it as `scrollId` in the next call's `input` to get the next page. Use `count: 0` to get only `total`. Grandchildren are returned by querying `childDataProducts` on each child. `parentDataProducts` returns at most 20 ancestors and leaves out ancestors the caller cannot view. To list top-level products, use `getRootDataProducts(input: { start: 0, count: 25 })`.
+`childDataProducts` returns up to `count` children per call. When `nextScrollId` is not null, pass it as `scrollId` in the next call's `input` to get the next page. Use `count: 0` to get only `total`. Grandchildren are returned by querying `childDataProducts` on each child. `parentDataProducts` returns up to 20 ancestors, nearest first. It does not filter by view permission, so it includes ancestors the caller cannot view. The page header shows only the direct parent (`properties.parentDataProduct`) and the domain. To list top-level products, use `getRootDataProducts(input: { start: 0, count: 25 })`.
 
 A product's role in the hierarchy follows from the same response:
 
