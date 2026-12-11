@@ -2,6 +2,8 @@ package com.linkedin.metadata.graph.search;
 
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME;
 import static com.linkedin.metadata.search.utils.QueryUtils.EMPTY_FILTER;
 import static com.linkedin.metadata.search.utils.QueryUtils.newFilter;
@@ -14,6 +16,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.graph.RelatedEntitiesResult;
 import com.linkedin.metadata.graph.elastic.ESGraphQueryDAO;
@@ -84,6 +87,8 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
   // The relationshipType (predicate) the property is a veneer over. Post-refactor the edge is keyed
   // by this URN, not the structured-property URN.
   private static final Urn REL_TYPE_URN = UrnUtils.getUrn("urn:li:relationshipType:governedBy");
+  private static final Urn SHARED_TYPE_PROPERTY_URN =
+      UrnUtils.getUrn("urn:li:structuredProperty:alsoGovernedBy");
   private static final Urn NON_REL_PROPERTY_URN =
       UrnUtils.getUrn("urn:li:structuredProperty:notARelationship");
   private static final Urn STRING_PROPERTY_URN =
@@ -148,8 +153,7 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
   }
 
   @Test
-  public void testRemoveEdgesByRelationshipTypeReapsAllEdges() throws Exception {
-    // Two source datasets both assigning the same relationship property -> two edges of one type.
+  public void testRemoveEdgesByLifecycleOwnerReapsAllEdgesOfTheProperty() throws Exception {
     assign(SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString());
     Urn secondSource =
         UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,sp_graph.source2,PROD)");
@@ -158,9 +162,7 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
     assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 1);
     assertEquals(findRelated(secondSource, RelationshipDirection.OUTGOING).getTotal(), 1);
 
-    // Bulk reap by relationship type removes the materialized edges across all sources. Edges are
-    // keyed by the relationshipType URN (the predicate), not the structured-property URN.
-    graphService.removeEdgesByRelationshipType(opContext, REL_TYPE_URN.toString());
+    graphService.removeEdgesByLifecycleOwner(opContext, REL_PROPERTY_URN);
     syncAfterWrite();
 
     assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 0);
@@ -168,29 +170,38 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
   }
 
   @Test
-  public void testRemoveEdgesByRelationshipTypeIgnoresNativeRelationshipEdges() throws Exception {
-    // A native @Relationship-style edge (no STRUCTURED_PROPERTY provenance) of a colliding type
-    // must
-    // survive reaping. Write it directly through the graph service.
+  public void testRemoveEdgesByLifecycleOwnerIgnoresNativeRelationshipEdges() throws Exception {
     graphService.addEdge(
         opContext,
-        new com.linkedin.metadata.aspect.models.graph.Edge(
-            SOURCE_DATASET,
-            DEST_DATASET,
-            REL_PROPERTY_URN.toString(),
-            null,
-            null,
-            null,
-            null,
-            null));
+        new Edge(
+            SOURCE_DATASET, DEST_DATASET, REL_TYPE_URN.toString(), null, null, null, null, null));
     syncAfterWrite();
     assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 1);
 
-    graphService.removeEdgesByRelationshipType(opContext, REL_PROPERTY_URN.toString());
+    graphService.removeEdgesByLifecycleOwner(opContext, REL_PROPERTY_URN);
     syncAfterWrite();
 
-    // The native edge (no properties.source) is untouched.
     assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 1);
+  }
+
+  @Test
+  public void testDeletingOneOfTwoPropertiesSharingATypeKeepsTheOthersEdges() throws Exception {
+    assign(SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString());
+    assign(SOURCE_DATASET, SHARED_TYPE_PROPERTY_URN, DEST_DATASET.toString());
+    syncAfterWrite();
+    assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 2);
+
+    deleteProperty(REL_PROPERTY_URN);
+    syncAfterWrite();
+
+    RelatedEntitiesResult remaining = findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING);
+    assertEquals(remaining.getTotal(), 1);
+    assertEquals(remaining.getEntities().get(0).getUrn(), DEST_DATASET.toString());
+
+    deleteProperty(SHARED_TYPE_PROPERTY_URN);
+    syncAfterWrite();
+
+    assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 0);
   }
 
   @Test
@@ -214,6 +225,16 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
             .setEntityUrn(entityUrn)
             .setAspectName(STRUCTURED_PROPERTIES_ASPECT_NAME)
             .setAspect(GenericRecordUtils.serializeAspect(newValue)));
+  }
+
+  private void deleteProperty(Urn propertyUrn) {
+    updateService.handleChangeEvent(
+        opContext,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.DELETE)
+            .setEntityType(STRUCTURED_PROPERTY_ENTITY_NAME)
+            .setEntityUrn(propertyUrn)
+            .setAspectName(STRUCTURED_PROPERTY_KEY_ASPECT_NAME));
   }
 
   private void clear(Urn entityUrn, Urn propertyUrn, String previousValue) {
@@ -293,6 +314,17 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
     final Map<Urn, Map<String, Aspect>> store = new HashMap<>();
     store.put(
         REL_PROPERTY_URN,
+        Map.of(
+            STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+            new Aspect(urnDefinition().data()),
+            STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+            new Aspect(
+                new StructuredPropertySettings()
+                    .setIsRelationship(true)
+                    .setRelationshipType(REL_TYPE_URN)
+                    .data())));
+    store.put(
+        SHARED_TYPE_PROPERTY_URN,
         Map.of(
             STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
             new Aspect(urnDefinition().data()),

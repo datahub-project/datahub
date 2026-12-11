@@ -40,9 +40,10 @@ import lombok.extern.slf4j.Slf4j;
  * <p>The structured property is a veneer: the edge's {@code relationshipType} is the {@code
  * relationshipType} URN it points at ({@code structuredPropertySettings.relationshipType}, e.g.
  * {@code urn:li:relationshipType:governedBy}) — the canonical predicate identity, where the
- * semantics and RDF IRI live. {@code via} is left null and the edge is stamped with {@code
- * properties.source = STRUCTURED_PROPERTY} for provenance. A relationship-flagged property with no
- * relationshipType pointer yields no edge (there is no predicate to key the edge by).
+ * semantics and RDF IRI live. The property is the edge's {@code lifecycleOwner}, so its edges are
+ * removed with it, and the edge is stamped with {@code properties.source = STRUCTURED_PROPERTY} for
+ * provenance. A relationship-flagged property with no relationshipType pointer yields no edge
+ * (there is no predicate to key the edge by).
  */
 @Slf4j
 public class StructuredPropertyGraphEdgeExtractor {
@@ -133,7 +134,8 @@ public class StructuredPropertyGraphEdgeExtractor {
         }
         try {
           final Urn destination = UrnUtils.getUrn(valueString);
-          edges.add(buildEdge(entityUrn, destination, relationshipTypeUrn, observedOn));
+          edges.add(
+              buildEdge(entityUrn, destination, relationshipTypeUrn, propertyUrn, observedOn));
         } catch (IllegalArgumentException e) {
           log.debug(
               "Skipping non-URN value '{}' for structured property {} on {}",
@@ -150,6 +152,7 @@ public class StructuredPropertyGraphEdgeExtractor {
       @Nonnull final Urn source,
       @Nonnull final Urn destination,
       @Nonnull final Urn relationshipTypeUrn,
+      @Nonnull final Urn propertyUrn,
       @Nullable final Long observedOn) {
     // properties values MUST be String — Edge#toDocument throws otherwise.
     final Map<String, Object> properties = Map.of(EDGE_SOURCE_PROPERTY, EDGE_SOURCE_VALUE);
@@ -162,7 +165,7 @@ public class StructuredPropertyGraphEdgeExtractor {
         observedOn,
         null,
         properties,
-        null,
+        propertyUrn,
         null);
   }
 

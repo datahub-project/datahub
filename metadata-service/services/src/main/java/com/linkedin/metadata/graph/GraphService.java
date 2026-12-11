@@ -242,18 +242,12 @@ public interface GraphService {
       @Nonnull final RelationshipFilter relationshipFilter);
 
   /**
-   * Removes every edge of {@code relationshipType} that was materialized from a structured-property
-   * assignment ({@code properties.source =} {@value
-   * com.linkedin.metadata.service.StructuredPropertyGraphEdgeExtractor#EDGE_SOURCE_VALUE}), across
-   * all nodes. Native {@code @Relationship} edges are never touched.
-   *
-   * <p>Used when a structured property stops being a relationship: {@code isRelationship} flips to
-   * false, the property is deleted, or its {@code valueType} changes away from a URN type.
+   * Removes every edge whose {@code lifecycleOwner} is {@code lifecycleOwner}, across all nodes.
    */
-  default void removeEdgesByRelationshipType(
-      @Nonnull final OperationContext opContext, @Nonnull final String relationshipType) {
+  default void removeEdgesByLifecycleOwner(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn lifecycleOwner) {
     throw new UnsupportedOperationException(
-        "Bulk remove-by-relationshipType is not supported by this graph service implementation.");
+        "Removing edges by lifecycleOwner is not supported by this graph service implementation.");
   }
 
   default void configure() {}

@@ -764,25 +764,9 @@ public class Neo4jGraphService implements GraphService {
   }
 
   @Override
-  public void removeEdgesByRelationshipType(
-      @Nonnull final OperationContext opContext, @Nonnull final String relationshipType) {
-    if (!canWrite) {
-      log.warn(READ_ONLY_LOG);
-      return;
-    }
-
-    log.debug("Removing Neo4j edges of relationship type: {}", relationshipType);
-
-    // Bound as parameters rather than interpolated as labels so the URN needs no Cypher escaping.
-    // r_* is the synthetic reverse edge addEdge maintains.
-    final String statement =
-        "MATCH ()-[r]-() WHERE type(r) = $type OR type(r) = $reverseType DELETE r";
-
-    final Map<String, Object> params = new HashMap<>();
-    params.put("type", relationshipType);
-    params.put("reverseType", "r_" + relationshipType);
-
-    runQuery(buildStatement(statement, params)).consume();
+  public void removeEdgesByLifecycleOwner(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn lifecycleOwner) {
+    // Neo4j doesn't record lifecycleOwner on edges, so there is nothing to match (see removeNode).
   }
 
   public void removeNodesMatchingLabel(@Nonnull String labelPattern) {

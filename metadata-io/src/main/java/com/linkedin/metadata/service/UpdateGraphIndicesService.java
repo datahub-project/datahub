@@ -1,7 +1,6 @@
 package com.linkedin.metadata.service;
 
 import static com.linkedin.metadata.Constants.FORCE_INDEXING_KEY;
-import static com.linkedin.metadata.Constants.RELATIONSHIP_TYPE_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
@@ -16,7 +15,6 @@ import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
-import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.models.graph.Edge;
@@ -271,10 +269,10 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
 
       if (STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME.equals(aspectSpec.getName())
           && relationshipDisabled(previousAspect, aspect)) {
-        reapStructuredPropertyEdges(opContext, urn);
+        graphService.removeEdgesByLifecycleOwner(opContext, urn);
       } else if (STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(aspectSpec.getName())
           && valueTypeChangedAwayFromUrn(previousAspect, aspect)) {
-        reapStructuredPropertyEdges(opContext, urn);
+        graphService.removeEdgesByLifecycleOwner(opContext, urn);
       }
     }
   }
@@ -304,39 +302,6 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
                     new StructuredPropertyDefinition(newAspect.data()))
                 == LogicalValueType.URN;
     return wasUrn && !isUrn;
-  }
-
-  /**
-   * Removes every edge the property materialized, across all entities it is assigned to. Edges are
-   * keyed by the relationshipType pointer, so this reaps by the pointer on the stored settings,
-   * plus the conventional {@code urn:li:relationshipType:<property id>} for a delete, where no
-   * settings remain to read.
-   */
-  private void reapStructuredPropertyEdges(
-      @Nonnull final OperationContext opContext, @Nonnull final Urn propertyUrn) {
-    final Set<String> edgeTypes = new LinkedHashSet<>();
-    try {
-      final Aspect settingsAspect =
-          opContext
-              .getAspectRetriever()
-              .getLatestAspectObject(
-                  opContext, propertyUrn, STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME);
-      if (settingsAspect != null) {
-        final StructuredPropertySettings settings =
-            new StructuredPropertySettings(settingsAspect.data());
-        if (settings.hasRelationshipType() && settings.getRelationshipType() != null) {
-          edgeTypes.add(settings.getRelationshipType().toString());
-        }
-      }
-    } catch (final RuntimeException e) {
-      log.debug("Could not resolve relationshipType pointer for {}: {}", propertyUrn, e);
-    }
-    edgeTypes.add("urn:li:" + RELATIONSHIP_TYPE_ENTITY_NAME + ":" + propertyUrn.getId());
-
-    log.info("Reaping relationship edges for {} (edge types {})", propertyUrn, edgeTypes);
-    for (final String edgeType : edgeTypes) {
-      graphService.removeEdgesByRelationshipType(opContext, edgeType);
-    }
   }
 
   /**
@@ -424,12 +389,13 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
       }
     }
 
+    // Deleting the key is covered by removeNode, which also removes the edges whose lifecycleOwner
+    // is the entity.
     if (structuredPropertyGraphEdgesEnabled
         && STRUCTURED_PROPERTY_ENTITY_NAME.equals(urn.getEntityType())
-        && (isDeletingKey
-            || STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME.equals(aspectSpec.getName())
+        && (STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME.equals(aspectSpec.getName())
             || STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(aspectSpec.getName()))) {
-      reapStructuredPropertyEdges(opContext, urn);
+      graphService.removeEdgesByLifecycleOwner(opContext, urn);
     }
   }
 
