@@ -194,13 +194,20 @@ class WebsocketConnection:
         api_key: str,
         app_id: str,
         timeout: Optional[float] = None,
+        identity: Optional[str] = None,
     ) -> "WebsocketConnection":
         # Qlik Cloud also sends push notifications, such as OnConnected and
         # session events, between replies. Matching replies by id skips them;
         # reading the next message instead would pair each later request with
         # the reply to the one before it.
+        # The Engine shares one session per user and app unless an identity
+        # names another, and a session holds the app in one mode, with or
+        # without its data.
+        url = f"wss://{tenant_hostname}/app/{app_id}"
+        if identity:
+            url = f"{url}/identity/{identity}"
         return cls(
-            f"wss://{tenant_hostname}/app/{app_id}",
+            url,
             header={"Authorization": f"Bearer {api_key}"},
             match_response_id=True,
             timeout=timeout,

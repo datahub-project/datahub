@@ -8,6 +8,7 @@ from requests.adapters import DEFAULT_POOLSIZE, HTTPAdapter
 from urllib3.util.retry import Retry
 
 from datahub.ingestion.source.qlik_sense.config import Constant, QlikSourceConfig
+from datahub.ingestion.source.qlik_sense.constants import CHANGE_CHECK_ENGINE_IDENTITY
 from datahub.ingestion.source.qlik_sense.data_classes import (
     DATABASE_QRI_PREFIX,
     PERSONAL_SPACE_DICT,
@@ -330,18 +331,25 @@ class QlikAPI(QlikBaseAPI):
             self._record_failed_user_lookup(user_id, e)
         return None
 
-    def _open_engine(self, app_id: str) -> WebsocketConnection:
+    def _open_engine(
+        self, app_id: str, identity: Optional[str] = None
+    ) -> WebsocketConnection:
         return WebsocketConnection.for_cloud(
             self.tenant_hostname,
             self.api_key,
             app_id,
             timeout=self.config.timeout_seconds,
+            identity=identity,
         )
 
     def _app_change_inputs(self, app_id: str, listed: Dict) -> Optional[Dict]:
         # Qlik Cloud has no REST listing of an app's sheets and master items, so
-        # they are read from the Engine, opened without the app's data.
-        websocket_connection = self._open_engine(app_id)
+        # they are read from the Engine, opened without the app's data. Its own
+        # session keeps the read that follows from finding the app already
+        # open without data.
+        websocket_connection = self._open_engine(
+            app_id, identity=CHANGE_CHECK_ENGINE_IDENTITY
+        )
         try:
             self._open_doc(websocket_connection, app_id, with_data=False)
             objects = websocket_connection.websocket_send_request(

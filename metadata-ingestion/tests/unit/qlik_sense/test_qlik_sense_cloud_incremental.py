@@ -4,8 +4,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from datahub.ingestion.source.qlik_sense.config import QlikSourceConfig
+from datahub.ingestion.source.qlik_sense.constants import CHANGE_CHECK_ENGINE_IDENTITY
 from datahub.ingestion.source.qlik_sense.data_classes import App, UnchangedApp
 from datahub.ingestion.source.qlik_sense.qlik_api import QlikAPI
+from datahub.ingestion.source.qlik_sense.websocket_connection import (
+    WebsocketConnection,
+)
 
 ITEM: Dict[str, object] = {
     "id": "item-1",
@@ -36,9 +40,11 @@ class _Engine:
     def __init__(self, objects: List[Dict[str, object]]) -> None:
         self.objects = objects
         self.requests: List[Dict[str, object]] = []
+        self.identities: List[object] = []
         self.fails = False
 
     def connection(self, *args: object, **kwargs: object) -> MagicMock:
+        self.identities.append(kwargs.get("identity"))
         if self.fails:
             raise OSError("engine unreachable")
         websocket = MagicMock()
@@ -160,3 +166,29 @@ def test_cloud_app_is_read_when_the_change_check_fails(engine: _Engine) -> None:
     assert isinstance(app, App)
     assert app.fingerprint is None
     assert len(api.change_check_failures) == 1
+
+
+def test_change_check_opens_the_app_in_its_own_engine_session(
+    engine: _Engine,
+) -> None:
+    api = _api()
+
+    api._app_change_inputs("app-1", dict(ITEM))
+    api._open_engine("app-1")
+
+    # Opened without data in the session the full read uses, the app could not
+    # then be opened with its data.
+    assert engine.identities == [CHANGE_CHECK_ENGINE_IDENTITY, None]
+
+
+@patch("datahub.ingestion.source.qlik_sense.websocket_connection.create_connection")
+def test_engine_identity_names_its_own_cloud_session(mock_connect: MagicMock) -> None:
+    WebsocketConnection.for_cloud("tenant.example.com", "key", "app-1")
+    WebsocketConnection.for_cloud(
+        "tenant.example.com", "key", "app-1", identity=CHANGE_CHECK_ENGINE_IDENTITY
+    )
+
+    assert [call.args[0] for call in mock_connect.call_args_list] == [
+        "wss://tenant.example.com/app/app-1",
+        f"wss://tenant.example.com/app/app-1/identity/{CHANGE_CHECK_ENGINE_IDENTITY}",
+    ]
