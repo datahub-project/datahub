@@ -332,21 +332,34 @@ def test_workload_exception_survives_copy_and_pickle(
     assert (copied.report, copied.logs) == ({"rows": 3}, "line 1")
 
 
-def test_context_reports_its_run_and_keeps_the_first_cancel_reason() -> None:
+@pytest.mark.parametrize(
+    "first, then",
+    [
+        (CancelReason.REQUESTED, CancelReason.SHUTDOWN),
+        (CancelReason.SHUTDOWN, CancelReason.REQUESTED),
+    ],
+    ids=["first-reason-stays", "request-replaces-shutdown"],
+)
+def test_context_reports_its_run_and_a_request_outranks_a_shutdown(
+    first: str, then: str
+) -> None:
     ctx = WorkloadContext(WorkloadRequest(task="t", exec_id="exec-1", attempt=3))
     control = ContextControl(ctx)
     assert (ctx.exec_id, ctx.task, ctx.attempt) == ("exec-1", "t", 3)
     assert not ctx.is_cancelled()
     ctx.raise_if_cancelled()
 
-    control.cancel(CancelReason.SHUTDOWN)
-    control.cancel(CancelReason.REQUESTED)
+    control.cancel(first)
+    control.cancel(then)
 
     assert ctx.is_cancelled()
-    assert ctx.cancel_reason == CancelReason.SHUTDOWN
+    assert ctx.cancel_reason == CancelReason.REQUESTED
     with pytest.raises(WorkloadCancelled) as raised:
         ctx.raise_if_cancelled()
-    assert raised.value.error.cancel_reason == CancelReason.SHUTDOWN
+    assert (raised.value.error.cancel_reason, raised.value.error.retry) == (
+        CancelReason.REQUESTED,
+        RetryClass.NEVER,
+    )
 
 
 def test_wait_cancelled_returns_once_the_run_is_cancelled() -> None:

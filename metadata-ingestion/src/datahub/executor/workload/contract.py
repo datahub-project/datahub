@@ -467,7 +467,10 @@ class WorkloadContext:
 
     @property
     def cancel_reason(self) -> Optional[str]:
-        """A `CancelReason` value once cancelled, else None. The first reason stays."""
+        """A `CancelReason` value once cancelled, else None.
+
+        The first reason stays, except that REQUESTED replaces SHUTDOWN.
+        """
         return self._cancel_reason
 
     def raise_if_cancelled(self) -> None:
@@ -483,7 +486,10 @@ class WorkloadContext:
 
     def _cancel(self, reason: str) -> None:
         with self._lock:
-            if not self._cancelled.is_set():
+            if not self._cancelled.is_set() or (
+                reason == CancelReason.REQUESTED
+                and self._cancel_reason == CancelReason.SHUTDOWN
+            ):
                 self._cancel_reason = reason
                 self._cancelled.set()
 
@@ -496,7 +502,7 @@ class ContextControl:
         self._ctx = ctx
 
     def cancel(self, reason: str = CancelReason.REQUESTED) -> None:
-        """Flag the context as cancelled. The first reason stays."""
+        """Flag the context as cancelled; see `WorkloadContext.cancel_reason`."""
         self._ctx._cancel(reason)
 
     def end(self) -> None:
