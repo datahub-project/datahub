@@ -1402,16 +1402,16 @@ fragment documentationFields on Documentation {
     documentations {
         documentation
         attribution {
-            # time
+            time
             # actor {
             #   urn
             #   type
             #   ...entityDisplayNameFields
             # }
-            # source {
-            #   urn
-            #   type
-            # }
+            source {
+                urn
+                type
+            }
             sourceDetail {
                 key
                 value
@@ -1671,6 +1671,10 @@ fragment entityDetails on Entity {
     ... on Dataset {
         ...datasetSchema
         ...viewProperties
+        # Here, not in entityPreview: lineage results use that fragment too.
+        documentation {                                         #[CLOUD]
+            ...documentationFields                              #[CLOUD]
+        }                                                       #[CLOUD]
     }
     ... on StructuredPropertyEntity {
         ...structuredPropertyFields

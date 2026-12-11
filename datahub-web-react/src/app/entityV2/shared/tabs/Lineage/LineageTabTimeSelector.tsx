@@ -7,12 +7,12 @@ import { useGetLineageTimeParams } from '@app/lineageV3/utils/useGetLineageTimeP
 import { getTimeFromNow } from '@app/sharedV2/time/timeUtils';
 import updateQueryParams from '@app/sharedV2/updateQueryParams';
 
-export default function LineageTabTimeSelector() {
+/** Writes a lineage time range to the url, where the graph reads it, and logs the change. */
+export function useSetLineageTimeRange() {
     const history = useHistory();
     const location = useLocation();
-    const { startTimeMillis, endTimeMillis } = useGetLineageTimeParams();
 
-    const lineageTimeSelectorOnChange = useCallback(
+    return useCallback(
         (start: Datetime, end: Datetime) => {
             const startTimeMillisValue = start?.valueOf();
             const endTimeMillisValue = end?.valueOf();
@@ -38,6 +38,11 @@ export default function LineageTabTimeSelector() {
         },
         [history, location],
     );
+}
+
+export default function LineageTabTimeSelector() {
+    const { startTimeMillis, endTimeMillis } = useGetLineageTimeParams();
+    const lineageTimeSelectorOnChange = useSetLineageTimeRange();
 
     return (
         <LineageTimeSelector

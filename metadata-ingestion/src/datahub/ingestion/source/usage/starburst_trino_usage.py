@@ -121,6 +121,7 @@ class TrinoUsageReport(SourceReport):
 @config_class(TrinoUsageConfig)
 @support_status(SupportStatus.GA)
 @capability(SourceCapability.USAGE_STATS, "Enabled by default to get usage stats")
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 @dataclasses.dataclass
 class TrinoUsageSource(Source):
     """

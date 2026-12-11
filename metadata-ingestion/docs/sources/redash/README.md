@@ -6,12 +6,9 @@ The DataHub integration for Redash covers BI entities such as dashboards, charts
 
 ## Concept Mapping
 
-While the specific concept mapping is still pending, this shows the generic concept mapping in DataHub.
-
-| Source Concept                                           | DataHub Concept              | Notes                                                            |
-| -------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| Platform/account/project scope                           | Platform Instance, Container | Organizes assets within the platform context.                    |
-| Core technical asset (for example table/view/topic/file) | Dataset                      | Primary ingested technical asset.                                |
-| Schema fields / columns                                  | SchemaField                  | Included when schema extraction is supported.                    |
-| Ownership and collaboration principals                   | CorpUser, CorpGroup          | Emitted by modules that support ownership and identity metadata. |
-| Dependencies and processing relationships                | Lineage edges                | Available when lineage extraction is supported and enabled.      |
+| Source Concept             | DataHub Concept                                                 | Notes                                                                                                                                                                                                                           |
+| -------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dashboard                  | [Dashboard](../../metamodel/entities/dashboard.md) (subtype: —) | `dashboardInfo` with title, URL, last-modified actor, and a description taken from a text widget in the top-left cell. Drafts are skipped while `skip_draft` (default `true`).                                                  |
+| Visualization (on a query) | [Chart](../../metamodel/entities/chart.md) (subtype: —)         | One chart per visualization, titled "query name + visualization name", with a chart type mapped from the visualization type. Visualizations of draft queries are skipped while `skip_draft` (default `true`).                   |
+| Dashboard widgets          | Dashboard-to-chart links (`dashboardInfo.charts`)               | Links each dashboard to the charts of its visualization widgets.                                                                                                                                                                |
+| Query data source          | Chart inputs (`chartInfo.inputs`)                               | Without SQL parsing, one dataset URN named after the data source's database. With `parse_table_names_from_sql` (default `false`), the tables parsed from the query SQL. Unmapped data source types use the `external` platform. |
