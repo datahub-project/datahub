@@ -26,6 +26,7 @@ import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityServiceImpl;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.openapi.config.GlobalControllerExceptionHandler;
@@ -392,6 +393,33 @@ public class LineageApiImplTest {
           .map(item -> item.getUrn().getEntityType())
           .collect(Collectors.toSet());
     }
+  }
+
+  @Test
+  public void testRepeatedProposalIsNotMistakenForADroppedOne() {
+    // A dataset listed as both input and output yields the same aspect twice. The batch keeps
+    // one of them, which is not a validation failure. Equal system metadata makes the repeat
+    // deterministic: without it each item is stamped with the millisecond it was built in.
+    MetadataChangeProposal status =
+        statusProposal(ChangeType.UPSERT).setSystemMetadata(fixedSystemMetadata());
+    MetadataChangeProposal sameStatus =
+        statusProposal(ChangeType.UPSERT).setSystemMetadata(fixedSystemMetadata());
+
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0);
+        MockedConstruction<RunEventMapper> mapper =
+            Mockito.mockConstruction(
+                RunEventMapper.class,
+                (mock, ctx) ->
+                    when(mock.map(any(OpenLineage.RunEvent.class), any()))
+                        .thenReturn(Stream.of(status, sameStatus)))) {
+      assertEquals(statusOf(SAMPLE_START_EVENT), HttpStatus.CREATED);
+      verify(entityService, times(1)).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    }
+  }
+
+  private static SystemMetadata fixedSystemMetadata() {
+    return new SystemMetadata().setRunId("run").setLastObserved(1L);
   }
 
   private static MetadataChangeProposal statusProposal(ChangeType changeType) {
