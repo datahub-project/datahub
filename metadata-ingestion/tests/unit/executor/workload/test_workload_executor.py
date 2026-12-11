@@ -431,7 +431,7 @@ class _CallOrder(InProcessWorkloadRunner):
         self.calls.append("close")
         return super().close(timeout)
 
-    def cancel(self, exec_id: str, reason: str = "UNSET") -> int:
+    def cancel(self, exec_id: str, reason: str = "UNSET") -> bool:
         self.calls.append(f"cancel {reason}")
         return super().cancel(exec_id, reason)
 

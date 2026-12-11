@@ -808,7 +808,7 @@ def test_cancel_flags_the_run_with_the_exec_id_and_cancel_all_every_run() -> Non
             for exec_id in ("exec-1", "exec-2")
         ]
         gate.entered.wait(TIMEOUT)
-        assert runner.cancel("exec-1") == 1
+        assert runner.cancel("exec-1") is True
         assert runner.cancel_all() == 2
         gate.release.set()
         errors = [run.result(TIMEOUT).error for run in runs]
@@ -817,4 +817,5 @@ def test_cancel_flags_the_run_with_the_exec_id_and_cancel_all_every_run() -> Non
         CancelReason.REQUESTED,
         CancelReason.SHUTDOWN,
     ]
-    assert (runner.cancel("exec-1"), runner.cancel_all()) == (0, 0)
+    assert runner.cancel("exec-1") is False
+    assert runner.cancel_all() == 0

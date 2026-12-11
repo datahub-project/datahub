@@ -85,10 +85,10 @@ class WorkloadRunner(ABC):
         """
 
     @abstractmethod
-    def cancel(self, exec_id: str, reason: str = CancelReason.REQUESTED) -> int:
+    def cancel(self, exec_id: str, reason: str = CancelReason.REQUESTED) -> bool:
         """Ask the run in flight with this `exec_id` to stop.
 
-        Returns how many runs were asked: 1, or 0 if no run with it is in flight.
+        Returns whether such a run was in flight.
         """
 
     @abstractmethod
@@ -205,10 +205,12 @@ class InProcessWorkloadRunner(WorkloadRunner):
                     finally:
                         self._release(admitted)
 
-    def cancel(self, exec_id: str, reason: str = CancelReason.REQUESTED) -> int:
+    def cancel(self, exec_id: str, reason: str = CancelReason.REQUESTED) -> bool:
         with self._cond:
-            runs = [self._runs[exec_id]] if exec_id in self._runs else []
-            return _flag(runs, reason)
+            run = self._runs.get(exec_id)
+            if run is not None:
+                run.control.cancel(reason)
+            return run is not None
 
     def cancel_all(self, reason: str = CancelReason.SHUTDOWN) -> int:
         with self._cond:
