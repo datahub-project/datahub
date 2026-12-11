@@ -15,6 +15,7 @@ from datahub.executor.workload import executor as executor_module
 from datahub.executor.workload.contract import (
     CancelReason,
     ErrorCode,
+    RetryClass,
     Workload,
     WorkloadCancelled,
     WorkloadConfig,
@@ -54,7 +55,7 @@ class _Workload(Workload):
             version="1.0",
             tasks=frozenset(
                 {"ok", "fail", "cancelled", "block", "deaf", "deaf_abort"}
-                | {"threads", "odd"}
+                | {"threads", "odd", "drain"}
             ),
         )
 
@@ -87,6 +88,10 @@ class _Workload(Workload):
             self.release.wait(TIMEOUT)
             if request.task == "deaf_abort":
                 raise _Abort()
+        if request.task == "drain":
+            self.started.set()
+            self.release.wait(TIMEOUT)
+            ctx.raise_if_cancelled()
         if request.task == "odd":
             return WorkloadOutput(
                 report={
@@ -351,7 +356,32 @@ def test_signal_kill_cancels_the_run_and_other_signals_are_ignored() -> None:
         assert pending.result(TIMEOUT).type == Type.CANCELLED
     finished = reporter.events[-1][2]
     assert finished is not None and finished.error is not None
-    assert finished.error.cancel_reason == CancelReason.REQUESTED
+    assert (finished.error.cancel_reason, finished.error.retry) == (
+        CancelReason.REQUESTED,
+        RetryClass.NEVER,
+    )
+
+
+def test_a_kill_during_a_shutdown_drain_comes_back_requested_and_never() -> None:
+    workload = _Workload()
+    executor = _executor(workload)
+
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(
+            executor.run, WorkloadRequest(task="drain", exec_id="exec-1")
+        )
+        assert workload.started.wait(TIMEOUT)
+        executor.shutdown()
+        executor.signal(SignalRequest(exec_id="exec-1", signal="KILL"))
+        workload.release.set()
+        result = pending.result(TIMEOUT)
+
+    assert result.error is not None
+    assert (result.status, result.error.cancel_reason, result.error.retry) == (
+        WorkloadStatus.CANCELLED,
+        CancelReason.REQUESTED,
+        RetryClass.NEVER,
+    )
 
 
 def test_a_kill_with_no_run_in_flight_is_logged(
