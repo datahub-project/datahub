@@ -1,6 +1,5 @@
 import copy
 import html
-import ipaddress
 import json
 import logging
 import re
@@ -14,9 +13,10 @@ from tableauserverclient import Server
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigModel
-from datahub.ingestion.connection_registry.namespace import (
+from datahub.ingestion.connection_registry.address_grammar import (
     ORACLE_THIN_PREFIX,
     UnreadableAddress,
+    is_ipv6,
     read_authority,
 )
 from datahub.ingestion.connection_registry.resolver import (
@@ -898,6 +898,11 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     if not server:
         return None, None
     authority = read_authority(server)
+    sql_server_port = re.fullmatch(r"([^,:\[\]]+),([0-9]{1,5})", authority)
+    if sql_server_port:
+        # SQL Server's own way to give a port, host,port: how Tableau reports a SQL
+        # Server on a port other than the default.
+        authority = f"{sql_server_port.group(1)}:{sql_server_port.group(2)}"
     if "," in authority:
         # A host list names a cluster, not one server this can split into host and port.
         raise UnreadableAddress("a host list in a server address")
@@ -913,7 +918,7 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     elif authority.count(":") > 1:
         # A bare IPv6 literal: its colons are not a port separator. Anything else
         # with several colons (host:port:SID) has no host this can name.
-        if not _is_ipv6(authority):
+        if not is_ipv6(authority):
             raise UnreadableAddress("several colons in an address that is not IPv6")
         host = authority
     elif ":" in authority:
@@ -926,14 +931,6 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     if lowercase:
         host = host.lower()
     return host or None, _positive_port(port_text)
-
-
-def _is_ipv6(text: str) -> bool:
-    try:
-        ipaddress.IPv6Address(text.split("%", 1)[0])
-    except ValueError:
-        return False
-    return True
 
 
 def _positive_port(port: Optional[Union[int, str]]) -> Optional[int]:
