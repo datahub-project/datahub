@@ -126,6 +126,9 @@ environments, logs and health-check files under `/tmp`, and the `uv` cache and t
 
 Without them, the executor fails its health check, or it looks healthy while runs fail with `Read-only file system`.
 
+With `HOME=/tmp`, files placed under `/home/datahub` (for example a mounted `~/.aws/config`) are not found through
+`~`. Point the tool at them with its own setting instead, for example `AWS_CONFIG_FILE`.
+
 <Tabs groupId="re-deployment">
 <TabItem value="kubernetes" label="Kubernetes (Helm)" default>
 
@@ -146,9 +149,6 @@ extraEnvs:
   - name: UV_CACHE_DIR
     value: /tmp/uv-cache
 ```
-
-With `HOME=/tmp`, files you mount under `/home/datahub` (for example `~/.aws/config`) are not found through `~`.
-Point the tool at them with its own setting instead, for example `AWS_CONFIG_FILE`.
 
 If you enable the chart's `persistentVolume` (mounted at `/tmp/datahub` by default), set `UV_CACHE_DIR` to a path on it,
 such as `/tmp/datahub/uv-cache`. The `uv` cache then sits on the same volume as the virtual environments.
