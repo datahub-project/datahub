@@ -72,8 +72,9 @@ def document_edit_refusal(urn: str, fields: FrozenSet[DocumentField]) -> Optiona
     except ItemNotFoundError:
         return None
     except Exception:
+        # repr(): the URN is the client's, and a newline in it would forge log lines.
         logger.opt(exception=True).warning(
-            "Could not fetch {} to check its edit policy before approval", urn
+            "Could not fetch {!r} to check its edit policy before approval", urn
         )
         return None
     if not isinstance(doc, Document):

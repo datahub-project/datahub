@@ -1,5 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.query.request;
 
+import com.google.common.base.Suppliers;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.query.filter.SortCriterion;
@@ -10,6 +11,7 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFieldM
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.HighlightCarry;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchEvidence;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.RenderedQueryFields;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.SearchHighlightSelection;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.SearchHighlightSelection.FieldSources;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.StageMatchedFields;
@@ -26,6 +28,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -45,6 +49,7 @@ public final class SearchTemplateRequestApplier {
   private final List<EntitySpec> entitySpecs;
   @Nullable private final SearchFieldResolver v3SearchFieldResolver;
   private final int v3MinWordLength;
+  private final IntSupplier v3MaxWordLength;
   @Nullable private final V3SearchQueryBuilder v3SearchQueryBuilder;
 
   public SearchTemplateRequestApplier(
@@ -53,12 +58,14 @@ public final class SearchTemplateRequestApplier {
       @Nonnull List<EntitySpec> entitySpecs,
       @Nullable SearchFieldResolver v3SearchFieldResolver,
       int v3MinWordLength,
+      @Nonnull IntSupplier v3MaxWordLength,
       @Nullable V3SearchQueryBuilder v3SearchQueryBuilder) {
     this.aggregationQueryBuilder = aggregationQueryBuilder;
     this.maxTermBucketSize = maxTermBucketSize;
     this.entitySpecs = entitySpecs;
     this.v3SearchFieldResolver = v3SearchFieldResolver;
     this.v3MinWordLength = v3MinWordLength;
+    this.v3MaxWordLength = v3MaxWordLength;
     this.v3SearchQueryBuilder = v3SearchQueryBuilder;
   }
 
@@ -196,7 +203,8 @@ public final class SearchTemplateRequestApplier {
 
   /**
    * Matched fields of each hit of one response. The fetched paths and their labels depend only on
-   * the request, so they are resolved once rather than for every hit.
+   * the request, so they are resolved once, on the response's first hit, rather than for every hit.
+   * A response with no hits, such as a count's, resolves nothing and reads no analyzer settings.
    */
   @Nonnull
   public Function<SearchHit, SearchHitMatches> matchedFieldsOf(
@@ -204,8 +212,22 @@ public final class SearchTemplateRequestApplier {
     if (template == null) {
       return hit -> SearchHitMatches.EMPTY;
     }
+    Supplier<Function<SearchHit, SearchHitMatches>> resolved =
+        Suppliers.memoize(() -> resolvedMatchedFieldsOf(opContext, template));
+    return hit -> resolved.get().apply(hit);
+  }
+
+  @Nonnull
+  private Function<SearchHit, SearchHitMatches> resolvedMatchedFieldsOf(
+      @Nonnull OperationContext opContext, @Nonnull RenderedSearchTemplate template) {
     String query = template.originalQuery() == null ? "" : template.originalQuery();
-    MatchedFields matcher = new MatchedFields(query, v3MinWordLength);
+    MatchedFields matcher =
+        new MatchedFields(
+            query,
+            v3MinWordLength,
+            v3MaxWordLength.getAsInt(),
+            template.synonyms(),
+            RenderedQueryFields.keywordRoots(template.query()));
     // A query with no words, such as *, matches no field value
     FieldSources queriedFields =
         matcher.hasQueryWords() && template.matchedFields()
@@ -323,8 +345,8 @@ public final class SearchTemplateRequestApplier {
     Map<String, Set<String>> matched = new LinkedHashMap<>();
     List<MatchEvidence> ordinary = new ArrayList<>();
     if (source != null) {
-      scanFields(source, matcher, queriedFields, matched, ordinary, explain);
-      scanFields(source, matcher, highlightFields, matched, ordinary, explain);
+      scanFields(
+          source, matcher, List.of(queriedFields, highlightFields), matched, ordinary, explain);
     }
     if (template.matchedFields()) {
       for (String queryName : matchedQueries) {
@@ -355,28 +377,43 @@ public final class SearchTemplateRequestApplier {
   }
 
   /**
-   * Scans label keys first, then stored paths already fetched for labels that are not stored on the
-   * label. {@link #addFirst} keeps one value per field, so a label hit does not hide a different
-   * label's stored source and does not report the same label twice.
+   * Scans each label's key together with the stored paths fetched for it in any of {@code sources},
+   * so a typed match on any of them is reported ahead of a synonym-only one, then the
+   * structured-property paths. A label key keeps its own name when it is also a stored path of
+   * another label. {@link #addFirst} keeps one value per field, so a label hit does not hide a
+   * different label's stored source and does not report the same label twice.
    */
   private static void scanFields(
       @Nonnull Map<String, Object> source,
       @Nonnull MatchedFields matcher,
-      @Nonnull FieldSources fields,
+      @Nonnull List<FieldSources> sources,
       @Nonnull Map<String, Set<String>> matched,
       @Nonnull List<MatchEvidence> ordinary,
       boolean explain) {
-    if (!fields.labelKeys().isEmpty()) {
-      addFirst(matched, ordinary, matcher.matches(source, fields.labelKeys(), Map.of(), explain));
+    Map<String, List<String>> pathsByName = new LinkedHashMap<>();
+    List<String> direct = new ArrayList<>();
+    for (FieldSources fields : sources) {
+      for (String key : fields.labelKeys()) {
+        addPath(pathsByName, key, key);
+      }
+      for (String path : fields.fallbackPaths()) {
+        addPath(pathsByName, fields.fallbackLabels().getOrDefault(path, path), path);
+      }
+      fields.direct().stream().filter(path -> !direct.contains(path)).forEach(direct::add);
     }
-    if (!fields.fallbackPaths().isEmpty()) {
-      addFirst(
-          matched,
-          ordinary,
-          matcher.matches(source, fields.fallbackPaths(), fields.fallbackLabels(), explain));
+    if (!pathsByName.isEmpty()) {
+      addFirst(matched, ordinary, matcher.firstPerName(source, pathsByName, explain));
     }
-    if (!fields.direct().isEmpty()) {
-      addFirst(matched, ordinary, matcher.matches(source, fields.direct(), Map.of(), explain));
+    if (!direct.isEmpty()) {
+      addFirst(matched, ordinary, matcher.matches(source, direct, Map.of(), explain));
+    }
+  }
+
+  private static void addPath(
+      @Nonnull Map<String, List<String>> pathsByName, @Nonnull String name, @Nonnull String path) {
+    List<String> paths = pathsByName.computeIfAbsent(name, ignored -> new ArrayList<>());
+    if (!paths.contains(path)) {
+      paths.add(path);
     }
   }
 
@@ -422,7 +459,10 @@ public final class SearchTemplateRequestApplier {
     // Highlighting off still fetches queried paths when the query has words: that source is how a
     // part match is reported.
     String query = template.originalQuery() == null ? "" : template.originalQuery();
-    if (!new MatchedFields(query, v3MinWordLength).hasQueryWords()) {
+    // Only whether the query has words matters here, not which fields a keyword clause searched
+    if (!new MatchedFields(
+            query, v3MinWordLength, v3MaxWordLength.getAsInt(), template.synonyms(), Set.of())
+        .hasQueryWords()) {
       return List.of();
     }
     return fetchPaths(

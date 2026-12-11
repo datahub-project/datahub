@@ -232,7 +232,20 @@ public class SemanticContentProfileWriteValidator extends AspectPayloadValidator
         || !Objects.equals(
             before.getVectorDimension(GetMode.NULL), after.getVectorDimension(GetMode.NULL))
         || !Objects.equals(
+            textVersionMajor(before.getTextVersion(GetMode.NULL)),
+            textVersionMajor(after.getTextVersion(GetMode.NULL)))
+        || !Objects.equals(
             before.getModelVersion(GetMode.NULL), after.getModelVersion(GetMode.NULL));
+  }
+
+  /** A minor bump leaves the vectors valid, so only the major component counts as a change. */
+  @Nullable
+  private static String textVersionMajor(@Nullable String textVersion) {
+    if (textVersion == null) {
+      return null;
+    }
+    int dot = textVersion.indexOf('.');
+    return dot < 0 ? textVersion : textVersion.substring(0, dot);
   }
 
   /**

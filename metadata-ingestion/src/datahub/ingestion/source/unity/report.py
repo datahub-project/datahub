@@ -2,6 +2,9 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional, Tuple
 
 from datahub.ingestion.api.report import EntityFilterReport
+from datahub.ingestion.source.common.semantic_model_gate import (
+    SemanticModelEmissionReport,
+)
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.utilities.lossy_collections import LossyDict, LossyList, LossySet
 from datahub.utilities.perf_timer import PerfTimer
@@ -13,7 +16,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class UnityCatalogReport(SQLSourceReport):
+class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
     metastores: EntityFilterReport = EntityFilterReport.field(type="metastore")
     catalogs: EntityFilterReport = EntityFilterReport.field(type="catalog")
     schemas: EntityFilterReport = EntityFilterReport.field(type="schema")
@@ -78,6 +81,29 @@ class UnityCatalogReport(SQLSourceReport):
     num_profile_failed_unsupported_column_type: int = 0
     num_profile_failed_int_casts: int = 0
 
+    num_quality_scan_rows_read: int = 0
+    num_quality_assertions_emitted: int = 0
+    num_quality_run_events_emitted: int = 0
+    num_quality_checks_skipped: int = 0
+    num_quality_query_failures: int = 0
+    num_quality_checks_unrecognised_status: int = 0
+    num_quality_rows_failed: int = 0
+
+    num_pipelines_scanned: int = 0
+    num_pipeline_expectations_found: int = 0
+    num_pipeline_expectation_datasets_filtered: int = 0
+    num_pipeline_expectations_without_counts: int = 0
+    num_pipeline_partial_updates_skipped: int = 0
+    num_pipeline_events_unparseable: int = 0
+    num_pipeline_event_timestamps_unparseable: int = 0
+    num_pipeline_updates_unparseable: int = 0
+    num_pipeline_expectation_counts_unparseable: int = 0
+    num_pipeline_expectations_inconclusive: int = 0
+    num_expectation_assertions_emitted: int = 0
+    num_expectation_run_events_emitted: int = 0
+    num_pipeline_event_errors: int = 0
+    pipelines_without_uc_target: LossyList[str] = field(default_factory=LossyList)
+
     num_catalogs_missing_name: int = 0
     num_schemas_missing_name: int = 0
     num_tables_missing_name: int = 0
@@ -111,6 +137,10 @@ class UnityCatalogReport(SQLSourceReport):
     num_metric_view_unresolved_qualifiers: int = 0
     num_metric_view_unparseable_sources: int = 0
     num_metric_view_skipped_dim_measure_entries: int = 0
+    num_metric_view_entries_without_name: int = 0
+    num_metric_view_duplicate_field_names: int = 0
+    num_metric_view_duplicate_measure_names: int = 0
+    num_metric_view_columns_metadata_invalid: int = 0
     num_metric_view_expr_empty_tree: int = 0
     num_metric_view_unresolved_measure_refs: int = 0
     num_metric_view_display_name_truncated: int = 0
@@ -119,17 +149,18 @@ class UnityCatalogReport(SQLSourceReport):
     num_metric_view_synonyms_dropped_invalid: int = 0
     num_metric_view_format_unknown_subkeys: int = 0
 
-    # Server-aware resolution of emit_semantic_model_entities.
-    semantic_model_emission_effective: Optional[bool] = None
-    semantic_model_emission_reason: Optional[str] = None
     semantic_models_emitted: int = 0
     semantic_model_datasets_emitted: int = 0
     metrics_emitted: int = 0
-    num_metric_views_semantic_model_fallback: int = 0
+    num_metric_views_semantic_model_failed: int = 0
     num_metric_view_dimensions_on_source_multi_alias: int = 0
     num_metric_view_relationships_skipped: int = 0
+    num_metric_view_unknown_join_cardinality: int = 0
     num_metric_view_datasets_without_upstreams: int = 0
     num_metric_view_lineage_redirected: int = 0
+    # Columns a measure reads that no dimension or join key of its logical
+    # dataset exposes, so the metric has no column edge for them.
+    num_metric_view_measure_columns_without_field: int = 0
 
     # Platform resource repository for automatic cache statistics via SupportsAsObj
     tag_urn_resolver_cache: Optional["UnityCatalogPlatformResourceRepository"] = None

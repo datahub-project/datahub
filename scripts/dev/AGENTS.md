@@ -27,6 +27,7 @@ stops it and clears stale H2 locks. The shared search node survives both command
 Unmarked local registry entries are read-only and keep their slots reserved.
 Service env values come from the layered files under `env/` (see [env/README.md](../../env/README.md)).
 `start --local --job smoke-test` adds the smoke job layer `smoke-test/env/`, as in CI; restarts keep it.
+Docker mode takes the same `start --job smoke-test|playwright` and `--mode local|ci`: they are recorded in the registry and `_dev_env()` exports them to compose as `DATAHUB_ENV_JOB_DIR` (absolute) and `DATAHUB_ENV_MODE` (defaults to `ci` when `CI` is set, else `local`; an explicit `--mode` overrides this). `env list` shows the env files compose reads for `datahub-gms-debug` (`layers`, lowest precedence first).
 `smoke-test/check_env_parity.py` compares the smoke values with the Docker quickstart's.
 `start --local --timeout 600 --verbose` streams the launcher log; `status` reports boot timings.
 

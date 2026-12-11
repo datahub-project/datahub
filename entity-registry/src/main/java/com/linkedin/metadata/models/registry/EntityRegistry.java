@@ -108,6 +108,15 @@ public interface EntityRegistry {
   AspectTemplateEngine getAspectTemplateEngine();
 
   /**
+   * {@code referenceableFrom} declarations of this registry: URN fields of existing aspects that
+   * should also accept an entity type this registry defines. Empty when there are none.
+   */
+  @Nonnull
+  default List<DeclaredUrnFieldReference> getUrnFieldReferences() {
+    return List.of();
+  }
+
+  /**
    * Prefer {@link com.linkedin.metadata.aspect.batch.AspectsBatch} instead of using this method
    * directly.
    *

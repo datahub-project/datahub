@@ -1,11 +1,12 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { BrowserRouter, MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { McpConnectCard } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard';
-import { isPublicHttpsUrl } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard.utils';
+import { isPublicHttpsUrl, writeToClipboard } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard.utils';
 import CustomThemeProvider from '@src/CustomThemeProvider';
+import { toast } from '@src/alchemy-components';
 import { resetCachedBasePath } from '@utils/runtimeBasePath';
 
 const mockAuthConfig = { tokenAuthEnabled: true };
@@ -192,5 +193,55 @@ describe('isPublicHttpsUrl', () => {
         expect(isPublicHttpsUrl('https://[::1]/mcp')).toBe(false);
         expect(isPublicHttpsUrl('https://datahub.local/mcp')).toBe(false);
         expect(isPublicHttpsUrl('https://datahub/mcp')).toBe(false);
+    });
+
+    it('rejects absolute local names and IPv4-mapped IPv6 addresses', () => {
+        expect(isPublicHttpsUrl('https://localhost./mcp')).toBe(false);
+        expect(isPublicHttpsUrl('https://datahub.local./mcp')).toBe(false);
+        expect(isPublicHttpsUrl('https://[::ffff:10.0.0.1]/mcp')).toBe(false);
+    });
+});
+
+describe('copying', () => {
+    const setClipboard = (clipboard: Partial<Clipboard> | undefined) =>
+        Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true });
+
+    afterEach(() => {
+        setClipboard(undefined);
+    });
+
+    it('reports whether the browser copied the value', async () => {
+        setClipboard({ writeText: vi.fn().mockResolvedValue(undefined) });
+        expect(await writeToClipboard('x')).toBe(true);
+
+        setClipboard({ writeText: vi.fn().mockRejectedValue(new Error('denied')) });
+        expect(await writeToClipboard('x')).toBe(false);
+
+        // Outside a secure context (DataHub over plain HTTP) there is no Clipboard API, so the
+        // copy falls back to execCommand.
+        setClipboard(undefined);
+        const execCommand = vi.fn().mockReturnValue(true);
+        Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+        expect(await writeToClipboard('x')).toBe(true);
+        execCommand.mockReturnValue(false);
+        expect(await writeToClipboard('x')).toBe(false);
+    });
+
+    it('confirms a copied setup and says when the copy failed', async () => {
+        const success = vi.spyOn(toast, 'success');
+        const error = vi.spyOn(toast, 'error');
+        const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'));
+        setClipboard({ writeText });
+        renderCard();
+        const copyButton = screen.getByRole('button', { name: 'Copy' });
+
+        fireEvent.click(copyButton);
+        await waitFor(() => expect(success).toHaveBeenCalledWith('Setup copied.'));
+        expect(writeText).toHaveBeenCalledWith(snippet());
+
+        fireEvent.click(copyButton);
+        await waitFor(() => expect(error).toHaveBeenCalledWith("Couldn't copy the setup."));
+        success.mockRestore();
+        error.mockRestore();
     });
 });

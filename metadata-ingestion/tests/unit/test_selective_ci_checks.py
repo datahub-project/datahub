@@ -247,6 +247,34 @@ class TestSafePrefixes:
         assert d.run_all_integration is False
         assert d.test_matrix == []
 
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "metadata-ingestion/adding-source.md",
+            "metadata-ingestion/sink_docs/datahub.md",
+            "metadata-ingestion/src/datahub/sdk/README.md",
+            "metadata-models/docs/entities/dataset.md",
+        ],
+    )
+    def test_markdown_outside_source_is_ignored(self, repo_root, path):
+        d = classify([path], repo_root)
+        assert d.run_all_integration is False
+        assert d.test_matrix == []
+
+    def test_non_markdown_docs_file_still_runs_all(self, repo_root):
+        d = classify(["metadata-models/docs/entity_descriptions.yaml"], repo_root)
+        assert d.run_all_integration is True
+
+    def test_markdown_does_not_mask_a_code_change(self, repo_root):
+        d = classify(
+            [
+                "metadata-ingestion/sink_docs/datahub.md",
+                "metadata-ingestion/src/datahub/emitter/rest_emitter.py",
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is True
+
 
 class TestMixedChanges:
     """Multiple changed files are handled correctly."""

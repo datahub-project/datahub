@@ -141,6 +141,18 @@ def test_a_failed_later_page_keeps_what_was_collected_and_says_so() -> None:
     assert result is not None and result["scanIncomplete"] is True
 
 
+def test_a_later_page_that_comes_back_empty_says_the_scan_is_incomplete() -> None:
+    def fetch(start: int, count: int) -> Optional[dict[str, Any]]:
+        if start == 0:
+            return {"start": 0, "count": 2, "total": 6, "documents": [_doc("a")]}
+        return None
+
+    result = collect_published_related_documents(fetch, limit=10, page_size=2)
+
+    assert _names(result) == ["a"]
+    assert result is not None and result["scanIncomplete"] is True
+
+
 def test_a_failed_first_page_is_an_error() -> None:
     def fetch(start: int, count: int) -> Optional[dict[str, Any]]:
         raise TimeoutError("timed out")

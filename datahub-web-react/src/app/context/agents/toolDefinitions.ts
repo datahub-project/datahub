@@ -60,7 +60,8 @@ export function setOptInGroupSelection(
 ): ToolSelection[] {
     const base = value.length > 0 ? value : materialized;
     const next = base.filter((v) => !(v.refType === ToolRefType.Group && v.toolId === groupId));
-    if (checked) next.push({ refType: ToolRefType.Group, toolId: groupId, enabled: true });
+    // Unchecking the last ref must not leave the selection empty ("all tools").
+    if (checked || next.length === 0) next.push({ refType: ToolRefType.Group, toolId: groupId, enabled: checked });
     return next;
 }
 

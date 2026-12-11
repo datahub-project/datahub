@@ -294,6 +294,8 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                   .setShowAutoCompleteResults(_featureFlags.isShowAutoCompleteResults())
                   .setEntityVersioningEnabled(_featureFlags.isEntityVersioning())
                   .setShowHasSiblingsFilter(_featureFlags.isShowHasSiblingsFilter())
+                  .setShowIngestionSourceLastRunControls(
+                      _featureFlags.isShowIngestionSourceLastRunControls())
                   .setShowSearchBarAutocompleteRedesign(
                       _featureFlags.isShowSearchBarAutocompleteRedesign())
                   .setShowManageTags(_featureFlags.isShowManageTags())
@@ -302,6 +304,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                   .setShowIngestionPageRedesign(true)
                   .setShowLineageExpandMore(_featureFlags.isShowLineageExpandMore())
                   .setShowLineageFilterNodes(_featureFlags.isShowLineageFilterNodes())
+                  .setLineageToolbarEnabled(_featureFlags.isLineageToolbarEnabled())
                   .setShowStatsTabRedesign(_featureFlags.isShowStatsTabRedesign())
                   .setShowDefaultExternalLinks(_featureFlags.isShowDefaultExternalLinks())
                   .setShowHomePageRedesign(_featureFlags.isShowHomePageRedesign())
@@ -328,6 +331,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                   .setBrowserTracingEnabled(_featureFlags.isBrowserTracingEnabled())
                   .setBrowserWebVitalsEnabled(_featureFlags.isBrowserWebVitalsEnabled())
                   .setShowGithubStarPrompt(_featureFlags.isShowGithubStarPrompt())
+                  .setCustomFabricTypesEnabled(_featureFlags.isCustomFabricTypesEnabled())
                   .setCreateMcpServersEnabled(_featureFlags.isCreateMcpServersEnabled())
                   .build();
 

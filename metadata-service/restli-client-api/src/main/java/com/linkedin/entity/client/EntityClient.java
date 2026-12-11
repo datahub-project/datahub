@@ -733,6 +733,34 @@ public interface EntityClient {
       final boolean async)
       throws RemoteInvocationException;
 
+  /**
+   * Ingests a list of proposals synchronously and returns the aspects this call persisted, so the
+   * caller does not have to read them back.
+   *
+   * <p>The result holds only aspects that were committed by this call, as stored (after mutators).
+   * It is not a view of the entity: an aspect the caller wrote can be absent from it, for example
+   * when a validator filtered it out, and an unwritten aspect is never present. A proposal that
+   * left the stored aspect unchanged is not reported; a semantic no-op is reported with the stored
+   * value. Callers must read back whatever they need that is missing.
+   *
+   * <p>The default writes the proposals with {@link #batchIngestProposals} and reports nothing,
+   * which is what a client that cannot report persisted aspects does. It keeps existing
+   * implementations source and binary compatible; {@code JavaEntityClient} and {@code
+   * RestliEntityClient} override it.
+   *
+   * @param opContext operation context
+   * @param metadataChangeProposals list of proposals
+   * @return the persisted aspects by urn
+   */
+  @Nonnull
+  default Map<Urn, EntityResponse> batchIngestProposalsReturningWritten(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Collection<MetadataChangeProposal> metadataChangeProposals)
+      throws RemoteInvocationException {
+    batchIngestProposals(opContext, metadataChangeProposals, false);
+    return Map.of();
+  }
+
   @Deprecated
   <T extends RecordTemplate> Optional<T> getVersionedAspect(
       @Nonnull OperationContext opContext,

@@ -21,12 +21,17 @@ from tests.integration.airbyte.airbyte_test_setup import (  # type: ignore[impor
     is_postgres_ready,
     setup_airbyte_connections,
     wait_for_airbyte_ready,
+    wait_for_workspace,
 )
 from tests.test_helpers.click_helpers import run_datahub_cmd
 
 pytestmark = pytest.mark.integration_batch_5
 
 FROZEN_TIME = "2023-10-15 07:00:00"
+
+AIRBYTE_READY_TIMEOUT_SECONDS = 300
+DB_READY_ATTEMPTS = 30
+DB_READY_POLL_SECONDS = 2
 
 
 @pytest.fixture(scope="module")
@@ -119,46 +124,49 @@ def airbyte_service(
     except Exception as e:
         print(f"Status check failed: {e}, proceeding with install...")
 
-    install_airbyte(abctl_path, test_resources_dir)
+    # Teardown also runs when setup fails part-way, so a failed setup does not
+    # leave the Airbyte deployment running.
+    try:
+        install_airbyte(abctl_path, test_resources_dir)
 
-    # Credentials must be fetched BEFORE onboarding so the onboarding call can authenticate.
-    get_airbyte_credentials(abctl_path, test_resources_dir)
+        # Credentials must be fetched BEFORE onboarding so the onboarding call can authenticate.
+        get_airbyte_credentials(abctl_path, test_resources_dir)
 
-    onboarding_succeeded = complete_airbyte_onboarding()
+        # After onboarding, poll until it has taken effect instead of waiting a fixed time.
+        if complete_airbyte_onboarding():
+            ready = wait_for_workspace(AIRBYTE_READY_TIMEOUT_SECONDS)
+        else:
+            ready = wait_for_airbyte_ready(timeout=AIRBYTE_READY_TIMEOUT_SECONDS)
+        if not ready:
+            raise RuntimeError("Airbyte failed to become ready")
 
-    if onboarding_succeeded:
-        print("Waiting 15 seconds for Airbyte to process onboarding...")
-        time.sleep(15)
-        print("Onboarding completed - API is ready")
-    elif not wait_for_airbyte_ready(timeout=300):
-        raise RuntimeError("Airbyte failed to become ready")
+        # Airbyte schema discovery only finds tables present at connection-creation time,
+        # so we have to confirm the source databases are populated before we register them.
+        # Right after the install the runner is busy starting Airbyte's pods, so
+        # `docker exec` health checks can be slow for a while.
+        print(
+            "\nVerifying test databases have data before creating Airbyte connections..."
+        )
+        for _attempt in range(DB_READY_ATTEMPTS):
+            if is_postgres_ready("test-postgres") and is_mysql_ready("test-mysql"):
+                print("Databases are ready")
+                break
+            time.sleep(DB_READY_POLL_SECONDS)
+        else:
+            raise RuntimeError("Test databases not ready after data initialization")
 
-    # Airbyte schema discovery only finds tables present at connection-creation time,
-    # so we have to confirm the source databases are populated before we register them.
-    # Right after the install the runner is busy starting Airbyte's pods, so
-    # `docker exec` health checks can be slow for a while.
-    print("\nVerifying test databases have data before creating Airbyte connections...")
-    max_verify_attempts = 30
-    for _attempt in range(max_verify_attempts):
-        if is_postgres_ready("test-postgres") and is_mysql_ready("test-mysql"):
-            print("Databases are ready")
-            break
-        time.sleep(2)
-    else:
-        raise RuntimeError("Test databases not ready after data initialization")
+        setup_airbyte_connections(test_resources_dir)
 
-    setup_airbyte_connections(test_resources_dir)
+        print("\n" + "=" * 80)
+        print("AIRBYTE SETUP COMPLETE - STARTING TESTS")
+        print("=" * 80 + "\n")
 
-    print("\n" + "=" * 80)
-    print("AIRBYTE SETUP COMPLETE - STARTING TESTS")
-    print("=" * 80 + "\n")
-
-    yield
-
-    print("\n" + "=" * 80)
-    print("CLEANING UP AIRBYTE")
-    print("=" * 80)
-    cleanup_airbyte(abctl_path, test_resources_dir)
+        yield
+    finally:
+        print("\n" + "=" * 80)
+        print("CLEANING UP AIRBYTE")
+        print("=" * 80)
+        cleanup_airbyte(abctl_path, test_resources_dir)
 
 
 @time_machine.travel(FROZEN_TIME)

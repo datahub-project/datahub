@@ -29,6 +29,8 @@ import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.validation.CorpUserCredentialsAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.CorpUserPrivilegedFlagsValidator;
 import com.linkedin.metadata.aspect.validation.CreateIfNotExistsValidator;
+import com.linkedin.metadata.aspect.validation.CustomFabricTypeDeleteValidator;
+import com.linkedin.metadata.aspect.validation.CustomFabricTypeKeyValidator;
 import com.linkedin.metadata.aspect.validation.DataPlatformInstanceWriteAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.DataProductDeleteValidator;
 import com.linkedin.metadata.aspect.validation.DataProductMembershipAuthorizationValidator;
@@ -36,6 +38,8 @@ import com.linkedin.metadata.aspect.validation.DataProductPropertiesParentValida
 import com.linkedin.metadata.aspect.validation.DomainPropertiesParentValidator;
 import com.linkedin.metadata.aspect.validation.DomainWriteAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.ExecutionRequestResultValidator;
+import com.linkedin.metadata.aspect.validation.FabricTypeNameFields;
+import com.linkedin.metadata.aspect.validation.FabricTypeValidator;
 import com.linkedin.metadata.aspect.validation.FieldPathValidator;
 import com.linkedin.metadata.aspect.validation.FormAssignmentAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.LifecycleStageValidator;
@@ -79,7 +83,9 @@ import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValid
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.forms.validation.FormPromptValidator;
 import com.linkedin.metadata.ingestion.IngestionMetricsEmitter;
+import com.linkedin.metadata.ingestion.hooks.IngestionSourceRunSummaryMutator;
 import com.linkedin.metadata.ingestion.validation.ExecuteIngestionAuthValidator;
+import com.linkedin.metadata.ingestion.validation.IngestionSourceRunEventValidator;
 import com.linkedin.metadata.ingestion.validation.ModifyIngestionSourceAuthValidator;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.roles.sideeffects.RoleReferenceDetachSideEffect;
@@ -100,8 +106,6 @@ import com.linkedin.metadata.structuredproperties.validation.PropertyDefinitionV
 import com.linkedin.metadata.structuredproperties.validation.ShowPropertyAsBadgeValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertiesValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertyMappingLookup;
-import com.linkedin.metadata.timeline.eventgenerator.EntityChangeEventGeneratorRegistry;
-import com.linkedin.metadata.timeline.eventgenerator.SchemaMetadataChangeEventGenerator;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
@@ -236,12 +240,6 @@ public class SpringStandardPluginConfiguration {
             .supportedEntityAspectNames(supported)
             .build();
 
-    // prevent recursive dependency from using primary bean
-    final EntityChangeEventGeneratorRegistry entityChangeEventGeneratorRegistry =
-        new EntityChangeEventGeneratorRegistry();
-    entityChangeEventGeneratorRegistry.register(
-        SCHEMA_METADATA_ASPECT_NAME, new SchemaMetadataChangeEventGenerator());
-
     log.info(
         "Initialized {} (domainEnabled={}, ownershipEnabled={})",
         SchemaFieldSideEffect.class.getName(),
@@ -250,8 +248,7 @@ public class SpringStandardPluginConfiguration {
     return new SchemaFieldSideEffect()
         .setConfig(config)
         .setDomainEnabled(domainEnabled)
-        .setOwnershipEnabled(ownershipEnabled)
-        .setEntityChangeEventGeneratorRegistry(entityChangeEventGeneratorRegistry);
+        .setOwnershipEnabled(ownershipEnabled);
   }
 
   @Bean
@@ -371,6 +368,20 @@ public class SpringStandardPluginConfiguration {
     return new DomainReferenceDetachSideEffect()
         .setMaxFanoutPerCommit(Math.max(1, maxFanoutPerCommit))
         .setConfig(config);
+  }
+
+  @Bean
+  public AspectPayloadValidator ingestionSourceRunEventValidator() {
+    log.info("Initialized {}", IngestionSourceRunEventValidator.class.getName());
+    return new IngestionSourceRunEventValidator()
+        .setConfig(IngestionSourceRunEventValidator.pluginConfig());
+  }
+
+  @Bean
+  public MutationHook ingestionSourceRunSummaryMutator() {
+    log.info("Initialized {}", IngestionSourceRunSummaryMutator.class.getName());
+    return new IngestionSourceRunSummaryMutator()
+        .setConfig(IngestionSourceRunSummaryMutator.pluginConfig());
   }
 
   @Bean
@@ -1105,6 +1116,59 @@ public class SpringStandardPluginConfiguration {
                             .build(),
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(DATA_PRODUCT_ENTITY_NAME)
+                            .aspectName(STATUS_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  /** Checks env / origin values on new uses, in every FabricTypeName field of the registry. */
+  @Bean
+  public AspectPayloadValidator fabricTypeValidator(
+      @Qualifier("entityRegistry") EntityRegistry entityRegistry,
+      ConfigurationProvider configurationProvider) {
+    return FabricTypeValidator.create(
+        entityRegistry, () -> configurationProvider.getFeatureFlags().isCustomFabricTypesEnabled());
+  }
+
+  @Bean
+  public AspectPayloadValidator customFabricTypeKeyValidator(
+      ConfigurationProvider configurationProvider) {
+    return new CustomFabricTypeKeyValidator()
+        .setCustomTypesEnabled(
+            () -> configurationProvider.getFeatureFlags().isCustomFabricTypesEnabled())
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(CustomFabricTypeKeyValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(CUSTOM_FABRIC_TYPE_ENTITY_NAME)
+                            .aspectName(CUSTOM_FABRIC_TYPE_KEY_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator customFabricTypeDeleteValidator(
+      @Qualifier("entityRegistry") EntityRegistry entityRegistry) {
+    return new CustomFabricTypeDeleteValidator()
+        .setFields(FabricTypeNameFields.discover(entityRegistry))
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(CustomFabricTypeDeleteValidator.class.getName())
+                .enabled(true)
+                // RESTATE is left out so restoring a backup in any order is not blocked.
+                .supportedOperations(List.of(DELETE, UPSERT, UPDATE, CREATE, PATCH))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(CUSTOM_FABRIC_TYPE_ENTITY_NAME)
+                            .aspectName(CUSTOM_FABRIC_TYPE_KEY_ASPECT_NAME)
+                            .build(),
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(CUSTOM_FABRIC_TYPE_ENTITY_NAME)
                             .aspectName(STATUS_ASPECT_NAME)
                             .build()))
                 .build());

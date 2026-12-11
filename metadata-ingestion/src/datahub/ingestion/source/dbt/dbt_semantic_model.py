@@ -1,9 +1,11 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Pattern, Set, Tuple
 
-from datahub.emitter.mce_builder import make_dataplatform_instance_urn, make_tag_urn
+from datahub.emitter.mce_builder import (
+    make_dataplatform_instance_urn,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.errors import SdkUsageError
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -20,6 +22,7 @@ from datahub.ingestion.source.dbt.dbt_common import (
     DBTSemanticMeasure,
     DBTSemanticModelDefinition,
     DBTSourceReport,
+    build_meta_mapped_aspects,
 )
 from datahub.metadata.schema_classes import (
     AiContextClass,
@@ -35,6 +38,7 @@ from datahub.metadata.schema_classes import (
     SemanticModelPropertiesClass,
     StatusClass,
     SubTypesClass,
+    _Aspect,
 )
 from datahub.metadata.urns import MetricUrn, SchemaFieldUrn, SemanticModelUrn
 from datahub.sdk.entity import Entity
@@ -46,6 +50,7 @@ from datahub.sdk.semantic_model import (
     SemanticModelDataset,
     SemanticModelRelationshipInput,
 )
+from datahub.utilities.mapping import Constants, OperationProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -166,9 +171,10 @@ class _MetricComputation:
 
 @dataclass(frozen=True)
 class _MeasureLocation:
-    """Where a measure lives, and how it aggregates."""
+    """Where a measure lives, its column there, and how it aggregates."""
 
     dataset_urn: str
+    field_path: str
     expression: Optional[str]
 
 
@@ -235,8 +241,20 @@ class DbtSemanticModelMapper:
         report: DBTSourceReport,
         project_name: str,
         platform_instance: Optional[str],
+        meta_processor: OperationProcessor,
+        compiled_owner_extraction_pattern: Optional[Pattern[str]],
+        merge_with_server_aspects: Optional[
+            Callable[[str, List[_Aspect]], None]
+        ] = None,
     ) -> None:
         self.config = config
+        # Set under write_semantics PATCH: merges ownership, tags and terms
+        # with the server's in place, as the dbt node path does.
+        self.merge_with_server_aspects = merge_with_server_aspects
+        # The source's own, so a rule maps a metric's meta exactly as it maps
+        # a model's.
+        self.meta_processor = meta_processor
+        self.compiled_owner_extraction_pattern = compiled_owner_extraction_pattern
         self.report = report
         self.project_name = project_name
         self.platform_instance = platform_instance
@@ -867,6 +885,7 @@ class DbtSemanticModelMapper:
                 key = measure.name.casefold()
                 location = _MeasureLocation(
                     dataset_urn=dataset_urn,
+                    field_path=self._column_path(measure.name),
                     expression=self._measure_expression(measure, prepared.alias),
                 )
                 index.by_model.setdefault(prepared.node.dbt_name, {})[key] = location
@@ -884,7 +903,9 @@ class DbtSemanticModelMapper:
                 index.by_name[key] = location
         return index
 
-    def _metrics_from_measures(self, models: List[_PreparedModel]) -> Dict[str, Metric]:
+    def _metrics_from_measures(
+        self, models: List[_PreparedModel], index: _MeasureIndex
+    ) -> Dict[str, Metric]:
         """One metric per measure that sets `create_metric: true`."""
         metrics: Dict[str, Metric] = {}
         for prepared in models:
@@ -904,8 +925,7 @@ class DbtSemanticModelMapper:
                     continue
                 metrics[key] = self._metric_from_measure(
                     measure=measure,
-                    alias=prepared.alias,
-                    dataset_urn=str(prepared.dataset.urn),
+                    location=index.by_model[prepared.node.dbt_name][key],
                 )
         return metrics
 
@@ -920,25 +940,48 @@ class DbtSemanticModelMapper:
         carries a label, description, type and derivation.
         """
         index = self._index_measures(models)
-        metrics = self._metrics_from_measures(models)
+        metrics = self._metrics_from_measures(models, index)
         self.report.num_metrics_from_measures += len(metrics)
         accepted = self._accepted_metric_definitions(metric_definitions, set(metrics))
 
+        # Built before any edge is resolved, so a metric skipped here is not
+        # the target of another metric's derivedFrom edge.
+        meta_aspects_by_key: Dict[str, List[_Aspect]] = {}
+        skipped_keys: Set[str] = set()
+        emittable: List[DBTMetric] = []
+        for metric_definition in accepted:
+            key = metric_definition.name.casefold()
+            meta_aspects = self._merged_metric_meta_aspects(metric_definition)
+            if meta_aspects is None:
+                # Counted so the report still reconciles: from_measures +
+                # from_manifest == emitted + dropped.
+                self.report.num_metrics_dropped += 1
+                # A same-named create_metric measure would otherwise be
+                # emitted in its place, under the urn this metric owns.
+                metrics.pop(key, None)
+                skipped_keys.add(key)
+                continue
+            meta_aspects_by_key[key] = meta_aspects
+            emittable.append(metric_definition)
+
         # Canonical id per folded name, so a derivedFrom edge is built from the
         # case the metric was actually emitted with rather than the case the
-        # reference happened to use. Built from the accepted definitions only:
-        # two names differing just by case collide on one urn, and taking the
-        # skipped one's case would point every edge at a urn never emitted.
+        # reference happened to use. Built from the definitions that will be
+        # emitted only: two names differing just by case collide on one urn,
+        # and taking the skipped one's case, or a metric skipped above, would
+        # point an edge at a urn never emitted.
         canonical_id_by_name = {key: metric.urn.id for key, metric in metrics.items()}
         canonical_id_by_name.update(
-            {definition.name.casefold(): definition.name for definition in accepted}
+            {definition.name.casefold(): definition.name for definition in emittable}
         )
-
-        for metric_definition in accepted:
-            metrics[metric_definition.name.casefold()] = self._metric_from_definition(
+        for metric_definition in emittable:
+            key = metric_definition.name.casefold()
+            metrics[key] = self._metric_from_definition(
                 metric_definition=metric_definition,
                 index=index,
                 canonical_id_by_name=canonical_id_by_name,
+                skipped_keys=skipped_keys,
+                meta_aspects=meta_aspects_by_key[key],
             )
 
         return [metrics[key] for key in sorted(metrics)]
@@ -1024,10 +1067,21 @@ class DbtSemanticModelMapper:
         agg = measure.aggregation
         return f"{agg}({alias}.{measure.name})" if agg else None
 
+    def _column_lineage(
+        self, upstream_fields: List[SchemaFieldUrn]
+    ) -> Optional[List[SchemaFieldUrn]]:
+        # None leaves fieldUpstreams unset, as dataset upstreamLineage leaves
+        # fineGrainedLineages unset when include_column_lineage is off. The
+        # metricUpstreams aspect is upserted whole, so this still clears column
+        # edges an earlier run wrote.
+        if not self.config.include_column_lineage:
+            return None
+        return upstream_fields or None
+
     def _metric_from_measure(
-        self, *, measure: DBTSemanticMeasure, alias: str, dataset_urn: str
+        self, *, measure: DBTSemanticMeasure, location: _MeasureLocation
     ) -> Metric:
-        expression = self._expression(self._measure_expression(measure, alias))
+        expression = self._expression(location.expression)
         return Metric(
             platform=DBT_PLATFORM,
             path=self.path,
@@ -1037,7 +1091,14 @@ class DbtSemanticModelMapper:
             name=measure.name,
             description=measure.description or None,
             expression=expression,
-            upstream_datasets=[dataset_urn],
+            upstream_datasets=[location.dataset_urn],
+            # The measure's own column, which the dbt path already emitted on
+            # this dataset: `measure` comes from `_AnnotatedFields.measures`.
+            upstream_fields=self._column_lineage(
+                [SchemaFieldUrn(location.dataset_urn, location.field_path)]
+            ),
+            # A simple metric derives from no metric: [] clears stale edges.
+            derived_from=[],
             extra_aspects=[
                 SubTypesClass(typeNames=[_metric_subtype(METRIC_TYPE_SIMPLE)]),
                 *self._common_aspects(),
@@ -1050,16 +1111,20 @@ class DbtSemanticModelMapper:
         metric_definition: DBTMetric,
         index: _MeasureIndex,
         canonical_id_by_name: Dict[str, str],
+        skipped_keys: Set[str],
+        meta_aspects: List[_Aspect],
     ) -> Metric:
         resolved = self._resolve_metric_inputs(
-            metric_definition, index, canonical_id_by_name
+            metric_definition, index, canonical_id_by_name, skipped_keys
         )
 
         upstreams: List[str] = []
-        measure_names = [
+        upstream_fields: List[SchemaFieldUrn] = []
+        declared_measure_names = [
             measure_input.name for measure_input in metric_definition.measures
         ]
-        measure_names.extend(resolved.measure_names)
+        declared_folded = {name.casefold() for name in declared_measure_names}
+        measure_names = [*declared_measure_names, *resolved.measure_names]
         # A ratio's sides usually name other metrics, so they become derivedFrom
         # edges rather than measure references - but `_ratio_side` still renders
         # each side as `agg(alias.measure)` whenever the name also resolves to a
@@ -1068,15 +1133,45 @@ class DbtSemanticModelMapper:
         # Metric -> Semantic Model Dataset -> Physical Dataset chain would be
         # broken for every ratio built over measures. Names that resolve to no
         # measure are dropped by `_locate_measure` below.
-        measure_names.extend(
+        ratio_side_names = [
             side.name
             for side in (metric_definition.numerator, metric_definition.denominator)
             if side is not None
-        )
+        ]
+        measure_names.extend(ratio_side_names)
+        # A side that names a metric is a derivedFrom edge only: the columns it
+        # reads come from dbt's compiled input_measures, as for every side, so
+        # a measure that merely shares the metric's name gets no column edge.
+        column_folded = {name.casefold() for name in measure_names} - {
+            name.casefold()
+            for name in ratio_side_names
+            if name.casefold() in canonical_id_by_name
+            and name.casefold() not in declared_folded
+        }
+        # A dbt 1.6-style ratio over measures lists the same measure both in
+        # input_measures and as a ratio side; visit each name once so a missing
+        # measure is counted once.
+        seen_folded: Set[str] = set()
         for measure_name in measure_names:
+            folded = measure_name.casefold()
+            if folded in seen_folded:
+                continue
+            seen_folded.add(folded)
             located = self._locate_measure(metric_definition, index, measure_name)
-            if located and located.dataset_urn not in upstreams:
+            if located is None:
+                # Only a name dbt declares as a measure was expected to resolve:
+                # a ratio side that matches no measure names another metric,
+                # and is already a derivedFrom edge.
+                if folded in declared_folded and self.config.include_column_lineage:
+                    self.report.num_metric_upstream_fields_unresolved += 1
+                continue
+            if located.dataset_urn not in upstreams:
                 upstreams.append(located.dataset_urn)
+            # Built from the field set the dataset annotation uses, so the
+            # column is one the dataset's schema carries.
+            field_urn = SchemaFieldUrn(located.dataset_urn, located.field_path)
+            if folded in column_folded and field_urn not in upstream_fields:
+                upstream_fields.append(field_urn)
         for dbt_name in metric_definition.depends_on:
             if not dbt_name.startswith(_SEMANTIC_MODEL_DEPENDS_ON_PREFIX):
                 continue
@@ -1098,12 +1193,82 @@ class DbtSemanticModelMapper:
             description=metric_definition.description or None,
             expression=self._metric_definition_expression(metric_definition, index),
             upstream_datasets=upstreams,
+            upstream_fields=self._column_lineage(upstream_fields),
             derived_from=resolved.metric_urns,
-            tags=[make_tag_urn(tag) for tag in metric_definition.tags] or None,
+            # Not the SDK's owners=/tags= setters: they cannot carry the
+            # SOURCE_CONTROL ownership source or the PATCH-merged server values,
+            # and _set_extra_aspects would not catch the two clashing.
             extra_aspects=[
                 SubTypesClass(typeNames=[_metric_subtype(metric_definition.type)]),
                 *self._common_aspects(),
+                *meta_aspects,
             ],
+        )
+
+    def _merged_metric_meta_aspects(
+        self, metric_definition: DBTMetric
+    ) -> Optional[List[_Aspect]]:
+        """The metric's tags, owners and meta_mapping aspects, merged under PATCH.
+
+        None when they cannot be built or merged: the metric is then skipped and
+        reported rather than written without them, the same choice the dbt node
+        path makes when its meta_mapping or merge fails.
+        """
+        try:
+            aspects = self._metric_meta_aspects(metric_definition)
+        except Exception as e:
+            self.report.record_node_failure(
+                metric_definition.unique_id,
+                e,
+                title="Failed to build dbt metric metadata",
+                message="Skipping this metric; its tags, owners or meta_mapping "
+                "metadata could not be built from its dbt definition. Every "
+                "other metric is still ingested.",
+                kind="emission",
+            )
+            return None
+        if self.merge_with_server_aspects is None:
+            return aspects
+        try:
+            self.merge_with_server_aspects(
+                self._metric_urn(metric_definition.name), aspects
+            )
+        except Exception as e:
+            self.report.record_node_failure(
+                metric_definition.unique_id,
+                e,
+                title="Failed to read existing dbt metric metadata from DataHub",
+                message="Skipping this metric; write_semantics PATCH needs its "
+                "current owners, tags and terms, and they could not be read. "
+                "Every other metric is still ingested.",
+                kind="emission",
+            )
+            return None
+        return aspects
+
+    def _metric_meta_aspects(self, metric_definition: DBTMetric) -> List[_Aspect]:
+        meta_aspects: Dict[str, Any] = {}
+        if self.config.enable_meta_mapping and metric_definition.meta:
+            meta_aspects = self.meta_processor.process(metric_definition.meta)
+        # Mapped owners replace meta.owner, so it is only reported when it would
+        # have been used.
+        if (
+            metric_definition.owner_unusable
+            and self.config.enable_owner_extraction
+            and not meta_aspects.get(Constants.ADD_OWNER_OPERATION)
+        ):
+            self.report.warning(
+                title="Ignored the owner of a dbt metric",
+                message="meta.owner is neither a string nor a list of strings, "
+                "so it is not used as this metric's owner.",
+                context=metric_definition.unique_id,
+            )
+        return build_meta_mapped_aspects(
+            meta_aspects,
+            owner=metric_definition.owner,
+            tags=metric_definition.tags,
+            config=self.config,
+            compiled_owner_extraction_pattern=self.compiled_owner_extraction_pattern,
         )
 
     def _metric_definition_expression(
@@ -1278,6 +1443,7 @@ class DbtSemanticModelMapper:
         metric_definition: DBTMetric,
         index: _MeasureIndex,
         canonical_id_by_name: Dict[str, str],
+        skipped_keys: Set[str],
     ) -> _ResolvedMetricInputs:
         """Split a metric's inputs into metric references and measure names.
 
@@ -1312,6 +1478,9 @@ class DbtSemanticModelMapper:
             elif self._locate_measure(metric_definition, index, name) is not None:
                 if name not in resolved.measure_names:
                     resolved.measure_names.append(name)
+            elif folded in skipped_keys:
+                # Not emitted this run, and already reported as skipped.
+                continue
             else:
                 # derivedFrom is indexed as lineage, so a wrong edge is worse
                 # than a missing one.

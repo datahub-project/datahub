@@ -50,6 +50,8 @@ jobs:
           LINTED_SCRIPTS: >-
             .github/scripts/record_inherited_frontend_deployment.py
             .github/scripts/test/test_record_inherited_frontend_deployment.py
+            .github/scripts/compose_env_snapshot.py
+            .github/scripts/test/test_compose_env_snapshot.py
         run: |
           # Same pins as metadata-ingestion's lint dependencies.
           pip install ruff==0.15.22 mypy==2.1.0

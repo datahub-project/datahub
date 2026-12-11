@@ -1,5 +1,6 @@
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
+from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.cube.config import CubeSourceConfig, CubeSourceReport
 from datahub.ingestion.source.cube.constants import (
@@ -16,7 +17,7 @@ from datahub.metadata.schema_classes import (
     ERModelRelationshipCardinalityClass,
     SemanticFieldTypeClass,
 )
-from datahub.metadata.urns import SemanticModelUrn
+from datahub.metadata.urns import SchemaFieldUrn, SemanticModelUrn
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
     DialectExpressionInput,
@@ -65,13 +66,13 @@ class CubeSemanticModelMapper:
         config: CubeSourceConfig,
         path: str,
         cube_dataset_urn_fn: Callable[[str], str],
-        container_urn: str,
+        container_key: ContainerKey,
         report: CubeSourceReport,
     ) -> None:
         self.config = config
         self.path = path
         self._cube_dataset_urn_fn = cube_dataset_urn_fn
-        self.container_urn = container_urn
+        self._container_key = container_key
         self.report = report
         self.view_chart_inputs: Dict[str, List[str]] = {}
         # view name -> semanticModel urn, set only once a model is fully emitted.
@@ -146,7 +147,10 @@ class CubeSemanticModelMapper:
             native_definition=view.includes_yaml(),
             datasets=datasets,
             relationships=relationships or None,
-            extra_aspects=self._container_aspects(),
+            # semanticModel does not register the container aspect, so GMS
+            # rejects any write carrying one; place it in the browse tree
+            # under the deployment container through browsePathsV2 instead.
+            browse_path=self._container_key,
         )
 
         yield from model.as_workunits()
@@ -228,7 +232,7 @@ class CubeSemanticModelMapper:
         return f"{self.path}.{view_name}.{cube_name}"
 
     def _container_aspects(self) -> List[ContainerClass]:
-        return [ContainerClass(container=self.container_urn)]
+        return [ContainerClass(container=self._container_key.as_urn())]
 
     def _members_by_cube(
         self, view: CubeEntity, members: List[CubeMember]
@@ -374,7 +378,21 @@ class CubeSemanticModelMapper:
             name=member.title or member.name,
             description=member.description,
             expression=expression,
-            upstream_datasets=[logical_urn],
+            # [] rather than None with lineage off, so the edge an earlier run
+            # wrote is cleared.
+            upstream_datasets=[logical_urn] if self.config.include_lineage else [],
+            # The `alias.member` the expression aggregates. The logical
+            # dataset's schema is built from these same cube members, so the
+            # field always exists there. With column lineage off, None leaves
+            # fieldUpstreams unset; metricUpstreams is upserted whole, so
+            # column edges from an earlier run are still cleared.
+            upstream_fields=(
+                [SchemaFieldUrn(logical_urn, member.name)]
+                if self.config.include_lineage and self.config.include_column_lineage
+                else None
+            ),
+            # Cube owns these metrics: [] clears stale metric-to-metric edges.
+            derived_from=[],
         )
 
     def _relationships(
