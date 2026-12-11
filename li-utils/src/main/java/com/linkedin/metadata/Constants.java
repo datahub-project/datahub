@@ -174,6 +174,7 @@ public class Constants {
   public static final Urn DEFAULT_OWNERSHIP_TYPE_URN =
       UrnUtils.getUrn("urn:li:ownershipType:__system__none");
   public static final String STRUCTURED_PROPERTY_ENTITY_NAME = "structuredProperty";
+  public static final String RELATIONSHIP_TYPE_ENTITY_NAME = "relationshipType";
   public static final String CUSTOM_FABRIC_TYPE_ENTITY_NAME = "customFabricType";
   public static final String DATA_TYPE_ENTITY_NAME = "dataType";
   public static final String ENTITY_TYPE_ENTITY_NAME = "entityType";
@@ -485,6 +486,10 @@ public class Constants {
   public static final String STRUCTURED_PROPERTY_KEY_ASPECT_NAME = "structuredPropertyKey";
   public static final String STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME =
       "structuredPropertySettings";
+
+  // Relationship Type
+  public static final String RELATIONSHIP_TYPE_KEY_ASPECT_NAME = "relationshipTypeKey";
+  public static final String RELATIONSHIP_TYPE_INFO_ASPECT_NAME = "relationshipTypeInfo";
 
   // Form
   public static final String FORM_INFO_ASPECT_NAME = "formInfo";

@@ -303,6 +303,12 @@ public class ElasticSearchGraphService implements GraphService, MigratableIndexe
   }
 
   @Override
+  public void removeEdgesByLifecycleOwner(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn lifecycleOwner) {
+    graphWriteDAO.deleteByQuery(opContext, GraphFilters.ALL, lifecycleOwner.toString());
+  }
+
+  @Override
   public void setEdgeStatus(
       @Nonnull OperationContext opContext,
       @Nonnull Urn urn,

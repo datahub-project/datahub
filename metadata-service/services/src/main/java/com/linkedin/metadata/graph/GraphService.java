@@ -241,6 +241,15 @@ public interface GraphService {
       @Nonnull final Set<String> relationshipTypes,
       @Nonnull final RelationshipFilter relationshipFilter);
 
+  /**
+   * Removes every edge whose {@code lifecycleOwner} is {@code lifecycleOwner}, across all nodes.
+   */
+  default void removeEdgesByLifecycleOwner(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn lifecycleOwner) {
+    throw new UnsupportedOperationException(
+        "Removing edges by lifecycleOwner is not supported by this graph service implementation.");
+  }
+
   default void configure() {}
 
   /** Removes all edges and nodes from the graph. */

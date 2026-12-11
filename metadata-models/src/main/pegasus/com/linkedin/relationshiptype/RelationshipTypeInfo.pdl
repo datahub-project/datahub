@@ -1,0 +1,68 @@
+namespace com.linkedin.relationshiptype
+
+import com.linkedin.structured.RelationshipDirectionMode
+
+/**
+ * The canonical definition of a relationship type (a predicate): its direction, transitivity,
+ * reverse label, and standard-vocabulary mapping.
+ *
+ * A relationship structured property carries an isRelationship flag and a pointer to one of these
+ * entities. The predicate identity (and its RDF IRI) lives here, not on the structured property.
+ */
+@Aspect = {
+   "name": "relationshipTypeInfo"
+}
+record RelationshipTypeInfo {
+  /**
+   * Human-friendly display name (e.g. "Subclass Of", "Governed By").
+   */
+  @Searchable = {
+    "fieldType": "TEXT_PARTIAL",
+    "boostScore": 10.0,
+    "v3": {
+      "queryByDefault": true,
+      "searchLabel": "name",
+      "lowercase": true,
+      "mappings": [
+        { "type": "KEYWORD" },
+        { "subfield": "text", "type": "TEXT" },
+        { "subfield": "stemmed", "type": "STEMMED" }
+      ]
+    }
+  }
+  displayName: optional string
+
+  /**
+   * Description of what this relationship means.
+   */
+  description: optional string
+
+  /**
+   * Whether the relationship is DIRECTED (source -> destination, the default) or UNDIRECTED
+   * (symmetric, owl:SymmetricProperty).
+   */
+  directionMode: RelationshipDirectionMode = "DIRECTED"
+
+  /**
+   * Whether chaining/closure over this relationship is meaningful (owl:TransitiveProperty).
+   */
+  transitive: boolean = false
+
+  /**
+   * Display-only label for the reverse direction of a DIRECTED relationship (e.g. "governs" for a
+   * forward "governedBy"). Never carries graph identity.
+   */
+  reverseDisplayName: optional string
+
+  /**
+   * The canonical RDF predicate IRI for this relationship type, as a CURIE or full IRI, e.g.
+   * "skos:broader" or "http://www.w3.org/2000/01/rdf-schema#subClassOf".
+   */
+  predicateIri: optional string
+
+  /**
+   * Additional standard-vocabulary predicates equivalent to this relationship type
+   * (owl:equivalentProperty), as CURIEs or full IRIs, e.g. ["skos:exactMatch"].
+   */
+  equivalentProperties: optional array[string]
+}

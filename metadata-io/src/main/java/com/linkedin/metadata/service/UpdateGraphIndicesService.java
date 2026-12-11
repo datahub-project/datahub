@@ -2,6 +2,10 @@ package com.linkedin.metadata.service;
 
 import static com.linkedin.metadata.Constants.FORCE_INDEXING_KEY;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME;
 import static com.linkedin.metadata.search.utils.QueryUtils.createRelationshipFilter;
 import static com.linkedin.metadata.search.utils.QueryUtils.newRelationshipFilter;
 import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
@@ -23,6 +27,8 @@ import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.graph.elastic.utils.GraphQueryConstants;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.LogicalValueType;
+import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
@@ -35,12 +41,15 @@ import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.structured.StructuredProperties;
+import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -69,6 +78,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
   private volatile RegistryDestinationTypes registryDestinationTypes;
 
   @Getter private final boolean graphStatusEnabled;
+  @Getter private final boolean structuredPropertyGraphEdgesEnabled;
 
   @Getter @Setter @VisibleForTesting private boolean graphDiffMode;
 
@@ -86,17 +96,19 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
           ChangeType.PATCH);
 
   public UpdateGraphIndicesService(GraphService graphService) {
-    this(graphService, true, true, Collections.emptyList());
+    this(graphService, true, true, true, Collections.emptyList());
   }
 
   public UpdateGraphIndicesService(
       GraphService graphService,
       boolean graphDiffMode,
       boolean graphStatusEnabled,
+      boolean structuredPropertyGraphEdgesEnabled,
       List<String> fineGrainedLineageNotAllowedForPlatforms) {
     this.graphService = graphService;
     this.graphDiffMode = graphDiffMode;
     this.graphStatusEnabled = graphStatusEnabled;
+    this.structuredPropertyGraphEdgesEnabled = structuredPropertyGraphEdgesEnabled;
     this.fineGrainedLineageNotAllowedForPlatforms = fineGrainedLineageNotAllowedForPlatforms;
   }
 
@@ -248,6 +260,74 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
           event.getMetadataChangeLog(),
           leaveUnknownDestinations);
     }
+
+    if (structuredPropertyGraphEdgesEnabled) {
+      if (STRUCTURED_PROPERTIES_ASPECT_NAME.equals(aspectSpec.getName())) {
+        updateStructuredPropertyGraphEdges(opContext, urn, previousAspect, aspect, systemMetadata);
+      }
+
+      if (STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(aspectSpec.getName())
+          && valueTypeChangedAwayFromUrn(previousAspect, aspect)) {
+        graphService.removeEdgesByLifecycleOwner(opContext, urn);
+      }
+    }
+  }
+
+  private static boolean valueTypeChangedAwayFromUrn(
+      @Nullable final RecordTemplate previousAspect, @Nullable final RecordTemplate newAspect) {
+    if (previousAspect == null) {
+      return false;
+    }
+    final boolean wasUrn =
+        StructuredPropertyUtils.getLogicalValueType(
+                new StructuredPropertyDefinition(previousAspect.data()))
+            == LogicalValueType.URN;
+    final boolean isUrn =
+        newAspect != null
+            && StructuredPropertyUtils.getLogicalValueType(
+                    new StructuredPropertyDefinition(newAspect.data()))
+                == LogicalValueType.URN;
+    return wasUrn && !isUrn;
+  }
+
+  /**
+   * Materializes graph edges for URN-valued, {@code isRelationship} structured-property
+   * assignments. The {@code structuredProperties} aspect has no {@code @Relationship} specs for
+   * {@link GraphIndexUtils} to read, so its edges are computed here instead.
+   */
+  private void updateStructuredPropertyGraphEdges(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nullable final RecordTemplate previousAspect,
+      @Nullable final RecordTemplate newAspect,
+      @Nullable final SystemMetadata systemMetadata) {
+    final Set<Edge> previousEdges =
+        new LinkedHashSet<>(
+            StructuredPropertyGraphEdgeExtractor.extractEdges(
+                opContext,
+                urn,
+                previousAspect != null ? new StructuredProperties(previousAspect.data()) : null,
+                systemMetadata));
+    final Set<Edge> newEdges =
+        new LinkedHashSet<>(
+            StructuredPropertyGraphEdgeExtractor.extractEdges(
+                opContext,
+                urn,
+                newAspect != null ? new StructuredProperties(newAspect.data()) : null,
+                systemMetadata));
+
+    for (Edge edge : previousEdges) {
+      if (!newEdges.contains(edge)) {
+        log.debug("Removing structured-property edge: {}", edge);
+        graphService.removeEdge(opContext, edge);
+      }
+    }
+    for (Edge edge : newEdges) {
+      if (!previousEdges.contains(edge)) {
+        log.debug("Adding structured-property edge: {}", edge);
+        graphService.addEdge(opContext, edge);
+      }
+    }
   }
 
   /**
@@ -286,6 +366,22 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
     if (!aspectSpec.isTimeseries()) {
       deleteGraphData(
           opContext, urn, aspectSpec, aspect, isDeletingKey, event.getMetadataChangeLog());
+
+      if (structuredPropertyGraphEdgesEnabled
+          && !isDeletingKey
+          && aspect != null
+          && STRUCTURED_PROPERTIES_ASPECT_NAME.equals(aspectSpec.getName())) {
+        updateStructuredPropertyGraphEdges(opContext, urn, aspect, null, event.getSystemMetadata());
+      }
+    }
+
+    // Deleting the key is covered by removeNode, which also removes the edges whose lifecycleOwner
+    // is the entity.
+    if (structuredPropertyGraphEdgesEnabled
+        && STRUCTURED_PROPERTY_ENTITY_NAME.equals(urn.getEntityType())
+        && (STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME.equals(aspectSpec.getName())
+            || STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(aspectSpec.getName()))) {
+      graphService.removeEdgesByLifecycleOwner(opContext, urn);
     }
   }
 
