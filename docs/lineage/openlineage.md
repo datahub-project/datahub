@@ -386,8 +386,8 @@ integration.
 - **A run's own inputs and outputs follow the last event.** `dataProcessInstanceInput` and
   `dataProcessInstanceOutput` are written whole on every event. A terminal event carrying no
   inputs therefore replaces the ones an earlier event reported. Job-level lineage is unaffected.
-- **The `parent` facet becomes a job-to-job edge only.** The run-to-run relationship between a
-  parent run and its child is not stored.
+- **The `parent` facet links runs, not jobs.** A run's DataProcessInstance points at its parent
+  run through `parentInstance`. No job-to-job lineage edge is created from it.
 - **Raw events are not retained.** An event that a later release maps more completely cannot be
   reprocessed; ask the producer to resend it.
 
