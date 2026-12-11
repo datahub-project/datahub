@@ -30,6 +30,10 @@ from google.cloud.aiplatform_v1.types import (
 
 from datahub.ingestion.api.source import Source
 from datahub.ingestion.run.pipeline import Pipeline
+from datahub.ingestion.source.vertexai.vertexai_experiment_extractor import (
+    VertexAIExperimentExtractor,
+    _ExecutionArtifacts,
+)
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 
 PIPELINE_TASKS_FIXTURE_DIR = Path(__file__).parent / "pipeline_tasks"
@@ -54,6 +58,8 @@ def gen_mock_model(
     mock_model.name = f"mock_prediction_model_{num}"
     mock_model.create_time = MOCK_CREATE_TIME
     mock_model.update_time = MOCK_UPDATE_TIME
+    # The extractor reads the listed message, not the SDK property that fetches again
+    mock_model.gca_resource = MagicMock(update_time=MOCK_UPDATE_TIME)
     mock_model.version_id = f"{num}"
     mock_model.display_name = f"mock_prediction_model_{num}_display_name"
     mock_model.description = f"mock_prediction_model_{num}_description"
@@ -71,7 +77,7 @@ def gen_mock_model(
             return_value=list(list_model_evaluations_return)
         )
 
-    # Mock version proto (fields accessed by _list_versions via GAPIC path)
+    # Mock version proto (fields _read_versions reads from the GAPIC listing)
     mock_version_proto = Mock()
     mock_version_proto.version_id = f"{num}"
     mock_version_proto.version_description = "test version"
@@ -86,14 +92,57 @@ def gen_mock_model(
     mock_versioning_registry.client.list_model_versions.return_value = [
         mock_version_proto
     ]
-    # list_versions() is still called directly in training_extractor._search_model_version
-    mock_version = Mock()
-    mock_version.version_id = mock_version_proto.version_id
-    mock_versioning_registry.list_versions.return_value = [mock_version]
 
     object.__setattr__(mock_model, "versioning_registry", mock_versioning_registry)
 
     return mock_model
+
+
+def sdk_model_class(
+    model: Optional[Model] = None, error: Optional[Exception] = None
+) -> MagicMock:
+    """Stands in for `Model` in the training extractor: GetModel raises `error`,
+    else the SDK object built from its reply is `model`, and one built from
+    anything else is None."""
+    sdk_model = MagicMock()
+    get_model = sdk_model._empty_constructor.return_value.api_client.get_model
+    if error is not None:
+        get_model.side_effect = error
+    reply = MagicMock(name="get_model_reply")
+    get_model.return_value = reply
+
+    def construct(gapic_model: object, **_: object) -> Optional[Model]:
+        return model if gapic_model is reply else None
+
+    sdk_model._construct_sdk_resource_from_gapic.side_effect = construct
+    return sdk_model
+
+
+def run_read_patches() -> List[Any]:
+    """Patches that make the extractor read a mock run's executions and logged
+    jobs, and a mock execution's artifacts, from the mock's own `get_executions`,
+    `get_logged_custom_jobs`, `get_input_artifacts` and `get_output_artifacts`,
+    the way a test sets them, instead of through GAPIC clients."""
+    return [
+        patch.object(
+            VertexAIExperimentExtractor,
+            "_read_run_executions",
+            lambda self, experiment, run: list(run.get_executions()),
+        ),
+        patch.object(
+            VertexAIExperimentExtractor,
+            "_get_logged_custom_jobs",
+            lambda self, run: list(run.get_logged_custom_jobs()),
+        ),
+        patch.object(
+            VertexAIExperimentExtractor,
+            "_read_execution_artifacts",
+            lambda self, execution: _ExecutionArtifacts(
+                inputs=list(execution.get_input_artifacts()),
+                outputs=list(execution.get_output_artifacts()),
+            ),
+        ),
+    ]
 
 
 def gen_mock_models(num: int = 2) -> List[Model]:
@@ -105,6 +154,7 @@ def gen_mock_training_custom_job(labels: Optional[Dict[str, str]] = None) -> Cus
     mock_training_job.name = "mock_training_job"
     mock_training_job.create_time = MOCK_CREATE_TIME
     mock_training_job.update_time = MOCK_UPDATE_TIME
+    mock_training_job.gca_resource.update_time = MOCK_UPDATE_TIME
     mock_training_job.display_name = "mock_training_job_display_name"
     mock_training_job.description = "mock_training_job_description"
     # labels is a property descriptor on the real class, so set it on the type
@@ -131,6 +181,7 @@ def gen_mock_training_automl_job() -> AutoMLTabularTrainingJob:
     mock_automl_job.name = "mock_auto_automl_tabular_job"
     mock_automl_job.create_time = MOCK_CREATE_TIME
     mock_automl_job.update_time = MOCK_UPDATE_TIME
+    mock_automl_job.gca_resource.update_time = MOCK_UPDATE_TIME
     mock_automl_job.display_name = "mock_auto_automl_tabular_job_display_name"
     mock_automl_job.description = "mock_auto_automl_tabular_job_description"
     mock_automl_job.labels = {}
@@ -170,12 +221,17 @@ def gen_mock_dataset() -> VertexAiResourceNoun:
     return mock_dataset
 
 
-def gen_mock_endpoint() -> Endpoint:
+def gen_mock_endpoint(serving: Sequence[str] = ()) -> Endpoint:
+    """An endpoint as the listing returns it, with a deployed model for each
+    model resource name in `serving`."""
     mock_endpoint = MagicMock(spec=Endpoint)
     mock_endpoint.description = "test_endpoint_description"
     mock_endpoint.display_name = "test_endpoint_display_name"
     mock_endpoint.name = "test-endpoint"
     mock_endpoint.create_time = MOCK_CREATE_TIME
+    mock_endpoint._gca_resource = MagicMock(
+        deployed_models=[MagicMock(model=name) for name in serving]
+    )
     return mock_endpoint
 
 
@@ -268,6 +324,15 @@ def gen_mock_pipeline_resource(
     return gca_resource
 
 
+def serve_task_details_from_mock(job: Any) -> None:
+    """GetPipelineJob replies with whatever `job.task_details` holds when it is
+    called, so a test can set the details, or make reading them raise."""
+    job.api_client = MagicMock()
+    job.api_client.get_pipeline_job.side_effect = lambda **_: MagicMock(
+        job_detail=MagicMock(task_details=job.task_details)
+    )
+
+
 def get_mock_pipeline_job() -> PipelineJob:
     mock_pipeline_job = MagicMock(spec=PipelineJob)
     mock_pipeline_job.name = "mock_pipeline_job"
@@ -296,6 +361,7 @@ def get_mock_pipeline_job() -> PipelineJob:
     )
 
     mock_pipeline_job.task_details = [task_detail, gen_mock_root_task_detail()]
+    serve_task_details_from_mock(mock_pipeline_job)
     gca_resource.pipeline_spec = {
         "root": {
             "dag": {
@@ -341,6 +407,7 @@ def gen_pipeline_job_from_fixture(data: Dict[str, Any]) -> PipelineJob:
     job.location = data["name"].split("/")[3]
     job.gca_resource = gca_resource
     job.task_details = list(gca_resource.job_detail.task_details)
+    serve_task_details_from_mock(job)
     return job
 
 

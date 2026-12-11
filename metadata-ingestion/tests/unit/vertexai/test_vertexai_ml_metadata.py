@@ -12,6 +12,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_scope import Scope, StoppedScopes
+from datahub.ingestion.source.vertexai.vertexai_utils import QuotaRetryBudget
 from datahub.metadata.schema_classes import MLHyperParamClass, MLMetricClass
 
 
@@ -96,6 +97,7 @@ class TestMLMetadataHelper:
             report=VertexAISourceReport(),
             stopped_scopes=StoppedScopes(),
             scope=lambda: Scope(project="test-project", region="us-west1"),
+            quota_budget=QuotaRetryBudget(),
         )
 
     def test_extract_hyperparams(self, helper):

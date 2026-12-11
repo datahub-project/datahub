@@ -33,6 +33,7 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_experiment,
     gen_mock_pipeline_resource,
     gen_mock_root_task_detail,
+    serve_task_details_from_mock,
 )
 
 PROJECT_ID = "acryl-poc"
@@ -102,6 +103,7 @@ def test_pipeline_task_with_none_timestamps(
         task_detail.end_time = end_time
 
     mock_pipeline_job.task_details = [task_detail, gen_mock_root_task_detail()]
+    serve_task_details_from_mock(mock_pipeline_job)
     gca_resource.pipeline_spec = {
         "root": {
             "dag": {
@@ -161,7 +163,7 @@ def test_model_reset_regional_caches_refetches_endpoints(
     region2_model = MagicMock()
     region2_model.resource_name = "projects/p/locations/r2/models/m2"
     region2_endpoint = MagicMock()
-    region2_endpoint.list_models.return_value = [
+    region2_endpoint._gca_resource.deployed_models = [
         MagicMock(model="projects/p/locations/r2/models/m2")
     ]
     with patch(
@@ -216,7 +218,10 @@ def test_evaluation_reuses_models_cache_within_region(
             "datahub.ingestion.source.vertexai.vertexai_model_extractor.rate_limited_gapic_list",
             side_effect=gapic_side_effect,
         ) as mock_list,
-        patch.object(ext, "_list_versions", return_value=[]),
+        patch(
+            "datahub.ingestion.source.vertexai.vertexai_model_extractor.list_model_versions",
+            return_value=[],
+        ),
         patch.object(
             ext, "_gen_model_evaluation_mcps", return_value=iter([])
         ) as gen_eval,
@@ -314,7 +319,7 @@ def test_experiment_run_with_none_timestamps(source: VertexAISource) -> None:
     mock_execution = MagicMock()
     mock_execution.name = "test_execution"
     mock_execution.create_time = None
-    mock_execution.update_time = None
+    mock_execution.gca_resource.update_time = None
     mock_execution.state = "COMPLETE"
     mock_execution.get_input_artifacts.return_value = []
     mock_execution.get_output_artifacts.return_value = []

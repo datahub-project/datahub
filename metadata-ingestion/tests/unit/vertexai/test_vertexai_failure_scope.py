@@ -101,6 +101,7 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     urn_entity_name,
 )
 from datahub.ingestion.source.vertexai.vertexai_utils import (
+    QuotaRetryBudget,
     get_project_container,
     get_resource_category_container,
 )
@@ -126,6 +127,7 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_training_automl_job,
     gen_mock_training_custom_job,
     get_mock_pipeline_job,
+    sdk_model_class,
 )
 
 ENV = "PROD"
@@ -893,7 +895,7 @@ def test_region_item_loss_does_not_hold_back_models() -> None:
         ),
         patch(
             "datahub.ingestion.source.vertexai.vertexai_training_extractor.Model",
-            side_effect=NotFound("model gone"),
+            new=sdk_model_class(error=NotFound("model gone")),
         ),
     )
 
@@ -1190,6 +1192,7 @@ def _attach_ml_metadata(source: VertexAISource, client: MagicMock) -> None:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
+        quota_budget=source._quota_budget,
     )
 
 
@@ -1211,7 +1214,9 @@ def _read_training(
             patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=gapic_list)
         )
         if model is not None:
-            stack.enter_context(patch(f"{_TRAINING_MODULE}.Model", side_effect=model))
+            stack.enter_context(
+                patch(f"{_TRAINING_MODULE}.Model", new=sdk_model_class(error=model))
+            )
         return list(source.training_extractor.get_workunits())
 
 
@@ -1549,6 +1554,7 @@ def _ml_metadata(client: MagicMock, **config: object) -> VertexAISource:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
+        quota_budget=source._quota_budget,
     )
     helper.get_job_lineage_metadata(MagicMock(display_name="job"))
     return source
@@ -1573,6 +1579,7 @@ def _hit_the_execution_cache_cap() -> VertexAISource:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
+        quota_budget=source._quota_budget,
     )._load_execution_cache()
     return source
 
@@ -1874,9 +1881,7 @@ def _model_source(**config: object) -> VertexAISource:
 
 
 def _endpoint_serving(model: Any) -> Any:
-    endpoint = gen_mock_endpoint()
-    _mock(endpoint.list_models).return_value = [MagicMock(model=model.resource_name)]
-    return endpoint
+    return gen_mock_endpoint([model.resource_name])
 
 
 def _read_models(
@@ -1947,38 +1952,6 @@ def test_model_endpoint_list_refused_writes_models_without_deployments() -> None
     )
     contexts = [c for w in source.report.warnings for c in w.context]
     assert len([c for c in contexts if "resource=endpoint_list" in c]) == 1
-
-
-@pytest.mark.parametrize(
-    "error", [_iam_denied(), _throttled()], ids=["refused", "throttled"]
-)
-def test_model_one_endpoint_losing_its_models_costs_only_that_endpoint(
-    error: Exception,
-) -> None:
-    source = _model_source()
-    model = gen_mock_model(1)
-    serving = _endpoint_serving(model)
-    _mock(serving).name = "serving-endpoint"
-    failing = gen_mock_endpoint()
-    _mock(failing.list_models).side_effect = error
-
-    workunits = _read_models(source, [model], endpoints=[serving, failing])
-
-    assert not source.report.failures
-    assert any(
-        "resource=endpoint_list" in c and "item=test-endpoint" in c
-        for c in _warning_contexts(source)
-    )
-    assert any(
-        s.kind == "endpoint_list" for s, _, _ in source._stopped.lost_in("proj-one")
-    )
-    if classify_error(error) is ErrorKind.TRANSIENT:
-        # The models keep their previous deployments for this run.
-        assert not _model_properties(workunits)
-    else:
-        # Only the refusing endpoint is lost; the model keeps the one serving it.
-        (properties,) = _model_properties(workunits).values()
-        assert properties.deployments
 
 
 def test_model_endpoint_list_transient_keeps_models_and_deployments() -> None:
@@ -2207,26 +2180,6 @@ def test_model_held_back_step_warning_names_the_phase1_error() -> None:
     assert len(contexts) == 1
     assert f"region={REGIONS[0]}" in contexts[0]
     assert "switch=rate_limit" in contexts[0]
-
-
-def test_model_endpoint_not_found_on_one_endpoint_loses_only_that_endpoint() -> None:
-    source = _model_source()
-    models = [gen_mock_model(1), gen_mock_model(2)]
-    serving = _endpoint_serving(models[0])
-    gone = gen_mock_endpoint()
-    _mock(gone).name = "gone-endpoint"
-    _mock(gone.list_models).side_effect = NotFound("endpoint deleted")
-
-    workunits = _read_models(source, models, endpoints=[serving, gone])
-
-    properties = _model_properties(workunits)
-    assert len(properties) == 2
-    assert sorted(len(p.deployments) for p in properties.values()) == [0, 1]
-    carry = source.model_extractor._carry
-    _mock(carry.keep_kind).assert_not_called()
-    _mock(carry.keep_urn).assert_any_call(_deployment_urn("gone-endpoint"))
-    (context,) = _warning_contexts(source)
-    assert "resource=endpoint_list, item=gone-endpoint" in context
 
 
 def test_model_list_not_found_is_a_failed_list() -> None:
@@ -2630,6 +2583,7 @@ def _m1_helper(client: MagicMock, **config: object) -> MLMetadataHelper:
         report=VertexAISourceReport(),
         stopped_scopes=StoppedScopes(),
         scope=lambda: Scope(project="proj-one", region=REGION),
+        quota_budget=QuotaRetryBudget(),
     )
 
 
@@ -2713,6 +2667,7 @@ def test_m1_ml_metadata_artifact_without_a_uri_gives_no_link() -> None:
         report=VertexAISourceReport(),
         stopped_scopes=StoppedScopes(),
         scope=lambda: Scope("proj-one", REGION),
+        quota_budget=QuotaRetryBudget(),
     )
 
     result = helper.get_job_lineage_metadata(MagicMock(display_name="job"))
@@ -4289,7 +4244,7 @@ def test_configured_region_google_does_not_list_fails_every_project(
 
     assert regions == {}
     assert client_cls.return_value.list_locations.call_args_list == [
-        call(request={"name": f"projects/{p}"})
+        call(request={"name": f"projects/{p}"}, retry=None, timeout=60.0)
         for p in ["proj-one", "proj-two"][: len(responses)]
     ]
     assert not [w for w in source.report.warnings if w.title == title]

@@ -1,6 +1,6 @@
 import logging
 import types
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Union
 
@@ -21,13 +21,13 @@ from datahub.ingestion.source.vertexai.vertexai_builder import (
 from datahub.ingestion.source.vertexai.vertexai_config import VertexAIConfig
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     JOB_PIPELINE_TASK_RUN,
-    ORDER_BY_UPDATE_TIME_DESC,
     PIPELINE_BACKING_JOB_NAME,
     PIPELINE_BILLING_LABEL,
     DatasetTypes,
     DetailCalls,
     ResourceCategory,
     ResourceKinds,
+    ResourceReads,
     TrainingJobTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
@@ -60,7 +60,12 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 )
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
+    ListedProtos,
+    QuotaRetryBudget,
+    RateLimiterLike,
+    call_vertex,
     get_actor_from_labels,
+    list_model_versions,
     log_checkpoint_time,
     log_progress,
     rate_limited_gapic_list,
@@ -82,7 +87,6 @@ from datahub.metadata.schema_classes import (
     RunResultTypeClass,
     TimeStampClass,
 )
-from datahub.utilities.ratelimiter import RateLimiter
 from datahub.utilities.time import datetime_to_ts_millis
 
 logger = logging.getLogger(__name__)
@@ -131,7 +135,8 @@ class VertexAITrainingExtractor:
         model_usage_tracker: ModelUsageTracker,
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
-        rate_limiter: Union[RateLimiter, AbstractContextManager[None]] = nullcontext(),
+        quota_budget: QuotaRetryBudget,
+        rate_limiter: RateLimiterLike = nullcontext(),
     ):
         self.config = config
         self.client = client
@@ -152,15 +157,37 @@ class VertexAITrainingExtractor:
         self.state_handler = state_handler
         self.model_usage_tracker = model_usage_tracker
         self.rate_limiter = rate_limiter
+        self._quota_budget = quota_budget
 
         self.datasets: Optional[Dict[str, VertexAiResourceNoun]] = None
+        self._training_pipelines: Optional[Dict[str, List[VertexAiResourceNoun]]] = None
         # Listed CustomJobs that Vertex ran for a pipeline task, waiting to be
         # joined to their task run.
         self._held_jobs: List[_HeldJob] = []
 
     def reset_regional_caches(self) -> None:
-        """Clear the cached datasets, which are region-specific."""
+        """Clear the cached datasets and training pipelines, which are region-specific."""
         self.datasets = None
+        self._training_pipelines = None
+
+    def _list_training_pipelines_once(self) -> Dict[str, List[VertexAiResourceNoun]]:
+        """The region's TrainingPipelines, read by one list request and split by
+        their task definition into the allowed kinds (keyed by class name)."""
+        if self._training_pipelines is None:
+            shared = ListedProtos()
+            self._training_pipelines = {
+                class_name: rate_limited_gapic_list(
+                    getattr(self.client, class_name),
+                    self.rate_limiter,
+                    quota=self._get_scope().quota_key(ResourceReads.TRAINING_JOBS),
+                    budget=self._quota_budget,
+                    shared=shared,
+                )
+                for class_name in TrainingJobTypes.all()
+                if class_name != TrainingJobTypes.CUSTOM_JOB
+                and self.config.training_job_type_pattern.allowed(class_name)
+            }
+        return self._training_pipelines
 
     def get_workunits(self) -> Iterable[MetadataWorkUnit]:
         """Main entry point for training job extraction."""
@@ -173,10 +200,15 @@ class VertexAITrainingExtractor:
             if last_checkpoint_millis:
                 log_checkpoint_time(last_checkpoint_millis, class_name)
 
-            jobs: List[VertexAiResourceNoun] = rate_limited_gapic_list(
-                getattr(self.client, class_name),
-                self.rate_limiter,
-                order_by=ORDER_BY_UPDATE_TIME_DESC,
+            jobs: List[VertexAiResourceNoun] = (
+                rate_limited_gapic_list(
+                    getattr(self.client, class_name),
+                    self.rate_limiter,
+                    quota=self._get_scope().quota_key(ResourceReads.TRAINING_JOBS),
+                    budget=self._quota_budget,
+                )
+                if class_name == TrainingJobTypes.CUSTOM_JOB
+                else self._list_training_pipelines_once()[class_name]
             )
 
             holds_backing_jobs = (
@@ -186,7 +218,11 @@ class VertexAITrainingExtractor:
             max_jobs = self.config.max_training_jobs_per_type
             for job_count, job in enumerate(jobs, start=1):
                 if last_checkpoint_millis:
-                    job_update_millis = int(job.update_time.timestamp() * 1000)
+                    # The listed message holds it; the SDK's update_time property
+                    # would fetch the job again.
+                    job_update_millis = int(
+                        job.gca_resource.update_time.timestamp() * 1000
+                    )
                     if job_update_millis <= last_checkpoint_millis:
                         logger.info(
                             f"Reached checkpoint timestamp for {class_name}, stopping early (processed {job_count - 1} new jobs)"
@@ -261,7 +297,6 @@ class VertexAITrainingExtractor:
                 continue
             self.report.report_backing_job_linked()
             if has_checkpoint:
-                # The SDK's update_time property calls GetCustomJob; the listing holds it.
                 self.state_handler.update_resource_timestamp(
                     TrainingJobTypes.CUSTOM_JOB,
                     int(job.gca_resource.update_time.timestamp() * 1000),
@@ -393,7 +428,6 @@ class VertexAITrainingExtractor:
         yield
 
     def _look_up_job(self, job: VertexAiResourceNoun) -> DetailResult[JobLookup]:
-        # The SDK refreshes the job from Google when its state or end time is read.
         def read() -> JobLookup:
             result_type = get_job_result_status(job)
             duration = self._get_job_duration_millis(job)
@@ -435,8 +469,12 @@ class VertexAITrainingExtractor:
     def _get_job_duration_millis(self, job: VertexAiResourceNoun) -> Optional[int]:
         create_time = job.create_time
         duration = None
-        if isinstance(job, _TrainingJob) and job.create_time and job.end_time:
-            end_time = job.end_time
+        if (
+            isinstance(job, _TrainingJob)
+            and job.create_time
+            and job.gca_resource.end_time
+        ):
+            end_time = job.gca_resource.end_time
             duration = datetime_to_ts_millis(end_time) - datetime_to_ts_millis(
                 create_time
             )
@@ -612,9 +650,16 @@ class VertexAITrainingExtractor:
 
     def _list_datasets(self) -> Dict[str, VertexAiResourceNoun]:
         datasets: Dict[str, VertexAiResourceNoun] = {}
+        shared = ListedProtos()
         for dtype in DatasetTypes.all():
             dataset_class = getattr(self.client.datasets, dtype)
-            for ds in rate_limited_gapic_list(dataset_class, self.rate_limiter):
+            for ds in rate_limited_gapic_list(
+                dataset_class,
+                self.rate_limiter,
+                quota=self._get_scope().quota_key(DetailCalls.TRAINING_DATASETS),
+                budget=self._quota_budget,
+                shared=shared,
+            ):
                 datasets[ds.name] = ds
         return datasets
 
@@ -681,8 +726,12 @@ class VertexAITrainingExtractor:
     def _search_model_version(
         self, model: Model, model_version_str: str
     ) -> Optional[VersionInfo]:
-        with self.rate_limiter:
-            versions = model.versioning_registry.list_versions()
+        versions = list_model_versions(
+            model,
+            self.rate_limiter,
+            quota=self._get_scope().quota_key(DetailCalls.AUTOML_OUTPUT_MODEL),
+            budget=self._quota_budget,
+        )
         for version in versions:
             if version.version_id == model_version_str:
                 return version
@@ -718,7 +767,19 @@ class VertexAITrainingExtractor:
         self, job: VertexAiResourceNoun, model_name: str, model_version_str: str
     ) -> DetailResult[Optional[OutputModel]]:
         def read() -> Optional[OutputModel]:
-            model = Model(model_name=model_name)
+            # Not Model(model_name=...), whose constructor reads the model without
+            # the limiter or a deadline.
+            resource = Model._empty_constructor(resource_name=model_name)
+            gapic_model = call_vertex(
+                resource.api_client.get_model,
+                self.rate_limiter,
+                quota=self._get_scope().quota_key(DetailCalls.AUTOML_OUTPUT_MODEL),
+                budget=self._quota_budget,
+                name=model_name,
+            )
+            model: Model = Model._construct_sdk_resource_from_gapic(
+                gapic_model, credentials=resource.credentials
+            )
             model_version = self._search_model_version(model, model_version_str)
             if model and model_version:
                 return OutputModel(model=model, version=model_version)

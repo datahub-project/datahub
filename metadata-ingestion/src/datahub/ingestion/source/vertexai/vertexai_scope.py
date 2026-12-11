@@ -77,6 +77,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_utils import (
+    QuotaKey,
     get_project_container,
     get_resource_category_container,
 )
@@ -192,6 +193,9 @@ class Scope:
             ("item", self.item),
         ]
         return ", ".join(f"{name}={value}" for name, value in parts if value)
+
+    def quota_key(self, kind: str) -> QuotaKey:
+        return QuotaKey(kind, self.project, self.region or "")
 
 
 def scope_context(scope: Scope, exc: Optional[BaseException] = None) -> str:

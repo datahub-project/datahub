@@ -19,7 +19,7 @@ The source supports ingesting across multiple GCP projects by specifying `projec
 
 **Performance**: Resources are fetched ordered by update time (most recently updated first). Limits like `max_training_jobs_per_type` cap how many resources are processed per run — for example, `max_training_jobs_per_type: 1000` will process only the 1000 most recently updated training jobs of each type.
 
-**Rate limiting**: If you see `429 Quota Exceeded` errors, enable rate limiting with `rate_limit: true`. The default `requests_per_min: 600` matches Google's standard quota of 600 resource-management requests per minute per region. Lower this value (e.g. `300`) if you share quota with other workloads running in the same project and region.
+**Rate limiting**: If you see `429 Quota Exceeded` errors, or the report shows quota waits, turn on rate limiting with `rate_limit: true`. With it on, `requests_per_min` (default 600) is one budget for the whole run, covering every Vertex AI request and retry attempt across all projects and regions together. With it off, requests are not limited. Google's quota of 600 resource management requests per minute applies per project, per region. Lower `requests_per_min` (e.g. `300`) if other workloads share that quota.
 
 Enabling `stateful_ingestion` soft-deletes entities that were deleted from Vertex AI since the previous run. Entities the connector could not read in a run are kept, and the report says why. `stateful_ingestion.ignore_old_state: true` turns soft-deletion off for that run.
 
@@ -54,9 +54,7 @@ The connector only reads. It never creates, updates or adds to a resource in Goo
 | `aiplatform.models.list`                               | Allows a user to view and list all ML models in a project                             |
 | `aiplatform.models.get`                                | Allows a user to view details of a specific ML model                                  |
 | `aiplatform.endpoints.list`                            | Allows a user to view and list all prediction endpoints in a project                  |
-| `aiplatform.endpoints.get`                             | Allows a user to view details of a specific prediction endpoint                       |
 | `aiplatform.trainingPipelines.list`                    | Allows a user to view and list all training pipelines in a project                    |
-| `aiplatform.trainingPipelines.get`                     | Allows a user to view details of a specific training pipeline                         |
 | `aiplatform.customJobs.list`                           | Allows a user to view and list all custom jobs in a project                           |
 | `aiplatform.customJobs.get`                            | Allows a user to view details of a specific custom job                                |
 | `aiplatform.contexts.list`                             | Allows a user to view and list all contexts (experiments) in a project                |
@@ -66,7 +64,6 @@ The connector only reads. It never creates, updates or adds to a resource in Goo
 | `aiplatform.metadataStores.list`                       | Allows a user to view and list all metadata stores in a project                       |
 | `aiplatform.metadataStores.get`                        | Allows a user to view details of a specific metadata store                            |
 | `aiplatform.executions.list`                           | Allows a user to view and list all executions in a project                            |
-| `aiplatform.executions.get`                            | Allows a user to view details of a specific execution                                 |
 | `aiplatform.executions.queryExecutionInputsAndOutputs` | Allows a user to read the input and output artifacts of an execution                  |
 | `aiplatform.modelEvaluations.list`                     | Allows a user to view and list the evaluations of a model                             |
 | `aiplatform.modelEvaluations.get`                      | Allows a user to view details of a specific model evaluation                          |
