@@ -7,6 +7,7 @@ from datahub_agent_context.snowflake.generate_udfs import (
     generate_all_udfs,
     generate_datahub_udfs_sql,
 )
+from datahub_agent_context.snowflake.udfs.base import udf_package_requirement
 
 
 class TestExtractFunctionSignature:
@@ -143,7 +144,7 @@ class TestGenerateAllUdfs:
             assert "RETURNS VARIANT" in udf_sql
             assert "LANGUAGE PYTHON" in udf_sql
             assert "RUNTIME_VERSION = '3.11'" in udf_sql
-            assert "PACKAGES = ('datahub-agent-context==1.4.0.5')" in udf_sql
+            assert f"PACKAGES = ('{udf_package_requirement()}')" in udf_sql
             assert (
                 "SECRETS = ('datahub_url_secret' = datahub_url, 'datahub_token_secret' = datahub_token)"
                 in udf_sql
