@@ -12,6 +12,7 @@ from datahub.emitter.mce_builder import (
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.qlik_sense.config import QlikSourceConfig
+from datahub.ingestion.source.qlik_sense.constants import QVD_PATH_PATTERNS_TITLE
 from datahub.ingestion.source.qlik_sense.data_classes import (
     App,
     DataModelTable,
@@ -1377,6 +1378,122 @@ ORDERS_MODEL = {"Orders": ["id", "amount"], "Regions": ["region"]}
 FRONT_MODEL = {**ORDERS_MODEL, "Calendar": ["day"]}
 APP_FILE = _urn("//nas/apps/sales model.qvf")
 MAPPED = {"binary_file_to_app": {"lib://Apps/sales model.qvf": "model-app"}}
+
+
+PATTERN_ETL_SCRIPT = """
+Items: LOAD id, amount FROM [lib://QVD Data/raw/items.qvd] (qvd);
+STORE Items INTO [lib://QVD Data/dw/$(vFolder)/ItemsAggr_$(vYearMonth).qvd] (qvd);
+"""
+ITEMS_PATTERN = _urn("//nas/qvd/dw/*/itemsaggr_*.qvd")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "lib://Shared QVDs/dw/$(vDir)/ItemsAggr_$(vPeriod).qvd",
+        "lib://Shared QVDs/dw/*/ItemsAggr_*.qvd",
+        "lib://Shared QVDs/dw/$(vDir)/ItemsAggr_??????.qvd",
+        "lib://Shared QVDs/dw/*/ItemsAggr_$(=Date(AddMonths(Today(), -1), 'YYYYMM')).qvd",
+    ],
+)
+def test_qvds_named_by_reload_variables_link_through_one_pattern_dataset(
+    path: str,
+) -> None:
+    report = f"Sales: LOAD id, amount AS revenue FROM [{path}] (qvd);"
+    source, aspects = _run(
+        [_app("etl-app", PATTERN_ETL_SCRIPT), _app("report-app", report)]
+    )
+    items, sales = _urn("etl-app.items"), _urn("report-app.sales")
+
+    assert _upstreams(aspects, ITEMS_PATTERN, "add") == [items]
+    assert [u.dataset for u in aspects[sales]["UpstreamLineageClass"].upstreams] == [
+        ITEMS_PATTERN
+    ]
+    assert [u.dataset for u in aspects[items]["UpstreamLineageClass"].upstreams] == [
+        _urn("//nas/qvd/raw/items.qvd")
+    ]
+    assert set(source.reporter.qvd_path_patterns) == {
+        "etl-app: lib://QVD Data/dw/*/ItemsAggr_*.qvd",
+        "report-app: lib://Shared QVDs/dw/*/ItemsAggr_*.qvd",
+    }
+    assert QVD_PATH_PATTERNS_TITLE in [info.title for info in source.reporter.infos]
+    assert not source.reporter.unresolved_qvd_paths
+    assert not source.reporter.warnings
+
+
+def test_qvd_path_pattern_keeps_the_variables_the_app_resolves() -> None:
+    app = _app(
+        "etl-app",
+        "Items: LOAD 1 AS id AUTOGENERATE 1;\n"
+        "STORE Items INTO [lib://QVD Data/dw/$(vArea)/Items_$(vYearMonth).qvd] (qvd);",
+    )
+    app.variables = {"vArea": "Sales"}
+    source, aspects = _run(
+        [app], on_prem={"qvd_folder_aliases": {"//nas/qvd": "//nas.example.com/qvd"}}
+    )
+
+    assert _upstreams(
+        aspects, _urn("//nas.example.com/qvd/dw/sales/items_*.qvd"), "add"
+    ) == [_urn("etl-app.items")]
+    assert list(source.reporter.qvd_path_patterns) == [
+        "etl-app: lib://QVD Data/dw/Sales/Items_*.qvd"
+    ]
+
+
+@pytest.mark.parametrize(
+    "statement, unresolved",
+    [
+        (
+            "All: LOAD * FROM [lib://QVD Data/dw/*.qvd] (qvd);",
+            "lib://QVD Data/dw/*.qvd",
+        ),
+        (
+            "Var: LOAD * FROM [lib://QVD Data/dw/$(vFile)] (qvd);",
+            "lib://QVD Data/dw/$(vFile)",
+        ),
+        (
+            "Rel: LOAD * FROM [dw/Items_$(vYearMonth).qvd] (qvd);",
+            "dw/Items_$(vYearMonth).qvd",
+        ),
+        (
+            "FOR EACH vConn IN 'A', 'B'\n"
+            "T: LOAD * FROM [lib://$(vConn)/Items_$(vYearMonth).qvd] (qvd);\n"
+            "NEXT vConn",
+            "lib://$(vConn)/Items_$(vYearMonth).qvd",
+        ),
+    ],
+)
+def test_qvd_path_that_may_match_any_file_is_no_pattern(
+    statement: str, unresolved: str
+) -> None:
+    parsed = parse_script(statement, qvd_path_patterns=True)
+
+    assert not parsed.qvd_loads
+    assert parsed.unresolved_qvd_paths == [unresolved]
+
+
+def test_qvd_path_is_no_pattern_when_the_app_variables_were_not_read() -> None:
+    app = _app("etl-app", PATTERN_ETL_SCRIPT)
+    app.variables_read_failed = True
+    source, aspects = _run([app])
+
+    assert ITEMS_PATTERN not in aspects
+    assert not source.reporter.qvd_path_patterns
+    assert list(source.reporter.unresolved_qvd_paths) == [
+        "etl-app: lib://QVD Data/dw/$(vFolder)/ItemsAggr_$(vYearMonth).qvd"
+    ]
+
+
+def test_qvd_path_pattern_on_a_storage_connection_stays_unresolved() -> None:
+    script = PATTERN_ETL_SCRIPT.replace("lib://QVD Data/dw", "lib://Lake - Azure/dw")
+    source, _ = _run(
+        [_app("etl-app", script)], file_connection_to_storage=STORAGE_MAPPING
+    )
+
+    assert not source.reporter.qvd_path_patterns
+    assert list(source.reporter.unresolved_qvd_paths) == [
+        "etl-app: lib://Lake - Azure/dw/*/ItemsAggr_*.qvd"
+    ]
 
 
 def _written_upstreams(aspects: Dict[str, Dict[str, Any]], urn: str) -> List[str]:
