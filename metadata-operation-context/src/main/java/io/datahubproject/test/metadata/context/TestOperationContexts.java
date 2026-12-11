@@ -85,7 +85,10 @@ public class TestOperationContexts {
       ConfigEntityRegistry configEntityRegistry =
           new ConfigEntityRegistry(
               Snapshot.class.getClassLoader().getResourceAsStream("entity-registry.yml"));
-      entityRegistry = new MergedEntityRegistry(snapshotEntityRegistry).apply(configEntityRegistry);
+      entityRegistry =
+          new MergedEntityRegistry(snapshotEntityRegistry)
+              .apply(configEntityRegistry)
+              .sealCoreEntities();
     } catch (EntityRegistryException e) {
       throw new RuntimeException(e);
     }
