@@ -140,6 +140,7 @@ class QlikSenseSource(EndOfRunMixin, StatefulIngestionSourceBase, TestableSource
         self._pending_table_lineage = []
         self._pending_stored_files = []
         self._app_table_urns_by_qri = {}
+        self._script_graph_table_urns = {}
         self._table_urns_by_app = {}
         self._previous_app_table_urns = set()
         self._apps_tables_known = set()
