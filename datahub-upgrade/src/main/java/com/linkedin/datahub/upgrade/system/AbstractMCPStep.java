@@ -1,11 +1,7 @@
 package com.linkedin.datahub.upgrade.system;
 
-import static com.linkedin.metadata.Constants.APP_SOURCE;
-import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
-
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
@@ -22,7 +18,6 @@ import com.linkedin.metadata.entity.EntityUtils;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
-import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
@@ -166,7 +161,8 @@ public abstract class AbstractMCPStep implements UpgradeStep {
                                           .recordTemplate(systemAspect.getRecordTemplate())
                                           .auditStamp(systemAspect.getAuditStamp())
                                           .systemMetadata(
-                                              withAppSource(systemAspect.getSystemMetadata()))
+                                              SystemUpdateMetadata.fromStored(
+                                                  systemAspect.getSystemMetadata()))
                                           .build(opContext.getAspectRetriever()))
                               .collect(Collectors.toList());
 
@@ -258,23 +254,5 @@ public abstract class AbstractMCPStep implements UpgradeStep {
           prevResult.map(DataHubUpgradeResult::getState));
     }
     return previousRunFinal;
-  }
-
-  private static SystemMetadata withAppSource(@Nullable SystemMetadata systemMetadata) {
-    SystemMetadata withAppSourceSystemMetadata = null;
-    try {
-      withAppSourceSystemMetadata =
-          systemMetadata != null
-              ? new SystemMetadata(systemMetadata.copy().data())
-              : new SystemMetadata();
-    } catch (CloneNotSupportedException e) {
-      throw new RuntimeException(e);
-    }
-    StringMap properties = withAppSourceSystemMetadata.getProperties();
-    StringMap map = properties != null ? new StringMap(properties.data()) : new StringMap();
-    map.put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
-
-    withAppSourceSystemMetadata.setProperties(map);
-    return withAppSourceSystemMetadata;
   }
 }
