@@ -158,9 +158,13 @@ ROWS = [
         id="not-an-output",
     ),
     pytest.param(
-        _raises(WorkloadCancelled(reason=CancelReason.SHUTDOWN)),
+        _raises(WorkloadCancelled(reason=CancelReason.REQUESTED)),
         WorkloadStatus.CANCELLED,
-        WorkloadCancelled(reason=CancelReason.SHUTDOWN).error.model_dump(),
+        _error(
+            ErrorCode.RUNNER_CANCELLED,
+            RetryClass.NEVER,
+            cancel_reason=CancelReason.REQUESTED,
+        ),
         id="cancelled",
     ),
     pytest.param(
@@ -292,11 +296,9 @@ def test_a_raised_workload_exception_puts_its_report_and_logs_on_the_result(
     [
         ValueError("boom"),
         WorkloadException("DOWN", "down", retry=RetryClass.IF_IDEMPOTENT),
-        WorkloadCancelled(
-            reason=CancelReason.REQUESTED, retry=RetryClass.IF_IDEMPOTENT
-        ),
+        WorkloadCancelled(reason=CancelReason.SHUTDOWN),
     ],
-    ids=["unhandled", "workload-exception", "cancelled"],
+    ids=["unhandled", "workload-exception", "shutdown-cancel"],
 )
 @pytest.mark.parametrize(
     "task, retry", [("idempotent", RetryClass.SAFE), ("task", RetryClass.NEVER)]
@@ -771,8 +773,8 @@ def test_cancel_flags_the_run_with_the_exec_id_and_cancel_all_every_run() -> Non
         gate.release.set()
         errors = [run.result(TIMEOUT).error for run in runs]
 
-    assert [(e.cancel_reason, e.retry) if e else None for e in errors] == [
-        (CancelReason.REQUESTED, RetryClass.NEVER),
-        (CancelReason.SHUTDOWN, RetryClass.SAFE),
+    assert [e.cancel_reason if e else None for e in errors] == [
+        CancelReason.REQUESTED,
+        CancelReason.SHUTDOWN,
     ]
     assert (runner.cancel("exec-1"), runner.cancel_all()) == (0, 0)

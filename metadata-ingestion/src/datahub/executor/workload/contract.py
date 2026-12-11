@@ -358,7 +358,7 @@ def _new_exception(cls: Type[Exception], args: Tuple[Any, ...]) -> Exception:
 
 _CANCEL_RETRY: Final[Mapping[str, str]] = {
     CancelReason.REQUESTED: RetryClass.NEVER,
-    CancelReason.SHUTDOWN: RetryClass.SAFE,
+    CancelReason.SHUTDOWN: RetryClass.IF_IDEMPOTENT,
 }
 
 
@@ -368,8 +368,9 @@ class WorkloadCancelled(WorkloadException):
     `reason` is the run's `WorkloadContext.cancel_reason`, which
     `WorkloadContext.raise_if_cancelled` passes; it goes on the error as
     `cancel_reason`. `retry` says whether the run may run again, given what it has
-    written. Without it, a REQUESTED cancel is NEVER, a SHUTDOWN cancel SAFE, and any
-    other reason NEVER. It takes no `details`: put what the run reached in `report`.
+    written. Without it, a REQUESTED cancel is NEVER, a SHUTDOWN cancel IF_IDEMPOTENT,
+    and any other reason NEVER. It takes no `details`: put what the run reached in
+    `report`.
     """
 
     def __init__(

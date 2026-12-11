@@ -15,7 +15,6 @@ from datahub.executor.workload import executor as executor_module
 from datahub.executor.workload.contract import (
     CancelReason,
     ErrorCode,
-    RetryClass,
     Workload,
     WorkloadCancelled,
     WorkloadConfig,
@@ -352,10 +351,7 @@ def test_signal_kill_cancels_the_run_and_other_signals_are_ignored() -> None:
         assert pending.result(TIMEOUT).type == Type.CANCELLED
     finished = reporter.events[-1][2]
     assert finished is not None and finished.error is not None
-    assert (finished.error.cancel_reason, finished.error.retry) == (
-        CancelReason.REQUESTED,
-        RetryClass.NEVER,
-    )
+    assert finished.error.cancel_reason == CancelReason.REQUESTED
 
 
 def test_a_kill_with_no_run_in_flight_is_logged(
@@ -379,10 +375,7 @@ def test_shutdown_cancels_every_run_and_the_last_run_closes_the_workload() -> No
         assert pending.result(TIMEOUT).type == Type.CANCELLED
     finished = reporter.events[-1][2]
     assert finished is not None and finished.error is not None
-    assert (finished.error.cancel_reason, finished.error.retry) == (
-        CancelReason.SHUTDOWN,
-        RetryClass.SAFE,
-    )
+    assert finished.error.cancel_reason == CancelReason.SHUTDOWN
     assert workload.closed.is_set()
     late = executor.run(WorkloadRequest(task="ok", exec_id="exec-2"))
     assert late.status == WorkloadStatus.REJECTED

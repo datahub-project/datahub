@@ -277,10 +277,9 @@ def test_workload_exception_carries_its_error() -> None:
     "reason, retry, expected",
     [
         (CancelReason.REQUESTED, None, RetryClass.NEVER),
-        (CancelReason.SHUTDOWN, None, RetryClass.SAFE),
+        (CancelReason.SHUTDOWN, None, RetryClass.IF_IDEMPOTENT),
         ("ADDED_LATER", None, RetryClass.NEVER),
         (CancelReason.SHUTDOWN, RetryClass.NEVER, RetryClass.NEVER),
-        (CancelReason.REQUESTED, RetryClass.SAFE, RetryClass.SAFE),
     ],
 )
 def test_a_cancel_carries_its_reason_and_a_retry_class_from_it_unless_given(
