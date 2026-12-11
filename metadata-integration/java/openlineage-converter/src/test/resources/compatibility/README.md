@@ -102,9 +102,9 @@ Regenerate after an intentional change, then read the diff:
 The task deliberately fails after rewriting, so a regeneration cannot be mistaken for a passing
 run. A golden nobody reads is a golden that has stopped catching anything.
 
-Edge audit stamps come from the wall clock and would differ on every run, so any timestamp within a
-day of now is written as `<WALL_CLOCK>`. Timestamps the event itself supplied are left intact and
-are real assertions — the corpus is from 2024, so the two never collide.
+Edge audit stamps come from the wall clock and would differ on every run, so an audit-stamp `time`
+within a day of now is written as `<WALL_CLOCK>`. Every other number, and every timestamp the event
+itself supplied, is left intact and is a real assertion.
 
 ## What the converted output actually looks like
 
