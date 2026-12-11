@@ -32,13 +32,13 @@ Include the OpenLineage message in the request body in JSON format.
 
 The endpoint responds with:
 
-| Status | Meaning                                                                                   |
-| ------ | ----------------------------------------------------------------------------------------- |
-| `201`  | The event was accepted for ingestion                                                      |
-| `400`  | The payload is not a well-formed OpenLineage event                                        |
-| `403`  | The caller lacks privileges on one or more of the entities the event would write          |
-| `422`  | The event is well-formed but carries nothing DataHub can store (for example, no job name) |
-| `500`  | A server-side failure                                                                     |
+| Status | Meaning                                                                                                     |
+| ------ | ----------------------------------------------------------------------------------------------------------- |
+| `201`  | The event was accepted for ingestion                                                                        |
+| `400`  | The payload is not a well-formed OpenLineage event                                                          |
+| `403`  | The caller lacks privileges on one or more of the entities the event would write                            |
+| `422`  | The event is well-formed but DataHub cannot store it (for example, no job name, or it produced no metadata) |
+| `500`  | A server-side failure                                                                                       |
 
 `400`, `403` and `422` responses carry a JSON body of the form `{"error": "<reason>"}`. Producers
 should not retry them; a `500` is safe to retry. A caller without write access to these entity
@@ -58,6 +58,13 @@ The endpoint accepts all three OpenLineage 2.0 event types:
 table it did not just execute or write. The event type comes from `schemaURL`; when a producer omits
 it, the event's shape decides — a `run` means a RunEvent, a top-level `dataset` means a DatasetEvent,
 otherwise a JobEvent.
+
+A `JobEvent` updates the job's and flow's names, type and `jobType` properties field by field, so it
+does not erase a description or properties a `RunEvent` already stored for the same job. A
+`DatasetEvent`'s facets are written even when `materialize-dataset` is `false`; that setting only
+controls whether a dataset entity is created as a side effect of lineage. A `DatasetEvent` with no
+facets and `materialize-dataset` off produces no metadata and gets a `422`. A `lifecycleStateChange`
+facet on a `DatasetEvent` is recorded as an `Operation`, as it is on a `RunEvent` output.
 
 ### What DataHub captures from an event
 
@@ -207,6 +214,7 @@ datahub:
         - alias: events
           platform: s3
           platform-instance: my_s3
+          env: DEV # optional; case-insensitive, overrides env for datasets this spec matches
           path-spec-list:
             - "s3://my-bucket/{table}"
     # Align URNs with what each platform's own connector stamps. Keys are OpenLineage namespace
@@ -218,6 +226,9 @@ datahub:
       "arn:aws:glue:us-east-1:111111111111":
         platform-instance: my_glue_catalog
 ```
+
+An invalid `env` on a path spec or connection is logged at startup and ignored, so those datasets
+use the global env.
 
 Without `connections`, a deployment spanning two accounts emits URNs for one of them and the lineage
 for the other dangles against datasets the platform's own connector ingested under a different
