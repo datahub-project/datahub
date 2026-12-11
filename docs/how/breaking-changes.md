@@ -25,6 +25,15 @@ the one you are on and the one you are moving to, not just the target.
 
 **Action:** none. If ingestion now runs past a scheduler timeout, raise the timeout.
 
+### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
+
+AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run
+after upgrading, previously ingested dropped columns appear as removals in the dataset's
+schema history.
+
+**Action:** No change is needed to ingest the current schema. To keep the old behavior, set
+`include_non_current_iceberg_columns: true` in your Glue ingestion recipe.
+
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 
 The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`, `DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS` and `INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED` (all on by default) now read `true` or `1` as on and `false` or `0` as off, ignoring case and surrounding spaces. An empty value counts as not set and leaves the setting on. Any other value, such as `no` or `off`, logs a warning and leaves the setting on. Before, only a case-insensitive exact `true` turned the setting on; other values, including an empty value and values with surrounding spaces, turned it off.
@@ -567,11 +576,37 @@ reported success. These now fail with an error that names the write and the reas
   an unsupported change type, now fail with HTTP 400 instead of HTTP 500.
 
 Ingestion recipes and scripts now report a rejected write as a failure when it is sent on its own
-or when every write in its batch is rejected. With the default settings, ingestion sends writes in
-batches, and the Python SDK does not yet read the list of rejected writes in the response. So a
-rejected write that shares a batch with accepted ones is still dropped without a failure in the
-ingestion report; it shows only in the DataHub server log. A follow-up SDK change will report these.
-Upgrade and bootstrap jobs are not affected.
+or when every write in its batch is rejected. A rejected write that shares a batch with accepted
+ones is reported by the Python SDK, as described below. Upgrade and bootstrap
+jobs are not affected.
+
+### Ingestion reports writes the server rejected in a batch ([#21582](https://github.com/datahub-project/datahub/pull/21582))
+
+With the default settings, ingestion sends writes to DataHub in batches. When DataHub saves a batch
+without some of its writes, it lists the rejected ones in its response. The Python SDK and the
+`datahub-rest` sink used to ignore that list, so these writes were missing from DataHub with no sign
+in the ingestion report.
+
+They are now reported:
+
+- The `datahub-rest` sink adds each rejected write to the ingestion report, against its workunit,
+  and no longer counts it as written. A rejection it cannot match to a record gets one report entry
+  for its request, and no record of that request is counted as written.
+- In the sink's `SYNC` mode, a record that fails to be written is now reported as a failure, as in
+  the other modes, so a run with such failures no longer succeeds.
+- A request DataHub refuses because it can accept none of its writes still fails the run, as before.
+  In `ASYNC_BATCH` mode only the records of that request are failed, and the rest of the batch is
+  still sent. The report has one entry per refused request with the server's message.
+- `DataHubRestEmitter.emit_mcps` now sends the remaining requests of a call after one DataHub
+  refuses, and then raises that request's error. Previously it stopped at the refused request, so
+  more writes of the call are now saved.
+- `DataHubRestEmitter.emit_mcps` logs a warning that lists the rejected writes.
+
+For this release, writes left out of a saved request are reported as warnings, so a run that succeeded before still succeeds. To
+report them as failures, and have `emit_mcps` raise `RejectedProposalsError`, set the environment
+variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true`, or set
+`fail_on_rejected_proposals: true` in the `datahub-rest` sink config or the client config. A later release will make failure
+the default. Older DataHub servers do not list rejected writes, so nothing changes with them.
 
 ### Kafka Connect: conflicting Confluent Cloud settings now fail
 
@@ -780,7 +815,7 @@ Requirements:
   "Moving a non-entity index family to another cluster" section of `docs/deploy/environment-vars.md`.
   **Action:** none; off by default.
 - CLI / Python SDK: 1.9.0.3
-- Helm Chart: (TBD)
+- Helm Chart: 1.1.16
 
 ### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 

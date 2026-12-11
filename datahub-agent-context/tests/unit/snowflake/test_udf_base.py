@@ -1,6 +1,9 @@
 """Tests for datahub.ai.snowflake.udfs.base module."""
 
-from datahub_agent_context.snowflake.udfs.base import generate_python_udf_code
+from datahub_agent_context.snowflake.udfs.base import (
+    generate_python_udf_code,
+    udf_package_requirement,
+)
 
 
 class TestGeneratePythonUdfCode:
@@ -61,7 +64,7 @@ class TestGeneratePythonUdfCode:
             function_body="return {}",
         )
 
-        assert "PACKAGES = ('datahub-agent-context==1.4.0.5')" in result
+        assert f"PACKAGES = ('{udf_package_requirement()}')" in result
 
     def test_secrets_configuration(self) -> None:
         """Test that secrets are properly configured."""
@@ -161,7 +164,7 @@ return x + y"""
         assert (
             "ARTIFACT_REPOSITORY = snowflake.snowpark.pypi_shared_repository" in result
         )
-        assert "PACKAGES = ('datahub-agent-context==1.4.0.5')" in result
+        assert f"PACKAGES = ('{udf_package_requirement()}')" in result
         assert "SECRETS = " in result
         assert "EXTERNAL_ACCESS_INTEGRATIONS = " in result
         assert "HANDLER = " in result
@@ -169,3 +172,8 @@ return x + y"""
         assert "import _snowflake" in result
         assert "def complete_function" in result
         assert "$$;" in result
+
+
+def test_udfs_install_the_release_that_generated_them() -> None:
+    assert udf_package_requirement("1.9.0.5") == "datahub-agent-context==1.9.0.5"
+    assert udf_package_requirement("0.1.0.dev0") == "datahub-agent-context"

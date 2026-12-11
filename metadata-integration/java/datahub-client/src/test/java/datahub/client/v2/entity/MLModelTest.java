@@ -2,10 +2,13 @@ package datahub.client.v2.entity;
 
 import static org.junit.Assert.*;
 
+import com.linkedin.common.Edge;
+import com.linkedin.common.EdgeArray;
 import com.linkedin.common.OwnershipType;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.ml.metadata.MLHyperParam;
 import com.linkedin.ml.metadata.MLMetric;
+import com.linkedin.ml.metadata.MLModelProperties;
 import com.linkedin.mxe.MetadataChangeProposal;
 import datahub.event.MetadataChangeProposalWrapper;
 import java.util.HashMap;
@@ -613,6 +616,54 @@ public class MLModelTest {
     } catch (UnsupportedOperationException expected) {
       // expected
     }
+  }
+
+  @Test
+  public void testJobsLinkedInTheUiAreReadAndRemoved() throws Exception {
+    MLModel model = MLModel.builder().platform("tensorflow").name("my_model").build();
+    String ingestedJob = "urn:li:dataJob:(urn:li:dataFlow:(airflow,ml_dag,prod),train_model)";
+    String uiJob = "urn:li:dataProcessInstance:ui_run";
+    model.addTrainingJob(ingestedJob);
+    model
+        .getAspectLazy(MLModelProperties.class)
+        .setTrainingJobEdges(
+            new EdgeArray(new Edge().setDestinationUrn(Urn.createFromString(uiJob))));
+
+    assertEquals(List.of(ingestedJob, uiJob), model.getTrainingJobs());
+
+    model.addTrainingJob(uiJob);
+    assertEquals(List.of(ingestedJob, uiJob), model.getTrainingJobs());
+
+    model.removeTrainingJob(uiJob);
+    assertEquals(List.of(ingestedJob), model.getTrainingJobs());
+  }
+
+  @Test
+  public void testJobEditsOnServerAspectAreEmitted() throws Exception {
+    MLModel model = MLModel.builder().platform("tensorflow").name("my_model").build();
+    String uiJob = "urn:li:dataProcessInstance:ui_run";
+    String downstreamJob = "urn:li:dataJob:(urn:li:dataFlow:(airflow,ml_dag,prod),score)";
+    MLModelProperties serverProps =
+        new MLModelProperties()
+            .setTrainingJobEdges(
+                new EdgeArray(new Edge().setDestinationUrn(Urn.createFromString(uiJob))));
+    model.cache.put("mlModelProperties", serverProps, AspectSource.SERVER, false);
+    model.clearDirty();
+
+    model.removeTrainingJob(downstreamJob);
+    assertFalse(model.isDirty());
+
+    model.removeTrainingJob(uiJob);
+    model.addDownstreamJob(downstreamJob);
+
+    MLModelProperties emitted =
+        model.toMCPs().stream()
+            .filter(mcp -> "mlModelProperties".equals(mcp.getAspectName()))
+            .map(mcp -> (MLModelProperties) mcp.getAspect())
+            .findFirst()
+            .orElseThrow();
+    assertTrue(emitted.getTrainingJobEdges().isEmpty());
+    assertEquals(List.of(Urn.createFromString(downstreamJob)), emitted.getDownstreamJobs());
   }
 
   @Test

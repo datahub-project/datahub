@@ -3,7 +3,7 @@ import sys
 
 sys.path.append(str(pathlib.Path(__file__).resolve().parent.parent))
 
-from convert_sphinx_to_docusaurus import demote_urn_autolinks
+from convert_sphinx_to_docusaurus import demote_urn_autolinks, fix_parameter_dash
 
 # docutils drops exactly the urn's final ")" from the href and re-emits it as
 # text after the link, so these are the shapes Sphinx actually produces.
@@ -80,3 +80,10 @@ def test_non_urn_links_are_untouched():
 def test_content_without_links_is_returned_verbatim():
     text = "plain prose mentioning urn:li:corpuser:jane without a link"
     assert demote_urn_autolinks(text) == text
+
+
+def test_parameter_dash_keeps_the_blank_lines_before_a_closing_div():
+    content = "  * **trace_data** (`List`[`TraceData`]) –\n\n\n</div>\n"
+    assert fix_parameter_dash(content) == (
+        "  * **trace_data** (`List`[`TraceData`])\n\n\n</div>\n"
+    )

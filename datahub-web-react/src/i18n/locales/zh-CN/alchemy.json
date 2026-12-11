@@ -68,6 +68,7 @@
     "pagination.nextPage": "下一页",
     "pagination.pageSize": "{{size}} 条/页",
     "pagination.previousPage": "上一页",
+    "pill.beta": "Beta",
     "radio.label": "标签",
     "resizablePills.moreHiddenCount_other": "另有 {{count}} 项已隐藏",
     "search.placeholder": "搜索...",

@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
+from typing import Any, Dict, List, Optional, Set, Tuple, Type, TypeVar
 from unittest import mock
 
 import pytest
@@ -11,8 +11,11 @@ from datahub.ingestion.source.dbt.dbt_common import (
     DBTCommonConfig,
     DBTMetric,
     DBTNode,
+    DBTProject,
     DBTSourceReport,
+    compile_owner_extraction_pattern,
     extract_dbt_metrics,
+    make_meta_action_processor,
     parse_dbt_metric_filter,
     parse_semantic_model,
 )
@@ -25,16 +28,22 @@ from datahub.ingestion.source.dbt.dbt_semantic_model import (
     DbtSemanticModelMapper,
 )
 from datahub.metadata.schema_classes import (
+    AuditStampClass,
     BrowsePathsV2Class,
     DatasetPropertiesClass,
     DialectClass,
     DialectExpressionClass,
+    DomainsClass,
     ERModelRelationshipCardinalityClass,
     GlobalTagsClass,
+    GlossaryTermAssociationClass,
+    GlossaryTermsClass,
     MetricExpressionClass,
     MetricInfoClass,
     MetricRelationshipsClass,
     MetricUpstreamsClass,
+    OwnerClass,
+    OwnershipClass,
     SchemaMetadataClass,
     SemanticFieldAnnotationClass,
     SemanticFieldTypeClass,
@@ -43,6 +52,7 @@ from datahub.metadata.schema_classes import (
     SemanticModelRelationshipClass,
     StructuredPropertiesClass,
     SubTypesClass,
+    TagAssociationClass,
     UpstreamLineageClass,
 )
 from datahub.sdk.semantic_model import SemanticModel, SemanticModelDataset
@@ -63,6 +73,8 @@ def _mapper(
         report=DBTSourceReport(),
         project_name=project_name,
         platform_instance=config.platform_instance,
+        meta_processor=make_meta_action_processor(config),
+        compiled_owner_extraction_pattern=compile_owner_extraction_pattern(config),
     )
 
 
@@ -1376,6 +1388,450 @@ def test_a_filter_on_a_ratio_is_stated_not_hung_off_the_denominator():
         "sum(orders.order_total) / count(orders.order_count) "
         "/* filtered: region = 'EU' */"
     )
+
+
+# --- meta_mapping on metrics -----------------------------------------------
+
+_TERM_MAPPING = {
+    "datahub.business_term": {
+        "match": "^(.*)$",
+        "operation": "add_term",
+        "config": {"term": "{{ $match }}"},
+    }
+}
+_REVENUE_URN = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,revenue)"
+
+
+def _revenue(**fields: Any) -> List[DBTMetric]:
+    return _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                **fields,
+            }
+        }
+    )
+
+
+def _metric_aspect(
+    workunits: List[MetadataWorkUnit], aspect_type: Type[_A]
+) -> Optional[_A]:
+    return dict(_aspects(workunits, aspect_type)).get(_REVENUE_URN)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param(
+            {"config": {"meta": {"datahub": {"business_term": "sales.revenue"}}}},
+            id="config_meta",
+        ),
+        pytest.param(
+            {"meta": {"datahub": {"business_term": "sales.revenue"}}},
+            id="top_level_meta",
+        ),
+    ],
+)
+def test_meta_mapping_adds_glossary_terms_to_a_metric(fields: Dict[str, Any]) -> None:
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], _revenue(**fields))
+
+    terms = _metric_aspect(workunits, GlossaryTermsClass)
+    assert terms is not None
+    assert [t.urn for t in terms.terms] == ["urn:li:glossaryTerm:sales.revenue"]
+
+
+def test_meta_mapping_is_not_applied_to_metrics_when_disabled():
+    mapper = _mapper(enable_meta_mapping=False, meta_mapping=_TERM_MAPPING)
+    metrics = _revenue(config={"meta": {"datahub": {"business_term": "x"}}})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert _metric_aspect(workunits, GlossaryTermsClass) is None
+
+
+def test_meta_mapped_tags_merge_with_the_metrics_own_tags():
+    mapper = _mapper(
+        enable_meta_mapping=True,
+        meta_mapping={
+            "tier": {
+                "match": ".*",
+                "operation": "add_tag",
+                "config": {"tag": "tier_{{ $match }}"},
+            }
+        },
+    )
+    metrics = _revenue(tags=["finance"], config={"meta": {"tier": "gold"}})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    tags = _metric_aspect(workunits, GlobalTagsClass)
+    assert tags is not None
+    # The processor applies tag_prefix ("dbt:" by default) as it does for
+    # models; _metrics() parses the metric's own tags with an empty prefix.
+    assert [t.tag for t in tags.tags] == [
+        "urn:li:tag:dbt:tier_gold",
+        "urn:li:tag:finance",
+    ]
+
+
+def test_meta_mapped_owners_follow_enable_owner_extraction():
+    owner_mapping = {
+        "owner": {
+            "match": ".*",
+            "operation": "add_owner",
+            "config": {"owner_type": "user"},
+        }
+    }
+    metrics = _revenue(config={"meta": {"owner": "alice"}})
+
+    enabled = _emit(
+        _mapper(enable_meta_mapping=True, meta_mapping=owner_mapping),
+        [_sm_node("orders", _ORDERS)],
+        metrics,
+    )
+    ownership = _metric_aspect(enabled, OwnershipClass)
+    assert ownership is not None
+    assert [o.owner for o in ownership.owners] == ["urn:li:corpuser:alice"]
+
+    disabled = _emit(
+        _mapper(
+            enable_meta_mapping=True,
+            meta_mapping=owner_mapping,
+            enable_owner_extraction=False,
+        ),
+        [_sm_node("orders", _ORDERS)],
+        metrics,
+    )
+    assert _metric_aspect(disabled, OwnershipClass) is None
+
+
+@pytest.mark.parametrize(
+    "meta_owner, expected",
+    [
+        ("team:alice@example.com", ["urn:li:corpuser:alice"]),
+        (
+            ["team:alice@example.com", "team:bob@example.com"],
+            ["urn:li:corpuser:alice", "urn:li:corpuser:bob"],
+        ),
+    ],
+)
+def test_metric_owner_falls_back_to_meta_owner_like_a_dbt_node(
+    meta_owner: Any, expected: List[str]
+) -> None:
+    # No add_owner rule: a model with this meta gets the owner from meta.owner,
+    # after owner_extraction_pattern and strip_user_ids_from_email, applied to
+    # each owner of a list.
+    mapper = _mapper(
+        owner_extraction_pattern=r"^team:(?P<owner>.+)$",
+        strip_user_ids_from_email=True,
+    )
+    metrics = _revenue(meta={"owner": meta_owner})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    ownership = _metric_aspect(workunits, OwnershipClass)
+    assert ownership is not None
+    assert [o.owner for o in ownership.owners] == expected
+
+
+def _two_metrics(**revenue_fields: Any) -> List[DBTMetric]:
+    return _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                **revenue_fields,
+            },
+            "metric.jaffle_shop.orders_placed": {
+                "name": "orders_placed",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+            },
+        }
+    )
+
+
+def _metric_info_urns(workunits: List[MetadataWorkUnit]) -> Set[str]:
+    return {urn for urn, _ in _aspects(workunits, MetricInfoClass)}
+
+
+_ORDERS_PLACED_URN = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,orders_placed)"
+
+
+def test_a_failed_server_merge_skips_only_that_metric_like_a_dbt_node() -> None:
+    def failing_merge(urn: str, aspects: List[Any]) -> None:
+        if urn == _REVENUE_URN:
+            raise RuntimeError("503 from GMS")
+
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    mapper.merge_with_server_aspects = failing_merge
+    metrics = _two_metrics(
+        tags=["finance"], config={"meta": {"datahub": {"business_term": "t"}}}
+    )
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    # Not written without its merged aspects, which would overwrite the server's.
+    emitted = _metric_info_urns(workunits)
+    assert _ORDERS_PLACED_URN in emitted and _REVENUE_URN not in emitted
+    assert mapper.report.node_emission_failures == 1
+    assert mapper.report.num_metrics_dropped == 1
+    assert len(mapper.report.warnings) == 1
+
+
+def test_a_failed_meta_mapping_skips_only_that_metric_like_a_dbt_node() -> None:
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    metrics = _two_metrics(config={"meta": {"datahub": {"business_term": "t"}}})
+    with mock.patch.object(
+        mapper.meta_processor, "process", side_effect=ValueError("bad rule")
+    ):
+        workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    # orders_placed has no meta, so the processor never runs for it.
+    emitted = _metric_info_urns(workunits)
+    assert _ORDERS_PLACED_URN in emitted and _REVENUE_URN not in emitted
+    assert mapper.report.node_emission_failures == 1
+    assert mapper.report.num_metrics_dropped == 1
+    assert len(mapper.report.warnings) == 1
+
+
+def _reconciles(report: DBTSourceReport) -> bool:
+    return (
+        report.num_metrics_from_measures + report.num_metrics_from_manifest
+        == report.num_metrics_emitted + report.num_metrics_dropped
+    )
+
+
+def test_a_skipped_metric_is_not_replaced_by_its_create_metric_measure() -> None:
+    # dbt copies every create_metric measure into `metrics:`, so a metric
+    # sharing a measure's name is the common case.
+    order_total = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_total)"
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.order_total": {
+                "name": "order_total",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_total"}},
+                "config": {"meta": {"datahub": {"business_term": "t"}}},
+            }
+        }
+    )
+    with mock.patch.object(
+        mapper.meta_processor, "process", side_effect=ValueError("bad rule")
+    ):
+        workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert order_total not in {wu.get_urn() for wu in workunits}
+    assert mapper.report.num_metrics_dropped == 1
+    assert _reconciles(mapper.report)
+
+
+def test_a_derived_metric_has_no_edge_to_a_skipped_metric() -> None:
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.base": {
+                "name": "base",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                "config": {"meta": {"datahub": {"business_term": "t"}}},
+            },
+            "metric.jaffle_shop.discounted": {
+                "name": "discounted",
+                "type": "derived",
+                "type_params": {"expr": "base * 0.9", "metrics": [{"name": "base"}]},
+            },
+        }
+    )
+    with mock.patch.object(
+        mapper.meta_processor, "process", side_effect=ValueError("bad rule")
+    ):
+        workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    rels = dict(_aspects(workunits, MetricRelationshipsClass))
+    discounted = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,discounted)"
+    assert _destinations(rels[discounted].derivedFrom) == []
+    # Only the skip itself is reported, not an "unknown metric" reference.
+    assert len(mapper.report.warnings) == 1
+
+
+@pytest.mark.parametrize(
+    "meta_owner",
+    [{"email": "alice@example.com"}, 7, ["alice", 7]],
+)
+def test_an_unusable_meta_owner_is_reported_and_the_metric_still_emitted(
+    meta_owner: Any,
+) -> None:
+    mapper = _mapper()
+    metrics = _revenue(meta={"owner": meta_owner})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert _REVENUE_URN in _metric_info_urns(workunits)
+    assert _metric_aspect(workunits, OwnershipClass) is None
+    assert [w.title for w in mapper.report.warnings] == [
+        "Ignored the owner of a dbt metric"
+    ]
+
+
+@pytest.mark.parametrize("meta_owner", ["", []])
+def test_an_empty_meta_owner_is_treated_as_absent(meta_owner: Any) -> None:
+    mapper = _mapper()
+    metrics = _revenue(meta={"owner": meta_owner})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert _metric_aspect(workunits, OwnershipClass) is None
+    assert not mapper.report.warnings
+
+
+def test_an_unusable_meta_owner_is_not_reported_when_add_owner_matched() -> None:
+    mapper = _mapper(
+        enable_meta_mapping=True,
+        meta_mapping={
+            "team": {
+                "match": ".*",
+                "operation": "add_owner",
+                "config": {"owner_type": "user"},
+            }
+        },
+    )
+    metrics = _revenue(meta={"owner": {"email": "alice@example.com"}, "team": "bob"})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    ownership = _metric_aspect(workunits, OwnershipClass)
+    assert ownership is not None
+    assert [o.owner for o in ownership.owners] == ["urn:li:corpuser:bob"]
+    assert not mapper.report.warnings
+
+
+def test_meta_mapping_adds_a_domain_to_a_metric() -> None:
+    mapper = _mapper(
+        enable_meta_mapping=True,
+        meta_mapping={
+            "area": {
+                "match": ".*",
+                "operation": "add_domain",
+                "config": {"domain": "Finance"},
+            }
+        },
+    )
+    metrics = _revenue(config={"meta": {"area": "finance"}})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    domains = _metric_aspect(workunits, DomainsClass)
+    assert domains is not None
+    assert domains.domains == ["urn:li:domain:Finance"]
+
+
+def _server_graph() -> mock.MagicMock:
+    graph = mock.MagicMock()
+    graph.get_ownership.return_value = OwnershipClass(
+        owners=[OwnerClass(owner="urn:li:corpuser:ui_owner", type="DATAOWNER")]
+    )
+    graph.get_tags.return_value = GlobalTagsClass(
+        tags=[
+            TagAssociationClass(tag="urn:li:tag:server_tag"),
+            # Written by an earlier run; this run no longer has it.
+            TagAssociationClass(tag="urn:li:tag:dbt:old"),
+        ]
+    )
+    graph.get_glossary_terms.return_value = GlossaryTermsClass(
+        terms=[GlossaryTermAssociationClass(urn="urn:li:glossaryTerm:server_term")],
+        auditStamp=AuditStampClass(time=0, actor="urn:li:corpuser:ui"),
+    )
+    return graph
+
+
+@pytest.mark.parametrize(
+    "write_semantics, keeps_server_values",
+    [("PATCH", True), ("OVERRIDE", False)],
+)
+def test_patch_keeps_server_owners_tags_and_terms_on_metrics(
+    write_semantics: str, keeps_server_values: bool
+) -> None:
+    source = _source(
+        write_semantics=write_semantics,
+        graph=_server_graph(),
+        target_platform="bigquery",
+        emit_semantic_model_entities=True,
+        enable_meta_mapping=True,
+        meta_mapping=_TERM_MAPPING,
+    )
+    metrics = extract_dbt_metrics(
+        manifest_metrics={
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                "tags": ["finance"],
+                "meta": {"owner": "alice"},
+                "config": {"meta": {"datahub": {"business_term": "sales.revenue"}}},
+            }
+        },
+        tag_prefix="dbt:",
+    )
+    node = _sm_node("orders", _ORDERS)
+    project = DBTProject(
+        nodes=[node],
+        exposures=[],
+        metrics=metrics,
+        platform_instance=None,
+        project_name=_PROJECT,
+        manifest_path=None,
+        artifact_props={},
+        catalog_generated_at=None,
+        manifest_generated_at=None,
+    )
+    workunits = list(source._create_semantic_model_workunits(project, [node]))
+
+    ownership = _metric_aspect(workunits, OwnershipClass)
+    tags = _metric_aspect(workunits, GlobalTagsClass)
+    terms = _metric_aspect(workunits, GlossaryTermsClass)
+    assert ownership is not None and tags is not None and terms is not None
+    owner_urns = [o.owner for o in ownership.owners]
+    tag_urns = [t.tag for t in tags.tags]
+    term_urns = [t.urn for t in terms.terms]
+    assert ("urn:li:corpuser:ui_owner" in owner_urns) is keeps_server_values
+    assert ("urn:li:tag:server_tag" in tag_urns) is keeps_server_values
+    assert ("urn:li:glossaryTerm:server_term" in term_urns) is keeps_server_values
+    assert "urn:li:corpuser:alice" in owner_urns
+    assert "urn:li:tag:dbt:finance" in tag_urns
+    # A dbt-prefixed tag on the server is this source's own, so it is replaced.
+    assert "urn:li:tag:dbt:old" not in tag_urns
+    assert "urn:li:glossaryTerm:sales.revenue" in term_urns
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        ({"config": {"meta": {"a": 1}}, "meta": {"b": 2}}, {"a": 1}),
+        ({"config": {"meta": {}}, "meta": {"b": 2}}, {"b": 2}),
+        ({"config": {"meta": "not an object"}, "meta": {"b": 2}}, {"b": 2}),
+        ({"meta": "not an object"}, {}),
+        ({}, {}),
+    ],
+)
+def test_metric_meta_prefers_config_meta(
+    fields: Dict[str, Any], expected: Dict[str, Any]
+) -> None:
+    assert _revenue(**fields)[0].meta == expected
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        # Unlike meta, top-level meta.owner wins, as for dbt nodes.
+        (
+            {"config": {"meta": {"owner": "a"}}, "meta": {"owner": "b"}},
+            "b",
+        ),
+        ({"config": {"meta": {"owner": "a"}}, "meta": {}}, "a"),
+    ],
+)
+def test_metric_owner_prefers_top_level_meta(
+    fields: Dict[str, Any], expected: str
+) -> None:
+    assert _revenue(**fields)[0].owner == expected
 
 
 # --- browse paths -----------------------------------------------------------

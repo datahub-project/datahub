@@ -68,6 +68,7 @@
     "pagination.nextPage": "Seuraava sivu",
     "pagination.pageSize": "{{size}} / sivu",
     "pagination.previousPage": "Edellinen sivu",
+    "pill.beta": "Beta",
     "radio.label": "Nimike",
     "resizablePills.moreHiddenCount_one": "{{count}} kohde piilossa",
     "resizablePills.moreHiddenCount_other": "{{count}} kohdetta piilossa",

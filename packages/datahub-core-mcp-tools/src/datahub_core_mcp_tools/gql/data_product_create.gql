@@ -1,0 +1,5 @@
+mutation createDataProduct($input: CreateDataProductInput!) {
+  createDataProduct(input: $input) {
+    urn
+  }
+}
