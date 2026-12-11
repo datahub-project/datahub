@@ -61,6 +61,10 @@ class AppCheckpoint(BaseModel):
     # recorded even when a dataset is left out for lack of a certain path, so a
     # run that keeps the app still counts its reload toward that path.
     read_graph_named_urns: List[str] = []
+    # Qlik dataset URN -> the app's tables Qlik's lineage graph showed storing
+    # into it. The graph only holds the stores of the app's last reload, so
+    # these edges are kept while the app may still store into the dataset.
+    dataset_store_tables: Dict[str, List[str]] = {}
     # Field names of the app's tables, so a renamed load from a kept app still
     # names its source field. None in older state.
     field_names: Optional[List[str]] = None
@@ -250,6 +254,16 @@ class QlikAppStateHandler(StatefulIngestionUsecaseHandlerBase[QlikAppCheckpointS
             checkpoint.stored_file_urns = sorted(
                 {*checkpoint.stored_file_urns, *file_urns}
             )
+
+    def set_dataset_store_tables(
+        self, app_id: str, tables: Dict[str, List[str]]
+    ) -> None:
+        if not self.is_checkpointing_enabled():
+            return
+        current = self.state_provider.get_current_checkpoint(self.job_id)
+        checkpoint = current.state.apps.get(app_id) if current is not None else None
+        if checkpoint is not None:
+            checkpoint.dataset_store_tables = tables
 
     def record(self, app_id: str, checkpoint: AppCheckpoint) -> None:
         if not self.is_checkpointing_enabled():

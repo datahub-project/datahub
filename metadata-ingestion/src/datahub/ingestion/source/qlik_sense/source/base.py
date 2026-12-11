@@ -183,6 +183,11 @@ class QlikSourceBase:
     _dataset_store_sources: Dict[str, List[str]]
     _dataset_store_field_sources: Dict[str, Dict[str, List[str]]]
     _dataset_store_fields_unknown: Set[str]
+    # The file names of those datasets, in lower case.
+    _dataset_file_names: Dict[str, str]
+    # On Qlik Cloud, the names of the files each app read this run stores
+    # into, in lower case; None when its STOREs are not all known.
+    _app_stored_file_names: Dict[str, Optional[Set[str]]]
     # Graph tables whose fields have no type, such as a table the script
     # drops after storing it, by URN.
     _untyped_tables: Dict[str, UntypedTable]

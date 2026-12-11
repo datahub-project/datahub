@@ -24,6 +24,7 @@ from datahub.ingestion.source.qlik_sense.field_lineage import (
     gen_schema_field,
     qlik_field_id,
 )
+from datahub.ingestion.source.qlik_sense.file_lineage import file_name
 from datahub.ingestion.source.qlik_sense.source.base import QlikSourceBase
 from datahub.metadata.com.linkedin.pegasus2avro.common import (
     Status,
@@ -213,6 +214,7 @@ class EntityEmitMixin(QlikSourceBase):
         dataset_urn = self._gen_qlik_dataset_urn(dataset_identifier)
         if dataset.stored_from_qris is not None:
             self._dataset_store_sources[dataset_urn] = dataset.stored_from_qris
+            self._dataset_file_names[dataset_urn] = file_name(dataset.name)
             self._dataset_store_field_sources[dataset_urn] = (
                 dataset.stored_field_source_qris
             )

@@ -1,6 +1,7 @@
 from typing import Dict, Iterable, List, Optional, Set
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.qlik_sense.constants import CHECKPOINT_LOAD_FAILED_TITLE
 from datahub.ingestion.source.qlik_sense.data_classes import (
     App,
     SchemaField as QlikDatasetSchemaField,
@@ -8,11 +9,12 @@ from datahub.ingestion.source.qlik_sense.data_classes import (
 from datahub.ingestion.source.qlik_sense.datahub_io import (
     patch_workunits,
 )
+from datahub.ingestion.source.qlik_sense.dataset_naming import qlik_app_id
 from datahub.ingestion.source.qlik_sense.field_lineage import (
     qlik_field_id,
     stale_field_lineage,
 )
-from datahub.ingestion.source.qlik_sense.file_lineage import FilePlatform
+from datahub.ingestion.source.qlik_sense.file_lineage import FilePlatform, file_name
 from datahub.ingestion.source.qlik_sense.lib_path import is_data_files
 from datahub.ingestion.source.qlik_sense.qvd_lineage import QvdWrite, stored_fields
 from datahub.ingestion.source.qlik_sense.script_lineage import (
@@ -22,7 +24,11 @@ from datahub.ingestion.source.qlik_sense.script_lineage import (
     stores_in_competing_branches,
 )
 from datahub.ingestion.source.qlik_sense.source.onprem_qvd import OnPremQvdMixin
-from datahub.ingestion.source.qlik_sense.source_models import PendingStoredFile
+from datahub.ingestion.source.qlik_sense.source_models import (
+    DatasetWriters,
+    LastWriter,
+    PendingStoredFile,
+)
 from datahub.metadata.com.linkedin.pegasus2avro.dataset import (
     DatasetLineageType,
     Upstream,
@@ -42,8 +48,7 @@ class StoreLineageMixin(OnPremQvdMixin):
         into the same file, so only this app's tables' edges are replaced, and
         only when every file it stores into is known."""
         stores = [*parsed.qvd_stores, *parsed.file_stores]
-        # Whether the files the app stores into are all known this run.
-        complete = (
+        stores_known = (
             app.read_complete
             and not parsed.has_unresolved_store
             and not parsed.has_unresolved_file_store
@@ -52,6 +57,13 @@ class StoreLineageMixin(OnPremQvdMixin):
             # An unread script hides its STOREs.
             and app.script is not None
             and not app.script_read_failed
+        )
+        self._app_stored_file_names[app.id] = (
+            {file_name(store.file.path) for store in stores} if stores_known else None
+        )
+        # Whether the files the app stores into are all known this run.
+        complete = (
+            stores_known
             and not self._data_connections_unread()
             and self._dataset_urns_by_secure_qri is not None
         )
@@ -359,10 +371,23 @@ class StoreLineageMixin(OnPremQvdMixin):
         datasets = self._dataset_urns_by_secure_qri
         qlik_datasets = set(datasets.values()) if datasets is not None else None
         owned = self._known_app_table_urns()
+        remembered = self._last_dataset_store_tables()
+        last_store_apps = {app_id for apps in remembered.values() for app_id in apps}
+        store_tables: Dict[str, Dict[str, Set[str]]] = {}
         for dataset_urn, source_qris in self._dataset_store_sources.items():
             resolved = self._resolve_lineage_sources(
                 source_qris, dataset_urn, own_app_id=None
             )
+            writers = self._dataset_writers(
+                dataset_urn,
+                source_qris,
+                resolved.urns,
+                remembered.pop(dataset_urn, {}),
+            )
+            for app_id, table_urns in writers.tables_by_app.items():
+                store_tables.setdefault(app_id, {})[dataset_urn] = table_urns
+            kept = writers.kept
+            removable = (owned | writers.gone) - kept
             stored_fields = self._graph_column_lineage(
                 dataset_urn,
                 self._dataset_store_field_sources.get(dataset_urn, {}),
@@ -380,7 +405,7 @@ class StoreLineageMixin(OnPremQvdMixin):
             # Added as a patch, so lineage from elsewhere, such as added in
             # DataHub, stays.
             patch = DatasetPatchBuilder(dataset_urn)
-            for urn in resolved.urns:
+            for urn in [*resolved.urns, *sorted(kept)]:
                 patch.add_upstream_lineage(
                     Upstream(dataset=urn, type=DatasetLineageType.COPY)
                 )
@@ -397,7 +422,7 @@ class StoreLineageMixin(OnPremQvdMixin):
             )
             if current is not None:
                 for upstream in current.upstreams:
-                    if upstream.dataset in owned and upstream.dataset not in (
+                    if upstream.dataset in removable and upstream.dataset not in (
                         resolved.urns
                     ):
                         patch.remove_upstream_lineage(upstream.dataset)
@@ -407,7 +432,92 @@ class StoreLineageMixin(OnPremQvdMixin):
                     and dataset_urn not in self._unnamed_field_lineage
                 ):
                     for lineage in stale_field_lineage(
-                        current.fineGrainedLineages or [], stored_fields, owned
+                        current.fineGrainedLineages or [], stored_fields, removable
                     ):
                         patch.remove_fine_grained_lineage(lineage)
             yield from patch_workunits(patch, is_primary_source=True)
+        # Datasets whose lineage graph was not read this run keep their
+        # tables, unless the dataset is gone.
+        for dataset_urn, tables_by_app in remembered.items():
+            if qlik_datasets is not None and dataset_urn not in qlik_datasets:
+                continue
+            for app_id, last_urns in tables_by_app.items():
+                store_tables.setdefault(app_id, {}).setdefault(
+                    dataset_urn, set()
+                ).update(last_urns)
+        for app_id in last_store_apps | set(store_tables):
+            self.app_state.set_dataset_store_tables(
+                app_id,
+                {
+                    dataset_urn: sorted(table_urns)
+                    for dataset_urn, table_urns in sorted(
+                        store_tables.get(app_id, {}).items()
+                    )
+                },
+            )
+
+    def _last_dataset_store_tables(self) -> Dict[str, Dict[str, List[str]]]:
+        """Dataset URN -> app -> the app's tables the last run saw storing
+        into the dataset."""
+        try:
+            last_apps = self.app_state.previous_apps()
+        except Exception as e:
+            self.reporter.warning(
+                title=CHECKPOINT_LOAD_FAILED_TITLE,
+                message="App tables that stored into Qlik datasets in earlier "
+                "reloads, but not in their last one, are not kept as upstreams.",
+                exc=e,
+            )
+            return {}
+        tables: Dict[str, Dict[str, List[str]]] = {}
+        for app_id, checkpoint in (last_apps or {}).items():
+            for dataset_urn, table_urns in checkpoint.dataset_store_tables.items():
+                tables.setdefault(dataset_urn, {})[app_id] = table_urns
+        return tables
+
+    def _dataset_writers(
+        self,
+        dataset_urn: str,
+        source_qris: List[str],
+        resolved_urns: List[str],
+        last_tables_by_app: Dict[str, List[str]],
+    ) -> DatasetWriters:
+        writers = DatasetWriters()
+        for qri in source_qris:
+            app_id = qlik_app_id(qri)
+            table_urn = self._app_table_urns_by_qri.get(qri)
+            if app_id is not None and table_urn in resolved_urns:
+                writers.tables_by_app.setdefault(app_id, set()).add(table_urn)
+        for app_id, table_urns in last_tables_by_app.items():
+            for table_urn in table_urns:
+                if table_urn in resolved_urns:
+                    continue
+                state = self._last_writer_state(app_id, table_urn, dataset_urn)
+                if state == LastWriter.KEPT:
+                    writers.kept.add(table_urn)
+                    writers.tables_by_app.setdefault(app_id, set()).add(table_urn)
+                elif state == LastWriter.GONE:
+                    writers.gone.add(table_urn)
+        return writers
+
+    def _last_writer_state(
+        self, app_id: str, table_urn: str, dataset_urn: str
+    ) -> LastWriter:
+        """Whether an app table the last run saw storing into a dataset, but
+        the dataset's lineage graph no longer names, still stores into it.
+        Qlik's graph only holds the STOREs of an app's last reload, which may
+        skip one, as when a condition or unchanged data skips it."""
+        if app_id in self._kept_app_ids:
+            return LastWriter.KEPT
+        if app_id not in self._app_space_ids:
+            # Not read: deleted or left out, unless part of the run was unread.
+            return LastWriter.KEPT if self.qlik_api.unread_items else LastWriter.GONE
+        if app_id in self._apps_tables_known and table_urn not in (
+            self._table_urns_by_app.get(app_id, set())
+        ):
+            return LastWriter.NO_LONGER_STORES
+        stored = self._app_stored_file_names.get(app_id)
+        name = self._dataset_file_names.get(dataset_urn)
+        if stored is None or name is None or name in stored:
+            return LastWriter.KEPT
+        return LastWriter.NO_LONGER_STORES
