@@ -41,6 +41,7 @@ public class VersionSnapshotPolicyTest {
                 .setUrnKeyField("name")
                 .setExcludedAspects(new StringArray(List.of("siblings")))
                 .setWritableAspects(new StringArray(List.of("deprecation")))
+                .setIncludedRelationships(new StringArray(List.of("DataProductContains")))
                 .setColumns(
                     new VersionSnapshotColumnPolicy()
                         .setExcludedAspects(new StringArray(List.of("forms")))));
@@ -48,6 +49,7 @@ public class VersionSnapshotPolicyTest {
     assertEquals(dataset.urnKeyField(), "name");
     assertEquals(dataset.excludedAspects(), Set.of("siblings", "versionProperties", "status"));
     assertEquals(dataset.writableAspects(), Set.of("deprecation", "status"));
+    assertEquals(dataset.includedRelationships(), Set.of("DataProductContains"));
     assertTrue(dataset.copiesColumns());
     assertEquals(dataset.columnExcludedAspects(), Set.of("forms", "status", "snapshotProperties"));
 
@@ -91,6 +93,54 @@ public class VersionSnapshotPolicyTest {
     assertEquals(
         VersionSnapshotPolicyChecks.check(
             "dataset", entity(new EntitySnapshotPolicy().setUrnKeyField("name")), REGISTRY),
+        List.of());
+  }
+
+  @Test
+  public void testIncludedRelationshipsMustBeCopiedNonLineageRelationships() {
+    List<String> errors =
+        VersionSnapshotPolicyChecks.check(
+            "dataProduct",
+            entity(
+                new EntitySnapshotPolicy()
+                    .setUrnKeyField("id")
+                    .setIncludedRelationships(
+                        new StringArray(List.of("VersionOf", "NoSuchRelationship")))),
+            REGISTRY);
+    assertEquals(errors.size(), 2, errors.toString());
+    assertTrue(errors.get(0).contains("VersionOf"), errors.toString());
+    assertTrue(errors.get(1).contains("NoSuchRelationship"), errors.toString());
+
+    List<String> lineage =
+        VersionSnapshotPolicyChecks.check(
+            "dataset",
+            entity(
+                new EntitySnapshotPolicy()
+                    .setUrnKeyField("name")
+                    .setIncludedRelationships(new StringArray(List.of("DownstreamOf")))),
+            REGISTRY);
+    assertEquals(lineage.size(), 1, lineage.toString());
+    assertTrue(lineage.get(0).contains("lineage"), lineage.toString());
+
+    List<String> fromExcludedAspect =
+        VersionSnapshotPolicyChecks.check(
+            "dataProduct",
+            entity(
+                new EntitySnapshotPolicy()
+                    .setUrnKeyField("id")
+                    .setExcludedAspects(new StringArray(List.of("dataProductProperties")))
+                    .setIncludedRelationships(new StringArray(List.of("DataProductContains")))),
+            REGISTRY);
+    assertEquals(fromExcludedAspect.size(), 1, "only copied aspects' relationships can be kept");
+
+    assertEquals(
+        VersionSnapshotPolicyChecks.check(
+            "dataProduct",
+            entity(
+                new EntitySnapshotPolicy()
+                    .setUrnKeyField("id")
+                    .setIncludedRelationships(new StringArray(List.of("DataProductContains")))),
+            REGISTRY),
         List.of());
   }
 
