@@ -1,11 +1,12 @@
 {
-  "description": "Platform data for connection keys, read by the Python normalizer (namespace.py) and the Java one. Each language keeps only the algorithms in code; any per-platform fact goes here, so both stay in step. A change that alters the key built for some input must bump normalizerVersion and update namespace_test_vectors.json.",
+  "description": "Platform data for connection keys, read by the Python normalizer (namespace.py) and the Java one. Each language keeps only the algorithms in code; any per-platform fact goes here, so both stay in step. A change that alters the key built for some input must bump normalizerVersion and update namespace_test_vectors.json. A released version may only give a key to an input that had none: changing an existing key leaves every claim built before it unmatched until its producer runs the new rules, so such a change needs producers to claim both forms for a release.",
   "normalizerVersion": 1,
   "schemeAliases": {
     "description": "OpenLineage and URL schemes that are not DataHub platform ids. Every Azure storage scheme is abs, as in the Java converter's HdfsPlatform.",
     "values": {
       "awsathena": "athena",
       "sqlserver": "mssql",
+      "jtds:sqlserver": "mssql",
       "postgresql": "postgres",
       "unitycatalog": "databricks",
       "gs": "gcs",
