@@ -65,6 +65,7 @@ def get_connection_def_based_on_connection_string(
                 checked_connections.add(connection)
                 if platform_instance_resolver is not None:
                     _resolve_platform_instance(
+                        connection,
                         connection_def,
                         looker_connection,
                         platform_instance_resolver,
@@ -106,11 +107,12 @@ def _check_mapped_connection(
         resolver.report.not_checked.add(connection)
         return
     _resolve_platform_instance(
-        connection_def, looker_connection, resolver, env_is_default
+        connection, connection_def, looker_connection, resolver, env_is_default
     )
 
 
 def _resolve_platform_instance(
+    connection: str,
     connection_def: LookerConnectionDefinition,
     looker_connection: DBConnection,
     resolver: PlatformInstanceResolver,
@@ -122,13 +124,17 @@ def _resolve_platform_instance(
     if not looker_connection.host:
         return
     host = looker_connection.host
-    if looker_connection.port:
-        host = f"{host}:{looker_connection.port}"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = (looker_connection.port or "").strip()
+    # Looker may report a missing port as 0 or -1, as Tableau does.
+    if port.isascii() and port.isdigit() and int(port) > 0:
+        host = f"{host}:{port}"
     resolution = resolver.resolve(
         platform=connection_def.platform,
         connection=host,
         configured_instance=connection_def.platform_instance,
-        label=f"Looker connection {looker_connection.name}",
+        label=f"Looker connection {looker_connection.name or connection}",
     )
     if not resolution.resolved:
         return
