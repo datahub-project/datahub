@@ -176,6 +176,31 @@ class TestDirectLakeLineageExtraction:
 
         assert len(mcps) == 0
 
+    def test_extract_directlake_lineage_artifact_in_other_workspace(self, mapper):
+        """A semantic model can read a Lakehouse that lives in another workspace."""
+        lakehouse_workspace_id = "11111111-2222-3333-4444-555555555555"
+        mapper.register_fabric_artifacts(
+            [
+                FabricArtifact(
+                    id="2afa2dbd-555b-48c8-b082-35d94f4b7836",
+                    name="OtherWorkspaceLakehouse",
+                    artifact_type="Lakehouse",
+                    workspace_id=lakehouse_workspace_id,
+                )
+            ]
+        )
+        workspace = self.create_workspace_with_artifacts({})
+        table = self.create_directlake_table()
+
+        ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
+
+        mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
+
+        assert len(mcps) == 1
+        upstream = mcps[0].aspect.upstreams[0]
+        expected_urn = f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,{lakehouse_workspace_id}.2afa2dbd-555b-48c8-b082-35d94f4b7836.dbo.green_tripdata_2017,PROD)"
+        assert upstream.dataset == expected_urn
+
     def test_extract_directlake_lineage_no_source_expression(self, mapper):
         """Test DirectLake lineage extraction when source expression is missing."""
         workspace = self.create_workspace_with_artifact()
