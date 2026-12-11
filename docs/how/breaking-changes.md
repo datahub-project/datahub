@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Dataset usage: 30-day query counts no longer turn negative
+### Dataset usage: 30-day query counts no longer turn negative ([#22155](https://github.com/datahub-project/datahub/pull/22155))
 
 A dataset's 30-day query count on the Stats tab showed as a large negative number when its daily
 counts added up to more than 2,147,483,647. It is now summed as a 64-bit integer, so the GraphQL fields
