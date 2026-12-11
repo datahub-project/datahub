@@ -47,7 +47,11 @@ class WorkloadReporter:
 
     def finished(self, request: WorkloadRequest, result: WorkloadResult) -> None:
         """With the masked result. If this raises, it is logged at ERROR and `run`
-        still returns the result."""
+        still returns the result.
+
+        A REJECTED RUNNER_DUPLICATE_RUN result is for a second request while the run
+        with that `exec_id` is still in flight: do not record it as that run's status.
+        """
 
 
 class WorkloadExecutor(Executor):

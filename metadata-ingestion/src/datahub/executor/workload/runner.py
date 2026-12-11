@@ -288,6 +288,13 @@ class InProcessWorkloadRunner(WorkloadRunner):
                 run = _Run(request, ctx, ContextControl(ctx))
                 self._runs[request.exec_id] = run
                 return run
+        if error.code == ErrorCode.RUNNER_DUPLICATE_RUN:
+            logger.warning(
+                "%s: run %s (%s) rejected: a run with this exec_id is in flight",
+                self._name,
+                request.exec_id,
+                request.task,
+            )
         return self._result(request, 0, WorkloadStatus.REJECTED, error, None)
 
     def _call(self, run: _Run) -> WorkloadResult:

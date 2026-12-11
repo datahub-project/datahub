@@ -770,7 +770,9 @@ def test_a_failing_workload_close_is_logged(caplog: pytest.LogCaptureFixture) ->
     assert [r.levelno for r in _runner_logs(caplog)] == [logging.ERROR]
 
 
-def test_a_run_whose_exec_id_is_in_flight_is_rejected_until_that_run_ends() -> None:
+def test_a_run_whose_exec_id_is_in_flight_is_rejected_until_that_run_ends(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     gate = _Gate()
     workload = _Workload(gate)
     runner = InProcessWorkloadRunner(workload)
@@ -792,6 +794,8 @@ def test_a_run_whose_exec_id_is_in_flight_is_rejected_until_that_run_ends() -> N
         RetryClass.NEVER,
     )
     assert workload.calls == 2
+    records = [r for r in _runner_logs(caplog) if r.levelno > logging.DEBUG]
+    assert [r.levelno for r in records] == [logging.WARNING]
 
 
 def test_cancel_flags_the_run_with_the_exec_id_and_cancel_all_every_run() -> None:
