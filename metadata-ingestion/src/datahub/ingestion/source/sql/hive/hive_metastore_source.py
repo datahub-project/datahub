@@ -85,6 +85,7 @@ logger = logging.getLogger(__name__)
         SourceCapabilityModifier.SCHEMA,
     ],
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class HiveMetastoreSource(StatefulIngestionSourceBase, TestableSource):
     """
     Source that extracts metadata from Hive Metastore via SQL or Thrift connection.

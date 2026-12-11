@@ -88,7 +88,8 @@ public class IncrementalReindex implements NonBlockingSystemUpgrade {
             structuredProperties,
             upgradeVersion,
             buildIndicesConfig,
-            updateIndicesService));
+            updateIndicesService,
+            configurationProvider.getElasticSearch().getEntityIndex()));
   }
 
   @Override

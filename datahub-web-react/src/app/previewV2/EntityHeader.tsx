@@ -1,6 +1,4 @@
-import { Tooltip } from '@components';
 import React from 'react';
-import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
 
@@ -9,8 +7,8 @@ import { DeprecationIcon } from '@app/entityV2/shared/components/styled/Deprecat
 import LifecycleStageBadge from '@app/entityV2/shared/containers/profile/header/LifecycleStageBadge';
 import StructuredPropertyBadge from '@app/entityV2/shared/containers/profile/header/StructuredPropertyBadge';
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
-import { getNumberWithOrdinal } from '@app/entityV2/shared/utils';
 import VersioningBadge from '@app/entityV2/shared/versioning/VersioningBadge';
+import DegreeBadge from '@app/previewV2/DegreeBadge';
 import HealthIcon from '@app/previewV2/HealthIcon';
 import SearchTextHighlighter from '@app/searchV2/matches/SearchTextHighlighter';
 import { useEmbeddedProfileLinkProps } from '@app/sharedV2/useEmbeddedProfileLinkProps';
@@ -48,16 +46,6 @@ const EntityTitle = styled.div<{ $titleSizePx?: number }>`
     height: 100%;
 `;
 
-const DegreeText = styled.div`
-    border-radius: 18px;
-    background: ${(props) => props.theme.colors.bgSurface};
-    padding: 3px 5px;
-    font-size: 12px;
-    font-weight: 700;
-    width: fit-content;
-    color: ${(props) => props.theme.colors.textTertiary};
-`;
-
 interface EntityHeaderProps {
     name: string;
     onClick?: () => void;
@@ -85,7 +73,6 @@ const EntityHeader: React.FC<EntityHeaderProps> = ({
     previewData,
     refetchDeprecation,
 }) => {
-    const { t } = useTranslation('entity.preview');
     const linkProps = useEmbeddedProfileLinkProps();
 
     return (
@@ -95,16 +82,7 @@ const EntityHeader: React.FC<EntityHeaderProps> = ({
                     <SearchTextHighlighter field="name" text={name || urn} />
                 </EntityTitle>
             </StyledLink>
-            {degree !== undefined && (
-                <Tooltip
-                    title={t('degreeConnectionTooltip', {
-                        ordinalText: getNumberWithOrdinal(degree),
-                        connectionName: connectionName || t('sourceEntityFallback'),
-                    })}
-                >
-                    <DegreeText>{getNumberWithOrdinal(degree)}</DegreeText>
-                </Tooltip>
-            )}
+            {degree !== undefined && <DegreeBadge degree={degree} connectionName={connectionName} />}
             {deprecation?.deprecated && (
                 <DeprecationIcon
                     urn={urn}

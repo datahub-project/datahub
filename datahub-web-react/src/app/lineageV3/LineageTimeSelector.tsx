@@ -150,7 +150,7 @@ export default function LineageTimeSelector({ onChange, startTimeMillis, endTime
     );
 }
 
-function getTimeRangeDescription(startDate: Dayjs | null, endDate: Dayjs | null): string {
+export function getTimeRangeDescription(startDate: Dayjs | null, endDate: Dayjs | null): string {
     if (!startDate && !endDate) {
         return i18next.t('lineage:timeSelector.allTime');
     }
