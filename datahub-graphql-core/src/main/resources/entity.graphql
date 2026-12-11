@@ -7938,7 +7938,7 @@ type UsageQueryResultAggregations {
   The total number of queries executed within the queried time range
   Note that this field will likely be deprecated in favor of a totalQueries field
   """
-  totalSqlQueries: Int
+  totalSqlQueries: Long
 }
 
 """
@@ -8018,7 +8018,7 @@ type DatasetStatsSummary {
   """
   The query count in the past 30 days
   """
-  queryCountLast30Days: Int
+  queryCountLast30Days: Long
 
   """
   The unique user count in the past 30 days

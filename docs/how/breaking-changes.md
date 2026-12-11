@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Dataset usage: 30-day query counts no longer turn negative ([#22155](https://github.com/datahub-project/datahub/pull/22155))
+
+A dataset's 30-day query count on the Stats tab showed as a large negative number when its daily
+counts added up to more than 2,147,483,647. It is now summed as a 64-bit integer, so the GraphQL fields
+`DatasetStatsSummary.queryCountLast30Days` and `UsageQueryResultAggregations.totalSqlQueries` are now
+`Long` instead of `Int`, and the Rest.li `UsageQueryResult.aggregations.totalSqlQueries` is now `long`.
+Values within the old range are returned as before. Per-day values stay 32-bit, and no reindex is needed.
+
+**Action:** none, unless you have API clients with generated types for these fields; regenerate them.
+
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 
 The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`, `DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS` and `INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED` (all on by default) now read `true` or `1` as on and `false` or `0` as off, ignoring case and surrounding spaces. An empty value counts as not set and leaves the setting on. Any other value, such as `no` or `off`, logs a warning and leaves the setting on. Before, only a case-insensitive exact `true` turned the setting on; other values, including an empty value and values with surrounding spaces, turned it off.
