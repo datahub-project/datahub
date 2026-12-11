@@ -100,7 +100,10 @@
       "path" : "/owners/urn:li:corpuser:***/TECHNICAL_OWNER//",
       "value" : {
         "owner" : "urn:li:corpuser:***",
-        "type" : "TECHNICAL_OWNER"
+        "type" : "TECHNICAL_OWNER",
+        "source" : {
+          "type" : "SERVICE"
+        }
       }
     } ]
   }
@@ -124,18 +127,27 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936898-5bd1-7511-9abf-a140907e6cb3",
   "aspectName" : "dataProcessInstanceProperties",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "name" : "01936898-5bd1-7511-9abf-a140907e6cb3",
-    "customProperties" : {
-      "nominalEndTime" : "2024-11-26T13:10:35.729678Z",
-      "nominalStartTime" : "2024-11-26T13:10:35.729678Z"
-    },
-    "created" : {
-      "actor" : "urn:li:corpuser:datahub",
-      "time" : 1732626645314
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/name",
+    "value" : "01936898-5bd1-7511-9abf-a140907e6cb3"
+  }, {
+    "op" : "add",
+    "path" : "/created",
+    "value" : {
+      "time" : 1732626645314,
+      "actor" : "urn:li:corpuser:datahub"
     }
-  }
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/nominalEndTime",
+    "value" : "2024-11-26T13:10:35.729678Z"
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/nominalStartTime",
+    "value" : "2024-11-26T13:10:35.729678Z"
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936898-5bd1-7511-9abf-a140907e6cb3",
@@ -152,6 +164,7 @@
   "changeType" : "UPSERT",
   "aspect" : {
     "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,gcs_hook,airflow),gcs_hook.compose_task)",
-    "upstreamInstances" : [ ]
+    "upstreamInstances" : [ ],
+    "parentInstance" : "urn:li:dataProcessInstance:01936898-5bd1-70bf-9ca2-4953116e45e1"
   }
 } ]

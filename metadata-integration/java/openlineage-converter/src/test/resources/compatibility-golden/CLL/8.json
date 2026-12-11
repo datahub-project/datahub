@@ -104,7 +104,7 @@
     } ],
     "version" : 1,
     "hash" : "",
-    "platform" : "urn:li:dataPlatform:file"
+    "platform" : "urn:li:dataPlatform:hive"
   }
 }, {
   "entityType" : "dataset",
@@ -155,7 +155,7 @@
     } ],
     "version" : 1,
     "hash" : "",
-    "platform" : "urn:li:dataPlatform:file"
+    "platform" : "urn:li:dataPlatform:hive"
   }
 }, {
   "entityType" : "dataset",
@@ -214,7 +214,7 @@
     } ],
     "version" : 1,
     "hash" : "",
-    "platform" : "urn:li:dataPlatform:file"
+    "platform" : "urn:li:dataPlatform:hive"
   }
 }, {
   "entityType" : "dataset",
@@ -358,14 +358,19 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:019127df-0850-72bc-b214-b255290588a6",
   "aspectName" : "dataProcessInstanceProperties",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "name" : "019127df-0850-72bc-b214-b255290588a6",
-    "created" : {
-      "actor" : "urn:li:corpuser:datahub",
-      "time" : 1722950814340
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/name",
+    "value" : "019127df-0850-72bc-b214-b255290588a6"
+  }, {
+    "op" : "add",
+    "path" : "/created",
+    "value" : {
+      "time" : 1722950814340,
+      "actor" : "urn:li:corpuser:datahub"
     }
-  }
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:019127df-0850-72bc-b214-b255290588a6",
@@ -386,6 +391,7 @@
   "changeType" : "UPSERT",
   "aspect" : {
     "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(spark,open_lineage_integration_create_table,testColumnLevelLineage),open_lineage_integration_create_table.execute_create_hive_table_as_select_command.default_tbl1)",
-    "upstreamInstances" : [ ]
+    "upstreamInstances" : [ ],
+    "parentInstance" : "urn:li:dataProcessInstance:019127de-fd25-7707-bfa4-3ec02693a531"
   }
 } ]

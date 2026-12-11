@@ -138,14 +138,19 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936898-5bd1-7ff8-a0bf-4df451e2d3d8",
   "aspectName" : "dataProcessInstanceProperties",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "name" : "01936898-5bd1-7ff8-a0bf-4df451e2d3d8",
-    "created" : {
-      "actor" : "urn:li:corpuser:datahub",
-      "time" : 1732626645871
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/name",
+    "value" : "01936898-5bd1-7ff8-a0bf-4df451e2d3d8"
+  }, {
+    "op" : "add",
+    "path" : "/created",
+    "value" : {
+      "time" : 1732626645871,
+      "actor" : "urn:li:corpuser:datahub"
     }
-  }
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936898-5bd1-7ff8-a0bf-4df451e2d3d8",
@@ -166,6 +171,7 @@
   "changeType" : "UPSERT",
   "aspect" : {
     "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,gcs_hook,airflow),gcs_hook.download_to_data)",
-    "upstreamInstances" : [ ]
+    "upstreamInstances" : [ ],
+    "parentInstance" : "urn:li:dataProcessInstance:01936898-5bd1-70bf-9ca2-4953116e45e1"
   }
 } ]

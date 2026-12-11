@@ -99,7 +99,10 @@
       "path" : "/owners/urn:li:corpuser:***/TECHNICAL_OWNER//",
       "value" : {
         "owner" : "urn:li:corpuser:***",
-        "type" : "TECHNICAL_OWNER"
+        "type" : "TECHNICAL_OWNER",
+        "source" : {
+          "type" : "SERVICE"
+        }
       }
     } ]
   }
@@ -123,18 +126,27 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7150-bbde-96d39c5c4c8d",
   "aspectName" : "dataProcessInstanceProperties",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "name" : "01936893-9751-7150-bbde-96d39c5c4c8d",
-    "customProperties" : {
-      "nominalEndTime" : "2024-11-26T13:05:23.281750Z",
-      "nominalStartTime" : "2024-11-26T13:05:23.281750Z"
-    },
-    "created" : {
-      "actor" : "urn:li:corpuser:datahub",
-      "time" : 1732626337621
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/name",
+    "value" : "01936893-9751-7150-bbde-96d39c5c4c8d"
+  }, {
+    "op" : "add",
+    "path" : "/created",
+    "value" : {
+      "time" : 1732626337621,
+      "actor" : "urn:li:corpuser:datahub"
     }
-  }
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/nominalEndTime",
+    "value" : "2024-11-26T13:05:23.281750Z"
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/nominalStartTime",
+    "value" : "2024-11-26T13:05:23.281750Z"
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7150-bbde-96d39c5c4c8d",
@@ -151,6 +163,7 @@
   "changeType" : "UPSERT",
   "aspect" : {
     "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,BQ,airflow),BQ.download)",
-    "upstreamInstances" : [ ]
+    "upstreamInstances" : [ ],
+    "parentInstance" : "urn:li:dataProcessInstance:01936893-9751-7a91-a2a0-a51101a3970c"
   }
 } ]
