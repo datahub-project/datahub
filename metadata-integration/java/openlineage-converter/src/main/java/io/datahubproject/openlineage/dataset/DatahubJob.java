@@ -44,6 +44,7 @@ import com.linkedin.dataset.UpstreamArray;
 import com.linkedin.dataset.UpstreamLineage;
 import com.linkedin.domain.Domains;
 import com.linkedin.metadata.aspect.patch.builder.DataJobInputOutputPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.DataProcessInstancePropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DatasetPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.GlobalTagsPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.InstitutionalMemoryPatchBuilder;
@@ -199,7 +200,7 @@ public class DatahubJob {
     generateDataJobInputOutputMcp(inputEdges, outputEdges, config, mcps);
 
     // Generate and add DataProcessInstance Aspect
-    generateDataProcessInstanceMcp(inputUrnArray, outputUrnArray, mcps);
+    generateDataProcessInstanceMcp(inputUrnArray, outputUrnArray, config, mcps);
 
     log.debug("Mcp generation finished for urn {}", jobUrn);
     return mcps;
@@ -310,7 +311,10 @@ public class DatahubJob {
   }
 
   private void generateDataProcessInstanceMcp(
-      UrnArray inputUrnArray, UrnArray outputUrnArray, List<MetadataChangeProposal> mcps) {
+      UrnArray inputUrnArray,
+      UrnArray outputUrnArray,
+      DatahubOpenlineageConfig config,
+      List<MetadataChangeProposal> mcps) {
     DataProcessInstanceInput dataProcessInstanceInput = new DataProcessInstanceInput();
     dataProcessInstanceInput.setInputs(inputUrnArray);
 
@@ -324,15 +328,44 @@ public class DatahubJob {
 
     if (dataProcessInstanceProperties != null) {
       log.debug("Adding dataProcessInstanceProperties to {}", jobUrn);
-      addAspectToMcps(
-          dataProcessInstanceUrn,
-          DATA_PROCESS_INSTANCE_ENTITY_TYPE,
-          dataProcessInstanceProperties,
-          mcps);
+      if (config.isUsePatch()) {
+        mcps.add(dataProcessInstancePropertiesPatch());
+      } else {
+        addAspectToMcps(
+            dataProcessInstanceUrn,
+            DATA_PROCESS_INSTANCE_ENTITY_TYPE,
+            dataProcessInstanceProperties,
+            mcps);
+      }
     }
 
     generateDataProcessInstanceRunEvent(mcps);
     generateDataProcessInstanceRelationship(mcps);
+  }
+
+  /**
+   * Each event of a run carries only the run facets it happened to have, so a whole-aspect write
+   * per event would drop the nominal time, external query or error properties an earlier event
+   * reported. The custom properties are patched key by key; name and created are still written
+   * because they are required when the patch creates the aspect. Gated on usePatch because a server
+   * without the dataProcessInstanceProperties patch template rejects the patch.
+   */
+  private MetadataChangeProposal dataProcessInstancePropertiesPatch() {
+    DataProcessInstancePropertiesPatchBuilder builder =
+        new DataProcessInstancePropertiesPatchBuilder()
+            .urn(dataProcessInstanceUrn)
+            .setName(dataProcessInstanceProperties.getName())
+            .setCreated(dataProcessInstanceProperties.getCreated());
+    if (dataProcessInstanceProperties.getType() != null) {
+      builder.setType(dataProcessInstanceProperties.getType());
+    }
+    if (dataProcessInstanceProperties.getExternalUrl() != null) {
+      builder.setExternalUrl(dataProcessInstanceProperties.getExternalUrl().toString());
+    }
+    if (dataProcessInstanceProperties.getCustomProperties() != null) {
+      dataProcessInstanceProperties.getCustomProperties().forEach(builder::addCustomProperty);
+    }
+    return builder.build();
   }
 
   private void deleteOldDatasetLineage(
