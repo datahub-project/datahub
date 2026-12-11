@@ -1,6 +1,7 @@
 from typing import List, Optional
 from unittest.mock import MagicMock
 
+from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     make_connection_key,
@@ -80,6 +81,22 @@ def test_configured_instance_wins_and_disagreement_is_drift() -> None:
     assert resolver.report.resolved_from_registry == 0
 
 
+def test_drift_is_raised_once_as_a_warning_on_the_source_report() -> None:
+    source_report = SourceReport()
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {"entries": [_entry("snowflake", "acme-prod", "prod_a")]},
+        source_report=source_report,
+    )
+
+    for _ in range(2):
+        resolver.resolve(
+            "snowflake", "acme-prod", configured_instance="legacy", label="c"
+        )
+
+    [warning] = list(source_report.warnings)
+    assert len(warning.context) == 1
+
+
 def test_registry_overrides_config_when_opted_in() -> None:
     resolver = _resolver(
         [_entry("snowflake", "acme-prod", "prod_a")], registry_overrides_config=True
@@ -136,11 +153,18 @@ def test_from_graph_fails_open() -> None:
     graph = MagicMock()
     graph.get_platform_instance_snapshot.side_effect = RuntimeError("boom")
     report = PlatformInstanceRegistryReport()
+    source_report = SourceReport()
 
-    resolver = PlatformInstanceResolver.from_graph(graph, report=report)
+    resolver = PlatformInstanceResolver.from_graph(
+        graph, report=report, source_report=source_report
+    )
 
     assert not resolver.resolve("snowflake", "acme-prod", label="c").resolved
     assert report.snapshot_error == "boom"
+    # The run still succeeds, but says why no upstream URN carries a claimed instance.
+    assert [w.title for w in source_report.warnings] == [
+        "Platform instance registry unavailable"
+    ]
 
 
 def test_from_graph_handles_server_without_registry() -> None:

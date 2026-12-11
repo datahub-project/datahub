@@ -32,12 +32,10 @@ class PlatformInstanceRegistryConsumerConfigMixin(ConfigModel):
             "For upstream connections this recipe maps to no platform instance, look the "
             "instance up in DataHub's platform instance registry: the instance that the "
             "upstream platform's own connector claimed for that connection. Instance "
-            "mappings in this recipe always take precedence."
+            "mappings in this recipe take precedence unless registry_overrides_config "
+            "is on."
         ),
     )
-
-
-class PlatformInstanceRegistryOverrideConfigMixin(ConfigModel):
     registry_overrides_config: bool = Field(
         default=False,
         description=(

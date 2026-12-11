@@ -21,6 +21,7 @@ class InitialSqlConnection:
     schema: Optional[str]
     server: Optional[str]
     initial_sql: str
+    port: Optional[str] = None
 
     def __post_init__(self) -> None:
         # initial_sql is the whole reason this object exists, so guarantee it is
@@ -83,6 +84,7 @@ def _connections_from_element(element: Element) -> List[InitialSqlConnection]:
                 schema=conn.get("schema"),
                 server=conn.get("server"),
                 initial_sql=initial_sql,
+                port=conn.get("port") or None,
             )
         )
     return connections

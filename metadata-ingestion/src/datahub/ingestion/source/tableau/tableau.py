@@ -88,6 +88,13 @@ from datahub.ingestion.api.source import (
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryConsumerConfigMixin,
+)
+from datahub.ingestion.connection_registry.resolver import (
+    PlatformInstanceRegistryReport,
+    PlatformInstanceResolver,
+)
 from datahub.ingestion.source.common.subtypes import (
     BIContainerSubTypes,
     DatasetSubTypes,
@@ -114,6 +121,7 @@ from datahub.ingestion.source.tableau.tableau_common import (
     clean_table_name,
     custom_sql_graphql_query,
     dashboard_graphql_query,
+    database_server_address,
     database_servers_graphql_query,
     database_tables_graphql_query,
     datasource_upstream_fields_graphql_query,
@@ -536,6 +544,7 @@ class TableauConfig(
     DatasetSourceConfigMixin,
     TableauConnectionConfig,
     TableauPageSizeConfig,
+    PlatformInstanceRegistryConsumerConfigMixin,
 ):
     projects: Optional[List[str]] = Field(
         default=["default"],
@@ -986,6 +995,9 @@ class SiteIdContentUrl:
 class TableauSourceReport(
     StaleEntityRemovalSourceReport,
 ):
+    platform_instance_registry: PlatformInstanceRegistryReport = dataclass_field(
+        default_factory=PlatformInstanceRegistryReport
+    )
     get_all_datasources_query_failed: bool = False
     num_get_datasource_query_failures: int = 0
     num_workbook_project_lookups: int = 0
@@ -1081,13 +1093,41 @@ class TableauSourceReport(
     # Owner extraction statistics
     num_email_fallback_to_username: int = 0
 
+    # Database servers whose address urlparse cannot read, so no
+    # database_hostname_to_platform_instance_map key matches them.
+    num_unreadable_server_hostnames: int = 0
+
 
 def parse_database_server_hostname(server_connection: Optional[str]) -> Optional[str]:
     """A connection string that is a URL is reduced to its host; anything else
-    is returned as is. The key database_hostname_to_platform_instance_map uses."""
+    is returned as is. The key database_hostname_to_platform_instance_map uses.
+
+    This is urlparse's reading, as before the registry: a recipe key only selects a
+    map entry, so it keeps matching what earlier versions matched. With an
+    unencoded password it can be the user name; that is why the registry and the
+    server log use database_server_address, which refuses such an address."""
     if server_connection is None:
         return None
-    return urlparse(server_connection).hostname or server_connection
+    try:
+        return urlparse(server_connection).hostname or server_connection
+    except ValueError:
+        # An unbalanced "[" (a bracketed host or a password holding one) makes urlparse
+        # raise; such a server gets no map key rather than stopping the datasource.
+        return None
+
+
+# A display name of words, or a host with an optional port. A port follows only a
+# dotted name or an IP, so user:password (scott:1234) is not read as host:port.
+# Anything else, such as user/password from an Oracle thin URL, could be a credential.
+_PLAIN_NAME = re.compile(r"[\w .\-()]+|[\w\-]+(\.[\w\-]+)+(:\d+)?")
+
+
+def loggable_name(name: str) -> str:
+    """A database server's display name. Tableau often sets it to the server's
+    address, so only a name that cannot carry credentials is logged."""
+    if _PLAIN_NAME.fullmatch(name) or not name:
+        return name
+    return "<not a plain name, not shown>"
 
 
 def report_user_role(report: TableauSourceReport, server: Server) -> None:
@@ -1170,7 +1210,24 @@ class TableauSource(StatefulIngestionSourceBase, TestableSource):
         self.config: TableauConfig = config
         self.report: TableauSourceReport = TableauSourceReport()
         self.server: Optional[Server] = None
+        self._platform_instance_resolver: Optional[PlatformInstanceResolver] = None
         self._authenticate(self.config.site)
+
+    def _get_platform_instance_resolver(self) -> Optional[PlatformInstanceResolver]:
+        if not self.config.resolve_platform_instances_from_registry:
+            return None
+        if self._platform_instance_resolver is None:
+            self._platform_instance_resolver = PlatformInstanceResolver.from_graph(
+                self.ctx.graph,
+                report=self.report.platform_instance_registry,
+                registry_overrides_config=self.config.registry_overrides_config,
+                source_report=self.report,
+            )
+        # Without claims nothing can resolve, so the extra database server query that
+        # resolution needs is not worth running.
+        if not self._platform_instance_resolver.has_claims:
+            return None
+        return self._platform_instance_resolver
 
     def _authenticate(self, site_content_url: str) -> None:
         try:
@@ -1231,6 +1288,7 @@ class TableauSource(StatefulIngestionSourceBase, TestableSource):
                         report=self.report,
                         server=self.server,
                         platform=self.platform,
+                        platform_instance_resolver=self._get_platform_instance_resolver(),
                     )
                     logger.info(f"Ingesting assets of site '{site.content_url}'.")
                     yield from site_source.ingest_tableau_site()
@@ -1257,6 +1315,7 @@ class TableauSource(StatefulIngestionSourceBase, TestableSource):
                     report=self.report,
                     server=self.server,
                     platform=self.platform,
+                    platform_instance_resolver=self._get_platform_instance_resolver(),
                 )
                 yield from site_source.ingest_tableau_site()
 
@@ -1291,9 +1350,14 @@ class TableauSiteSource:
         report: TableauSourceReport,
         server: Server,
         platform: str,
+        platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
     ):
         self.config: TableauConfig = config
         self.report = report
+        self.platform_instance_resolver = platform_instance_resolver
+        # A claim's env applies to an upstream table only when the recipe left env
+        # at its default: a recipe that sets DEV on purpose keeps DEV.
+        self._env_is_default = "env" not in config.model_fields_set
         self.server: Server = server
         self.ctx: PipelineContext = ctx
         self.platform = platform
@@ -1327,6 +1391,8 @@ class TableauSiteSource:
 
         # This map keeps track of the database server connection hostnames.
         self.database_server_hostname_map: Dict[str, str] = {}
+        # The same servers with their port, for the registry lookup.
+        self.database_server_address_map: Dict[str, str] = {}
         # This list keeps track of sheets in workbooks so that we retrieve those
         # when emitting sheets.
         self.sheet_ids: List[str] = []
@@ -1402,24 +1468,86 @@ class TableauSiteSource:
         ):
             database_server_id = database_server.get(c.ID)
             server_connection = database_server.get(c.HOST_NAME)
-            host_name = parse_database_server_hostname(server_connection)
+            host_name = self._recipe_hostname(server_connection)
             name = database_server.get(c.NAME) or ""
             connection_type = database_server.get(c.CONNECTION_TYPE) or ""
 
             # An id-less server gets no map entry: None is the only "absent id"
             # sentinel, so a placeholder key here could collide with a table whose
             # own database id is missing and misroute it to this server.
-            if database_server_id and host_name:
-                self.database_server_hostname_map[str(database_server_id)] = host_name
+            if database_server_id and server_connection:
+                address = self._registry_address(
+                    server_connection,
+                    database_server.get(c.PORT),
+                    context=f"database_server_id={database_server_id}",
+                )
+                if host_name:
+                    self.database_server_hostname_map[str(database_server_id)] = (
+                        host_name
+                    )
+                if address:
+                    self.database_server_address_map[str(database_server_id)] = address
 
             # Log every server so users can find ids for the id routing map
-            # without hitting the Tableau Metadata API directly.
+            # without hitting the Tableau Metadata API directly. Its hostName is left
+            # out: it can carry a user name or password that no reading tells from a
+            # host.
             logger.info(
-                "Tableau database server: id=%s name=%r hostName=%s connectionType=%s",
+                "Tableau database server: id=%s name=%r connectionType=%s",
                 database_server_id,
-                name,
-                host_name,
+                loggable_name(name),
                 connection_type,
+            )
+
+    def _recipe_hostname(self, server: Optional[str]) -> Optional[str]:
+        """The server's database_hostname_to_platform_instance_map key, counting a
+        server urlparse cannot read: it then matches no recipe key."""
+        host_name = parse_database_server_hostname(server)
+        if server and host_name is None:
+            self.report.num_unreadable_server_hostnames += 1
+        return host_name
+
+    def _registry_address(
+        self,
+        server: Optional[str],
+        port: Optional[Union[int, str]],
+        context: str,
+    ) -> Optional[str]:
+        """The server's address for the registry, or None when it cannot be read: the
+        upstream then keeps the instance the recipe gives it."""
+        try:
+            return database_server_address(server, port)
+        except ValueError:
+            # The address and the exception text stay out of the report: a malformed
+            # address can carry credentials (user:password@host).
+            logger.debug("Unreadable database server address for %s", context)
+            if self.platform_instance_resolver is None:
+                # Without the registry only a host:port recipe key is missed, which
+                # a run without the registry never warned about.
+                return None
+            self.report.warning(
+                title="Unreadable database server address",
+                message="A server address is malformed, so its upstream tables are "
+                "not looked up in the platform instance registry.",
+                context=context,
+            )
+            return None
+
+    def _populate_database_server_hostname_map_for_registry(self) -> None:
+        """The servers are read here only to resolve upstream instances from the
+        registry, which a run can do without: a failed read must not stop it."""
+        try:
+            self._populate_database_server_hostname_map()
+        except Exception as e:
+            # A partial map would resolve some servers and not others.
+            self.database_server_hostname_map.clear()
+            self.database_server_address_map.clear()
+            self.report.warning(
+                title="Platform instances not resolved from the registry",
+                message="Reading the Tableau database servers failed, so upstream "
+                "tables keep the platform instance the recipe gives them.",
+                context=f"site={self.site_content_url}",
+                exc=e,
             )
 
     def _get_all_project(self) -> Dict[str, TableauProject]:
@@ -2311,7 +2439,10 @@ class TableauSiteSource:
                 lineage_overrides=self.config.lineage_overrides,
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
+                platform_instance_resolver=self.platform_instance_resolver,
+                database_server_address_map=self.database_server_address_map,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
+                env_is_default=self._env_is_default,
             )
             table_id_to_urn[table[c.ID]] = table_urn
 
@@ -3025,7 +3156,7 @@ class TableauSiteSource:
 
         if func_overridden_info is not None:
             # Override the information as per configuration
-            upstream_db, platform_instance, platform, _ = func_overridden_info(
+            info = func_overridden_info(
                 connection_type=database_connection_type,
                 upstream_db=database_name,
                 upstream_db_id=database_id,
@@ -3033,8 +3164,14 @@ class TableauSiteSource:
                 lineage_overrides=self.config.lineage_overrides,
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
+                platform_instance_resolver=self.platform_instance_resolver,
+                database_server_address_map=self.database_server_address_map,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
             )
+            upstream_db = info.upstream_db
+            platform_instance = info.platform_instance
+            platform = info.platform
+            env = info.claim.env_or(env, self._env_is_default)
 
         logger.debug(
             f"Overridden info upstream_db={upstream_db}, platform_instance={platform_instance}, platform={platform}"
@@ -3218,17 +3355,29 @@ class TableauSiteSource:
             if not self.config.initial_sql_as_lineage:
                 continue
 
-            upstream_db, platform_instance, platform, _ = get_overridden_info(
+            info = get_overridden_info(
                 connection_type=conn.connection_type,
                 upstream_db=conn.database,
                 # Initial SQL is read from the workbook/datasource definition XML,
-                # which carries no Tableau database id, so neither id- nor
-                # hostname-keyed platform_instance routing can apply here.
+                # which carries no Tableau database id, so id-keyed routing cannot
+                # apply. The XML does carry the server, which the recipe's hostname
+                # mapping and the registry are looked up with.
                 upstream_db_id=None,
                 platform_instance_map=self.config.platform_instance_map,
                 lineage_overrides=self.config.lineage_overrides,
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
+                platform_instance_resolver=self.platform_instance_resolver,
+                connection_address=self._registry_address(
+                    conn.server, conn.port, context=f"datasource={datasource_urn}"
+                ),
+                connection_hostname=self._recipe_hostname(conn.server),
+                connection_label=f"Initial SQL connection of {datasource_urn}",
+            )
+            upstream_db, platform_instance, platform = (
+                info.upstream_db,
+                info.platform_instance,
+                info.platform,
             )
             # Initial SQL may contain multiple statements (e.g. a session-level
             # `SET ...` followed by a temp-table `CREATE ... AS SELECT`), often without
@@ -3250,7 +3399,7 @@ class TableauSiteSource:
                     default_schema=conn.schema,
                     platform=platform,
                     platform_instance=platform_instance,
-                    env=self.config.env,
+                    env=info.claim.env_or(self.config.env, self._env_is_default),
                     graph=self.ctx.graph,
                     schema_aware=not self.config.sql_parsing_disable_schema_awareness,
                 )
@@ -4630,12 +4779,7 @@ class TableauSiteSource:
             if not connection_type or not raw_table_name:
                 return None
 
-            (
-                upstream_db,
-                platform_instance,
-                platform,
-                _,
-            ) = get_overridden_info(
+            info = get_overridden_info(
                 connection_type=connection_type,
                 upstream_db=database_name,
                 upstream_db_id=database_id,
@@ -4643,21 +4787,23 @@ class TableauSiteSource:
                 platform_instance_map=self.config.platform_instance_map,
                 database_hostname_to_platform_instance_map=self.config.database_hostname_to_platform_instance_map,
                 database_server_hostname_map=self.database_server_hostname_map,
+                platform_instance_resolver=self.platform_instance_resolver,
+                database_server_address_map=self.database_server_address_map,
                 database_id_to_platform_instance_map=self.config.database_id_to_platform_instance_map,
             )
 
             fully_qualified_name = get_fully_qualified_table_name(
-                platform=platform,
-                upstream_db=upstream_db or "",
+                platform=info.platform,
+                upstream_db=info.upstream_db or "",
                 schema=schema,
                 table_name=raw_table_name,
             )
 
             return builder.make_dataset_urn_with_platform_instance(
-                platform=platform,
+                platform=info.platform,
                 name=fully_qualified_name,
-                platform_instance=platform_instance,
-                env=self.config.env,
+                platform_instance=info.platform_instance,
+                env=info.claim.env_or(self.config.env, self._env_is_default),
             )
 
         except Exception as e:
@@ -4763,12 +4909,16 @@ class TableauSiteSource:
 
             # `is not None` rather than truthiness: an empty map is a valid way to opt
             # into the per-server INFO log while working out which ids to route.
-            if (
+            recipe_maps_servers = (
                 self.config.database_hostname_to_platform_instance_map is not None
                 or self.config.database_id_to_platform_instance_map is not None
-            ):
+            )
+            if recipe_maps_servers or self.platform_instance_resolver is not None:
                 with PerfTimer() as timer:
-                    self._populate_database_server_hostname_map()
+                    if recipe_maps_servers:
+                        self._populate_database_server_hostname_map()
+                    else:
+                        self._populate_database_server_hostname_map_for_registry()
                     self.report.populate_database_server_hostname_map_timer[
                         self.site_content_url
                     ] = timer.elapsed_seconds(digits=2)

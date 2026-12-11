@@ -176,10 +176,25 @@ a match later.
 
 ### Consumers: who resolves
 
-A consumer turns resolution on and off with `resolve_platform_instances_from_registry`. An
-instance configured in the consumer's own recipe always wins. When it disagrees with the claim,
-the run report shows the difference as drift and the configured instance is kept, unless the recipe
-sets `registry_overrides_config: true`. A consumer reads the claims once per run. If DataHub cannot be reached, URNs are built exactly as
+| Source  | Setting                                                     |
+| ------- | ----------------------------------------------------------- |
+| Tableau | `resolve_platform_instances_from_registry` (default `true`) |
+| LookML  | `resolve_platform_instances_from_registry` (default `true`) |
+
+An instance configured in the consumer's own recipe always wins, unless the recipe sets
+`registry_overrides_config: true`. The consumer compares it with the claim and shows a disagreement
+as a drift warning in the run report. A consumer that does not set `env` itself takes the claim's
+env, so resolved upstreams can move from `PROD` to the env of the recipe that claimed the server.
+
+LookML reads each connection's host from the Looker API, so a connection it maps in
+`connection_to_platform_map` is resolved and checked for drift only when the recipe has `api`
+credentials. Without them the mapping is used as it is.
+
+Tableau reads the database servers to learn each table's host. When it reads them only for the
+registry and the read fails, the run continues without resolving from the registry and reports a
+warning.
+
+A consumer reads the claims once per run. If DataHub cannot be reached, URNs are built exactly as
 before.
 
 The run report names a connection that did not resolve, or that drifted, by the consumer's own
@@ -259,6 +274,9 @@ with get_default_graph() as graph:
   report warns about it.
 - **A manual claim needs no extra privilege.** Anyone who may edit a `dataPlatformConnection` entity
   can write a `MANUAL` claim and so outrank connectors.
+- **A Tableau server without a port resolves at the default port.** Tableau looks a server up at
+  the port it reports for it. When Tableau reports none, it uses the platform's default port; for
+  a server on another port, map the instance in the Tableau recipe.
 - **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60
   seconds (`PLATFORM_INSTANCE_REGISTRY_CACHE_REFRESH_INTERVAL_SECONDS`), so a new claim reaches a
   consumer on its next run.

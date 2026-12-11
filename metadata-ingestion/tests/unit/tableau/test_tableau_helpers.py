@@ -126,7 +126,7 @@ def test_filter_pages_are_not_split_when_other_keys_are_present() -> None:
     ),
 )
 def test_database_override_map_matches_regardless_of_case() -> None:
-    upstream_db, _, _, _ = get_overridden_info(
+    info = get_overridden_info(
         connection_type="postgres",
         upstream_db="Production Database",
         upstream_db_id=None,
@@ -135,6 +135,7 @@ def test_database_override_map_matches_regardless_of_case() -> None:
             database_override_map={"production database": "prod"}
         ),
     )
+    upstream_db = info.upstream_db
 
     assert upstream_db == "prod"
 
