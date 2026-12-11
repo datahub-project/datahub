@@ -75,8 +75,12 @@ record StructuredPropertySettings {
   /**
    * The relationship type (predicate) this structured property realizes. Required when
    * isRelationship is true. The relationship's semantics (direction, transitivity, reverse label,
-   * RDF predicate IRI) live on the relationshipType entity, not here.
+   * RDF predicate IRI) live on the relationshipType entity, not here. A relationshipType backs at
+   * most one relationship structured property.
    */
+  @Searchable = {
+    "fieldType": "URN"
+  }
   relationshipType: optional Urn
 
   /**
