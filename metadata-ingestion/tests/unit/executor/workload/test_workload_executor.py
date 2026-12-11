@@ -431,14 +431,27 @@ class _CallOrder(InProcessWorkloadRunner):
         self.calls.append("close")
         return super().close(timeout)
 
-    def cancel_all(self, reason: str = CancelReason.SHUTDOWN) -> int:
-        self.calls.append("cancel_all")
+    def cancel(self, exec_id: str, reason: str = "UNSET") -> int:
+        self.calls.append(f"cancel {reason}")
+        return super().cancel(exec_id, reason)
+
+    def cancel_all(self, reason: str = "UNSET") -> int:
+        self.calls.append(f"cancel_all {reason}")
         return super().cancel_all(reason)
 
 
-def test_shutdown_stops_admitting_before_it_cancels() -> None:
+def test_shutdown_stops_admitting_then_cancels_for_a_shutdown() -> None:
     calls: List[str] = []
 
     WorkloadExecutor("pool-a", _CallOrder(_Workload(), calls)).shutdown()
 
-    assert calls == ["close", "cancel_all"]
+    assert calls == ["close", f"cancel_all {CancelReason.SHUTDOWN}"]
+
+
+def test_a_kill_cancels_with_the_requested_reason() -> None:
+    calls: List[str] = []
+    executor = WorkloadExecutor("pool-a", _CallOrder(_Workload(), calls))
+
+    executor.signal(SignalRequest(exec_id="exec-1", signal="KILL"))
+
+    assert calls == [f"cancel {CancelReason.REQUESTED}"]

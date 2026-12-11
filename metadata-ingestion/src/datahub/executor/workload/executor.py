@@ -15,6 +15,7 @@ from datahub.executor.request.execution_request import ExecutionRequest
 from datahub.executor.request.signal_request import SignalRequest
 from datahub.executor.result.execution_result import ExecutionResult, Type
 from datahub.executor.workload.contract import (
+    CancelReason,
     WorkloadRequest,
     WorkloadResult,
     WorkloadStatus,
@@ -157,7 +158,9 @@ class WorkloadExecutor(Executor):
         the reporter's `started` runs, finds no run and is only logged at WARNING, and
         the run then starts. A host sends KILL again until the run has ended.
         """
-        if request.signal == "KILL" and not self._runner.cancel(request.exec_id):
+        if request.signal == "KILL" and not self._runner.cancel(
+            request.exec_id, CancelReason.REQUESTED
+        ):
             logger.warning(
                 "KILL for %s: no run in flight, not admitted yet or already ended",
                 request.exec_id,
@@ -171,7 +174,7 @@ class WorkloadExecutor(Executor):
         """
         self._shut_down = True
         self._runner.close(timeout=0)
-        self._runner.cancel_all()
+        self._runner.cancel_all(CancelReason.SHUTDOWN)
 
     def get_id(self) -> str:
         return self._executor_id
