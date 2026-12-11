@@ -435,7 +435,8 @@ public class OpenLineageServletConfigTest extends AbstractTestNGSpringContextTes
         "datahub.openlineage.path-specs.s3[0].alias=events",
         "datahub.openlineage.path-specs.s3[0].platform=s3",
         "datahub.openlineage.path-specs.s3[0].path-spec-list=s3\\://my-bucket/{table}",
-        "datahub.openlineage.path-specs.s3[0].platform-instance=my_s3"
+        "datahub.openlineage.path-specs.s3[0].platform-instance=my_s3",
+        "datahub.openlineage.path-specs.s3[0].env=dev"
       })
   public static class BoundNestedConfigTest extends AbstractTestNGSpringContextTests {
 
@@ -459,6 +460,8 @@ public class OpenLineageServletConfigTest extends AbstractTestNGSpringContextTes
       assertEquals(specs.get(0).getAlias(), "events");
       assertEquals(specs.get(0).getPathSpecList(), List.of("s3://my-bucket/{table}"));
       assertEquals(specs.get(0).getPlatformInstance(), Optional.of("my_s3"));
+      // The converter matches FabricType names exactly, so a lower-case env is normalized here.
+      assertEquals(specs.get(0).getEnv(), Optional.of("DEV"));
     }
   }
 
@@ -467,7 +470,9 @@ public class OpenLineageServletConfigTest extends AbstractTestNGSpringContextTes
   @TestPropertySource(
       properties = {
         "datahub.openlineage.env=PROD",
-        "datahub.openlineage.connections[postgres\\://my-host\\:5432].env=NOT_A_FABRIC_TYPE"
+        "datahub.openlineage.connections[postgres\\://my-host\\:5432].env=NOT_A_FABRIC_TYPE",
+        "datahub.openlineage.path-specs.s3[0].path-spec-list=s3\\://my-bucket/{table}",
+        "datahub.openlineage.path-specs.s3[0].env=NOT_A_FABRIC_TYPE"
       })
   public static class InvalidConnectionEnvTest extends AbstractTestNGSpringContextTests {
 
@@ -482,6 +487,13 @@ public class OpenLineageServletConfigTest extends AbstractTestNGSpringContextTes
               .get("postgres://my-host:5432");
       assertNotNull(detail);
       assertEquals(detail.getEnv(), Optional.empty());
+    }
+
+    @Test
+    public void testInvalidPathSpecEnvFallsBack() {
+      List<PathSpec> specs = mappingConfig.getDatahubConfig().getPathSpecs().get("s3");
+      assertNotNull(specs);
+      assertEquals(specs.get(0).getEnv(), Optional.empty());
     }
   }
 

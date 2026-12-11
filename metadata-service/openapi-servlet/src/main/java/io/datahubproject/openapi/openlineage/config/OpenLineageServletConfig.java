@@ -113,11 +113,33 @@ public class OpenLineageServletConfig {
                                 .platform(
                                     spec.getPlatform() == null ? platform : spec.getPlatform())
                                 .pathSpecList(spec.getPathSpecList())
-                                .env(Optional.ofNullable(spec.getEnv()))
+                                .env(toPathSpecEnv(platform, spec))
                                 .platformInstance(Optional.ofNullable(spec.getPlatformInstance()))
                                 .build())
                     .collect(Collectors.toList())));
     return pathSpecs;
+  }
+
+  /**
+   * Normalizes a path spec's env to the {@link FabricType} name the converter matches, so a
+   * lower-case value works and an invalid one is reported once, at startup.
+   */
+  private static Optional<String> toPathSpecEnv(
+      String platform, DatahubOpenlineageProperties.PathSpecProperties spec) {
+    if (spec.getEnv() == null || spec.getEnv().trim().isEmpty()) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(FabricType.valueOf(spec.getEnv().trim().toUpperCase()).name());
+    } catch (IllegalArgumentException e) {
+      log.warn(
+          "Invalid env '{}' for OpenLineage path spec '{}' on platform '{}'; falling back to the"
+              + " global env.",
+          spec.getEnv(),
+          spec.getAlias(),
+          platform);
+      return Optional.empty();
+    }
   }
 
   /**
